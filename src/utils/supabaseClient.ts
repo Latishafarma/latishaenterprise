@@ -4053,6 +4053,27 @@ export function medicineToSupabaseRow(m: Medicine) {
     saveLocalMedicineStatusResepOverride(m.id, normalizedStatusResep);
   }
 
+  const resolvedOwnershipType = m.ownershipType === 'KONSINYASI' ? 'KONSINYASI' : 'MILIK_SENDIRI';
+  if (m.id) {
+    try {
+      const raw = demoGetItem('latisha_medicine_consignment_meta_v1');
+      const map = raw ? JSON.parse(raw) : {};
+      if (resolvedOwnershipType === 'KONSINYASI') {
+        map[m.id] = {
+          ownershipType: 'KONSINYASI',
+          consignorId: m.consignorId || '',
+          consignorName: m.consignorName || m.supplier || '',
+          consignorType: m.consignorType || 'SUPPLIER',
+          consignmentCostPerUnit: Number(m.consignmentCostPerUnit) || 0,
+          consignmentCommissionPercent: Number(m.consignmentCommissionPercent) || 0
+        };
+      } else if (map[m.id]) {
+        delete map[m.id];
+      }
+      demoSetItem('latisha_medicine_consignment_meta_v1', JSON.stringify(map));
+    } catch {}
+  }
+
   return {
     id: m.id,
     barcode: m.barcode?.trim() ? m.barcode.trim() : null,
@@ -4086,6 +4107,12 @@ export function medicineToSupabaseRow(m: Medicine) {
     rack: m.rack || '',
     supplier: m.supplier || '',
     branch_id: m.branchId || 'cabang-pusat',
+    tipe_kepemilikan: resolvedOwnershipType,
+    penitip_id: m.consignorId || '',
+    penitip_nama: m.consignorName || '',
+    penitip_tipe: m.consignorType || 'SUPPLIER',
+    harga_setor_konsinyasi: Number(m.consignmentCostPerUnit) || 0,
+    komisi_persen_konsinyasi: Number(m.consignmentCommissionPercent) || 0,
     updated_at: new Date().toISOString()
   };
 }
@@ -4248,6 +4275,61 @@ export function supabaseRowToMedicine(row: Record<string, any>): Medicine {
   const resolvedStatusResep =
     dbStatusResep || getLocalMedicineStatusResepOverride(resolvedId) || '';
 
+  let localConsignmentMeta: {
+    ownershipType?: 'MILIK_SENDIRI' | 'KONSINYASI';
+    consignorId?: string;
+    consignorName?: string;
+    consignorType?: 'SUPPLIER' | 'MITRA' | 'LAINNYA';
+    consignmentCostPerUnit?: number;
+    consignmentCommissionPercent?: number;
+  } | undefined;
+  try {
+    const rawMeta = demoGetItem('latisha_medicine_consignment_meta_v1');
+    if (rawMeta) {
+      const parsed = JSON.parse(rawMeta);
+      if (parsed && typeof parsed === 'object' && parsed[resolvedId]) {
+        localConsignmentMeta = parsed[resolvedId];
+      }
+    }
+  } catch {}
+
+  const rawOwnership = String(row.tipe_kepemilikan ?? row.ownershipType ?? '').trim().toUpperCase();
+  const resolvedOwnershipType: 'MILIK_SENDIRI' | 'KONSINYASI' =
+    rawOwnership === 'KONSINYASI'
+      ? 'KONSINYASI'
+      : rawOwnership === 'MILIK_SENDIRI'
+      ? 'MILIK_SENDIRI'
+      : localConsignmentMeta?.ownershipType === 'KONSINYASI'
+      ? 'KONSINYASI'
+      : 'MILIK_SENDIRI';
+
+  const resolvedConsignorId =
+    String(row.penitip_id ?? row.consignorId ?? '').trim() ||
+    localConsignmentMeta?.consignorId ||
+    undefined;
+  const resolvedConsignorName =
+    String(row.penitip_nama ?? row.consignorName ?? '').trim() ||
+    localConsignmentMeta?.consignorName ||
+    undefined;
+  const resolvedConsignorType = (String(row.penitip_tipe ?? row.consignorType ?? '').trim() ||
+    localConsignmentMeta?.consignorType ||
+    undefined) as Medicine['consignorType'];
+  const rawSetorCost = Number(row.harga_setor_konsinyasi ?? row.consignmentCostPerUnit ?? 0);
+  const resolvedSetorCost =
+    rawSetorCost > 0
+      ? rawSetorCost
+      : localConsignmentMeta?.consignmentCostPerUnit && localConsignmentMeta.consignmentCostPerUnit > 0
+      ? localConsignmentMeta.consignmentCostPerUnit
+      : undefined;
+  const rawCommPct = Number(row.komisi_persen_konsinyasi ?? row.consignmentCommissionPercent ?? 0);
+  const resolvedCommPct =
+    rawCommPct > 0
+      ? rawCommPct
+      : localConsignmentMeta?.consignmentCommissionPercent &&
+        localConsignmentMeta.consignmentCommissionPercent > 0
+      ? localConsignmentMeta.consignmentCommissionPercent
+      : undefined;
+
   return {
     id: resolvedId,
     barcode: row.barcode || '',
@@ -4278,7 +4360,13 @@ export function supabaseRowToMedicine(row: Record<string, any>): Medicine {
     batches: parsedBatches,
     rack: row.rack || '',
     supplier: row.supplier || '',
-    branchId: row.branch_id || row.branchId || 'cabang-pusat'
+    branchId: row.branch_id || row.branchId || 'cabang-pusat',
+    ownershipType: resolvedOwnershipType,
+    consignorId: resolvedConsignorId,
+    consignorName: resolvedConsignorName,
+    consignorType: resolvedConsignorType,
+    consignmentCostPerUnit: resolvedSetorCost,
+    consignmentCommissionPercent: resolvedCommPct
   };
 }
 

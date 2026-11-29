@@ -44,8 +44,11 @@ import {
   CashFlowRecord,
   Supplier,
   Mitra,
-  Branch
+  Branch,
+  ConsignmentSaleLedgerEntry,
+  ConsignmentSettlementRecord
 } from '../types';
+import { ConsignmentSettlementPayload } from './ConsignmentView';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
@@ -113,6 +116,10 @@ interface DebtReceivableViewProps {
   userName?: string;
   onAddAuditLog?: (module: string, action: string) => void;
   isDemoSandbox?: boolean;
+  consignmentSalesLedger?: ConsignmentSaleLedgerEntry[];
+  consignmentSettlements?: ConsignmentSettlementRecord[];
+  onSettleConsignment?: (payload: ConsignmentSettlementPayload) => Promise<void> | void;
+  onNavigateToConsignment?: () => void;
 }
 
 export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
@@ -128,12 +135,60 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   onDeleteOpeningReceivableRecord,
   userName = 'apt. Mardin, S.Farm',
   onAddAuditLog,
-  isDemoSandbox = false
+  isDemoSandbox = false,
+  consignmentSalesLedger = [],
+  consignmentSettlements = [],
+  onSettleConsignment,
+  onNavigateToConsignment
 }) => {
   const { pharmacyProfile } = useFacilityProfiles();
   const pharmacyFullAddress = formatPharmacyAddress(pharmacyProfile);
   // Navigation sub-tab
-  const [activeTab, setActiveTab] = useState<'hutang' | 'piutang' | 'riwayat'>('hutang');
+  const [activeTab, setActiveTab] = useState<'hutang' | 'piutang' | 'konsinyasi' | 'riwayat'>('hutang');
+  const [consignmentSelectedIds, setConsignmentSelectedIds] = useState<string[]>([]);
+  const [consignmentPayModalOpen, setConsignmentPayModalOpen] = useState(false);
+  const [consignmentPayAmount, setConsignmentPayAmount] = useState(0);
+  const [consignmentPayMethod, setConsignmentPayMethod] = useState('Transfer Bank');
+  const [consignmentPayRef, setConsignmentPayRef] = useState('');
+  const [consignmentPayNotes, setConsignmentPayNotes] = useState('');
+  const [consignmentPayDate, setConsignmentPayDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [consignmentFeedback, setConsignmentFeedback] = useState<string | null>(null);
+
+  const activeConsignmentLedger = useMemo(
+    () => (consignmentSalesLedger || []).filter((l) => l.transactionStatus !== 'DIBATALKAN'),
+    [consignmentSalesLedger]
+  );
+  const unpaidConsignmentLedger = useMemo(
+    () => activeConsignmentLedger.filter((l) => l.paymentStatus !== 'Lunas' && l.remainingAmount > 0),
+    [activeConsignmentLedger]
+  );
+  const totalUnpaidConsignment = useMemo(
+    () => unpaidConsignmentLedger.reduce((sum, l) => sum + Math.max(0, Number(l.remainingAmount) || 0), 0),
+    [unpaidConsignmentLedger]
+  );
+  const selectedConsignmentEntries = useMemo(
+    () => unpaidConsignmentLedger.filter((l) => consignmentSelectedIds.includes(l.id)),
+    [unpaidConsignmentLedger, consignmentSelectedIds]
+  );
+  const selectedConsignmentSum = useMemo(
+    () => selectedConsignmentEntries.reduce((sum, l) => sum + Math.max(0, Number(l.remainingAmount) || 0), 0),
+    [selectedConsignmentEntries]
+  );
+
+  useEffect(() => {
+    const refreshCashFlowFromStorage = () => {
+      try {
+        const raw = demoGetItem('latisha_cash_flow');
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setCashFlowRecords(parsed);
+        }
+      } catch {}
+    };
+    window.addEventListener('latisha-cashflow-updated', refreshCashFlowFromStorage);
+    return () => window.removeEventListener('latisha-cashflow-updated', refreshCashFlowFromStorage);
+  }, []);
 
   // Search and filters
   const [searchTerm, setSearchTerm] = useState('');
@@ -3040,6 +3095,30 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           </button>
 
           <button
+            onClick={() => {
+              setActiveTab('konsinyasi');
+              setStatusFilter('all');
+            }}
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer ${
+              activeTab === 'konsinyasi'
+                ? 'bg-violet-700 text-white shadow-md'
+                : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200'
+            }`}
+          >
+            <Wallet className="w-4 h-4" />
+            <span>Hutang Konsinyasi (Penitip)</span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                activeTab === 'konsinyasi'
+                  ? 'bg-violet-900 text-violet-100'
+                  : 'bg-violet-100 text-violet-800'
+              }`}
+            >
+              {unpaidConsignmentLedger.length}
+            </span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('riwayat')}
             className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer ${
               activeTab === 'riwayat'
@@ -3060,7 +3139,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         </div>
 
         {/* Search & Filter Bar */}
-        {activeTab !== 'riwayat' && (
+        {activeTab !== 'riwayat' && activeTab !== 'konsinyasi' && (
           <div className="flex items-center gap-2 w-full md:w-auto">
             <div className="relative flex-1 md:w-64">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -4076,6 +4155,326 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
             }}
             itemLabel="mutasi kas"
           />
+        </div>
+      )}
+
+      {/* TAB CONTENT 4: HUTANG KONSINYASI (KEWAJIBAN SETOR KE PENITIP) */}
+      {activeTab === 'konsinyasi' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-violet-200 p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <h3 className="font-black text-sm text-violet-950 flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-violet-600" />
+                Kewajiban Pembayaran Konsinyasi ke Penitip (Terpisah dari Hutang PBF Reguler)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Hanya produk konsinyasi yang sudah terjual di POS yang muncul sebagai kewajiban bayar di sini. Total sisa belum lunas:{' '}
+                <strong className="text-rose-600 font-mono">
+                  Rp {totalUnpaidConsignment.toLocaleString('id-ID')}
+                </strong>
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onNavigateToConsignment && (
+                <button
+                  type="button"
+                  onClick={onNavigateToConsignment}
+                  className="px-3.5 py-2 rounded-xl border border-violet-200 bg-violet-50 hover:bg-violet-100 text-violet-800 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka Modul Konsinyasi</span>
+                </button>
+              )}
+              {onSettleConsignment && (
+                <button
+                  type="button"
+                  disabled={selectedConsignmentEntries.length === 0}
+                  onClick={() => {
+                    setConsignmentPayAmount(selectedConsignmentSum);
+                    setConsignmentPayDate(new Date().toISOString().split('T')[0]);
+                    setConsignmentPayRef('');
+                    setConsignmentPayNotes('');
+                    setConsignmentPayModalOpen(true);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    Lunasi Terpilih ({selectedConsignmentEntries.length}) · Rp{' '}
+                    {selectedConsignmentSum.toLocaleString('id-ID')}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {consignmentFeedback && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold flex items-center justify-between">
+              <span>{consignmentFeedback}</span>
+              <button
+                type="button"
+                onClick={() => setConsignmentFeedback(null)}
+                className="p-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-black text-slate-500">
+                  <tr>
+                    <th className="p-3 w-10 text-center">Pilih</th>
+                    <th className="p-3">Tanggal &amp; Transaksi</th>
+                    <th className="p-3">Penitip</th>
+                    <th className="p-3">Produk &amp; Qty</th>
+                    <th className="p-3 text-right">Nilai Setor</th>
+                    <th className="p-3 text-right">Komisi Apotek</th>
+                    <th className="p-3 text-right">Terbayar</th>
+                    <th className="p-3 text-right">Sisa Kewajiban</th>
+                    <th className="p-3 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {activeConsignmentLedger.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="p-10 text-center text-slate-400">
+                        Belum ada kewajiban pembayaran konsinyasi (belum ada penjualan produk konsinyasi di POS).
+                      </td>
+                    </tr>
+                  ) : (
+                    activeConsignmentLedger.map((entry) => {
+                      const isSelectable = entry.remainingAmount > 0 && entry.paymentStatus !== 'Lunas';
+                      const checked = consignmentSelectedIds.includes(entry.id);
+                      return (
+                        <tr
+                          key={entry.id}
+                          className={checked ? 'bg-emerald-50/50' : 'hover:bg-slate-50/70'}
+                        >
+                          <td className="p-3 text-center">
+                            <input
+                              type="checkbox"
+                              disabled={!isSelectable || !onSettleConsignment}
+                              checked={checked}
+                              onChange={() => {
+                                if (!isSelectable) return;
+                                setConsignmentSelectedIds((prev) => {
+                                  if (prev.includes(entry.id)) {
+                                    return prev.filter((id) => id !== entry.id);
+                                  }
+                                  if (prev.length > 0) {
+                                    const first = activeConsignmentLedger.find((x) => x.id === prev[0]);
+                                    if (first && first.consignorName !== entry.consignorName) {
+                                      setConsignmentFeedback(
+                                        `Pilih item dari penitip yang sama (${first.consignorName}) untuk 1 bukti pelunasan.`
+                                      );
+                                      return prev;
+                                    }
+                                  }
+                                  setConsignmentFeedback(null);
+                                  return [...prev, entry.id];
+                                });
+                              }}
+                              className="w-4 h-4 accent-emerald-600 cursor-pointer disabled:opacity-30"
+                            />
+                          </td>
+                          <td className="p-3">
+                            <p className="font-mono font-bold text-slate-800">{entry.transactionId}</p>
+                            <p className="text-[10px] text-slate-500">{entry.transactionDate}</p>
+                          </td>
+                          <td className="p-3 font-extrabold text-violet-700">{entry.consignorName}</td>
+                          <td className="p-3">
+                            <p className="font-bold text-slate-800">{entry.medicineName}</p>
+                            <p className="text-[10px] text-slate-500">
+                              {entry.qty} {entry.unit}
+                            </p>
+                          </td>
+                          <td className="p-3 text-right font-mono font-bold text-slate-800">
+                            Rp {entry.setorTotal.toLocaleString('id-ID')}
+                          </td>
+                          <td className="p-3 text-right font-mono font-bold text-emerald-600">
+                            Rp {entry.commissionTotal.toLocaleString('id-ID')}
+                          </td>
+                          <td className="p-3 text-right font-mono text-slate-600">
+                            Rp {entry.paidAmount.toLocaleString('id-ID')}
+                          </td>
+                          <td className="p-3 text-right font-mono font-black text-rose-600">
+                            Rp {entry.remainingAmount.toLocaleString('id-ID')}
+                          </td>
+                          <td className="p-3 text-center">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                entry.paymentStatus === 'Lunas'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : entry.paymentStatus === 'Sebagian'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-rose-100 text-rose-700'
+                              }`}
+                            >
+                              {entry.paymentStatus}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {consignmentSettlements.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-2">
+              <h4 className="font-black text-xs text-slate-800">
+                Riwayat Pelunasan Penitip Terbaru ({consignmentSettlements.length})
+              </h4>
+              <div className="divide-y divide-slate-100 text-xs">
+                {consignmentSettlements.slice(0, 8).map((s) => (
+                  <div key={s.id} className="py-2 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-mono font-black text-emerald-700">{s.settlementNo}</span>{' '}
+                      <span className="font-bold text-slate-800">· {s.consignorName}</span>
+                      <span className="text-[11px] text-slate-500 ml-2">
+                        ({s.paymentDate} · {s.paymentMethod})
+                      </span>
+                    </div>
+                    <span className="font-mono font-black text-emerald-700">
+                      Rp {s.amount.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {consignmentPayModalOpen && selectedConsignmentEntries.length > 0 && onSettleConsignment && (
+            <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-3">
+              <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden">
+                <div className="px-5 py-4 bg-violet-900 text-white flex items-center justify-between">
+                  <h3 className="font-black text-sm">Pelunasan Hutang Konsinyasi</h3>
+                  <button
+                    type="button"
+                    onClick={() => setConsignmentPayModalOpen(false)}
+                    className="p-1 text-violet-200 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const first = selectedConsignmentEntries[0];
+                    const payVal = Math.min(
+                      selectedConsignmentSum,
+                      Math.max(1, Math.round(Number(consignmentPayAmount) || 0))
+                    );
+                    await Promise.resolve(
+                      onSettleConsignment({
+                        consignorId: first.consignorId,
+                        consignorName: first.consignorName,
+                        ledgerEntryIds: selectedConsignmentEntries.map((x) => x.id),
+                        amount: payVal,
+                        paymentDate: consignmentPayDate,
+                        paymentMethod: consignmentPayMethod,
+                        referenceNo: consignmentPayRef.trim(),
+                        notes: consignmentPayNotes.trim(),
+                        petugas: userName
+                      })
+                    );
+                    setConsignmentSelectedIds([]);
+                    setConsignmentPayModalOpen(false);
+                  }}
+                  className="p-5 space-y-3 text-xs"
+                >
+                  <div className="p-3 rounded-xl bg-violet-50 border border-violet-200">
+                    <p className="font-black text-violet-950">
+                      {selectedConsignmentEntries[0].consignorName}
+                    </p>
+                    <p className="text-[11px] text-violet-700">
+                      {selectedConsignmentEntries.length} item terjual · Sisa kewajiban: Rp{' '}
+                      {selectedConsignmentSum.toLocaleString('id-ID')}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Tanggal Bayar</label>
+                      <input
+                        type="date"
+                        required
+                        value={consignmentPayDate}
+                        onChange={(e) => setConsignmentPayDate(e.target.value)}
+                        className="w-full p-2 border border-slate-200 rounded-xl font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Metode</label>
+                      <select
+                        value={consignmentPayMethod}
+                        onChange={(e) => setConsignmentPayMethod(e.target.value)}
+                        className="w-full p-2 border border-slate-200 rounded-xl font-bold bg-white"
+                      >
+                        <option value="Transfer Bank">Transfer Bank</option>
+                        <option value="Tunai Kas Apotek">Tunai Kas Apotek</option>
+                        <option value="QRIS / E-Wallet">QRIS / E-Wallet</option>
+                        <option value="Giro / Cek">Giro / Cek</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Nominal Bayar (Rp)</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={selectedConsignmentSum}
+                      value={consignmentPayAmount}
+                      onChange={(e) => setConsignmentPayAmount(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full p-2.5 border border-slate-200 rounded-xl font-mono font-black text-emerald-700 text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">No. Referensi</label>
+                      <input
+                        type="text"
+                        value={consignmentPayRef}
+                        onChange={(e) => setConsignmentPayRef(e.target.value)}
+                        placeholder="No. bukti transfer"
+                        className="w-full p-2 border border-slate-200 rounded-xl font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Catatan</label>
+                      <input
+                        type="text"
+                        value={consignmentPayNotes}
+                        onChange={(e) => setConsignmentPayNotes(e.target.value)}
+                        placeholder="Opsional"
+                        className="w-full p-2 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setConsignmentPayModalOpen(false)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black cursor-pointer"
+                    >
+                      Konfirmasi &amp; Catat Buku Kas
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

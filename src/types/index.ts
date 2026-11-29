@@ -5,6 +5,8 @@ export interface MedicineBatch {
   stock: number; // in small unit (satuan terkecil)
 }
 
+export type MedicineOwnershipType = 'MILIK_SENDIRI' | 'KONSINYASI';
+
 export interface Medicine {
   id: string;
   barcode: string;
@@ -36,7 +38,18 @@ export interface Medicine {
   rack: string;
   supplier: string;
   branchId: string;
+  // Optional Consignment Ownership Metadata (defaults to 'MILIK_SENDIRI' when omitted)
+  ownershipType?: MedicineOwnershipType;
+  consignorId?: string;
+  consignorName?: string;
+  consignorType?: 'SUPPLIER' | 'MITRA' | 'LAINNYA';
+  consignmentCostPerUnit?: number; // Harga setor ke penitip per satuan terkecil (opsional, fallback ke hpp)
+  consignmentCommissionPercent?: number; // % komisi/margin apotek (opsional)
 }
+
+export const isConsignmentMedicine = (
+  med?: Pick<Medicine, 'ownershipType'> | null
+): boolean => med?.ownershipType === 'KONSINYASI';
 
 export interface Branch {
   id: string;
@@ -64,7 +77,7 @@ export interface StockMutation {
   medicineId: string;
   medicineName: string;
   refNo: string;
-  type: 'PEMBELIAN' | 'PENJUALAN' | 'TRANSFER_KELUAR' | 'TRANSFER_MASUK' | 'PENYESUAIAN' | 'RESEP_DOKTER' | 'RETUR PEMBELIAN' | 'STOK_OPNAME' | 'BATAL_BELI' | 'STOK_AWAL' | 'PEMUSNAHAN';
+  type: 'PEMBELIAN' | 'PENJUALAN' | 'TRANSFER_KELUAR' | 'TRANSFER_MASUK' | 'PENYESUAIAN' | 'RESEP_DOKTER' | 'RETUR PEMBELIAN' | 'STOK_OPNAME' | 'BATAL_BELI' | 'STOK_AWAL' | 'PEMUSNAHAN' | 'MASUK_KONSINYASI' | 'RETUR_KONSINYASI';
   inQty: number;
   outQty: number;
   balance: number;
@@ -371,6 +384,7 @@ export const SYSTEM_PERMISSIONS: PermissionItem[] = [
   { id: 'inv-stok-opname', label: 'Stok Opname (Live)', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-pembelian', label: 'Pembelian & Faktur PBF', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-retur-riwayat', label: 'Retur Pembelian', category: '4. Inventaris & Logistik Pusat' },
+  { id: 'inv-konsinyasi', label: 'Produk Konsinyasi (Barang Titipan)', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-defecta', label: 'Defecta & Re-Order Otomatis', category: '4. Inventaris & Logistik Pusat' },
   { id: 'keuangan-labarugi', label: 'Laba Rugi & Valuasi Aset', category: '5. Keuangan & Akuntansi' },
   { id: 'keuangan-hutang-piutang', label: 'Hutang & Piutang', category: '5. Keuangan & Akuntansi' },
@@ -421,6 +435,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     'inv-stok-opname',
     'inv-pembelian',
     'inv-retur-riwayat',
+    'inv-konsinyasi',
     'inv-defecta',
     'setup-supplier',
     'setup-diskon-promo',
@@ -805,6 +820,13 @@ export interface CartItem {
   fee_allocations?: CartServiceFeeAllocation[];
   fee_fasilitas_satuan?: number;
   total_fee_fasilitas?: number;
+  // Optional Consignment Snapshot Fields (recorded on POS sale for KONSINYASI items)
+  ownershipType?: MedicineOwnershipType;
+  consignorId?: string;
+  consignorName?: string;
+  consignmentCostPerUnit?: number;
+  consignmentPayableTotal?: number;
+  consignmentCommissionTotal?: number;
 }
 
 export interface Transaction {
@@ -1203,7 +1225,7 @@ export interface CashFlowRecord {
   date: string;
   time: string;
   type: 'IN' | 'OUT'; // IN: Pelunasan Piutang / Kas Masuk, OUT: Pembayaran Hutang / Kas Keluar
-  category: 'Pembayaran Hutang PBF' | 'Pelunasan Piutang POS' | 'Operasional' | 'Lainnya';
+  category: 'Pembayaran Hutang PBF' | 'Pelunasan Piutang POS' | 'Pelunasan Konsinyasi' | 'Operasional' | 'Lainnya';
   amount: number;
   referenceId: string;
   referenceNo: string;
@@ -1865,4 +1887,126 @@ export interface PphAuditEntry {
   payloadSnapshot?: Record<string, any>;
   createdAt: string;
 }
+
+// ============================================================================
+// MODULAR CONSIGNMENT (KONSINYASI / BARANG TITIPAN) TYPES
+// ============================================================================
+
+export type ConsignorPartyType = 'SUPPLIER' | 'MITRA' | 'LAINNYA';
+
+export interface ConsignmentReceiptItem {
+  medicineId: string;
+  name: string;
+  qtyInput: number;
+  unitInput: string;
+  unitMode: 'BESAR' | 'KECIL';
+  rasioKonversi: number;
+  qtyKecil: number; // total satuan terkecil masuk ke stok FEFO
+  batchNo: string;
+  expDate: string;
+  setorPricePerInputUnit: number; // harga setor ke penitip per satuan input
+  setorPricePerKecil: number; // harga setor ke penitip per satuan terkecil
+  commissionPercent?: number; // % estimasi komisi apotek
+  sellPriceRef?: number; // referensi harga jual reguler per satuan terkecil
+  subtotalSetor: number; // qtyKecil * setorPricePerKecil
+  rack?: string;
+}
+
+export interface ConsignmentReceipt {
+  id: string;
+  notaNo: string;
+  date: string; // YYYY-MM-DD
+  consignorId: string;
+  consignorName: string;
+  consignorType: ConsignorPartyType;
+  returnTerms?: string; // Ketentuan retur (mis. Retur minimal H-30 sebelum ED)
+  returnDeadline?: string; // Batas tanggal retur (YYYY-MM-DD)
+  notes?: string;
+  petugas: string;
+  branchId: string;
+  items: ConsignmentReceiptItem[];
+  totalQtyKecil: number;
+  totalSetorValue: number;
+  status: 'AKTIF' | 'SELESAI' | 'DIBATALKAN';
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ConsignmentSaleLedgerEntry {
+  id: string;
+  transactionId: string;
+  transactionDate: string; // YYYY-MM-DD or timestamp string
+  customerName: string;
+  medicineId: string;
+  medicineName: string;
+  consignorId: string;
+  consignorName: string;
+  qty: number; // satuan terkecil terjual
+  unit: string;
+  batchNo?: string;
+  expDate?: string;
+  sellPriceUnit: number;
+  grossSaleTotal: number; // total nilai jual bersih item
+  setorUnit: number; // harga setor per satuan terkecil ke penitip
+  setorTotal: number; // kewajiban bayar ke penitip (qty * setorUnit)
+  commissionTotal: number; // bagian komisi / margin apotek (grossSaleTotal - setorTotal)
+  paymentStatus: 'Belum Lunas' | 'Sebagian' | 'Lunas';
+  paidAmount: number;
+  remainingAmount: number;
+  settlementIds?: string[];
+  transactionStatus?: 'AKTIF' | 'DIBATALKAN';
+  branchId: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ConsignmentSettlementRecord {
+  id: string;
+  settlementNo: string;
+  paymentDate: string; // YYYY-MM-DD
+  consignorId: string;
+  consignorName: string;
+  amount: number;
+  paymentMethod: string;
+  referenceNo?: string;
+  notes?: string;
+  ledgerEntryIds: string[];
+  petugas: string;
+  branchId: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ConsignmentReturnItem {
+  medicineId: string;
+  name: string;
+  batchId?: string;
+  batchNo: string;
+  expDate: string;
+  qtyKecil: number;
+  unit: string;
+  setorUnit: number;
+  subtotalSetor: number;
+  reason: string;
+}
+
+export interface ConsignmentReturnRecord {
+  id: string;
+  returnNo: string;
+  date: string; // YYYY-MM-DD
+  time: string;
+  consignorId: string;
+  consignorName: string;
+  receiptId?: string;
+  receiptNo?: string;
+  items: ConsignmentReturnItem[];
+  totalQtyKecil: number;
+  totalSetorValue: number;
+  reason: string;
+  petugas: string;
+  branchId: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 

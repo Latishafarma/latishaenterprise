@@ -16,7 +16,16 @@ import {
   Camera,
   ScanBarcode
 } from 'lucide-react';
-import { Medicine, MedicineBatch, isOwnerAdminRole } from '../types';
+import {
+  ConsignorPartyType,
+  Medicine,
+  MedicineBatch,
+  MedicineOwnershipType,
+  Mitra,
+  Supplier,
+  isOwnerAdminRole
+} from '../types';
+import { ConsignorSearchInput } from './ConsignorSearchInput';
 import { resolvePrimaryBatchAndStock } from '../utils/batchHelper';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import {
@@ -96,10 +105,16 @@ export interface MasterMedicineFormModalProps {
   isOpen: boolean;
   onClose: () => void;
   medicines: Medicine[];
+  suppliers?: Supplier[];
+  mitraList?: Mitra[];
   activeRole?: string;
   branchId?: string;
   initialName?: string;
   initialSupplier?: string;
+  initialOwnershipType?: MedicineOwnershipType;
+  initialConsignorId?: string;
+  initialConsignorName?: string;
+  initialConsignorType?: ConsignorPartyType;
   isDemoSandbox?: boolean;
   onAddMedicine: (med: Medicine, options?: { recordInitialStock?: boolean }) => Promise<any> | void;
   onSaved?: (savedMedicine: Medicine, notice?: { type: 'success' | 'warning'; message: string }) => void;
@@ -109,10 +124,16 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
   isOpen,
   onClose,
   medicines,
+  suppliers = [],
+  mitraList = [],
   activeRole = 'APJ / Owner',
   branchId = 'cabang-pusat',
   initialName = '',
   initialSupplier = '',
+  initialOwnershipType = 'MILIK_SENDIRI',
+  initialConsignorId = '',
+  initialConsignorName = '',
+  initialConsignorType = 'SUPPLIER',
   isDemoSandbox = false,
   onAddMedicine,
   onSaved
@@ -222,7 +243,13 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     expDate: '',
     batches: [{ id: `B-${Date.now()}-1`, batchNo: '', expDate: '', stock: 0 }] as MedicineBatch[],
     rack: '',
-    supplier: ''
+    supplier: '',
+    ownershipType: 'MILIK_SENDIRI' as MedicineOwnershipType,
+    consignorId: '',
+    consignorName: '',
+    consignorType: 'SUPPLIER' as ConsignorPartyType,
+    consignmentCostPerUnit: 0,
+    consignmentCommissionPercent: 0
   });
 
   // Reset & sync settings whenever modal opens
@@ -301,9 +328,23 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       expDate: '',
       batches: [{ id: `B-${Date.now()}-1`, batchNo: '', expDate: '', stock: 0 }],
       rack: '',
-      supplier: initialSupplier.trim()
+      supplier: initialSupplier.trim(),
+      ownershipType: initialOwnershipType || 'MILIK_SENDIRI',
+      consignorId: initialConsignorId || '',
+      consignorName: (initialConsignorName || initialSupplier || '').trim(),
+      consignorType: initialConsignorType || 'SUPPLIER',
+      consignmentCostPerUnit: 0,
+      consignmentCommissionPercent: 0
     });
-  }, [isOpen, initialName, initialSupplier]);
+  }, [
+    isOpen,
+    initialName,
+    initialSupplier,
+    initialOwnershipType,
+    initialConsignorId,
+    initialConsignorName,
+    initialConsignorType
+  ]);
 
   useEffect(() => {
     if (!isCategoryDropdownOpen) {
@@ -373,6 +414,15 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     () => new Set(hiddenCategories.map((c) => c.trim().toLowerCase()).filter(Boolean)),
     [hiddenCategories]
   );
+
+  const extraConsignorNames = useMemo(() => {
+    const names: string[] = [];
+    medicines.forEach((m) => {
+      if (m.consignorName) names.push(m.consignorName);
+      if (m.supplier) names.push(m.supplier);
+    });
+    return names;
+  }, [medicines]);
 
   const allCategoryOptions = useMemo(() => {
     const seen = new Map<string, string>();
@@ -825,7 +875,23 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       batches: resolvedFEFO.batches,
       rack: (form.rack || '').trim(),
       supplier: form.supplier,
-      branchId: branchId || 'cabang-pusat'
+      branchId: branchId || 'cabang-pusat',
+      ownershipType: form.ownershipType || 'MILIK_SENDIRI',
+      ...(form.ownershipType === 'KONSINYASI'
+        ? {
+            consignorId: form.consignorId || '',
+            consignorName: (form.consignorName || form.supplier || '').trim(),
+            consignorType: form.consignorType || 'SUPPLIER',
+            consignmentCostPerUnit: Math.max(
+              0,
+              Math.round(Number(form.consignmentCostPerUnit) || hppKecilVal)
+            ),
+            consignmentCommissionPercent: Math.max(
+              0,
+              Math.min(100, Number(form.consignmentCommissionPercent) || 0)
+            )
+          }
+        : {})
     };
 
     setIsSaving(true);
@@ -2196,6 +2262,108 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                   />
                 </div>
               </div>
+            </div>
+
+            {/* Status Kepemilikan Produk (Milik Sendiri vs Konsinyasi - Default: Milik Sendiri) */}
+            <div className="p-3.5 rounded-2xl border border-violet-200/80 bg-violet-50/40 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="font-black text-[11px] uppercase tracking-wider text-violet-900 block">
+                    Status Kepemilikan Produk
+                  </span>
+                  <span className="text-[10px] text-slate-500">
+                    Default adalah Milik Sendiri. Pilih Konsinyasi untuk produk titipan agar terpisah dari valuasi aset &amp; defecta PBF reguler.
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {(['MILIK_SENDIRI', 'KONSINYASI'] as MedicineOwnershipType[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, ownershipType: mode }))}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                        form.ownershipType === mode
+                          ? mode === 'KONSINYASI'
+                            ? 'bg-violet-600 text-white border-violet-600'
+                            : 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {mode === 'KONSINYASI' ? 'Konsinyasi' : 'Milik Sendiri'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {form.ownershipType === 'KONSINYASI' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                  <div>
+                    <label className="block font-bold text-violet-900 mb-1">
+                      Nama Penitip / Mitra *
+                    </label>
+                    <ConsignorSearchInput
+                      value={form.consignorName}
+                      selectedId={form.consignorId}
+                      selectedType={form.consignorType}
+                      suppliers={suppliers}
+                      mitraList={mitraList}
+                      extraNames={extraConsignorNames}
+                      required={form.ownershipType === 'KONSINYASI'}
+                      dropdownDirection="up"
+                      placeholder="Cari Supplier / PBF atau Mitra..."
+                      inputClassName="!py-2"
+                      onChange={(sel) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          consignorId: sel.consignorId,
+                          consignorName: sel.consignorName,
+                          consignorType: sel.consignorType
+                        }))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-violet-900 mb-1">
+                      Harga Setor / Satuan Kecil (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder={String(hppKecil || 0)}
+                      value={form.consignmentCostPerUnit}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          consignmentCostPerUnit: Math.max(0, Number(e.target.value) || 0)
+                        })
+                      }
+                      className="w-full p-2 border border-violet-200 rounded-xl font-mono font-bold bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-violet-900 mb-1">
+                      Komisi Apotek (%) (Opsional)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.5"
+                      value={form.consignmentCommissionPercent}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          consignmentCommissionPercent: Math.max(
+                            0,
+                            Math.min(100, Number(e.target.value) || 0)
+                          )
+                        })
+                      }
+                      className="w-full p-2 border border-violet-200 rounded-xl font-mono font-bold bg-white"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="pt-3 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t sticky bottom-0 bg-white py-2">

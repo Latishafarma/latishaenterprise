@@ -113,8 +113,29 @@ import {
   PortalActivityEvent,
   StaffAttendanceRecord,
   StaffFeeLedgerEntry,
-  DPJProfile
+  DPJProfile,
+  CashFlowRecord,
+  MedicineOwnershipType,
+  ConsignorPartyType,
+  ConsignmentReceipt,
+  ConsignmentSaleLedgerEntry,
+  ConsignmentSettlementRecord,
+  ConsignmentReturnRecord,
+  isConsignmentMedicine
 } from './types';
+import {
+  CONSIGNMENT_STORAGE_KEYS,
+  computeConsignmentSaleSplit,
+  loadLocalConsignmentList,
+  saveLocalConsignmentList,
+  saveLocalMedicineConsignmentMeta,
+  syncAllConsignmentWithSupabase,
+  syncConsignmentLedgerEntriesToSupabase,
+  syncConsignmentReceiptToSupabase,
+  syncConsignmentReturnToSupabase,
+  syncConsignmentSettlementToSupabase
+} from './utils/consignmentService';
+import type { ConsignmentSettlementPayload } from './components/ConsignmentView';
 import { INITIAL_INTERAKSI_OBAT } from './data/drugInteractions';
 import { RoleAccessProvider } from './utils/roleAccess';
 import {
@@ -171,6 +192,7 @@ const ProductManagementView = lazy(() => import('./components/ProductManagementV
 const StockCardView = lazy(() => import('./components/StockCardView').then((m) => ({ default: m.StockCardView })));
 const StockOpnameView = lazy(() => import('./components/StockOpnameView').then((m) => ({ default: m.StockOpnameView })));
 const DefectaView = lazy(() => import('./components/DefectaView').then((m) => ({ default: m.DefectaView })));
+const ConsignmentView = lazy(() => import('./components/ConsignmentView').then((m) => ({ default: m.ConsignmentView })));
 const PurchaseInvoiceView = lazy(() => import('./components/PurchaseInvoiceView').then((m) => ({ default: m.PurchaseInvoiceView })));
 const SalesHistoryView = lazy(() => import('./components/SalesHistoryView').then((m) => ({ default: m.SalesHistoryView })));
 const BranchSyncView = lazy(() => import('./components/BranchSyncView').then((m) => ({ default: m.BranchSyncView })));
@@ -377,6 +399,7 @@ import {
   subscribeFeeLedgerRealtime,
   getSupabaseClient,
   getSupabaseConfig,
+  syncCashFlowToSupabase,
   checkOrRegisterPatientSupabase
 } from './utils/supabaseClient';
 import {
@@ -1386,6 +1409,38 @@ export default function App() {
     return list.filter((e) => !isDemoFeeLedgerId(e.id));
   });
   const [feeLedgerNeedsTableSetup, setFeeLedgerNeedsTableSetup] = useState(false);
+
+  // Modular Consignment (Produk Konsinyasi / Barang Titipan) State
+  const [consignmentReceipts, setConsignmentReceipts] = useState<ConsignmentReceipt[]>(() =>
+    loadLocalConsignmentList<ConsignmentReceipt>(CONSIGNMENT_STORAGE_KEYS.RECEIPTS)
+  );
+  const [consignmentSalesLedger, setConsignmentSalesLedger] = useState<ConsignmentSaleLedgerEntry[]>(() =>
+    loadLocalConsignmentList<ConsignmentSaleLedgerEntry>(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER)
+  );
+  const [consignmentSettlements, setConsignmentSettlements] = useState<ConsignmentSettlementRecord[]>(() =>
+    loadLocalConsignmentList<ConsignmentSettlementRecord>(CONSIGNMENT_STORAGE_KEYS.SETTLEMENTS)
+  );
+  const [consignmentReturns, setConsignmentReturns] = useState<ConsignmentReturnRecord[]>(() =>
+    loadLocalConsignmentList<ConsignmentReturnRecord>(CONSIGNMENT_STORAGE_KEYS.RETURNS)
+  );
+  const [consignmentNeedsTableSetup, setConsignmentNeedsTableSetup] = useState(false);
+
+  const consignmentReceiptsRef = React.useRef<ConsignmentReceipt[]>(consignmentReceipts);
+  const consignmentSalesLedgerRef = React.useRef<ConsignmentSaleLedgerEntry[]>(consignmentSalesLedger);
+  const consignmentSettlementsRef = React.useRef<ConsignmentSettlementRecord[]>(consignmentSettlements);
+  const consignmentReturnsRef = React.useRef<ConsignmentReturnRecord[]>(consignmentReturns);
+  useEffect(() => {
+    consignmentReceiptsRef.current = consignmentReceipts;
+  }, [consignmentReceipts]);
+  useEffect(() => {
+    consignmentSalesLedgerRef.current = consignmentSalesLedger;
+  }, [consignmentSalesLedger]);
+  useEffect(() => {
+    consignmentSettlementsRef.current = consignmentSettlements;
+  }, [consignmentSettlements]);
+  useEffect(() => {
+    consignmentReturnsRef.current = consignmentReturns;
+  }, [consignmentReturns]);
 
   const [mitraList, setMitraList] = useState<Mitra[]>(() => {
     const deletedSet = getDeletedIdsSet('mitra');
@@ -6957,6 +7012,90 @@ export default function App() {
       }
     }
 
+    // Auto-record Kewajiban & Komisi Penjualan Produk Konsinyasi (terpisah dari hutang PBF reguler)
+    const newConsignmentLedgerEntries: ConsignmentSaleLedgerEntry[] = [];
+    const todayIsoCons = new Date().toISOString().split('T')[0];
+    const nowIsoCons = new Date().toISOString();
+    (enrichedTrx.items || []).forEach((item, idx) => {
+      if (!item?.id || item.id.startsWith('JASA-') || item.id.startsWith('LAB-FEE-')) return;
+      const med = medicinesRef.current.find((m) => m.id === item.id);
+      const isCons = (med && isConsignmentMedicine(med)) || item.ownershipType === 'KONSINYASI';
+      if (!isCons) return;
+      const qty = Math.max(0, Number(item.qty) || 0);
+      if (qty <= 0) return;
+      const grossLine = Math.max(0, Math.round(Number(item.subtotal) || (Number(item.price) || 0) * qty));
+      const split = med
+        ? computeConsignmentSaleSplit(med, qty, grossLine)
+        : {
+            setorUnit: Math.max(0, Math.round(Number(item.consignmentCostPerUnit) || Number(item.hpp) || 0)),
+            setorTotal: Math.max(
+              0,
+              Math.round(
+                Number(item.consignmentPayableTotal) ||
+                  qty * (Number(item.consignmentCostPerUnit) || Number(item.hpp) || 0)
+              )
+            ),
+            commissionTotal:
+              grossLine -
+              Math.max(
+                0,
+                Math.round(
+                  Number(item.consignmentPayableTotal) ||
+                    qty * (Number(item.consignmentCostPerUnit) || Number(item.hpp) || 0)
+                )
+              )
+          };
+      newConsignmentLedgerEntries.push({
+        id: `KSNL-${enrichedTrx.id}-${idx + 1}-${Date.now().toString().slice(-4)}`,
+        transactionId: enrichedTrx.id,
+        transactionDate: todayIsoCons,
+        customerName: enrichedTrx.customerName || 'Reguler',
+        medicineId: item.id,
+        medicineName: item.name,
+        consignorId: med?.consignorId || item.consignorId || '',
+        consignorName:
+          (med?.consignorName || item.consignorName || med?.supplier || '').trim() ||
+          'Penitip Belum Ditentukan',
+        qty,
+        unit: item.unit || med?.satuanKecil || med?.unit || 'Unit',
+        batchNo: item.batchNo || med?.batchNo || '-',
+        expDate: item.expDate || med?.expDate || '',
+        sellPriceUnit: Math.round(Number(item.price) || (qty > 0 ? grossLine / qty : 0)),
+        grossSaleTotal: grossLine,
+        setorUnit: split.setorUnit,
+        setorTotal: split.setorTotal,
+        commissionTotal: split.commissionTotal,
+        paymentStatus: 'Belum Lunas',
+        paidAmount: 0,
+        remainingAmount: split.setorTotal,
+        settlementIds: [],
+        transactionStatus: 'AKTIF',
+        branchId: enrichedTrx.branchId || currentBranch.id,
+        createdAt: nowIsoCons
+      });
+    });
+
+    if (newConsignmentLedgerEntries.length > 0) {
+      setConsignmentSalesLedger((prev) => {
+        const next = [...newConsignmentLedgerEntries, ...prev];
+        saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, next);
+        return next;
+      });
+      if (!isDemoActive && !isDemoMode()) {
+        syncConsignmentLedgerEntriesToSupabase(newConsignmentLedgerEntries)
+          .then((res) => {
+            if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
+          })
+          .catch((err) => console.warn('Supabase consignment ledger sync error:', err));
+      }
+      const totalSetorTrx = newConsignmentLedgerEntries.reduce((s, e) => s + e.setorTotal, 0);
+      const totalCommTrx = newConsignmentLedgerEntries.reduce((s, e) => s + e.commissionTotal, 0);
+      addAuditLog(
+        'Konsinyasi',
+        `Penjualan POS #${enrichedTrx.id}: ${newConsignmentLedgerEntries.length} item konsinyasi terjual (Kewajiban Setor: Rp ${totalSetorTrx.toLocaleString('id-ID')}, Komisi Apotek: Rp ${totalCommTrx.toLocaleString('id-ID')}).`
+      );
+    }
+
     addAuditLog('POS Kasir', `Transaksi #${enrichedTrx.id} senilai Rp ${enrichedTrx.total.toLocaleString('id-ID')} terbayar.`);
     evaluateAndEnqueueRestrictedAlarm(enrichedTrx);
   };
@@ -7256,6 +7395,33 @@ export default function App() {
           })
           .catch((err) => console.warn('Supabase fee ledger cancel sync error:', err));
       }
+
+      // Batalkan kewajiban konsinyasi jika transaksi penjualan dibatalkan / diretur
+      const affectedConsEntries: ConsignmentSaleLedgerEntry[] = [];
+      setConsignmentSalesLedger((prev) => {
+        let changed = false;
+        const next = prev.map((entry) => {
+          if (entry.transactionId !== updated.id) return entry;
+          changed = true;
+          const cancelledEntry: ConsignmentSaleLedgerEntry = {
+            ...entry,
+            transactionStatus: 'DIBATALKAN',
+            remainingAmount: 0,
+            updatedAt: nowIso
+          };
+          affectedConsEntries.push(cancelledEntry);
+          return cancelledEntry;
+        });
+        if (changed) saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, next);
+        return changed ? next : prev;
+      });
+      if (affectedConsEntries.length > 0 && !isDemoActive && !isDemoMode()) {
+        syncConsignmentLedgerEntriesToSupabase(affectedConsEntries)
+          .then((res) => {
+            if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
+          })
+          .catch((err) => console.warn('Supabase consignment cancel sync error:', err));
+      }
     }
     if (!isDemoActive && !isDemoMode()) {
       markIdsPendingSync('transactions', [updated.id]);
@@ -7267,6 +7433,534 @@ export default function App() {
         .catch((err) => console.warn('Supabase sales transaction update error:', err));
     }
     addAuditLog('Riwayat Penjualan', `Transaksi #${updated.id} diperbarui (Status: ${updated.status || 'Selesai'})`);
+  };
+
+  // ============================================================================
+  // MODULAR CONSIGNMENT (KONSINYASI / BARANG TITIPAN) HANDLERS & SUPABASE SYNC
+  // ============================================================================
+  useEffect(() => {
+    setConsignmentReceipts(loadLocalConsignmentList<ConsignmentReceipt>(CONSIGNMENT_STORAGE_KEYS.RECEIPTS));
+    setConsignmentSalesLedger(loadLocalConsignmentList<ConsignmentSaleLedgerEntry>(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER));
+    setConsignmentSettlements(loadLocalConsignmentList<ConsignmentSettlementRecord>(CONSIGNMENT_STORAGE_KEYS.SETTLEMENTS));
+    setConsignmentReturns(loadLocalConsignmentList<ConsignmentReturnRecord>(CONSIGNMENT_STORAGE_KEYS.RETURNS));
+
+    if (!isDemoActive && !isDemoMode()) {
+      syncAllConsignmentWithSupabase({
+        receipts: loadLocalConsignmentList<ConsignmentReceipt>(CONSIGNMENT_STORAGE_KEYS.RECEIPTS),
+        salesLedger: loadLocalConsignmentList<ConsignmentSaleLedgerEntry>(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER),
+        settlements: loadLocalConsignmentList<ConsignmentSettlementRecord>(CONSIGNMENT_STORAGE_KEYS.SETTLEMENTS),
+        returns: loadLocalConsignmentList<ConsignmentReturnRecord>(CONSIGNMENT_STORAGE_KEYS.RETURNS)
+      })
+        .then((res) => {
+          if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
+          if (!res.isDemo) {
+            setConsignmentReceipts(res.receipts);
+            setConsignmentSalesLedger(res.salesLedger);
+            setConsignmentSettlements(res.settlements);
+            setConsignmentReturns(res.returns);
+            saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.RECEIPTS, res.receipts);
+            saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, res.salesLedger);
+            saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SETTLEMENTS, res.settlements);
+            saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.RETURNS, res.returns);
+          }
+        })
+        .catch((err) => console.warn('Initial consignment Supabase sync error:', err));
+    }
+  }, [isDemoActive]);
+
+  const handleSaveConsignmentReceipt = async (receipt: ConsignmentReceipt) => {
+    // 1. Update stock FEFO & tag medicine as KONSINYASI (tidak menambah hutang PBF reguler)
+    const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const newMutations: StockMutation[] = [];
+    const updatedMedsToSync: Medicine[] = [];
+
+    const workingMeds: Medicine[] = medicinesRef.current.map((m) => ({
+      ...m,
+      batches: m.batches ? m.batches.map((b) => ({ ...b })) : undefined
+    }));
+    const medIndexById = new Map<string, number>();
+    workingMeds.forEach((m, idx) => medIndexById.set(m.id, idx));
+
+    receipt.items.forEach((item, idx) => {
+      const mIdx = medIndexById.get(item.medicineId);
+      if (mIdx === undefined) return;
+      const med = workingMeds[mIdx];
+      const added = addBatchStock(med, item.batchNo, item.expDate, item.qtyKecil);
+      const nextMed: Medicine = {
+        ...med,
+        stock: added.stock,
+        batchNo: added.batchNo,
+        expDate: added.expDate,
+        batches: added.batches,
+        ownershipType: 'KONSINYASI',
+        consignorId: receipt.consignorId || med.consignorId || '',
+        consignorName: receipt.consignorName || med.consignorName || '',
+        consignorType: receipt.consignorType || med.consignorType || 'SUPPLIER',
+        consignmentCostPerUnit:
+          item.setorPricePerKecil > 0
+            ? item.setorPricePerKecil
+            : med.consignmentCostPerUnit || med.hpp || 0,
+        consignmentCommissionPercent:
+          item.commissionPercent !== undefined
+            ? item.commissionPercent
+            : med.consignmentCommissionPercent || 0
+      };
+      workingMeds[mIdx] = nextMed;
+      updatedMedsToSync.push(nextMed);
+      saveLocalMedicineConsignmentMeta(nextMed.id, {
+        ownershipType: 'KONSINYASI',
+        consignorId: nextMed.consignorId,
+        consignorName: nextMed.consignorName,
+        consignorType: nextMed.consignorType,
+        consignmentCostPerUnit: nextMed.consignmentCostPerUnit,
+        consignmentCommissionPercent: nextMed.consignmentCommissionPercent
+      });
+
+      newMutations.push({
+        id: `MUT-KSN-IN-${Date.now()}-${idx + 1}`,
+        date: receipt.date,
+        time: nowTime,
+        medicineId: nextMed.id,
+        medicineName: nextMed.name,
+        type: 'MASUK_KONSINYASI',
+        refNo: receipt.notaNo,
+        inQty: item.qtyKecil,
+        outQty: 0,
+        balance: added.stock,
+        batchNo: item.batchNo,
+        expDate: item.expDate,
+        batchDetails: [{ batchNo: item.batchNo, expDate: item.expDate, qty: item.qtyKecil }],
+        petugas: receipt.petugas || userName,
+        ket: `Titipan Konsinyasi dari ${receipt.consignorName} (${item.qtyInput} ${item.unitInput}) • Setor Rp ${item.setorPricePerKecil.toLocaleString('id-ID')}/unit`,
+        hpp: item.setorPricePerKecil,
+        branchId: receipt.branchId || currentBranch.id
+      });
+    });
+
+    medicinesRef.current = workingMeds;
+    setMedicines(workingMeds);
+
+    if (newMutations.length > 0) {
+      setStockMutations((prev) => {
+        const next = [...newMutations, ...prev];
+        persistStockMutationsNow(next);
+        return next;
+      });
+    }
+
+    const nextReceipts = [receipt, ...consignmentReceiptsRef.current];
+    setConsignmentReceipts(nextReceipts);
+    saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.RECEIPTS, nextReceipts);
+
+    if (!isDemoActive && !isDemoMode()) {
+      if (updatedMedsToSync.length > 0) {
+        seedMedicinesToSupabase(updatedMedsToSync).catch((err) =>
+          console.warn('Supabase consignment med stock update error:', err)
+        );
+      }
+      if (newMutations.length > 0) {
+        const mutIds = newMutations.map((m) => m.id);
+        markIdsPendingSync('stock_mutations', mutIds);
+        seedStockMutationsToSupabase(newMutations)
+          .then((res) => {
+            if (res.success) confirmCloudSync('stock_mutations', mutIds);
+          })
+          .catch((err) => console.warn('Supabase consignment stock mutation sync error:', err));
+      }
+      syncConsignmentReceiptToSupabase(receipt)
+        .then((res) => {
+          if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
+        })
+        .catch((err) => console.warn('Supabase consignment receipt sync error:', err));
+    }
+
+    addAuditLog(
+      'Konsinyasi',
+      `Terima barang titipan Nota #${receipt.notaNo} dari ${receipt.consignorName} (${receipt.items.length} SKU / ${receipt.totalQtyKecil} unit, nilai setor Rp ${receipt.totalSetorValue.toLocaleString('id-ID')}).`
+    );
+  };
+
+  const handleSettleConsignment = async (payload: ConsignmentSettlementPayload) => {
+    const nowIso = new Date().toISOString();
+    const settlementNo = `KSN-PAY-${payload.paymentDate.replace(/-/g, '')}-${Date.now().toString().slice(-4)}`;
+    const settlementId = `KSNSET-${Date.now()}`;
+    const targetIdSet = new Set(payload.ledgerEntryIds);
+
+    let remainingBudget = Math.max(0, Math.round(Number(payload.amount) || 0));
+    const updatedLedgerEntries: ConsignmentSaleLedgerEntry[] = [];
+    const appliedLedgerIds: string[] = [];
+
+    const nextLedger = consignmentSalesLedgerRef.current.map((entry) => {
+      if (!targetIdSet.has(entry.id) || entry.transactionStatus === 'DIBATALKAN' || remainingBudget <= 0) {
+        return entry;
+      }
+      const due = Math.max(0, Number(entry.remainingAmount) || 0);
+      if (due <= 0) return entry;
+      const alloc = Math.min(due, remainingBudget);
+      remainingBudget -= alloc;
+      const nextPaid = (Number(entry.paidAmount) || 0) + alloc;
+      const nextRem = Math.max(0, due - alloc);
+      const nextStatus: ConsignmentSaleLedgerEntry['paymentStatus'] =
+        nextRem <= 0 ? 'Lunas' : nextPaid > 0 ? 'Sebagian' : 'Belum Lunas';
+      const updatedEntry: ConsignmentSaleLedgerEntry = {
+        ...entry,
+        paidAmount: nextPaid,
+        remainingAmount: nextRem,
+        paymentStatus: nextStatus,
+        settlementIds: Array.from(new Set([...(entry.settlementIds || []), settlementId])),
+        updatedAt: nowIso
+      };
+      updatedLedgerEntries.push(updatedEntry);
+      appliedLedgerIds.push(entry.id);
+      return updatedEntry;
+    });
+
+    const totalApplied = Math.max(0, Math.round(Number(payload.amount) || 0) - remainingBudget);
+    if (totalApplied <= 0 || appliedLedgerIds.length === 0) return;
+
+    const newSettlement: ConsignmentSettlementRecord = {
+      id: settlementId,
+      settlementNo,
+      paymentDate: payload.paymentDate,
+      consignorId: payload.consignorId || '',
+      consignorName: payload.consignorName,
+      amount: totalApplied,
+      paymentMethod: payload.paymentMethod,
+      referenceNo: payload.referenceNo,
+      notes: payload.notes,
+      ledgerEntryIds: appliedLedgerIds,
+      petugas: payload.petugas || userName,
+      branchId: currentBranch.id,
+      createdAt: nowIso
+    };
+
+    setConsignmentSalesLedger(nextLedger);
+    saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, nextLedger);
+
+    const nextSettlements = [newSettlement, ...consignmentSettlementsRef.current];
+    setConsignmentSettlements(nextSettlements);
+    saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SETTLEMENTS, nextSettlements);
+
+    // Catat arus kas keluar pada Buku Kas ('latisha_cash_flow') dengan kategori 'Pelunasan Konsinyasi'
+    const cashFlowEntry: CashFlowRecord = {
+      id: `CF-KSN-${Date.now()}`,
+      date: payload.paymentDate,
+      time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+      type: 'OUT',
+      category: 'Pelunasan Konsinyasi',
+      referenceId: settlementId,
+      referenceNo: settlementNo,
+      partyName: payload.consignorName,
+      amount: totalApplied,
+      paymentMethod: payload.paymentMethod,
+      description: `Pelunasan Konsinyasi #${settlementNo} (${appliedLedgerIds.length} item terjual)${
+        payload.referenceNo ? ` · Ref: ${payload.referenceNo}` : ''
+      }${payload.notes ? ` · ${payload.notes}` : ''}`,
+      petugas: payload.petugas || userName,
+      createdAt: nowIso
+    };
+
+    try {
+      const rawCf = demoGetItem('latisha_cash_flow');
+      const existingCf: CashFlowRecord[] = rawCf ? JSON.parse(rawCf) : [];
+      const nextCf = [cashFlowEntry, ...(Array.isArray(existingCf) ? existingCf : [])];
+      demoSetItem('latisha_cash_flow', JSON.stringify(nextCf));
+      window.dispatchEvent(new Event('latisha-cashflow-updated'));
+    } catch {}
+
+    if (!isDemoActive && !isDemoMode()) {
+      syncConsignmentLedgerEntriesToSupabase(updatedLedgerEntries)
+        .then((res) => {
+          if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
+        })
+        .catch((err) => console.warn('Supabase consignment ledger update error:', err));
+      syncConsignmentSettlementToSupabase(newSettlement)
+        .then((res) => {
+          if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
+        })
+        .catch((err) => console.warn('Supabase consignment settlement sync error:', err));
+      syncCashFlowToSupabase(cashFlowEntry).catch((err) =>
+        console.warn('Supabase consignment cashflow sync error:', err)
+      );
+    }
+
+    addAuditLog(
+      'Konsinyasi',
+      `Pelunasan konsinyasi #${settlementNo} ke ${payload.consignorName} sebesar Rp ${totalApplied.toLocaleString('id-ID')} (${payload.paymentMethod}) untuk ${appliedLedgerIds.length} item terjual.`
+    );
+  };
+
+  const handleProcessConsignmentReturn = async (record: ConsignmentReturnRecord) => {
+    const newMutations: StockMutation[] = [];
+    const updatedMedsToSync: Medicine[] = [];
+
+    const workingMeds: Medicine[] = medicinesRef.current.map((m) => ({
+      ...m,
+      batches: m.batches ? m.batches.map((b) => ({ ...b })) : undefined
+    }));
+    const medIndexById = new Map<string, number>();
+    workingMeds.forEach((m, idx) => medIndexById.set(m.id, idx));
+
+    record.items.forEach((item, idx) => {
+      const mIdx = medIndexById.get(item.medicineId);
+      if (mIdx === undefined) return;
+      const med = workingMeds[mIdx];
+      const deducted = deductMedicineStockByBatch(med, item.qtyKecil, {
+        batchId: item.batchId,
+        batchNo: item.batchNo,
+        expDate: item.expDate
+      });
+      const nextMed: Medicine = {
+        ...med,
+        stock: deducted.stock,
+        batchNo: deducted.batchNo,
+        expDate: deducted.expDate,
+        batches: deducted.batches
+      };
+      workingMeds[mIdx] = nextMed;
+      updatedMedsToSync.push(nextMed);
+
+      newMutations.push({
+        id: `MUT-KSN-RET-${Date.now()}-${idx + 1}`,
+        date: record.date,
+        time: record.time || new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+        medicineId: nextMed.id,
+        medicineName: nextMed.name,
+        type: 'RETUR_KONSINYASI',
+        refNo: record.returnNo,
+        inQty: 0,
+        outQty: deducted.deductedQty,
+        balance: deducted.stock,
+        batchNo: item.batchNo,
+        expDate: item.expDate,
+        batchDetails:
+          deducted.allocations.length > 0
+            ? deducted.allocations
+            : [{ batchNo: item.batchNo, expDate: item.expDate, qty: deducted.deductedQty }],
+        petugas: record.petugas || userName,
+        ket: `Retur Konsinyasi ke ${record.consignorName}: ${item.reason || record.reason}`,
+        hpp: item.setorUnit,
+        branchId: record.branchId || currentBranch.id
+      });
+    });
+
+    medicinesRef.current = workingMeds;
+    setMedicines(workingMeds);
+
+    if (newMutations.length > 0) {
+      setStockMutations((prev) => {
+        const next = [...newMutations, ...prev];
+        persistStockMutationsNow(next);
+        return next;
+      });
+    }
+
+    const nextReturns = [record, ...consignmentReturnsRef.current];
+    setConsignmentReturns(nextReturns);
+    saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.RETURNS, nextReturns);
+
+    if (!isDemoActive && !isDemoMode()) {
+      if (updatedMedsToSync.length > 0) {
+        seedMedicinesToSupabase(updatedMedsToSync).catch((err) =>
+          console.warn('Supabase consignment return med sync error:', err)
+        );
+      }
+      if (newMutations.length > 0) {
+        const mutIds = newMutations.map((m) => m.id);
+        markIdsPendingSync('stock_mutations', mutIds);
+        seedStockMutationsToSupabase(newMutations)
+          .then((res) => {
+            if (res.success) confirmCloudSync('stock_mutations', mutIds);
+          })
+          .catch((err) => console.warn('Supabase consignment return mutation sync error:', err));
+      }
+      syncConsignmentReturnToSupabase(record)
+        .then((res) => {
+          if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
+        })
+        .catch((err) => console.warn('Supabase consignment return record sync error:', err));
+    }
+
+    addAuditLog(
+      'Konsinyasi',
+      `Retur konsinyasi #${record.returnNo} ke ${record.consignorName} (${record.items.length} SKU / ${record.totalQtyKecil} unit, alasan: ${record.reason}).`
+    );
+  };
+
+  const handleUpdateMedicineOwnership = async (
+    medicineId: string,
+    payload: {
+      ownershipType: MedicineOwnershipType;
+      consignorId?: string;
+      consignorName?: string;
+      consignorType?: ConsignorPartyType;
+      consignmentCostPerUnit?: number;
+      consignmentCommissionPercent?: number;
+      hpp?: number;
+      sellPrice?: number;
+      sellPriceKlinik?: number;
+      sellPriceMitra?: number;
+    }
+  ) => {
+    const existing = medicinesRef.current.find((m) => m.id === medicineId);
+    if (!existing) return;
+
+    const isConsign = payload.ownershipType === 'KONSINYASI';
+    const pricingPatch: Partial<Medicine> = {};
+
+    if (isConsign) {
+      const nextHpp = Math.max(
+        0,
+        Math.round(
+          payload.hpp !== undefined
+            ? payload.hpp
+            : payload.consignmentCostPerUnit !== undefined
+            ? payload.consignmentCostPerUnit
+            : existing.hpp || 0
+        )
+      );
+      const ratio = Math.max(1, Number(existing.rasioKonversi) || 1);
+      const nextHppBesar = Math.round(nextHpp * ratio);
+      const intHna = nextHppBesar > 0 ? Math.round(nextHppBesar / 1.11) : 0;
+      const nextHnaBesar =
+        nextHppBesar <= 0
+          ? 0
+          : Math.round(intHna * 1.11) === nextHppBesar
+          ? intHna
+          : Math.round((nextHppBesar / 1.11) * 100) / 100;
+
+      const nextSellReg = Math.max(
+        0,
+        Math.round(payload.sellPrice !== undefined ? payload.sellPrice : existing.sellPrice || 0)
+      );
+      const nextSellKlinik = Math.max(
+        0,
+        Math.round(
+          payload.sellPriceKlinik !== undefined
+            ? payload.sellPriceKlinik
+            : payload.sellPrice !== undefined
+            ? nextSellReg
+            : existing.sellPriceKlinik || nextSellReg
+        )
+      );
+      const nextSellMitra = Math.max(
+        0,
+        Math.round(
+          payload.sellPriceMitra !== undefined
+            ? payload.sellPriceMitra
+            : payload.sellPrice !== undefined
+            ? nextSellReg
+            : existing.sellPriceMitra || nextSellReg
+        )
+      );
+
+      const calcMarkup = (price: number) =>
+        nextHpp > 0 ? Math.round(((price - nextHpp) / nextHpp) * 1000) / 10 : 0;
+
+      pricingPatch.hpp = nextHpp;
+      pricingPatch.hnaBesar = nextHnaBesar;
+      pricingPatch.sellPrice = nextSellReg;
+      pricingPatch.sellPriceKlinik = nextSellKlinik;
+      pricingPatch.sellPriceMitra = nextSellMitra;
+      pricingPatch.markupReguler = calcMarkup(nextSellReg);
+      pricingPatch.markupKlinik = calcMarkup(nextSellKlinik);
+      pricingPatch.markupMitra = calcMarkup(nextSellMitra);
+    }
+
+    const updatedMed: Medicine = {
+      ...existing,
+      ...pricingPatch,
+      ownershipType: payload.ownershipType,
+      consignorId: isConsign ? payload.consignorId || '' : '',
+      consignorName: isConsign ? payload.consignorName || '' : '',
+      consignorType: isConsign ? payload.consignorType || 'SUPPLIER' : undefined,
+      consignmentCostPerUnit: isConsign
+        ? pricingPatch.hpp ?? Math.max(0, Math.round(payload.consignmentCostPerUnit || 0))
+        : 0,
+      consignmentCommissionPercent: isConsign ? payload.consignmentCommissionPercent || 0 : 0
+    };
+    const nextMeds = medicinesRef.current.map((m) => (m.id === medicineId ? updatedMed : m));
+    medicinesRef.current = nextMeds;
+    setMedicines(nextMeds);
+    if (hasMedicinePricingChanged(existing, updatedMed)) {
+      syncPendingMitraOrdersRef.current?.(
+        [updatedMed],
+        new Set([updatedMed.id]),
+        'Pengaturan Konsinyasi'
+      );
+    }
+    saveLocalMedicineConsignmentMeta(updatedMed.id, {
+      ownershipType: updatedMed.ownershipType || 'MILIK_SENDIRI',
+      consignorId: updatedMed.consignorId,
+      consignorName: updatedMed.consignorName,
+      consignorType: updatedMed.consignorType,
+      consignmentCostPerUnit: updatedMed.consignmentCostPerUnit,
+      consignmentCommissionPercent: updatedMed.consignmentCommissionPercent
+    });
+
+    if (!isDemoActive && !isDemoMode()) {
+      updateMedicineInSupabase(updatedMed).catch((err) =>
+        console.warn('Supabase medicine ownership update error:', err)
+      );
+    }
+    addAuditLog(
+      'Konsinyasi',
+      `Status kepemilikan "${updatedMed.name}" diubah menjadi ${updatedMed.ownershipType}${
+        updatedMed.consignorName ? ` (Penitip: ${updatedMed.consignorName})` : ''
+      }${
+        isConsign
+          ? ` • HPP/Setor: Rp ${Math.round(updatedMed.hpp || 0).toLocaleString(
+              'id-ID'
+            )}, Jual Reguler: Rp ${Math.round(updatedMed.sellPrice || 0).toLocaleString(
+              'id-ID'
+            )}, Klinik: Rp ${Math.round(updatedMed.sellPriceKlinik || 0).toLocaleString(
+              'id-ID'
+            )}, Mitra: Rp ${Math.round(updatedMed.sellPriceMitra || 0).toLocaleString('id-ID')}`
+          : ''
+      }.`
+    );
+  };
+
+  const handleSyncConsignmentSupabase = async () => {
+    const res = await syncAllConsignmentWithSupabase({
+      receipts: consignmentReceiptsRef.current,
+      salesLedger: consignmentSalesLedgerRef.current,
+      settlements: consignmentSettlementsRef.current,
+      returns: consignmentReturnsRef.current
+    });
+    if (res.isDemo) {
+      return {
+        success: true,
+        message: 'Mode Demo Sandbox aktif: data konsinyasi tersimpan aman secara lokal.'
+      };
+    }
+    setConsignmentNeedsTableSetup(Boolean(res.needsTableSetup));
+    setConsignmentReceipts(res.receipts);
+    setConsignmentSalesLedger(res.salesLedger);
+    setConsignmentSettlements(res.settlements);
+    setConsignmentReturns(res.returns);
+    saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.RECEIPTS, res.receipts);
+    saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, res.salesLedger);
+    saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SETTLEMENTS, res.settlements);
+    saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.RETURNS, res.returns);
+    if (res.needsTableSetup) {
+      return {
+        success: false,
+        needsTableSetup: true,
+        message:
+          'Tabel konsinyasi belum dibuat di Supabase. Silakan jalankan skrip SQL idempotent di bawah ini pada SQL Editor Supabase.'
+      };
+    }
+    if (!res.success) {
+      return {
+        success: false,
+        message: `Sinkronisasi sebagian gagal: ${res.error || 'Periksa koneksi Supabase.'}`
+      };
+    }
+    return {
+      success: true,
+      message: `Sinkronisasi 2-arah Supabase berhasil (${res.receipts.length} nota titipan, ${res.salesLedger.length} ledger terjual, ${res.settlements.length} pelunasan, ${res.returns.length} retur).`
+    };
   };
 
   // Handler: Permanently Delete Transactions (Local Tombstone + Synchronous Cache + Verified Cloud Delete + Ledger Sync)
@@ -12950,6 +13644,14 @@ export default function App() {
         'Master Data Obat'
       );
     }
+    saveLocalMedicineConsignmentMeta(finalMed.id, {
+      ownershipType: finalMed.ownershipType || 'MILIK_SENDIRI',
+      consignorId: finalMed.consignorId,
+      consignorName: finalMed.consignorName,
+      consignorType: finalMed.consignorType,
+      consignmentCostPerUnit: finalMed.consignmentCostPerUnit,
+      consignmentCommissionPercent: finalMed.consignmentCommissionPercent
+    });
     const res = await syncMedicineWithTracking(finalMed).catch((err) => {
       console.warn('Supabase medicine add error:', err);
       return { success: false, error: err?.message || String(err) };
@@ -15928,6 +16630,8 @@ export default function App() {
               {activeTab === 'inv-master' && (
                 <InventoryView
                   medicines={medicines}
+                  suppliers={suppliers}
+                  mitraList={mitraList}
                   activeRole={activeRole}
                   onSyncSupabase={handleSyncMedicinesSupabase}
                   needsTableSetup={medicinesNeedsTableSetup}
@@ -16012,6 +16716,14 @@ export default function App() {
                         ) || 0;
                     }
 
+                    saveLocalMedicineConsignmentMeta(m.id, {
+                      ownershipType: m.ownershipType || 'MILIK_SENDIRI',
+                      consignorId: m.consignorId,
+                      consignorName: m.consignorName,
+                      consignorType: m.consignorType,
+                      consignmentCostPerUnit: m.consignmentCostPerUnit,
+                      consignmentCommissionPercent: m.consignmentCommissionPercent
+                    });
                     const res = await updateMedicineWithTracking(m).catch((err) => {
                       console.warn('Supabase medicine update error:', err);
                       return { success: false, error: err?.message || String(err) };
@@ -16150,6 +16862,7 @@ export default function App() {
                   invoices={purchaseInvoices}
                   medicines={medicines}
                   suppliers={suppliers}
+                  mitraList={mitraList}
                   purchaseOrders={purchaseOrders}
                   staffList={effectiveStaffList}
                   userName={userName}
@@ -16216,6 +16929,32 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'inv-konsinyasi' && (
+                <ConsignmentView
+                  medicines={medicines}
+                  suppliers={suppliers}
+                  mitraList={mitraList}
+                  staffList={effectiveStaffList}
+                  stockMutations={stockMutations}
+                  receipts={consignmentReceipts}
+                  salesLedger={consignmentSalesLedger}
+                  settlements={consignmentSettlements}
+                  returns={consignmentReturns}
+                  activeRole={activeRole}
+                  activeStaffName={userName}
+                  branchId={currentBranch.id}
+                  isDemoSandbox={isDemoActive}
+                  needsTableSetup={consignmentNeedsTableSetup}
+                  onSaveReceipt={handleSaveConsignmentReceipt}
+                  onSettleConsignment={handleSettleConsignment}
+                  onProcessReturn={handleProcessConsignmentReturn}
+                  onUpdateMedicineOwnership={handleUpdateMedicineOwnership}
+                  onAddMedicine={handleAddMasterMedicine}
+                  onSyncSupabase={handleSyncConsignmentSupabase}
+                  onNavigateToDebt={() => setActiveTab('keuangan-hutang-piutang')}
+                />
+              )}
+
               {/* Module 5: Keuangan & Akuntansi */}
               {activeTab === 'keuangan-labarugi' && (
                 <FinancialReportsView
@@ -16231,6 +16970,7 @@ export default function App() {
                   feeConfig={feeConfig}
                   schedules={schedules}
                   feeLedger={feeLedger}
+                  consignmentSalesLedger={consignmentSalesLedger}
                   initialTab="laba-rugi"
                 />
               )}
@@ -16342,6 +17082,10 @@ export default function App() {
                   userName={userName}
                   onAddAuditLog={addAuditLog}
                   isDemoSandbox={isDemoActive}
+                  consignmentSalesLedger={consignmentSalesLedger}
+                  consignmentSettlements={consignmentSettlements}
+                  onSettleConsignment={handleSettleConsignment}
+                  onNavigateToConsignment={() => setActiveTab('inv-konsinyasi')}
                 />
               )}
 

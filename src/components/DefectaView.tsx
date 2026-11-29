@@ -44,7 +44,8 @@ import {
   Transaction,
   StockMutation,
   PurchaseInvoice,
-  isOwnerAdminRole
+  isOwnerAdminRole,
+  isConsignmentMedicine
 } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import {
@@ -310,6 +311,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     'factual-usage' | 'active-low-stock' | 'all-low-stock'
   >('factual-usage');
   const [selectedSupplierFilter, setSelectedSupplierFilter] = useState<string>('SEMUA');
+  const [includeConsignmentInDefecta, setIncludeConsignmentInDefecta] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [checkedMedicineIds, setCheckedMedicineIds] = useState<Set<string>>(new Set());
   const [defectaScannerTarget, setDefectaScannerTarget] = useState<'defecta' | 'poModal' | null>(null);
@@ -670,9 +672,18 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     return { byId, byName };
   }, [purchaseInvoices, purchaseOrders]);
 
+  const consignmentExcludedCount = useMemo(
+    () => medicines.filter((m) => isConsignmentMedicine(m)).length,
+    [medicines]
+  );
+
   // Factual Formula Order / Defecta calculation (zero hardcoded/synthetic defaults)
+  // Secara default produk KONSINYASI dipisahkan agar tidak bercampur dengan Surat Pesanan PBF reguler
   const defectaList = useMemo(() => {
-    return medicines.map((m) => {
+    const eligibleMedicines = includeConsignmentInDefecta
+      ? medicines
+      : medicines.filter((m) => !isConsignmentMedicine(m));
+    return eligibleMedicines.map((m) => {
       const stock = Math.max(0, Number(m.stock) || 0);
       const minStock = Math.max(0, Number(m.minStock) || 0);
       const spType = detectSPGroup(m);
@@ -725,7 +736,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
         totalEstimasi
       };
     });
-  }, [medicines, factualUsageMap, factualSupplierLookup]);
+  }, [medicines, includeConsignmentInDefecta, factualUsageMap, factualSupplierLookup]);
 
   // Mode-matched factual defecta items (sorted by actual usage & reorder need first)
   const modeMatchedDefecta = useMemo(() => {
@@ -1893,6 +1904,25 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                   <option value={UNASSIGNED_SUPPLIER_FILTER}>Belum Ditentukan</option>
                 )}
               </select>
+
+              {consignmentExcludedCount > 0 && (
+                <label
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-bold cursor-pointer select-none transition ${
+                    includeConsignmentInDefecta
+                      ? 'bg-violet-50 border-violet-300 text-violet-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                  title="Secara default barang titipan (Konsinyasi) dipisahkan dari pesanan PBF reguler. Centang jika ingin menampilkannya."
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeConsignmentInDefecta}
+                    onChange={(e) => setIncludeConsignmentInDefecta(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded text-violet-600 focus:ring-violet-500"
+                  />
+                  <span>Sertakan Konsinyasi ({consignmentExcludedCount})</span>
+                </label>
+              )}
             </div>
 
             <div className="flex items-center gap-2">

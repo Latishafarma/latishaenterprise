@@ -40,7 +40,8 @@ import {
   Loader2,
   Camera
 } from 'lucide-react';
-import { Medicine, Transaction, StockMutation, Branch, StockOpnameRecord, StockOpnameItemRecord, StockOpnameKind, LiveOpnameItemActivity, Staff } from '../types';
+import { Medicine, Transaction, StockMutation, Branch, StockOpnameRecord, StockOpnameItemRecord, StockOpnameKind, LiveOpnameItemActivity, Staff, isConsignmentMedicine } from '../types';
+import { resolveConsignmentSetorPerUnit } from '../utils/consignmentService';
 import { openPrintWindow } from '../utils/printHelper';
 import { getNormalizedBatches, resolvePrimaryBatchAndStock } from '../utils/batchHelper';
 import {
@@ -608,6 +609,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedRack, setSelectedRack] = useState('ALL');
+  const [ownershipFilter, setOwnershipFilter] = useState<'ALL' | 'MILIK_SENDIRI' | 'KONSINYASI'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'COUNTED' | 'UNCOUNTED' | 'DISCREPANCY' | 'MATCH' | 'BEING_COUNTED_OTHER'>('ALL');
   const [scannedBarcode, setScannedBarcode] = useState('');
   const [isBarcodeSearching, setIsBarcodeSearching] = useState(false);
@@ -1231,6 +1233,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     return medicines.filter((med) => {
       if (selectedCategory !== 'ALL' && med.category !== selectedCategory) return false;
       if (selectedRack !== 'ALL' && med.rack !== selectedRack) return false;
+      if (ownershipFilter === 'MILIK_SENDIRI' && isConsignmentMedicine(med)) return false;
+      if (ownershipFilter === 'KONSINYASI' && !isConsignmentMedicine(med)) return false;
 
       if (q) {
         const matchSearch =
@@ -1266,12 +1270,33 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     debouncedSearchTerm,
     selectedCategory,
     selectedRack,
+    ownershipFilter,
     statusFilter,
     fourMonthOpnamedIds,
     counts,
     remoteOpnameActivities,
     reconcileMedicineItem
   ]);
+
+  const ownershipValuationSplit = useMemo(() => {
+    let ownedCount = 0;
+    let ownedValueHpp = 0;
+    let consignmentCount = 0;
+    let consignmentStockQty = 0;
+    let consignmentValueSetor = 0;
+    medicines.forEach((m) => {
+      const qty = Math.max(0, Number(m.stock) || 0);
+      if (isConsignmentMedicine(m)) {
+        consignmentCount += 1;
+        consignmentStockQty += qty;
+        consignmentValueSetor += qty * resolveConsignmentSetorPerUnit(m);
+      } else {
+        ownedCount += 1;
+        ownedValueHpp += qty * (Number(m.hpp) || 0);
+      }
+    });
+    return { ownedCount, ownedValueHpp, consignmentCount, consignmentStockQty, consignmentValueSetor };
+  }, [medicines]);
 
   const handlePageSizeChange = (nextSize: number) => {
     setPageSize(nextSize);
@@ -1290,9 +1315,39 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
   // Paginated raw items (25 or 50 items max!)
   const paginatedRawMedicines = useMemo(() => {
-    if (useServerPagination) return serverMedicines;
+    if (useServerPagination) {
+      if (ownershipFilter === 'KONSINYASI') {
+        const q = debouncedSearchTerm.toLowerCase();
+        return medicines
+          .filter((m) => {
+            if (!isConsignmentMedicine(m)) return false;
+            if (selectedCategory !== 'ALL' && m.category !== selectedCategory) return false;
+            if (selectedRack !== 'ALL' && m.rack !== selectedRack) return false;
+            if (q && !m.name.toLowerCase().includes(q) && !(m.barcode || '').toLowerCase().includes(q)) {
+              return false;
+            }
+            return true;
+          })
+          .slice(pageStartIndex, pageStartIndex + pageSize);
+      }
+      if (ownershipFilter === 'MILIK_SENDIRI') {
+        return serverMedicines.filter((m) => !isConsignmentMedicine(m));
+      }
+      return serverMedicines;
+    }
     return localFilteredMedicines.slice(pageStartIndex, pageStartIndex + pageSize);
-  }, [useServerPagination, serverMedicines, localFilteredMedicines, pageStartIndex, pageSize]);
+  }, [
+    useServerPagination,
+    ownershipFilter,
+    medicines,
+    debouncedSearchTerm,
+    selectedCategory,
+    selectedRack,
+    serverMedicines,
+    localFilteredMedicines,
+    pageStartIndex,
+    pageSize
+  ]);
 
   // ONLY reconcile the 25/50 items rendered on the active page!
   const filteredList = useMemo(() => {
@@ -2879,7 +2934,60 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             <Lock className="w-3 h-3" />
             <span>Sedang Dihitung Petugas Lain ({stats.beingCountedByOtherCount})</span>
           </button>
+
+          {ownershipValuationSplit.consignmentCount > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 ml-auto pl-2 border-l border-slate-200">
+              <span className="text-[11px] font-bold text-slate-400">Kepemilikan:</span>
+              {([
+                { id: 'ALL', label: 'Semua' },
+                { id: 'MILIK_SENDIRI', label: `Milik Sendiri (${ownershipValuationSplit.ownedCount})` },
+                { id: 'KONSINYASI', label: `Konsinyasi (${ownershipValuationSplit.consignmentCount})` }
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setOwnershipFilter(opt.id);
+                    setCurrentPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition text-[11px] cursor-pointer ${
+                    ownershipFilter === opt.id
+                      ? opt.id === 'KONSINYASI'
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
+
+        {/* Pemisahan Valuasi Stok Milik Sendiri vs Stok Titipan Konsinyasi */}
+        {ownershipValuationSplit.consignmentCount > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-violet-50/70 border border-violet-200 text-[11px]">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-extrabold text-slate-800">
+                Aset Milik Sendiri ({ownershipValuationSplit.ownedCount} SKU):{' '}
+                <strong className="font-mono text-sky-800">
+                  Rp {ownershipValuationSplit.ownedValueHpp.toLocaleString('id-ID')}
+                </strong>
+              </span>
+              <span className="text-slate-300">|</span>
+              <span className="font-extrabold text-violet-900">
+                Stok Titipan Konsinyasi ({ownershipValuationSplit.consignmentCount} SKU · {ownershipValuationSplit.consignmentStockQty} unit):{' '}
+                <strong className="font-mono text-violet-700">
+                  Rp {ownershipValuationSplit.consignmentValueSetor.toLocaleString('id-ID')}
+                </strong>
+              </span>
+            </div>
+            <span className="text-[10px] font-bold text-violet-700">
+              *Stok titipan dipisahkan dari aset persediaan milik apotek
+            </span>
+          </div>
+        )}
 
         {/* Tip & Informasi Hitung Fisik Dual-Satuan & Multi-Batch FEFO */}
         <div className="flex items-start gap-2 p-2.5 bg-indigo-50/80 border border-indigo-200/80 rounded-xl text-indigo-950 text-xs">
@@ -2977,7 +3085,21 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                             {/* Product Name & Details + Real-Time Multi-User Warning Badge */}
                             {isFirstBatch && (
                               <td rowSpan={batchCount} className="p-3 align-top">
-                                <strong className="text-slate-900 block text-xs">{item.name}</strong>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <strong className="text-slate-900 text-xs">{item.name}</strong>
+                                  {(() => {
+                                    const rawMed = medicineLookupMap.get(item.id);
+                                    if (!rawMed || !isConsignmentMedicine(rawMed)) return null;
+                                    return (
+                                      <span
+                                        title={`Barang Titipan Konsinyasi • Penitip: ${rawMed.consignorName || rawMed.supplier || '-'}`}
+                                        className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 border border-violet-200 text-[9px] font-black uppercase"
+                                      >
+                                        Konsinyasi
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
                                 <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-slate-500 font-mono">
                                   <span className="px-1.5 py-0.2 bg-slate-100 rounded text-slate-700 font-semibold">
                                     Rak: {item.rack || '-'}

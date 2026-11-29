@@ -90,10 +90,12 @@ const MUTATION_TYPE_LABELS: { value: string; label: string }[] = [
   { value: 'SEMUA', label: 'Semua Jenis Mutasi' },
   { value: 'STOK_AWAL', label: 'Stok Awal' },
   { value: 'PEMBELIAN', label: 'Pembelian PBF' },
+  { value: 'MASUK_KONSINYASI', label: 'Masuk Konsinyasi (Titipan)' },
   { value: 'PENJUALAN', label: 'Penjualan POS / Faktur' },
   { value: 'PENYESUAIAN', label: 'Penyesuaian / Retur Jual' },
   { value: 'STOK_OPNAME', label: 'Stok Opname' },
   { value: 'RETUR PEMBELIAN', label: 'Retur Pembelian' },
+  { value: 'RETUR_KONSINYASI', label: 'Retur Konsinyasi' },
   { value: 'PEMUSNAHAN', label: 'Pemusnahan Produk ED' },
   { value: 'RESEP_DOKTER', label: 'Resep Dokter' },
   { value: 'TRANSFER_MASUK', label: 'Transfer Masuk' },
@@ -106,6 +108,8 @@ const getMutationBadgeClass = (type: StockMutation['type']): string => {
     case 'PEMBELIAN':
     case 'TRANSFER_MASUK':
       return 'bg-emerald-100 text-emerald-800 border-emerald-200';
+    case 'MASUK_KONSINYASI':
+      return 'bg-violet-100 text-violet-800 border-violet-200';
     case 'PENJUALAN':
     case 'RESEP_DOKTER':
     case 'TRANSFER_KELUAR':
@@ -115,6 +119,7 @@ const getMutationBadgeClass = (type: StockMutation['type']): string => {
     case 'STOK_OPNAME':
       return 'bg-indigo-100 text-indigo-800 border-indigo-200';
     case 'RETUR PEMBELIAN':
+    case 'RETUR_KONSINYASI':
     case 'PEMUSNAHAN':
       return 'bg-rose-100 text-rose-800 border-rose-200';
     default:

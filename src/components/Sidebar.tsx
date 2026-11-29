@@ -103,6 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     canAccess('inv-stok-opname') ||
     canAccess('inv-pembelian') ||
     canAccess('inv-retur-riwayat') ||
+    canAccess('inv-konsinyasi') ||
     canAccess('inv-defecta');
 
   const hasFinance =
@@ -147,6 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'inv-stok-opname', title: 'Stok Opname Fisik & Sistem', group: 'Inventaris & Logistik Pusat', perm: 'inv-stok-opname', icon: ClipboardCheck },
     { id: 'inv-pembelian', title: 'Pembelian & Faktur PBF', group: 'Inventaris & Logistik Pusat', perm: 'inv-pembelian', icon: Truck },
     { id: 'inv-retur-riwayat', title: 'Retur Pembelian Barang', group: 'Inventaris & Logistik Pusat', perm: 'inv-retur-riwayat', icon: RotateCcw },
+    { id: 'inv-konsinyasi', title: 'Produk Konsinyasi (Barang Titipan)', group: 'Inventaris & Logistik Pusat', perm: 'inv-konsinyasi', icon: Handshake },
     { id: 'inv-defecta', title: 'Defecta & Re-Order Otomatis', group: 'Inventaris & Logistik Pusat', perm: 'inv-defecta', icon: AlertTriangle },
     { id: 'keuangan-labarugi', title: 'Laba Rugi & Valuasi Aset', group: 'Keuangan & Akuntansi', perm: 'keuangan-labarugi', icon: TrendingUp },
     { id: 'keuangan-hutang-piutang', title: 'Hutang & Piutang Keuangan', group: 'Keuangan & Akuntansi', perm: 'keuangan-hutang-piutang', icon: CreditCard },
@@ -614,6 +616,25 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   >
                     <RotateCcw className="w-4 h-4 text-rose-400" />
                     <span>Retur Pembelian</span>
+                  </button>
+                )}
+
+                {canAccess('inv-konsinyasi') && (
+                  <button
+                    onClick={() => handleSelectTab('inv-konsinyasi')}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-medium transition-colors ${
+                      activeTab === 'inv-konsinyasi'
+                        ? 'bg-slate-800 text-white font-bold'
+                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Handshake className="w-4 h-4 text-violet-400" />
+                      <span>Produk Konsinyasi</span>
+                    </span>
+                    <span className="text-[9px] bg-violet-500/20 text-violet-300 px-1.5 py-0.5 rounded font-mono font-bold">
+                      Titipan
+                    </span>
                   </button>
                 )}
 

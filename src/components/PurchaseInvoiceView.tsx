@@ -34,7 +34,7 @@ import {
   GripVertical,
   TrendingUp
 } from 'lucide-react';
-import { PurchaseInvoice, PurchaseItem, Medicine, Supplier, PurchaseOrder, Branch, Staff } from '../types';
+import { PurchaseInvoice, PurchaseItem, Medicine, Supplier, Mitra, PurchaseOrder, Branch, Staff } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import { isOpeningDebtInvoice, isDraftPurchaseInvoice } from '../utils/supabaseClient';
 import { PaginationControls } from './PaginationControls';
@@ -44,6 +44,7 @@ interface PurchaseInvoiceViewProps {
   invoices: PurchaseInvoice[];
   medicines: Medicine[];
   suppliers?: Supplier[];
+  mitraList?: Mitra[];
   purchaseOrders?: PurchaseOrder[];
   staffList?: Staff[];
   userName?: string;
@@ -71,6 +72,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   invoices,
   medicines,
   suppliers = [],
+  mitraList = [],
   purchaseOrders = [],
   staffList = [],
   userName = '',
@@ -4406,6 +4408,8 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
           isOpen={isNewMedModalOpen}
           onClose={() => setIsNewMedModalOpen(false)}
           medicines={medicines}
+          suppliers={suppliers}
+          mitraList={mitraList}
           activeRole={activeRole}
           branchId={currentBranch?.id || 'cabang-pusat'}
           initialName={receiveMedQuery.trim()}

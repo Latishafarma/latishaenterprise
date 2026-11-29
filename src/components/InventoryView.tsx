@@ -32,7 +32,17 @@ import {
   Camera,
   ScanBarcode
 } from 'lucide-react';
-import { Medicine, MedicineBatch, isOwnerAdminRole } from '../types';
+import {
+  ConsignorPartyType,
+  Medicine,
+  MedicineBatch,
+  MedicineOwnershipType,
+  Mitra,
+  Supplier,
+  isConsignmentMedicine,
+  isOwnerAdminRole
+} from '../types';
+import { ConsignorSearchInput } from './ConsignorSearchInput';
 import { getNormalizedBatches, resolvePrimaryBatchAndStock } from '../utils/batchHelper';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import {
@@ -168,6 +178,8 @@ const COMMON_BENTUK_SEDIAAN_OPTIONS = [
 
 interface InventoryViewProps {
   medicines: Medicine[];
+  suppliers?: Supplier[];
+  mitraList?: Mitra[];
   activeRole?: string;
   onAddMedicine: (med: Medicine, options?: { recordInitialStock?: boolean }) => void | Promise<any>;
   onUpdateMedicine: (med: Medicine, options?: { recordInitialStock?: boolean }) => void | Promise<any>;
@@ -186,6 +198,8 @@ interface InventoryViewProps {
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
   medicines,
+  suppliers = [],
+  mitraList = [],
   activeRole = 'APJ / Owner',
   onAddMedicine,
   onUpdateMedicine,
@@ -195,6 +209,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   needsTableSetup = false,
   isDemoSandbox = false
 }) => {
+  const extraConsignorNames = useMemo(() => {
+    const names: string[] = [];
+    medicines.forEach((m) => {
+      if (m.consignorName) names.push(m.consignorName);
+      if (m.supplier) names.push(m.supplier);
+    });
+    return names;
+  }, [medicines]);
   const isSuperAdmin = isOwnerAdminRole(activeRole);
   const [isInitialStockEnabled, setIsInitialStockEnabled] = useState<boolean>(() => {
     const saved = demoGetItem('latisha_master_stok_awal_enabled');
@@ -848,7 +870,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     expDate: '',
     batches: [] as MedicineBatch[],
     rack: '',
-    supplier: ''
+    supplier: '',
+    ownershipType: 'MILIK_SENDIRI' as MedicineOwnershipType,
+    consignorId: '',
+    consignorName: '',
+    consignorType: 'SUPPLIER' as ConsignorPartyType,
+    consignmentCostPerUnit: 0,
+    consignmentCommissionPercent: 0
   });
 
   // Live HNA & HPP (+11% PPN)
@@ -1158,7 +1186,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       expDate: '',
       batches: [{ id: `B-${Date.now()}-1`, batchNo: '', expDate: '', stock: 0 }],
       rack: '',
-      supplier: ''
+      supplier: '',
+      ownershipType: 'MILIK_SENDIRI',
+      consignorId: '',
+      consignorName: '',
+      consignorType: 'SUPPLIER',
+      consignmentCostPerUnit: 0,
+      consignmentCommissionPercent: 0
     });
     setIsModalOpen(true);
   };
@@ -1243,7 +1277,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       expDate: m.expDate,
       batches: getNormalizedBatches(m),
       rack: m.rack || '',
-      supplier: m.supplier
+      supplier: m.supplier,
+      ownershipType: m.ownershipType || 'MILIK_SENDIRI',
+      consignorId: m.consignorId || '',
+      consignorName: m.consignorName || '',
+      consignorType: m.consignorType || 'SUPPLIER',
+      consignmentCostPerUnit: Number(m.consignmentCostPerUnit) || 0,
+      consignmentCommissionPercent: Number(m.consignmentCommissionPercent) || 0
     });
     setIsModalOpen(true);
   };
@@ -1375,7 +1415,32 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       batches: resolvedFEFO.batches,
       rack: (form.rack || '').trim(),
       supplier: form.supplier,
-      branchId: existingMedForEdit?.branchId || 'cabang-pusat'
+      branchId: existingMedForEdit?.branchId || 'cabang-pusat',
+      ownershipType: form.ownershipType || 'MILIK_SENDIRI',
+      ...(form.ownershipType === 'KONSINYASI'
+        ? {
+            consignorId:
+              form.consignorId ||
+              (existingMedForEdit?.consignorName === form.consignorName
+                ? existingMedForEdit?.consignorId || ''
+                : ''),
+            consignorName: (form.consignorName || form.supplier || '').trim(),
+            consignorType: form.consignorType || 'SUPPLIER',
+            consignmentCostPerUnit: Math.max(
+              0,
+              Math.round(Number(form.consignmentCostPerUnit) || hppKecilVal)
+            ),
+            consignmentCommissionPercent: Math.max(
+              0,
+              Math.min(100, Number(form.consignmentCommissionPercent) || 0)
+            )
+          }
+        : {
+            consignorId: '',
+            consignorName: '',
+            consignmentCostPerUnit: 0,
+            consignmentCommissionPercent: 0
+          })
     };
 
     setIsSaving(true);
@@ -2744,9 +2809,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                         {isColVisible('name') && (
                           <td className="px-2 py-2.5">
-                            <strong className="text-slate-900 block leading-snug">{m.name}</strong>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <strong className="text-slate-900 leading-snug">{m.name}</strong>
+                              {isConsignmentMedicine(m) && (
+                                <span
+                                  title={`Produk Konsinyasi • Penitip: ${m.consignorName || m.supplier || '-'}`}
+                                  className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 border border-violet-200 text-[9px] font-black uppercase"
+                                >
+                                  Konsinyasi
+                                </span>
+                              )}
+                            </div>
                             <span className="font-mono text-[10px] text-slate-400 tabular-nums">
                               ID: {m.id}
+                              {isConsignmentMedicine(m) && (m.consignorName || m.supplier)
+                                ? ` · Penitip: ${m.consignorName || m.supplier}`
+                                : ''}
                             </span>
                           </td>
                         )}
@@ -4296,6 +4374,108 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     />
                   </div>
                 </div>
+              </div>
+
+              {/* Status Kepemilikan Produk (Default: MILIK_SENDIRI) */}
+              <div className="p-3.5 rounded-2xl border border-violet-200/80 bg-violet-50/40 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="font-black text-[11px] uppercase tracking-wider text-violet-900 block">
+                      Status Kepemilikan Produk
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      Default: Milik Sendiri. Pilih Konsinyasi untuk produk titipan agar terpisah dari aset apotek &amp; defecta PBF reguler.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {(['MILIK_SENDIRI', 'KONSINYASI'] as MedicineOwnershipType[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setForm((prev) => ({ ...prev, ownershipType: mode }))}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                          form.ownershipType === mode
+                            ? mode === 'KONSINYASI'
+                              ? 'bg-violet-600 text-white border-violet-600'
+                              : 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {mode === 'KONSINYASI' ? 'Konsinyasi' : 'Milik Sendiri'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {form.ownershipType === 'KONSINYASI' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <label className="block font-bold text-violet-900 mb-1">
+                        Nama Penitip / Mitra *
+                      </label>
+                      <ConsignorSearchInput
+                        value={form.consignorName}
+                        selectedId={form.consignorId}
+                        selectedType={form.consignorType}
+                        suppliers={suppliers}
+                        mitraList={mitraList}
+                        extraNames={extraConsignorNames}
+                        required={form.ownershipType === 'KONSINYASI'}
+                        dropdownDirection="up"
+                        placeholder="Cari Supplier / PBF atau Mitra..."
+                        inputClassName="!py-2"
+                        onChange={(sel) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            consignorId: sel.consignorId,
+                            consignorName: sel.consignorName,
+                            consignorType: sel.consignorType
+                          }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-violet-900 mb-1">
+                        Harga Setor / Satuan Kecil (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder={String(hppKecil || 0)}
+                        value={form.consignmentCostPerUnit}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            consignmentCostPerUnit: Math.max(0, Number(e.target.value) || 0)
+                          })
+                        }
+                        className="w-full p-2 border border-violet-200 rounded-xl font-mono font-bold bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-violet-900 mb-1">
+                        Komisi Apotek (%) (Opsional)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        value={form.consignmentCommissionPercent}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            consignmentCommissionPercent: Math.max(
+                              0,
+                              Math.min(100, Number(e.target.value) || 0)
+                            )
+                          })
+                        }
+                        className="w-full p-2 border border-violet-200 rounded-xl font-mono font-bold bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t sticky bottom-0 bg-white py-2">

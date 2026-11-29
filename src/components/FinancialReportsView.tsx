@@ -38,8 +38,11 @@ import {
   DutySchedule,
   StaffAttendanceRecord,
   StaffFeeLedgerEntry,
+  ConsignmentSaleLedgerEntry,
+  isConsignmentMedicine,
   isOwnerAdminRole
 } from '../types';
+import { resolveConsignmentSetorPerUnit } from '../utils/consignmentService';
 import {
   buildUnifiedDisposalLossRecords,
   computeDisposalRecordTotalLoss,
@@ -85,6 +88,7 @@ interface FinancialReportsViewProps {
   feeConfig?: FeeConfig;
   schedules?: DutySchedule[];
   feeLedger?: StaffFeeLedgerEntry[];
+  consignmentSalesLedger?: ConsignmentSaleLedgerEntry[];
   initialTab?: 'laba-rugi' | 'valuasi-aset' | 'fee-medis' | 'hutang-pbf' | 'hasil-stokopname' | 'kerugian-pemusnahan';
 }
 
@@ -115,6 +119,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   feeConfig,
   schedules = [],
   feeLedger: propFeeLedger,
+  consignmentSalesLedger = [],
   initialTab
 }) => {
   const effectiveFeeLedger = useMemo(
@@ -195,12 +200,23 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     }
   }, [activeTab, attendanceSyncedOnce]);
 
-  const valuationTotalPages = Math.max(1, Math.ceil(medicines.length / valuationPageSize));
+  const [valuationOwnershipFilter, setValuationOwnershipFilter] = useState<'ALL' | 'MILIK_SENDIRI' | 'KONSINYASI'>('ALL');
+  const filteredValuationMedicines = useMemo(() => {
+    if (valuationOwnershipFilter === 'MILIK_SENDIRI') {
+      return medicines.filter((m) => !isConsignmentMedicine(m));
+    }
+    if (valuationOwnershipFilter === 'KONSINYASI') {
+      return medicines.filter((m) => isConsignmentMedicine(m));
+    }
+    return medicines;
+  }, [medicines, valuationOwnershipFilter]);
+
+  const valuationTotalPages = Math.max(1, Math.ceil(filteredValuationMedicines.length / valuationPageSize));
   const safeValuationPage = Math.min(valuationPage, valuationTotalPages);
   const paginatedValuationMedicines = useMemo(() => {
     const start = (safeValuationPage - 1) * valuationPageSize;
-    return medicines.slice(start, start + valuationPageSize);
-  }, [medicines, safeValuationPage, valuationPageSize]);
+    return filteredValuationMedicines.slice(start, start + valuationPageSize);
+  }, [filteredValuationMedicines, safeValuationPage, valuationPageSize]);
 
   const handleSetDatePreset = (preset: 'today' | '7days' | 'month' | 'all') => {
     const now = new Date();
@@ -871,10 +887,51 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   const estimatedNetProfit =
     grossProfit - totalMedicalExpenses + netOpnameNominal - totalDisposalLoss;
 
-  // Central Inventory Valuation
-  const totalAssetValue = medicines.reduce((acc, m) => acc + m.stock * m.hpp, 0);
-  const totalRetailValue = medicines.reduce((acc, m) => acc + m.stock * m.sellPrice, 0);
-  const totalStockItems = medicines.reduce((acc, m) => acc + m.stock, 0);
+  // Central Inventory Valuation (Dipisahkan antara Milik Sendiri vs Konsinyasi/Titipan)
+  const ownedMedicines = useMemo(
+    () => medicines.filter((m) => !isConsignmentMedicine(m)),
+    [medicines]
+  );
+  const consignmentMedicines = useMemo(
+    () => medicines.filter((m) => isConsignmentMedicine(m)),
+    [medicines]
+  );
+  const totalAssetValue = ownedMedicines.reduce((acc, m) => acc + m.stock * m.hpp, 0);
+  const totalRetailValue = ownedMedicines.reduce((acc, m) => acc + m.stock * m.sellPrice, 0);
+  const totalStockItems = ownedMedicines.reduce((acc, m) => acc + m.stock, 0);
+
+  const consignmentAssetValue = consignmentMedicines.reduce(
+    (acc, m) => acc + Math.max(0, m.stock) * resolveConsignmentSetorPerUnit(m),
+    0
+  );
+  const consignmentRetailValue = consignmentMedicines.reduce(
+    (acc, m) => acc + Math.max(0, m.stock) * m.sellPrice,
+    0
+  );
+  const consignmentStockItems = consignmentMedicines.reduce(
+    (acc, m) => acc + Math.max(0, m.stock),
+    0
+  );
+
+  // Consignment Sales Breakdown for active period (Komisi Apotek vs Kewajiban Setor Penitip)
+  const consignmentPeriodSummary = useMemo(() => {
+    let count = 0;
+    let grossSale = 0;
+    let setorTotal = 0;
+    let commissionTotal = 0;
+    let remainingPayable = 0;
+    (consignmentSalesLedger || []).forEach((entry) => {
+      if (entry.transactionStatus === 'DIBATALKAN') return;
+      const d = normalizeDateToYMD(entry.transactionDate);
+      if ((startDate && d < startDate) || (endDate && d > endDate)) return;
+      count += 1;
+      grossSale += Number(entry.grossSaleTotal) || 0;
+      setorTotal += Number(entry.setorTotal) || 0;
+      commissionTotal += Number(entry.commissionTotal) || 0;
+      remainingPayable += Math.max(0, Number(entry.remainingAmount) || 0);
+    });
+    return { count, grossSale, setorTotal, commissionTotal, remainingPayable };
+  }, [consignmentSalesLedger, startDate, endDate]);
 
   // Accounts Payable to PBF (termasuk faktur pembelian yang sudah diproses & saldo hutang awal yang belum/sebagian lunas)
   const unpaidInvoices = purchaseInvoices.filter((i) => i.processingStatus !== 'DRAFT' && i.status !== 'Lunas');
@@ -1060,7 +1117,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
 
         <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
           <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-            Valuasi Stok Fisik Pusat (HPP)
+            Valuasi Stok Milik Sendiri (HPP)
           </span>
           <div className="font-mono font-black text-lg text-sky-800 mt-1">
             Rp {totalAssetValue.toLocaleString('id-ID')}
@@ -1068,6 +1125,11 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
           <span className="text-[10px] text-slate-500 font-semibold mt-1 block">
             {totalStockItems} Unit · Jual: Rp {totalRetailValue.toLocaleString('id-ID')}
           </span>
+          {consignmentMedicines.length > 0 && (
+            <span className="text-[10px] text-violet-700 font-bold mt-1 block">
+              + Titipan Konsinyasi (Terpisah): Rp {consignmentAssetValue.toLocaleString('id-ID')} ({consignmentStockItems} Unit)
+            </span>
+          )}
         </div>
       </div>
 
@@ -1199,6 +1261,29 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 <span>Rp {grossProfit.toLocaleString('id-ID')}</span>
               </div>
             </div>
+
+            {consignmentPeriodSummary.count > 0 && (
+              <div className="p-4 bg-violet-50/70 rounded-2xl border border-violet-200 space-y-1.5">
+                <div className="flex justify-between font-bold text-violet-900 text-xs border-b border-violet-200 pb-1.5">
+                  <span>RINCIAN PENJUALAN PRODUK KONSINYASI ({consignmentPeriodSummary.count} item terjual)</span>
+                  <span>Rp {consignmentPeriodSummary.grossSale.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-violet-800 pl-4">
+                  <span>- Kewajiban Setor ke Penitip (Hutang Konsinyasi)</span>
+                  <span>(Rp {consignmentPeriodSummary.setorTotal.toLocaleString('id-ID')})</span>
+                </div>
+                <div className="flex justify-between font-black text-emerald-700 pl-4">
+                  <span>- Bagian Komisi / Margin Apotek (Konsinyasi)</span>
+                  <span>Rp {consignmentPeriodSummary.commissionTotal.toLocaleString('id-ID')}</span>
+                </div>
+                {consignmentPeriodSummary.remainingPayable > 0 && (
+                  <div className="flex justify-between text-[11px] text-rose-700 pl-4 pt-1 border-t border-violet-200/70">
+                    <span>- Sisa Kewajiban Konsinyasi Belum Lunas Periode Ini</span>
+                    <span>Rp {consignmentPeriodSummary.remainingPayable.toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="p-4 bg-slate-50 rounded-2xl border space-y-2">
               <div className="flex justify-between font-bold text-slate-900 text-sm border-b pb-2">
@@ -1637,32 +1722,111 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         {/* Tab 2: Valuasi Aset Inventaris */}
         {activeTab === 'valuasi-aset' && (
           <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 no-print">
+              <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200 flex items-center justify-between">
+                <div>
+                  <p className="text-[10px] font-black uppercase text-sky-700">Aset Persediaan Milik Sendiri</p>
+                  <p className="text-base font-black font-mono text-sky-900 mt-0.5">
+                    Rp {totalAssetValue.toLocaleString('id-ID')}
+                  </p>
+                  <p className="text-[11px] text-sky-700/80">
+                    {ownedMedicines.length} SKU · {totalStockItems.toLocaleString('id-ID')} Unit (Nilai Jual: Rp {totalRetailValue.toLocaleString('id-ID')})
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-xl bg-sky-600 text-white text-[10px] font-black">
+                  ASET APOTEK
+                </span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-violet-50/70 border border-violet-200 flex items-center justify-between">
+                <div>
+                  <p className="text-[10px] font-black uppercase text-violet-700">Stok Titipan Konsinyasi (Terpisah)</p>
+                  <p className="text-base font-black font-mono text-violet-900 mt-0.5">
+                    Rp {consignmentAssetValue.toLocaleString('id-ID')}
+                  </p>
+                  <p className="text-[11px] text-violet-700/80">
+                    {consignmentMedicines.length} SKU · {consignmentStockItems.toLocaleString('id-ID')} Unit (Nilai Jual: Rp {consignmentRetailValue.toLocaleString('id-ID')})
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-xl bg-violet-600 text-white text-[10px] font-black">
+                  BUKAN ASET
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 no-print">
+              <span className="text-[11px] font-bold text-slate-500">Filter Kepemilikan:</span>
+              {([
+                { id: 'ALL', label: `Semua (${medicines.length})` },
+                { id: 'MILIK_SENDIRI', label: `Milik Sendiri (${ownedMedicines.length})` },
+                { id: 'KONSINYASI', label: `Konsinyasi (${consignmentMedicines.length})` }
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setValuationOwnershipFilter(opt.id);
+                    setValuationPage(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold transition cursor-pointer ${
+                    valuationOwnershipFilter === opt.id
+                      ? opt.id === 'KONSINYASI'
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             <table className="w-full text-left text-xs border border-collapse">
               <thead className="bg-slate-100 font-bold uppercase text-[10px] text-slate-700">
                 <tr>
                   <th className="p-2.5 border">Nama Obat / Barang</th>
+                  <th className="p-2.5 border text-center">Kepemilikan</th>
                   <th className="p-2.5 border text-center">Kategori</th>
                   <th className="p-2.5 border text-center w-20">Stok</th>
-                  <th className="p-2.5 border text-right w-28">HPP Beli (+11%)</th>
+                  <th className="p-2.5 border text-right w-28">HPP / Setor</th>
                   <th className="p-2.5 border text-right w-28">Harga Jual</th>
-                  <th className="p-2.5 border text-right w-36">Total Aset (HPP)</th>
+                  <th className="p-2.5 border text-right w-36">Nilai Persediaan</th>
                 </tr>
               </thead>
               <tbody className="divide-y font-medium text-slate-700">
                 {paginatedValuationMedicines.map((m) => {
-                  const subTotalHpp = m.stock * m.hpp;
+                  const isCons = isConsignmentMedicine(m);
+                  const unitValuationCost = isCons ? resolveConsignmentSetorPerUnit(m) : m.hpp;
+                  const subTotalHpp = m.stock * unitValuationCost;
                   return (
-                    <tr key={m.id} className="border-b hover:bg-slate-50">
-                      <td className="p-2.5 border font-bold text-slate-900">{m.name}</td>
+                    <tr key={m.id} className={`border-b ${isCons ? 'bg-violet-50/30 hover:bg-violet-50/60' : 'hover:bg-slate-50'}`}>
+                      <td className="p-2.5 border font-bold text-slate-900">
+                        <div>{m.name}</div>
+                        {isCons && (m.consignorName || m.supplier) && (
+                          <div className="text-[10px] font-semibold text-violet-600">
+                            Penitip: {m.consignorName || m.supplier}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-2.5 border text-center">
+                        {isCons ? (
+                          <span className="px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 text-[10px] font-black">
+                            KONSINYASI
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                            Milik Sendiri
+                          </span>
+                        )}
+                      </td>
                       <td className="p-2.5 border text-center">
                         <div className="inline-flex items-center justify-center">
                           <MedicineCategorySymbol category={m.category} size="sm" />
                         </div>
                       </td>
                       <td className="p-2.5 border text-center font-mono font-bold">{m.stock} {m.unit}</td>
-                      <td className="p-2.5 border text-right font-mono">Rp {m.hpp.toLocaleString('id-ID')}</td>
+                      <td className="p-2.5 border text-right font-mono">Rp {unitValuationCost.toLocaleString('id-ID')}</td>
                       <td className="p-2.5 border text-right font-mono">Rp {m.sellPrice.toLocaleString('id-ID')}</td>
-                      <td className="p-2.5 border text-right font-mono font-black text-sky-800">
+                      <td className={`p-2.5 border text-right font-mono font-black ${isCons ? 'text-violet-700' : 'text-sky-800'}`}>
                         Rp {subTotalHpp.toLocaleString('id-ID')}
                       </td>
                     </tr>
@@ -1674,7 +1838,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
               <PaginationControls
                 currentPage={safeValuationPage}
                 totalPages={valuationTotalPages}
-                totalCount={medicines.length}
+                totalCount={filteredValuationMedicines.length}
                 pageSize={valuationPageSize}
                 onPageChange={setValuationPage}
                 onPageSizeChange={(sz) => {
@@ -1684,8 +1848,15 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 itemLabel="obat valuasi"
               />
             </div>
-            <div className="text-right text-sm font-black font-mono text-slate-900 pt-2">
-              Total Valuasi Nilai Aset Obat Sentral: <span className="text-sky-800">Rp {totalAssetValue.toLocaleString('id-ID')}</span>
+            <div className="text-right space-y-1 pt-2 font-mono">
+              <div className="text-sm font-black text-slate-900">
+                Total Valuasi Aset Obat Milik Sendiri: <span className="text-sky-800">Rp {totalAssetValue.toLocaleString('id-ID')}</span>
+              </div>
+              {consignmentMedicines.length > 0 && (
+                <div className="text-xs font-extrabold text-violet-700">
+                  Total Nilai Stok Titipan Konsinyasi (Terpisah / Bukan Aset Apotek): Rp {consignmentAssetValue.toLocaleString('id-ID')}
+                </div>
+              )}
             </div>
           </div>
         )}

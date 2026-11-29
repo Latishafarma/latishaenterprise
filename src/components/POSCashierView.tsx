@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useDeferredValue, lazy, Suspense } from 'react';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import { summarizeTransactionForDocument } from '../utils/transactionPrintHelper';
+import { computeConsignmentSaleSplit } from '../utils/consignmentService';
 import {
   Receipt,
   Search,
@@ -48,6 +49,7 @@ import {
   LabConsumedProduct,
   EPrescription,
   StockMutation,
+  isConsignmentMedicine,
   FeeConfig,
   DEFAULT_FEE_CONFIG,
   Mitra,
@@ -1779,6 +1781,21 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       }
     }
 
+    const enrichedCartItems: CartItem[] = cart.map((item) => {
+      const med = medicines.find((m) => m.id === item.id);
+      if (!med || !isConsignmentMedicine(med)) return item;
+      const split = computeConsignmentSaleSplit(med, item.qty, item.subtotal);
+      return {
+        ...item,
+        ownershipType: 'KONSINYASI',
+        consignorId: med.consignorId || '',
+        consignorName: med.consignorName || med.supplier || 'Penitip',
+        consignmentCostPerUnit: split.setorUnit,
+        consignmentPayableTotal: split.setorTotal,
+        consignmentCommissionTotal: split.commissionTotal
+      };
+    });
+
     const newTrx: Transaction = {
       id: newTrxId,
       date: nowTime,
@@ -1804,7 +1821,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       profit,
       paymentMethod: isTempo ? 'Tempo / Piutang Pasien' : `${paymentMethod} (${subMethod})`,
       description,
-      items: cart,
+      items: enrichedCartItems,
       branchId
     };
 
@@ -3012,6 +3029,14 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                         {isJasa && (
                           <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
                             Jasa Layanan
+                          </span>
+                        )}
+                        {matchedMedInCart && isConsignmentMedicine(matchedMedInCart) && (
+                          <span
+                            title={`Produk Konsinyasi • Penitip: ${matchedMedInCart.consignorName || matchedMedInCart.supplier || '-'}`}
+                            className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-violet-100 text-violet-800 border border-violet-200 shrink-0"
+                          >
+                            Konsinyasi
                           </span>
                         )}
                         {itemAllocations.map((alloc, aIdx) => {
