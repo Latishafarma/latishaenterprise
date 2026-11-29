@@ -409,6 +409,7 @@ import {
   reconcileFeeLedgerWithTransactions,
   saveLocalFeeLedger
 } from './utils/serviceFeeHelper';
+import { applyDeltaAcrossBatchesFEFO } from './utils/opnameReconciliation';
 import {
   getDeletedIdsSet,
   getPendingDeleteIds,
@@ -11369,12 +11370,55 @@ export default function App() {
     const opnameItems: StockOpnameItemRecord[] = [];
     const baseMedicines = medicinesRef.current.length > 0 ? medicinesRef.current : medicines;
 
+    // Atomic Case-B Commit Guard: if live stock in medicinesRef changed at the exact instant
+    // between modal preview and commit (e.g. concurrent POS sale / Supabase realtime update),
+    // automatically apply the last-instant delta via FEFO so POS sales are NEVER overwritten.
+    const effectiveAdjustments = adjustments.map((adj) => {
+      const liveMed = baseMedicines.find((m) => m.id === adj.medicineId);
+      if (!liveMed || adj.systemStock === undefined) return adj;
+      const liveNowStock = Math.max(0, Math.round(Number(liveMed.stock) || 0));
+      const commitDelta = liveNowStock - Math.round(Number(adj.systemStock) || 0);
+      if (commitDelta === 0) return adj;
+
+      if (adj.batches && adj.batches.length > 0) {
+        const adjustedBatches = applyDeltaAcrossBatchesFEFO(
+          adj.batches.map((b) => ({
+            ...b,
+            stock: Math.max(0, Math.round(Number(b.physicalStock ?? b.stock ?? 0)))
+          })),
+          commitDelta
+        ).map((b) => ({
+          ...b,
+          physicalStock: b.stock,
+          difference: b.stock - Math.max(0, Math.round(Number(b.systemStock ?? 0)))
+        }));
+        const nextFinal = adjustedBatches.reduce((sum, b) => sum + b.stock, 0);
+        return {
+          ...adj,
+          systemStock: liveNowStock,
+          finalStock: nextFinal,
+          difference: nextFinal - liveNowStock,
+          batches: adjustedBatches,
+          reason: `${adj.reason} · Sinkronisasi instan saat posting (${commitDelta > 0 ? '+' : ''}${commitDelta})`
+        };
+      }
+
+      const nextFinal = Math.max(0, Math.round(adj.finalStock) + commitDelta);
+      return {
+        ...adj,
+        systemStock: liveNowStock,
+        finalStock: nextFinal,
+        difference: nextFinal - liveNowStock,
+        reason: `${adj.reason} · Sinkronisasi instan saat posting (${commitDelta > 0 ? '+' : ''}${commitDelta})`
+      };
+    });
+
     // Precompute updated HPP, HNA Besar & Harga Jual (+%Markup) for any item whose HPP changed in Stok Opname
     const pricingUpdatesByMedId = new Map<
       string,
       ReturnType<typeof computeTierPricesFromHppBesar> & { targetHppBesar: number }
     >();
-    adjustments.forEach((adj) => {
+    effectiveAdjustments.forEach((adj) => {
       const med = baseMedicines.find((m) => m.id === adj.medicineId);
       if (!med) return;
       const ratio = Math.max(1, Number(med.rasioKonversi) || 1);
@@ -11396,7 +11440,7 @@ export default function App() {
       }
     });
 
-    adjustments.forEach((adj, adjIdx) => {
+    effectiveAdjustments.forEach((adj, adjIdx) => {
       const med = baseMedicines.find((m) => m.id === adj.medicineId);
       const updatedPricing = pricingUpdatesByMedId.get(adj.medicineId);
       const hpp = updatedPricing ? updatedPricing.hpp : adj.hpp ?? med?.hpp ?? 0;
@@ -11569,7 +11613,7 @@ export default function App() {
 
     const updatedMedsToSync: Medicine[] = [];
     const nextMedicines = baseMedicines.map((med) => {
-      const found = adjustments.find((a) => a.medicineId === med.id);
+      const found = effectiveAdjustments.find((a) => a.medicineId === med.id);
       if (!found) return med;
 
       let nextStock = found.finalStock;

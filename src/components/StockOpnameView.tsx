@@ -45,6 +45,11 @@ import { resolveConsignmentSetorPerUnit } from '../utils/consignmentService';
 import { openPrintWindow } from '../utils/printHelper';
 import { getNormalizedBatches, resolvePrimaryBatchAndStock } from '../utils/batchHelper';
 import {
+  computeLiveSalesSince,
+  computePostCountSalesForMedicine,
+  reconcileOpnameBatchesWithLiveDelta
+} from '../utils/opnameReconciliation';
+import {
   PaginationControls,
   DEFAULT_PAGE_SIZE_OPTIONS
 } from './PaginationControls';
@@ -135,6 +140,8 @@ interface OpnameBatchEntry {
   batchNo: string;
   expDate: string;
   systemStock: number;
+  systemStockAtCount?: number;
+  countedAtIso?: string;
   physicalStock: string; // empty string = uncounted
   physicalBesar?: string;
   physicalKecil?: string;
@@ -149,6 +156,7 @@ interface OpnameItemState {
   batchEntries?: OpnameBatchEntry[]; // Multi-batch & multi-ED entries
   batchModified?: boolean;
   countedAt?: string;
+  countedAtIso?: string;
   notes?: string;
 }
 
@@ -880,14 +888,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     };
   }, [useServerPagination, counts, cachedMedicinesById, medicines]);
 
-  // Fast medicine lookup map merging props + cross-page cache
+  // Fast medicine lookup map merging cross-page cache with LIVE props taking precedence (so POS sales update instantly)
   const medicineLookupMap = useMemo(() => {
     const map = new Map<string, Medicine>();
-    for (const m of medicines) {
-      map.set(m.id, m);
-    }
     for (const key of Object.keys(cachedMedicinesById)) {
       map.set(key, cachedMedicinesById[key]);
+    }
+    for (const m of medicines) {
+      map.set(m.id, m);
     }
     return map;
   }, [medicines, cachedMedicinesById]);
@@ -909,93 +917,34 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [useServerPagination, serverFacets.racks, medicines]);
 
-  // Calculate live sales during this opname session per medicine
-  const liveSalesMap = useMemo(() => {
-    const sessionDate = new Date(sessionStartTime);
-    const map: Record<string, number> = {};
+  // Calculate live sales during this opname session per medicine (handles both Indonesian locale & ISO timestamps)
+  const liveSalesMap = useMemo(
+    () => computeLiveSalesSince(transactions, sessionStartTime),
+    [transactions, sessionStartTime]
+  );
 
-    transactions.forEach((trx) => {
-      if (trx.status !== 'Dibatalkan' && trx.status !== 'Diretur') {
-        const trxDate = new Date(trx.date);
-        const isAfterSession = !isNaN(trxDate.getTime())
-          ? trxDate >= sessionDate
-          : trx.date >= sessionStartTime.slice(0, 10);
-
-        if (isAfterSession) {
-          trx.items?.forEach((item) => {
-            if (item.id) {
-              map[item.id] = (map[item.id] || 0) + (item.qty || 0);
-            }
-          });
-        }
-      }
-    });
-
-    return map;
-  }, [transactions, sessionStartTime]);
-
-  // Pure single-medicine reconciliation helper (runs ONLY on active page items & counted session items, never 2,257+ rows per keystroke)
+  // Pure single-medicine reconciliation helper with automatic Case B post-count delta synchronization
   const reconcileMedicineItem = useCallback(
     (med: Medicine) => {
       const liveSales = liveSalesMap[med.id] || 0;
-      const systemStock = med.stock;
       const countState = counts[med.id];
 
       const ratio = Math.max(1, med.rasioKonversi || 1);
       const satuanBesar = med.satuanBesar || 'Box';
       const satuanKecil = med.satuanKecil || med.unit || 'Unit';
-      const baseBatches = getNormalizedBatches(med);
 
-      let batchEntries: OpnameBatchEntry[];
-      if (countState?.batchEntries && countState.batchEntries.length > 0) {
-        batchEntries = countState.batchEntries.map((be) => {
-          const hasB = be.physicalStock !== '';
-          const parsedB = hasB ? parseFloat(be.physicalStock) || 0 : be.systemStock;
-          let curB = be.physicalBesar;
-          let curK = be.physicalKecil;
-          if (hasB && curB === undefined && curK === undefined) {
-            if (ratio > 1) {
-              curB = Math.floor(parsedB / ratio).toString();
-              curK = (parsedB % ratio).toString();
-            } else {
-              curB = '';
-              curK = parsedB.toString();
-            }
-          }
-          return {
-            ...be,
-            physicalBesar: curB ?? '',
-            physicalKecil: curK ?? ''
-          };
-        });
-      } else {
-        const legacyCounted = countState !== undefined && countState.physicalStock !== '';
-        batchEntries = baseBatches.map((b, idx) => {
-          const pStr = legacyCounted && idx === 0 ? countState.physicalStock : '';
-          const pNum = pStr !== '' ? parseFloat(pStr) || 0 : b.stock;
-          let bBesar = idx === 0 ? countState?.physicalBesar : undefined;
-          let bKecil = idx === 0 ? countState?.physicalKecil : undefined;
-          if (pStr !== '' && bBesar === undefined && bKecil === undefined) {
-            if (ratio > 1) {
-              bBesar = Math.floor(pNum / ratio).toString();
-              bKecil = (pNum % ratio).toString();
-            } else {
-              bBesar = '';
-              bKecil = pNum.toString();
-            }
-          }
-          return {
-            id: b.id,
-            batchNo: b.batchNo,
-            expDate: b.expDate,
-            systemStock: b.stock,
-            physicalStock: pStr,
-            physicalBesar: bBesar ?? '',
-            physicalKecil: bKecil ?? ''
-          };
-        });
-      }
+      const reconciled = reconcileOpnameBatchesWithLiveDelta({
+        med,
+        savedEntries: countState?.batchEntries,
+        legacyPhysicalStock: countState?.physicalStock,
+        legacyPhysicalBesar: countState?.physicalBesar,
+        legacyPhysicalKecil: countState?.physicalKecil,
+        legacyCountedAtIso: countState?.countedAtIso,
+        ratio
+      });
 
+      const batchEntries = reconciled.entries;
+      const systemStock = reconciled.liveSystemTotal;
       const anyBatchCounted = batchEntries.some((b) => b.physicalStock !== '');
       const hasBatchModified = Boolean(countState?.batchModified);
       const hasCounted = anyBatchCounted || hasBatchModified;
@@ -1006,12 +955,18 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       const lastOpnamePetugas = medHistory?.lastPetugas || '';
       const isOpnamed4MonthsOrSession = hasCounted || opnamedInLast4Months;
 
-      const parsedPhysical = hasCounted
-        ? batchEntries.reduce((sum, b) => {
-            const val = b.physicalStock !== '' ? parseFloat(b.physicalStock) || 0 : b.systemStock;
-            return sum + Math.max(0, Math.round(val));
-          }, 0)
-        : systemStock;
+      const rawParsedPhysical = hasCounted ? reconciled.rawPhysicalTotal : systemStock;
+      const parsedPhysical = hasCounted ? reconciled.effectivePhysicalTotal : systemStock;
+      const postCountDelta = hasCounted ? reconciled.postCountTotalDelta : 0;
+      const hasPostCountAdjustment = hasCounted && reconciled.hasPostCountAdjustment;
+
+      const earliestCountedIso = batchEntries
+        .map((b) => b.countedAtIso)
+        .filter((iso): iso is string => Boolean(iso))
+        .sort()[0] || countState?.countedAtIso;
+      const postCountSales = hasCounted
+        ? computePostCountSalesForMedicine(transactions, med.id, earliestCountedIso)
+        : 0;
 
       const currentHppBesar = Math.round(
         (med.hnaBesar || ((med.hpp || 0) * ratio) / 1.11) * 1.11
@@ -1058,7 +1013,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           id: b.id,
           batchNo: b.batchNo,
           expDate: b.expDate,
-          stock: b.physicalStock !== '' ? parseFloat(b.physicalStock) || 0 : b.systemStock
+          stock: b.effectivePhysical
         })),
         med.batchNo,
         med.expDate,
@@ -1076,7 +1031,13 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         lastOpnamePetugas,
         hasBatchModified,
         physicalStock: anyBatchCounted ? parsedPhysical.toString() : '',
+        rawParsedPhysical,
         parsedPhysical,
+        postCountDelta,
+        postCountSales,
+        hasPostCountAdjustment,
+        countedAt: countState?.countedAt,
+        countedAtIso: earliestCountedIso,
         batchEntries,
         previewPrimaryBatchNo: previewResolved.batchNo,
         previewPrimaryExpDate: previewResolved.expDate,
@@ -1096,7 +1057,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         notes: countState?.notes || ''
       };
     },
-    [counts, liveSalesMap, medicineOpnameHistoryMap]
+    [counts, liveSalesMap, medicineOpnameHistoryMap, transactions]
   );
 
   // Reconcile ONLY items currently in session `counts` (fast O(counted) instead of O(all 2,257+))
@@ -1313,9 +1274,10 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
   const pageStartIndex = (safeCurrentPage - 1) * pageSize;
 
-  // Paginated raw items (25 or 50 items max!)
+  // Paginated raw items (25 or 50 items max!) — overlays live `medicines` prop so POS sales reflect immediately
   const paginatedRawMedicines = useMemo(() => {
     if (useServerPagination) {
+      const liveById = new Map(medicines.map((m) => [m.id, m]));
       if (ownershipFilter === 'KONSINYASI') {
         const q = debouncedSearchTerm.toLowerCase();
         return medicines
@@ -1330,10 +1292,11 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           })
           .slice(pageStartIndex, pageStartIndex + pageSize);
       }
+      const overlaidServer = serverMedicines.map((m) => liveById.get(m.id) || m);
       if (ownershipFilter === 'MILIK_SENDIRI') {
-        return serverMedicines.filter((m) => !isConsignmentMedicine(m));
+        return overlaidServer.filter((m) => !isConsignmentMedicine(m));
       }
-      return serverMedicines;
+      return overlaidServer;
     }
     return localFilteredMedicines.slice(pageStartIndex, pageStartIndex + pageSize);
   }, [
@@ -1463,6 +1426,12 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     const netAdjustmentValue = totalSurplusValue - totalDeficitValue;
 
     const totalLiveSalesCount = Object.values(liveSalesMap).reduce((a, b) => a + b, 0);
+    const postCountAdjustedItems = countedReconciledItems.filter((r) => r.hasPostCountAdjustment);
+    const postCountAdjustedCount = postCountAdjustedItems.length;
+    const postCountNetDeltaTotal = postCountAdjustedItems.reduce(
+      (acc, r) => acc + r.postCountDelta,
+      0
+    );
 
     return {
       totalItems,
@@ -1479,7 +1448,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       totalSurplusValue,
       totalDeficitValue,
       netAdjustmentValue,
-      totalLiveSalesCount
+      totalLiveSalesCount,
+      postCountAdjustedCount,
+      postCountNetDeltaTotal
     };
   }, [
     useServerPagination,
@@ -1491,17 +1462,53 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     liveSalesMap
   ]);
 
-  // Helper to get current batch entries for a medicine when mutating
+  // Helper to get current batch entries merged with LIVE systemStock (preserving systemStockAtCount baselines for untouched batches)
   const getMutableBatchEntries = (medId: string, prevCounts: Record<string, OpnameItemState>): OpnameBatchEntry[] => {
-    const existing = prevCounts[medId]?.batchEntries;
-    if (existing && existing.length > 0) return existing.map((b) => ({ ...b }));
     const med = medicineLookupMap.get(medId);
+    const liveBatches = med ? getNormalizedBatches(med) : [];
+    const liveById = new Map(liveBatches.map((b) => [b.id, b]));
+    const existing = prevCounts[medId]?.batchEntries;
+    if (existing && existing.length > 0) {
+      const matchedIds = new Set<string>();
+      const synced = existing.map((b) => {
+        const live = liveById.get(b.id);
+        if (live) matchedIds.add(live.id);
+        const liveStock = live ? Math.max(0, Math.round(Number(live.stock) || 0)) : b.systemStock;
+        return {
+          ...b,
+          systemStock: liveStock,
+          systemStockAtCount:
+            b.systemStockAtCount !== undefined
+              ? b.systemStockAtCount
+              : b.physicalStock !== ''
+              ? b.systemStock
+              : liveStock
+        };
+      });
+      // Append any newly arrived live batch (e.g. from Penerimaan Barang during session)
+      for (const lb of liveBatches) {
+        if (!matchedIds.has(lb.id)) {
+          synced.push({
+            id: lb.id,
+            batchNo: lb.batchNo,
+            expDate: lb.expDate,
+            systemStock: lb.stock,
+            systemStockAtCount: lb.stock,
+            physicalStock: '',
+            physicalBesar: '',
+            physicalKecil: ''
+          });
+        }
+      }
+      return synced;
+    }
     if (!med) return [];
-    return getNormalizedBatches(med).map((b) => ({
+    return liveBatches.map((b) => ({
       id: b.id,
       batchNo: b.batchNo,
       expDate: b.expDate,
       systemStock: b.stock,
+      systemStockAtCount: b.stock,
       physicalStock: '',
       physicalBesar: '',
       physicalKecil: ''
@@ -1525,6 +1532,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     field: 'batchNo' | 'expDate',
     value: string
   ) => {
+    const nowIso = new Date().toISOString();
     setCounts((prev) => {
       const entries = getMutableBatchEntries(medId, prev);
       const updatedEntries = entries.map((b) =>
@@ -1538,7 +1546,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           physicalStock: summaryTotal,
           batchEntries: updatedEntries,
           batchModified: true,
-          countedAt: new Date().toLocaleTimeString('id-ID')
+          countedAt: new Date().toLocaleTimeString('id-ID'),
+          countedAtIso: prev[medId]?.countedAtIso || nowIso
         }
       };
     });
@@ -1546,6 +1555,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
   // Add a new Batch & ED row to a product (when 1 product has >1 batch & ED on shelf)
   const handleAddBatchRow = (medId: string) => {
+    const nowIso = new Date().toISOString();
     setCounts((prev) => {
       const entries = getMutableBatchEntries(medId, prev);
       const newEntry: OpnameBatchEntry = {
@@ -1553,6 +1563,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         batchNo: '',
         expDate: '',
         systemStock: 0,
+        systemStockAtCount: 0,
         physicalStock: '',
         physicalBesar: '',
         physicalKecil: ''
@@ -1565,7 +1576,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           physicalStock: computeSummaryFromEntries(updatedEntries),
           batchEntries: updatedEntries,
           batchModified: true,
-          countedAt: new Date().toLocaleTimeString('id-ID')
+          countedAt: new Date().toLocaleTimeString('id-ID'),
+          countedAtIso: prev[medId]?.countedAtIso || nowIso
         }
       };
     });
@@ -1573,6 +1585,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
   // Remove a Batch & ED row (only allowed when >1 batch exists)
   const handleRemoveBatchRow = (medId: string, batchId: string) => {
+    const nowIso = new Date().toISOString();
     setCounts((prev) => {
       const entries = getMutableBatchEntries(medId, prev);
       if (entries.length <= 1) return prev;
@@ -1584,7 +1597,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           physicalStock: computeSummaryFromEntries(updatedEntries),
           batchEntries: updatedEntries,
           batchModified: true,
-          countedAt: new Date().toLocaleTimeString('id-ID')
+          countedAt: new Date().toLocaleTimeString('id-ID'),
+          countedAtIso: prev[medId]?.countedAtIso || nowIso
         }
       };
     });
@@ -1592,6 +1606,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
   // Handle dual physical stock change for a specific batch (Satuan Besar & Satuan Kecil)
   // Rumus: Total Fisik Batch = (Jumlah Satuan Besar × Rasio Konversi) + Jumlah Satuan Kecil
+  // Captures current LIVE batch stock into `systemStockAtCount` & `countedAtIso` for Case B protection!
   const handleBatchDualStockChange = (
     medId: string,
     batchId: string,
@@ -1602,6 +1617,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     const safeRatio = Math.max(1, ratio);
     const isBesarFilled = besarVal.trim() !== '';
     const isKecilFilled = kecilVal.trim() !== '';
+    const nowIso = new Date().toISOString();
+    const nowTimeLabel = new Date().toLocaleTimeString('id-ID');
 
     setCounts((prev) => {
       const entries = getMutableBatchEntries(medId, prev);
@@ -1610,6 +1627,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         if (!isBesarFilled && !isKecilFilled) {
           return {
             ...b,
+            systemStockAtCount: b.systemStock,
+            countedAtIso: undefined,
             physicalStock: '',
             physicalBesar: '',
             physicalKecil: ''
@@ -1620,6 +1639,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         const totalSmall = Math.round(numBesar * safeRatio + numKecil);
         return {
           ...b,
+          systemStockAtCount: b.systemStock,
+          countedAtIso: nowIso,
           physicalStock: totalSmall.toString(),
           physicalBesar: besarVal,
           physicalKecil: kecilVal
@@ -1627,13 +1648,15 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       });
 
       const summaryTotal = computeSummaryFromEntries(updatedEntries);
+      const isAnyCounted = summaryTotal !== '' || prev[medId]?.batchModified;
       return {
         ...prev,
         [medId]: {
           ...(prev[medId] || {}),
           physicalStock: summaryTotal,
           batchEntries: updatedEntries,
-          countedAt: summaryTotal !== '' || prev[medId]?.batchModified ? new Date().toLocaleTimeString('id-ID') : undefined
+          countedAt: isAnyCounted ? nowTimeLabel : undefined,
+          countedAtIso: isAnyCounted ? nowIso : undefined
         }
       };
     });
@@ -1642,12 +1665,17 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   // Handle single physical stock change for a specific batch (untuk produk satuan tunggal 1:1)
   const handleBatchSingleStockChange = (medId: string, batchId: string, val: string) => {
     const isFilled = val.trim() !== '';
+    const nowIso = new Date().toISOString();
+    const nowTimeLabel = new Date().toLocaleTimeString('id-ID');
+
     setCounts((prev) => {
       const entries = getMutableBatchEntries(medId, prev);
       const updatedEntries = entries.map((b) =>
         b.id === batchId
           ? {
               ...b,
+              systemStockAtCount: b.systemStock,
+              countedAtIso: isFilled ? nowIso : undefined,
               physicalStock: isFilled ? val : '',
               physicalBesar: '',
               physicalKecil: isFilled ? val : ''
@@ -1655,13 +1683,15 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           : b
       );
       const summaryTotal = computeSummaryFromEntries(updatedEntries);
+      const isAnyCounted = summaryTotal !== '' || prev[medId]?.batchModified;
       return {
         ...prev,
         [medId]: {
           ...(prev[medId] || {}),
           physicalStock: summaryTotal,
           batchEntries: updatedEntries,
-          countedAt: summaryTotal !== '' || prev[medId]?.batchModified ? new Date().toLocaleTimeString('id-ID') : undefined
+          countedAt: isAnyCounted ? nowTimeLabel : undefined,
+          countedAtIso: isAnyCounted ? nowIso : undefined
         }
       };
     });
@@ -1717,15 +1747,19 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     });
   };
 
-  // Quick action: Set physical stock = system stock across all batches of the product
+  // Quick action: Set physical stock = current LIVE system stock across all batches of the product
   const handleSetMatch = (medId: string, ratio: number = 1) => {
     const safeRatio = Math.max(1, ratio);
+    const nowIso = new Date().toISOString();
+    const nowTimeLabel = new Date().toLocaleTimeString('id-ID');
     setCounts((prev) => {
       const entries = getMutableBatchEntries(medId, prev);
       const updatedEntries = entries.map((b) => {
         const sStock = Math.max(0, Math.round(b.systemStock));
         return {
           ...b,
+          systemStockAtCount: sStock,
+          countedAtIso: nowIso,
           physicalStock: sStock.toString(),
           physicalBesar: safeRatio > 1 ? Math.floor(sStock / safeRatio).toString() : '',
           physicalKecil: safeRatio > 1 ? (sStock % safeRatio).toString() : sStock.toString()
@@ -1737,7 +1771,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           ...(prev[medId] || {}),
           physicalStock: computeSummaryFromEntries(updatedEntries),
           batchEntries: updatedEntries,
-          countedAt: new Date().toLocaleTimeString('id-ID')
+          countedAt: nowTimeLabel,
+          countedAtIso: nowIso
         }
       };
     });
@@ -1746,6 +1781,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   // Quick action: Set all currently filtered uncounted items as match (skips items locked by other staff)
   const handleSetAllFilteredMatch = () => {
     let skippedLockedCount = 0;
+    const nowIso = new Date().toISOString();
+    const nowTimeLabel = new Date().toLocaleTimeString('id-ID');
     setCounts((prev) => {
       const newCounts = { ...prev };
       filteredList.forEach((item) => {
@@ -1761,6 +1798,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             const sStock = Math.max(0, Math.round(b.systemStock));
             return {
               ...b,
+              systemStockAtCount: sStock,
+              countedAtIso: nowIso,
               physicalStock: sStock.toString(),
               physicalBesar: safeRatio > 1 ? Math.floor(sStock / safeRatio).toString() : '',
               physicalKecil: safeRatio > 1 ? (sStock % safeRatio).toString() : sStock.toString()
@@ -1770,7 +1809,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             ...(newCounts[item.id] || {}),
             physicalStock: computeSummaryFromEntries(entries),
             batchEntries: entries,
-            countedAt: new Date().toLocaleTimeString('id-ID')
+            countedAt: nowTimeLabel,
+            countedAtIso: nowIso
           };
         }
       });
@@ -1863,13 +1903,13 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     await processBarcodeScan(scannedBarcode);
   };
 
-  // Apply Reconciliation to System (Applies ALL counted/modified items across all pages!)
+  // Apply Reconciliation to System (Applies ALL counted/modified items across all pages with Case B auto-sync!)
   const handleExecuteApplyOpname = () => {
     const adjustments = countedReconciledItems
       .filter((r) => r.hasCounted || r.hasHppModified)
       .map((r) => {
         const finalBatchPayload = r.batchEntries.map((b) => {
-          const pStock = b.physicalStock !== '' ? Math.max(0, Math.round(parseFloat(b.physicalStock) || 0)) : b.systemStock;
+          const pStock = b.effectivePhysical;
           return {
             id: b.id,
             batchNo: (b.batchNo || '').trim() || '-',
@@ -1904,6 +1944,10 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             ? `Penyesuaian Lebih (+${resolvedFEFO.stock - r.systemStock}) Stok Opname Live`
             : `Penyesuaian Kurang (${resolvedFEFO.stock - r.systemStock}) Stok Opname Live`;
 
+        const postCountNote = r.hasPostCountAdjustment
+          ? ` · Auto-sinkron pasca-hitung (${r.postCountDelta > 0 ? '+' : ''}${r.postCountDelta} ${r.unit}, fisik saat hitung ${r.rawParsedPhysical} → efektif ${r.parsedPhysical})`
+          : '';
+
         const hppNote = r.hasHppModified
           ? ` · Update HPP/${r.satuanBesar}: Rp ${r.effectiveHppBesar.toLocaleString('id-ID')}`
           : '';
@@ -1922,7 +1966,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           batchNo: resolvedFEFO.batchNo,
           expDate: resolvedFEFO.expDate,
           batches: finalBatchPayload,
-          reason: `${baseReason}${hppNote}`
+          reason: `${baseReason}${postCountNote}${hppNote}`
         };
       });
 
@@ -2736,9 +2780,16 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           <div className="font-mono font-black text-xl text-indigo-700">
             {stats.totalLiveSalesCount} <span className="text-xs font-bold text-slate-500">Item Terjual</span>
           </div>
-          <span className="text-[10px] text-indigo-600 font-semibold block">
-            Otomatis dihitung tanpa tutup toko
-          </span>
+          {stats.postCountAdjustedCount > 0 ? (
+            <span className="text-[10px] text-emerald-700 font-bold block">
+              Auto-sinkron pasca-hitung: {stats.postCountAdjustedCount} obat ({stats.postCountNetDeltaTotal > 0 ? '+' : ''}
+              {stats.postCountNetDeltaTotal} unit)
+            </span>
+          ) : (
+            <span className="text-[10px] text-indigo-600 font-semibold block">
+              Auto-sinkron sebelum &amp; sesudah hitung fisik
+            </span>
+          )}
         </div>
       </div>
 
@@ -3066,7 +3117,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                         const isBatchExpired = !isNaN(batchExpTime) && batchExpTime < Date.now();
                         const isBatchNearExp = !isNaN(batchExpTime) && !isBatchExpired && batchExpTime <= Date.now() + 90 * 86400000;
                         const isBatchFilled = batch.physicalStock !== '';
-                        const batchParsed = isBatchFilled ? parseFloat(batch.physicalStock) || 0 : batch.systemStock;
+                        const batchParsed = batch.rawPhysical;
+                        const batchEffective = batch.effectivePhysical;
+                        const batchHasPostDelta = isBatchFilled && batch.postCountDelta !== 0;
 
                         return (
                           <tr
@@ -3239,7 +3292,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                               </div>
                             </td>
 
-                            {/* System Stock (per batch + total if multi-batch) */}
+                            {/* System Stock (live per batch + baseline at count if changed after counting) */}
                             <td className="p-3 text-center font-mono align-top">
                               <span className="font-extrabold text-slate-800 text-sm block">
                                 {batch.systemStock} {item.unit}
@@ -3249,6 +3302,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                   ({Math.floor(batch.systemStock / item.ratio)} {item.satuanBesar} + {batch.systemStock % item.ratio} {item.satuanKecil})
                                 </span>
                               )}
+                              {batchHasPostDelta && (
+                                <span
+                                  title="Stok sistem saat Anda memasukkan angka hitung fisik sebelum terjadi transaksi lanjutan"
+                                  className="inline-block mt-1 px-1.5 py-0.5 bg-indigo-50 text-indigo-700 rounded text-[9px] font-bold border border-indigo-200"
+                                >
+                                  Saat hitung: {batch.systemStockAtCount}
+                                </span>
+                              )}
                               {batchCount > 1 && isFirstBatch && (
                                 <span className="inline-block mt-1.5 px-1.5 py-0.5 bg-slate-100 rounded text-[9px] font-bold text-slate-600 border border-slate-200">
                                   Total Sistem: {item.systemStock} {item.unit}
@@ -3256,17 +3317,34 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                               )}
                             </td>
 
-                            {/* Live Sales during Opname */}
+                            {/* Live Sales during Opname + Case B Post-Count Auto-Sync Indicator */}
                             {isFirstBatch && (
                               <td rowSpan={batchCount} className="p-3 text-center font-mono align-top">
-                                {item.liveSales > 0 ? (
-                                  <div className="inline-block px-2 py-1 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-900 text-[11px] font-bold">
-                                    <span className="block text-[9px] uppercase text-indigo-600">POS Kasir</span>
-                                    -{item.liveSales} {item.unit}
-                                  </div>
-                                ) : (
-                                  <span className="text-slate-300">-</span>
-                                )}
+                                <div className="flex flex-col items-center gap-1">
+                                  {item.liveSales > 0 ? (
+                                    <div className="inline-block px-2 py-1 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-900 text-[11px] font-bold">
+                                      <span className="block text-[9px] uppercase text-indigo-600">POS Kasir</span>
+                                      -{item.liveSales} {item.unit}
+                                    </div>
+                                  ) : !item.hasPostCountAdjustment ? (
+                                    <span className="text-slate-300">-</span>
+                                  ) : null}
+                                  {item.hasPostCountAdjustment && (
+                                    <div
+                                      title={`Mutasi sistem setelah hitung fisik (${item.countedAt || 'sesi ini'}): ${item.postCountDelta > 0 ? '+' : ''}${item.postCountDelta} ${item.unit}. Otomatis disinkronkan ke stok akhir.`}
+                                      className="inline-block px-2 py-1 bg-emerald-50 border border-emerald-300 rounded-lg text-emerald-900 text-[10px] font-extrabold leading-tight"
+                                    >
+                                      <span className="block text-[8px] uppercase text-emerald-700 tracking-wide">
+                                        Auto-Sinkron
+                                      </span>
+                                      {item.postCountDelta > 0 ? '+' : ''}
+                                      {item.postCountDelta} {item.unit}
+                                      <span className="block text-[8px] font-semibold text-emerald-700">
+                                        pasca-hitung
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
                               </td>
                             )}
 
@@ -3334,9 +3412,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                         placeholder={Math.floor(batch.systemStock / item.ratio).toString()}
                                         className={`w-full py-1.5 px-2 text-center font-mono font-black text-xs rounded-xl border outline-none transition shadow-2xs disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed ${
                                           isBatchFilled
-                                            ? batchParsed === batch.systemStock
+                                            ? batchEffective === batch.systemStock
                                               ? 'bg-emerald-50 border-emerald-400 text-emerald-950 focus:ring-2 focus:ring-emerald-500'
-                                              : batchParsed < batch.systemStock
+                                              : batchEffective < batch.systemStock
                                               ? 'bg-rose-50 border-rose-400 text-rose-950 focus:ring-2 focus:ring-rose-500'
                                               : 'bg-blue-50 border-blue-400 text-blue-950 focus:ring-2 focus:ring-blue-500'
                                             : 'bg-white border-slate-300 text-slate-900 focus:ring-2 focus:ring-indigo-500'
@@ -3373,9 +3451,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                         placeholder={(batch.systemStock % item.ratio).toString()}
                                         className={`w-full py-1.5 px-2 text-center font-mono font-black text-xs rounded-xl border outline-none transition shadow-2xs disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed ${
                                           isBatchFilled
-                                            ? batchParsed === batch.systemStock
+                                            ? batchEffective === batch.systemStock
                                               ? 'bg-emerald-50 border-emerald-400 text-emerald-950 focus:ring-2 focus:ring-emerald-500'
-                                              : batchParsed < batch.systemStock
+                                              : batchEffective < batch.systemStock
                                               ? 'bg-rose-50 border-rose-400 text-rose-950 focus:ring-2 focus:ring-rose-500'
                                               : 'bg-blue-50 border-blue-400 text-blue-950 focus:ring-2 focus:ring-blue-500'
                                             : 'bg-white border-slate-300 text-slate-900 focus:ring-2 focus:ring-indigo-500'
@@ -3387,17 +3465,28 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                     </div>
                                   </div>
 
-                                  {/* Live Formula & Total Display */}
+                                  {/* Live Formula & Total Display + Case B Post-Count Auto-Sync Formula */}
                                   {isBatchFilled ? (
-                                    <div className="px-2 py-0.5 bg-slate-100 rounded-lg border border-slate-200 text-[10px] font-mono font-bold text-slate-700 flex flex-wrap items-center justify-center gap-1">
-                                      <span className="text-slate-500 font-sans text-[9px]">
-                                        {batchCount > 1 ? `Subtotal Batch #${bIdx + 1}:` : 'Total:'}
-                                      </span>
-                                      <strong className="text-slate-950">{batchParsed}</strong>
-                                      <span>{item.unit}</span>
-                                      <span className="text-[9px] text-slate-400 font-normal">
-                                        ({batch.physicalBesar || 0}×{item.ratio} + {batch.physicalKecil || 0})
-                                      </span>
+                                    <div className="flex flex-col items-center gap-1">
+                                      <div className="px-2 py-0.5 bg-slate-100 rounded-lg border border-slate-200 text-[10px] font-mono font-bold text-slate-700 flex flex-wrap items-center justify-center gap-1">
+                                        <span className="text-slate-500 font-sans text-[9px]">
+                                          {batchCount > 1 ? `Hitung Batch #${bIdx + 1}:` : 'Saat Hitung:'}
+                                        </span>
+                                        <strong className="text-slate-950">{batchParsed}</strong>
+                                        <span>{item.unit}</span>
+                                        <span className="text-[9px] text-slate-400 font-normal">
+                                          ({batch.physicalBesar || 0}×{item.ratio} + {batch.physicalKecil || 0})
+                                        </span>
+                                      </div>
+                                      {batchHasPostDelta && (
+                                        <div className="px-2 py-0.5 bg-emerald-50 rounded-lg border border-emerald-300 text-[10px] font-mono font-bold text-emerald-900 text-center">
+                                          {batchParsed} {batch.postCountDelta > 0 ? '+' : '−'}{' '}
+                                          {Math.abs(batch.postCountDelta)} (pasca-hitung) →{' '}
+                                          <strong className="text-emerald-950">
+                                            Efektif: {batchEffective} {item.unit}
+                                          </strong>
+                                        </div>
+                                      )}
                                     </div>
                                   ) : (
                                     <span className="text-[9px] text-slate-400 font-mono">
@@ -3423,15 +3512,22 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                     placeholder={batch.systemStock.toString()}
                                     className={`w-24 p-2 text-center font-mono font-black text-sm rounded-xl border outline-none transition shadow-2xs disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed ${
                                       isBatchFilled
-                                        ? batchParsed === batch.systemStock
+                                        ? batchEffective === batch.systemStock
                                           ? 'bg-emerald-50 border-emerald-400 text-emerald-950 focus:ring-2 focus:ring-emerald-500'
-                                          : batchParsed < batch.systemStock
+                                          : batchEffective < batch.systemStock
                                           ? 'bg-rose-50 border-rose-400 text-rose-950 focus:ring-2 focus:ring-rose-500'
                                           : 'bg-blue-50 border-blue-400 text-blue-950 focus:ring-2 focus:ring-blue-500'
                                         : 'bg-white border-slate-300 text-slate-900 focus:ring-2 focus:ring-indigo-500'
                                     }`}
                                   />
                                   <span className="text-[10px] font-bold text-slate-500">{item.unit}</span>
+                                  {batchHasPostDelta && (
+                                    <div className="px-2 py-0.5 bg-emerald-50 rounded-lg border border-emerald-300 text-[9px] font-mono font-bold text-emerald-900 text-center leading-tight">
+                                      {batchParsed} {batch.postCountDelta > 0 ? '+' : '−'}{' '}
+                                      {Math.abs(batch.postCountDelta)} →{' '}
+                                      <strong className="text-emerald-950">Efektif: {batchEffective}</strong>
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </td>
@@ -3556,9 +3652,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                               <td rowSpan={batchCount} className="p-3 text-center font-mono font-bold text-xs align-top">
                                 {item.hasCounted ? (
                                   <div className="space-y-1">
-                                    {batchCount > 1 && (
+                                    {(batchCount > 1 || item.hasPostCountAdjustment) && (
                                       <div className="text-[10px] bg-slate-100 text-slate-800 px-2 py-0.5 rounded-md border border-slate-200 font-bold">
-                                        Total Fisik: {item.parsedPhysical} {item.unit}
+                                        {item.hasPostCountAdjustment ? 'Fisik Efektif:' : 'Total Fisik:'} {item.parsedPhysical} {item.unit}
                                       </div>
                                     )}
                                     {item.difference === 0 ? (
@@ -3738,6 +3834,20 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                     </strong>
                   </div>
                 </div>
+                {stats.postCountAdjustedCount > 0 && (
+                  <div className="mt-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-[11px] leading-relaxed">
+                    <strong className="block text-emerald-900">
+                      Sinkronisasi Otomatis Transaksi Pasca-Hitung Aktif ({stats.postCountAdjustedCount} Produk):
+                    </strong>
+                    Terdapat pergerakan stok kasir/mutasi sebesar{' '}
+                    <strong className="font-mono">
+                      {stats.postCountNetDeltaTotal > 0 ? '+' : ''}
+                      {stats.postCountNetDeltaTotal} unit
+                    </strong>{' '}
+                    yang terjadi <em>setelah</em> angka fisik diketik. Sistem otomatis menghitung{' '}
+                    <strong>Stok Akhir = Fisik Saat Hitung + Mutasi Pasca-Hitung</strong> sehingga penjualan POS tidak tertimpa dan tidak menimbulkan selisih semu.
+                  </div>
+                )}
                 {stats.hppUpdatedCount > 0 && (
                   <div className="mt-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-bold">
                     Pembaruan HPP &amp; Harga Jual (+%Markup): {stats.hppUpdatedCount} Produk
