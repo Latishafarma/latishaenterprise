@@ -1073,8 +1073,8 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
       {/* Edit Record Modal Dialog */}
       {editingRecord && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-3xl shadow-2xl overflow-hidden border border-slate-200 my-6">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(96vw,900px)] max-w-[min(97vw,1240px)] shadow-2xl overflow-hidden border border-slate-200 my-auto">
             {/* Modal Header */}
             <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center">
               <div>

@@ -3287,8 +3287,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
       {/* Payment Modal & Receipt Form */}
       {showPaymentModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden border border-slate-200">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] shadow-2xl overflow-hidden border border-slate-200 my-auto">
             <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center">
               <h3 className="font-extrabold text-sm uppercase tracking-wide">
                 Pembayaran Transaksi Kasir
@@ -3558,8 +3558,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
       {/* MODAL 1: BUKA KASIR (MULAI SHIFT & MODAL AWAL / CASH FLOAT) */}
       {showOpenShiftModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,520px)] max-w-[min(96vw,840px)] shadow-2xl overflow-hidden border border-slate-200 my-auto animate-in fade-in zoom-in-95">
             <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-400/30">
@@ -3698,8 +3698,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
       {/* MODAL 2: FORMULIR TUTUP KASIR & RINCIAN NOMINAL UANG FISIK (DENOMINASI) */}
       {showCloseShiftModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl w-full max-w-3xl shadow-2xl overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 flex flex-col max-h-[92vh]">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,880px)] max-w-[97vw] shadow-2xl overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 flex flex-col max-h-[92vh] my-auto">
             {/* Header */}
             <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center shrink-0">
               <div className="flex items-center gap-2.5">

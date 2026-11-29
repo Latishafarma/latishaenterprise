@@ -1305,8 +1305,8 @@ export const BranchSyncView: React.FC<BranchSyncViewProps> = ({
 
       {/* MODAL 1: Tambah Cabang Baru */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-fit min-w-[min(95vw,540px)] max-w-[min(96vw,880px)] overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
             <div className="p-4 bg-gradient-to-r from-sky-600 to-indigo-700 text-white flex justify-between items-center">
               <div className="flex items-center gap-2">
                 <Building2 className="w-5 h-5" />
@@ -1508,8 +1508,8 @@ export const BranchSyncView: React.FC<BranchSyncViewProps> = ({
 
       {/* MODAL 3: Edit Cabang & Konfigurasi Pusat Induk */}
       {showEditModal && branchToEdit && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
             <div
               className={`p-4 text-white flex justify-between items-center ${
                 editIsCentral

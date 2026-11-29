@@ -3339,8 +3339,8 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
       {/* Cart & Self-Checkout Modal / Bottom Sheet */}
       {isCartOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4">
-          <div className="bg-white w-full sm:max-w-xl max-h-[92vh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 overflow-y-auto">
+          <div className="bg-white w-full sm:w-fit sm:min-w-[min(96vw,680px)] max-w-[min(97vw,1080px)] max-h-[92vh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden sm:my-auto">
             {/* Modal Header */}
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0 bg-slate-50">
               <div className="flex items-center gap-2.5">
@@ -4318,8 +4318,8 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
       {/* MODAL FORM TAMBAH MITRA (Sama dengan Form Tambah Mitra di Aplikasi Utama) */}
       {showJadiMitraModal && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[70] flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[70] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto animate-in fade-in zoom-in-95">
             <div className="p-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <Handshake className="w-5 h-5 text-emerald-400" />

@@ -810,7 +810,7 @@ export interface CartItem {
 export interface Transaction {
   id: string;
   date: string;
-  type: 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR_PENJUALAN' | string;
+  type: 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR_PENJUALAN' | 'PIUTANG_AWAL' | string;
   kasir: string;
   customerName: string;
   customerAddress?: string;
@@ -845,11 +845,13 @@ export interface Transaction {
   assignedStaff?: StaffFeeItem[];
   items: CartItem[];
   branchId: string;
+  recordType?: 'SALE' | 'OPENING_RECEIVABLE';
 }
 
 export interface PurchaseItem {
   medicineId?: string;
   name: string;
+  orderedQty?: number;
   qty: number;
   unit: string;
   batchNo: string;
@@ -857,6 +859,7 @@ export interface PurchaseItem {
   price: number;
   disc: number;
   subtotal: number;
+  rack?: string;
 }
 
 export interface PurchaseInvoice {
@@ -881,6 +884,8 @@ export interface PurchaseInvoice {
   recordType?: 'PURCHASE_INVOICE' | 'OPENING_DEBT';
   processingStatus?: 'DRAFT' | 'PROCESSED';
   processedAt?: string;
+  poNumber?: string;
+  receivedBy?: string;
   notes?: string;
 }
 

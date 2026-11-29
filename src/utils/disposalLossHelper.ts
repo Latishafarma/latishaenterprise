@@ -259,3 +259,192 @@ export function summarizeDisposalLosses(
     totalLoss
   };
 }
+
+export function parseExpiryDateForMonitor(raw?: string): { date: Date; iso: string } | null {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed || trimmed === '-' || trimmed.toLowerCase() === 'n/a') return null;
+
+  // YYYY-MM-DD
+  let m = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      const dt = new Date(y, mo - 1, d);
+      if (!isNaN(dt.getTime())) {
+        return {
+          date: dt,
+          iso: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+        };
+      }
+    }
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY
+  m = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (m) {
+    const d = Number(m[1]);
+    const mo = Number(m[2]);
+    const y = Number(m[3]);
+    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      const dt = new Date(y, mo - 1, d);
+      if (!isNaN(dt.getTime())) {
+        return {
+          date: dt,
+          iso: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+        };
+      }
+    }
+  }
+
+  // YYYY-MM (end of month)
+  m = trimmed.match(/^(\d{4})[-/](\d{1,2})$/);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12) {
+      const dt = new Date(y, mo, 0);
+      return {
+        date: dt,
+        iso: `${y}-${String(mo).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+      };
+    }
+  }
+
+  // MM/YYYY or MM-YYYY (end of month)
+  m = trimmed.match(/^(\d{1,2})[-/](\d{4})$/);
+  if (m) {
+    const mo = Number(m[1]);
+    const y = Number(m[2]);
+    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12) {
+      const dt = new Date(y, mo, 0);
+      return {
+        date: dt,
+        iso: `${y}-${String(mo).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+      };
+    }
+  }
+
+  const parsed = new Date(trimmed);
+  if (!isNaN(parsed.getTime()) && parsed.getFullYear() >= 1990 && parsed.getFullYear() <= 2100) {
+    const y = parsed.getFullYear();
+    const mo = parsed.getMonth() + 1;
+    const d = parsed.getDate();
+    return {
+      date: new Date(y, mo - 1, d),
+      iso: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    };
+  }
+  return null;
+}
+
+export function createDisposedBatchMatcher(params: {
+  disposalHistory?: ProductDisposalRecord[];
+  stockMutations?: StockMutation[];
+}): (candidate: {
+  medicineId: string;
+  batchId?: string;
+  batchNo?: string;
+  expDateIso: string;
+  stock: number;
+}) => boolean {
+  const { disposalHistory = [], stockMutations = [] } = params;
+  const normalizeBatchKey = (raw?: string): string => {
+    const clean = String(raw || '').trim().toLowerCase();
+    return clean === '-' || clean === 'n/a' ? '' : clean;
+  };
+  const normalizeExpKey = (raw?: string): string => {
+    const parsed = parseExpiryDateForMonitor(raw);
+    if (parsed) return parsed.iso;
+    return String(raw || '').trim();
+  };
+
+  const byBatchId = new Set<string>();
+  const byMedBatchExp = new Set<string>();
+  const byMedExpNoBatch = new Set<string>();
+  const byMedExpAnyBatch = new Set<string>();
+  const byMedNoExp = new Set<string>();
+
+  const registerDisposedItem = (item: {
+    medicineId?: string;
+    batchId?: string;
+    batchNo?: string;
+    expDate?: string;
+  }) => {
+    const medId = String(item.medicineId || '').trim();
+    if (!medId) return;
+    const bId = String(item.batchId || '').trim();
+    const bNo = normalizeBatchKey(item.batchNo);
+    const expIso = normalizeExpKey(item.expDate);
+
+    if (bId) {
+      byBatchId.add(`${medId}::${bId}`);
+    }
+    if (expIso) {
+      byMedBatchExp.add(`${medId}::${bNo}::${expIso}`);
+      byMedExpAnyBatch.add(`${medId}::${expIso}`);
+      if (!bNo) {
+        byMedExpNoBatch.add(`${medId}::${expIso}`);
+      }
+    } else {
+      byMedNoExp.add(medId);
+    }
+  };
+
+  disposalHistory.forEach((rec) => {
+    (rec.items || []).forEach((it) => {
+      registerDisposedItem({
+        medicineId: it.medicineId,
+        batchId: it.batchId,
+        batchNo: it.batchNo,
+        expDate: it.expDate
+      });
+    });
+  });
+
+  const deletedBaSet = getDeletedDisposalBaSet();
+  stockMutations.forEach((mut) => {
+    if (mut.type !== 'PEMUSNAHAN') return;
+    const refKey = String(mut.refNo || '').trim().toUpperCase();
+    if (refKey && deletedBaSet.has(refKey)) return;
+    if (Array.isArray(mut.batchDetails) && mut.batchDetails.length > 0) {
+      mut.batchDetails.forEach((bd) => {
+        registerDisposedItem({
+          medicineId: mut.medicineId,
+          batchNo: bd.batchNo || mut.batchNo,
+          expDate: bd.expDate || mut.expDate
+        });
+      });
+    } else {
+      registerDisposedItem({
+        medicineId: mut.medicineId,
+        batchNo: mut.batchNo,
+        expDate: mut.expDate
+      });
+    }
+  });
+
+  return (candidate) => {
+    const medId = String(candidate.medicineId || '').trim();
+    if (!medId) return false;
+    const bId = String(candidate.batchId || '').trim();
+    const bNo = normalizeBatchKey(candidate.batchNo);
+    const expIso = String(candidate.expDateIso || '').trim();
+
+    if (bId && byBatchId.has(`${medId}::${bId}`)) return true;
+    if (expIso && byMedBatchExp.has(`${medId}::${bNo}::${expIso}`)) return true;
+    if (
+      expIso &&
+      (!bNo
+        ? byMedExpAnyBatch.has(`${medId}::${expIso}`)
+        : byMedExpNoBatch.has(`${medId}::${expIso}`))
+    ) {
+      return true;
+    }
+    if (candidate.stock <= 0 && byMedNoExp.has(medId)) return true;
+    return false;
+  };
+}
+

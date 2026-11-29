@@ -43,6 +43,7 @@ import {
   ReceivablePaymentRecord,
   CashFlowRecord,
   Supplier,
+  Mitra,
   Branch
 } from '../types';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
@@ -57,8 +58,11 @@ import {
   deletePurchaseInvoiceFromSupabase,
   isDemoPurchaseInvoiceId,
   isOpeningDebtInvoice,
+  isOpeningReceivableTransaction,
   fetchTransactionsFromSupabase,
   syncTransactionToSupabase,
+  seedTransactionsToSupabase,
+  deleteTransactionsFromSupabase,
   fetchDebtPaymentsFromSupabase,
   syncDebtPaymentToSupabase,
   seedDebtPaymentsToSupabase,
@@ -93,6 +97,7 @@ interface DebtReceivableViewProps {
   purchaseInvoices: PurchaseInvoice[];
   transactions: Transaction[];
   suppliers?: Supplier[];
+  mitraList?: Mitra[];
   branches?: Branch[];
   currentBranch?: Branch;
   onUpdatePurchaseInvoices: (
@@ -104,6 +109,7 @@ interface DebtReceivableViewProps {
     transactions: Transaction[],
     options?: { skipRemoteUpload?: boolean }
   ) => void;
+  onDeleteOpeningReceivableRecord?: (id: string) => void;
   userName?: string;
   onAddAuditLog?: (module: string, action: string) => void;
   isDemoSandbox?: boolean;
@@ -113,11 +119,13 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   purchaseInvoices,
   transactions,
   suppliers = [],
+  mitraList = [],
   branches = [],
   currentBranch,
   onUpdatePurchaseInvoices,
   onDeleteOpeningDebtRecord,
   onUpdateTransactions,
+  onDeleteOpeningReceivableRecord,
   userName = 'apt. Mardin, S.Farm',
   onAddAuditLog,
   isDemoSandbox = false
@@ -131,6 +139,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'belum_lunas' | 'sebagian' | 'lunas' | 'overdue'>('all');
   const [debtSourceFilter, setDebtSourceFilter] = useState<'all' | 'purchase' | 'opening'>('all');
+  const [receivableSourceFilter, setReceivableSourceFilter] = useState<'all' | 'sales' | 'opening'>('all');
   const [debtSortKey, setDebtSortKey] = useState<'date' | 'dueDate' | null>(null);
   const [debtSortOrder, setDebtSortOrder] = useState<'asc' | 'desc'>('asc');
   const [showPbfSummaryPanel, setShowPbfSummaryPanel] = useState<boolean>(true);
@@ -374,7 +383,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     try {
       clearSupabaseTableSchemaCache();
 
-      // Replay pending purchase invoice deletes first so deleted records never resurrect
+      // Replay pending deletes first so deleted records never resurrect
       const pendingDeleteInvIds = getPendingDeleteIds('purchase_invoices');
       if (pendingDeleteInvIds.length > 0) {
         for (const delId of pendingDeleteInvIds) {
@@ -383,6 +392,14 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           }));
           if (delRes.success) confirmCloudDeletes('purchase_invoices', [delId]);
         }
+      }
+
+      const pendingDeleteTrxIds = getPendingDeleteIds('transactions');
+      if (pendingDeleteTrxIds.length > 0) {
+        const delTrxRes = await deleteTransactionsFromSupabase(pendingDeleteTrxIds).catch(() => ({
+          success: false
+        }));
+        if (delTrxRes.success) confirmCloudDeletes('transactions', pendingDeleteTrxIds);
       }
 
       const [invRes, trxRes, debtPayRes, recPayRes, cfRes] = await Promise.all([
@@ -476,6 +493,21 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         transactions
           .filter((t) => t.id && !deletedTrxSet.has(t.id))
           .forEach((t) => localTrxMap.set(t.id, t));
+
+        const pendingLocalTrx = Array.from(localTrxMap.values()).filter((t) =>
+          pendingTrxSyncSet.has(t.id)
+        );
+        if (pendingLocalTrx.length > 0) {
+          const seedTrxRes = await seedTransactionsToSupabase(pendingLocalTrx).catch(() => ({
+            success: false
+          }));
+          if (seedTrxRes.success) {
+            confirmCloudSync(
+              'transactions',
+              pendingLocalTrx.map((t) => t.id)
+            );
+          }
+        }
 
         const trxMap = new Map<string, Transaction>(localTrxMap);
         trxRes.data.forEach((remoteTrx) => {
@@ -574,6 +606,106 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [openingDebtError, setOpeningDebtError] = useState<string | null>(null);
   const [isSavingOpeningDebt, setIsSavingOpeningDebt] = useState(false);
   const [deleteOpeningTarget, setDeleteOpeningTarget] = useState<PurchaseInvoice | null>(null);
+
+  // Opening Receivable (Piutang Awal) Modal States
+  const [isOpeningReceivableModalOpen, setIsOpeningReceivableModalOpen] = useState(false);
+  const [editingOpeningReceivableId, setEditingOpeningReceivableId] = useState<string | null>(null);
+  const [openingReceivableError, setOpeningReceivableError] = useState<string | null>(null);
+  const [isSavingOpeningReceivable, setIsSavingOpeningReceivable] = useState(false);
+  const [deleteOpeningReceivableTarget, setDeleteOpeningReceivableTarget] = useState<Transaction | null>(null);
+
+  // Searchable Mitra Faskes combobox states for Opening Receivable Modal
+  const openingMitraContainerRef = useRef<HTMLDivElement | null>(null);
+  const [openingMitraSearch, setOpeningMitraSearch] = useState('');
+  const [isOpeningMitraDropdownOpen, setIsOpeningMitraDropdownOpen] = useState(false);
+  const [isMitraSearchFiltering, setIsMitraSearchFiltering] = useState(false);
+  const [activeMitraIndex, setActiveMitraIndex] = useState(0);
+
+  const [openingReceivableForm, setOpeningReceivableForm] = useState<{
+    customerMode: 'mitra' | 'custom';
+    selectedMitraId: string;
+    customerName: string;
+    customerPhone: string;
+    customerAddress: string;
+    referenceNo: string;
+    date: string;
+    term: string;
+    dueDate: string;
+    totalTagihan: number;
+    priorPaidAmount: number;
+    branchId: string;
+    notes: string;
+  }>({
+    customerMode: mitraList.length > 0 ? 'mitra' : 'custom',
+    selectedMitraId: '',
+    customerName: '',
+    customerPhone: '',
+    customerAddress: '',
+    referenceNo: '',
+    date: new Date().toISOString().split('T')[0],
+    term: '30 Hari',
+    dueDate: '',
+    totalTagihan: 0,
+    priorPaidAmount: 0,
+    branchId: currentBranch?.id || branches[0]?.id || 'BR-01',
+    notes: ''
+  });
+
+  const filteredOpeningMitra = useMemo(() => {
+    const q = isMitraSearchFiltering ? openingMitraSearch.trim().toLowerCase() : '';
+    if (!q) return mitraList;
+    return mitraList.filter((m) => {
+      return (
+        m.name.toLowerCase().includes(q) ||
+        (m.picName || '').toLowerCase().includes(q) ||
+        (m.phone || '').toLowerCase().includes(q) ||
+        (m.address || '').toLowerCase().includes(q) ||
+        (m.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [mitraList, openingMitraSearch, isMitraSearchFiltering]);
+
+  const selectedOpeningMitra = useMemo(
+    () => mitraList.find((m) => m.id === openingReceivableForm.selectedMitraId) || null,
+    [mitraList, openingReceivableForm.selectedMitraId]
+  );
+
+  useEffect(() => {
+    if (!isOpeningMitraDropdownOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        openingMitraContainerRef.current &&
+        !openingMitraContainerRef.current.contains(event.target as Node)
+      ) {
+        setIsOpeningMitraDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isOpeningMitraDropdownOpen]);
+
+  // Multi-select Checkbox States (Hutang PBF & Piutang)
+  const [selectedDebtIds, setSelectedDebtIds] = useState<string[]>([]);
+  const [isBulkPayDebtModalOpen, setIsBulkPayDebtModalOpen] = useState(false);
+  const [bulkDebtAmounts, setBulkDebtAmounts] = useState<Record<string, number>>({});
+  const [bulkDebtForm, setBulkDebtForm] = useState({
+    paymentMethod: 'Transfer Bank (BCA 827-092-1122)',
+    paymentDate: new Date().toISOString().split('T')[0],
+    referenceNo: '',
+    notes: ''
+  });
+  const [bulkDebtError, setBulkDebtError] = useState<string | null>(null);
+
+  const [selectedReceivableIds, setSelectedReceivableIds] = useState<string[]>([]);
+  const [isBulkPayReceivableModalOpen, setIsBulkPayReceivableModalOpen] = useState(false);
+  const [bulkReceivableAmounts, setBulkReceivableAmounts] = useState<Record<string, number>>({});
+  const [bulkReceivableForm, setBulkReceivableForm] = useState({
+    paymentMethod: 'Kas Apotek (Tunai)',
+    paymentDate: new Date().toISOString().split('T')[0],
+    referenceNo: '',
+    notes: ''
+  });
+  const [bulkReceivableError, setBulkReceivableError] = useState<string | null>(null);
   // Custom Termin Tempo Options (default + user-added persisted locally)
   const DEFAULT_DEBT_TERMS = useMemo(
     () => [
@@ -873,11 +1005,13 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       });
   }, [purchaseInvoices]);
 
-  // 2. DATA PIUTANG (Dari transactions)
-  // Menangkap transaksi tempo, faktur penjualan mitra, atau transaksi dengan sisa piutang > 0
+  // 2. DATA PIUTANG (Dari transactions & Pencatatan Piutang Awal)
+  // Menangkap transaksi tempo, faktur penjualan mitra, piutang awal, atau transaksi dengan sisa piutang > 0
   const receivableItems = useMemo(() => {
     return transactions
       .filter((trx) => {
+        if (trx.status === 'Dibatalkan' || trx.status === 'Diretur') return false;
+        if (isOpeningReceivableTransaction(trx)) return true;
         const isTempoMethod =
           trx.paymentMethod?.toLowerCase().includes('tempo') ||
           trx.paymentMethod?.toLowerCase().includes('piutang') ||
@@ -944,6 +1078,10 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const openingDebtCount = useMemo(() => {
     return debtItems.filter((it) => isOpeningDebtInvoice(it)).length;
   }, [debtItems]);
+
+  const openingReceivableCount = useMemo(() => {
+    return receivableItems.filter((it) => isOpeningReceivableTransaction(it)).length;
+  }, [receivableItems]);
 
   // Ringkasan hutang aktif per PBF (jatuh tempo <= 30 hari ke depan, terlambat, dan total keseluruhan)
   const pbfDebtSummary = useMemo(() => {
@@ -1031,6 +1169,19 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     return map;
   }, [debtPayments]);
 
+  const receivablePaymentStatsByTrxId = useMemo(() => {
+    const map = new Map<string, { count: number; totalPaid: number }>();
+    receivablePayments.forEach((p) => {
+      if (!p.transactionId) return;
+      const cur = map.get(p.transactionId) || { count: 0, totalPaid: 0 };
+      map.set(p.transactionId, {
+        count: cur.count + 1,
+        totalPaid: cur.totalPaid + (Number(p.amount) || 0)
+      });
+    });
+    return map;
+  }, [receivablePayments]);
+
   const toDebtSortTimestamp = (dateStr?: string): number | null => {
     const raw = (dateStr || '').trim();
     if (!raw) return null;
@@ -1105,10 +1256,15 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   // Filtered Receivable List
   const filteredReceivableList = useMemo(() => {
     return receivableItems.filter((trx) => {
+      if (receivableSourceFilter === 'opening' && !isOpeningReceivableTransaction(trx)) return false;
+      if (receivableSourceFilter === 'sales' && isOpeningReceivableTransaction(trx)) return false;
+
+      const q = searchTerm.toLowerCase();
       const matchSearch =
-        trx.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        trx.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (trx.kasir && trx.kasir.toLowerCase().includes(searchTerm.toLowerCase()));
+        trx.id.toLowerCase().includes(q) ||
+        trx.customerName.toLowerCase().includes(q) ||
+        (trx.kasir && trx.kasir.toLowerCase().includes(q)) ||
+        (trx.description && trx.description.toLowerCase().includes(q));
 
       if (!matchSearch) return false;
 
@@ -1120,7 +1276,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 
       return true;
     });
-  }, [receivableItems, searchTerm, statusFilter]);
+  }, [receivableItems, receivableSourceFilter, searchTerm, statusFilter]);
 
   const [debtPage, setDebtPage] = useState(1);
   const [debtPageSize, setDebtPageSize] = useState<number>(25);
@@ -1132,7 +1288,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   useEffect(() => {
     setDebtPage(1);
     setReceivablePage(1);
-  }, [searchTerm, statusFilter, debtSourceFilter]);
+  }, [searchTerm, statusFilter, debtSourceFilter, receivableSourceFilter]);
 
   const debtTotalPages = Math.max(1, Math.ceil(filteredDebtList.length / debtPageSize));
   const safeDebtPage = Math.min(debtPage, debtTotalPages);
@@ -1154,6 +1310,117 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     const start = (safeCashPage - 1) * cashPageSize;
     return cashFlowRecords.slice(start, start + cashPageSize);
   }, [cashFlowRecords, safeCashPage, cashPageSize]);
+
+  // Auto-prune selected debt/receivable IDs if an item becomes fully paid or removed
+  useEffect(() => {
+    const unpaidIds = new Set(
+      debtItems
+        .filter((inv) => !(inv.status === 'Lunas' || inv.calculatedRemaining <= 0))
+        .map((inv) => inv.id)
+    );
+    setSelectedDebtIds((prev) => {
+      const next = prev.filter((id) => unpaidIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [debtItems]);
+
+  useEffect(() => {
+    const unpaidIds = new Set(
+      receivableItems
+        .filter((trx) => !(trx.calculatedStatus === 'Lunas' || trx.calculatedRemaining <= 0))
+        .map((trx) => trx.id)
+    );
+    setSelectedReceivableIds((prev) => {
+      const next = prev.filter((id) => unpaidIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [receivableItems]);
+
+  const selectedDebtItems = useMemo(() => {
+    const idSet = new Set(selectedDebtIds);
+    return debtItems.filter(
+      (inv) => idSet.has(inv.id) && !(inv.status === 'Lunas' || inv.calculatedRemaining <= 0)
+    );
+  }, [debtItems, selectedDebtIds]);
+
+  const selectedDebtTotalRemaining = useMemo(
+    () => selectedDebtItems.reduce((sum, inv) => sum + inv.calculatedRemaining, 0),
+    [selectedDebtItems]
+  );
+
+  const selectableDebtPageItems = useMemo(
+    () =>
+      paginatedDebtList.filter(
+        (inv) => !(inv.status === 'Lunas' || inv.calculatedRemaining <= 0)
+      ),
+    [paginatedDebtList]
+  );
+
+  const allDebtPageSelected =
+    selectableDebtPageItems.length > 0 &&
+    selectableDebtPageItems.every((inv) => selectedDebtIds.includes(inv.id));
+  const someDebtPageSelected =
+    selectableDebtPageItems.some((inv) => selectedDebtIds.includes(inv.id)) &&
+    !allDebtPageSelected;
+
+  const toggleSelectDebtId = (id: string) => {
+    setSelectedDebtIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllDebtPage = () => {
+    const pageIds = selectableDebtPageItems.map((inv) => inv.id);
+    if (allDebtPageSelected) {
+      const pageSet = new Set(pageIds);
+      setSelectedDebtIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      setSelectedDebtIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const selectedReceivableItems = useMemo(() => {
+    const idSet = new Set(selectedReceivableIds);
+    return receivableItems.filter(
+      (trx) => idSet.has(trx.id) && !(trx.calculatedStatus === 'Lunas' || trx.calculatedRemaining <= 0)
+    );
+  }, [receivableItems, selectedReceivableIds]);
+
+  const selectedReceivableTotalRemaining = useMemo(
+    () => selectedReceivableItems.reduce((sum, trx) => sum + trx.calculatedRemaining, 0),
+    [selectedReceivableItems]
+  );
+
+  const selectableReceivablePageItems = useMemo(
+    () =>
+      paginatedReceivableList.filter(
+        (trx) => !(trx.calculatedStatus === 'Lunas' || trx.calculatedRemaining <= 0)
+      ),
+    [paginatedReceivableList]
+  );
+
+  const allReceivablePageSelected =
+    selectableReceivablePageItems.length > 0 &&
+    selectableReceivablePageItems.every((trx) => selectedReceivableIds.includes(trx.id));
+  const someReceivablePageSelected =
+    selectableReceivablePageItems.some((trx) => selectedReceivableIds.includes(trx.id)) &&
+    !allReceivablePageSelected;
+
+  const toggleSelectReceivableId = (id: string) => {
+    setSelectedReceivableIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllReceivablePage = () => {
+    const pageIds = selectableReceivablePageItems.map((trx) => trx.id);
+    if (allReceivablePageSelected) {
+      const pageSet = new Set(pageIds);
+      setSelectedReceivableIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      setSelectedReceivableIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
 
   // ACTION: Buka Modal Bayar Hutang (PBF)
   const handleOpenPayDebt = (inv: PurchaseInvoice & { calculatedRemaining: number; calculatedPaid: number }) => {
@@ -1840,6 +2107,673 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     showToast(`Pencatatan hutang awal #${target.invoiceNo} (${target.pbfName}) berhasil dihapus.`);
   };
 
+  // =========================================================================
+  // HANDLERS: PEMBAYARAN MULTI-FAKTUR HUTANG PBF (CHECKBOX BULK PAYMENT)
+  // =========================================================================
+  const handleOpenBulkPayDebt = () => {
+    if (selectedDebtItems.length === 0) return;
+    setBulkDebtError(null);
+    const initialAmounts: Record<string, number> = {};
+    selectedDebtItems.forEach((inv) => {
+      initialAmounts[inv.id] = inv.calculatedRemaining;
+    });
+    setBulkDebtAmounts(initialAmounts);
+    const defaultChoice =
+      allDebtPaymentMethodOptions.find((m) => m.value === 'Transfer Bank (BCA 827-092-1122)')?.value ||
+      allDebtPaymentMethodOptions[0]?.value ||
+      'Transfer Bank (BCA 827-092-1122)';
+    const distinctPbfs = Array.from(new Set(selectedDebtItems.map((i) => i.pbfName)));
+    setBulkDebtForm({
+      paymentMethod: defaultChoice,
+      paymentDate: new Date().toISOString().split('T')[0],
+      referenceNo: `TRF-BULK-${Date.now().toString().slice(-6)}`,
+      notes: `Pembayaran gabungan ${selectedDebtItems.length} faktur (${
+        distinctPbfs.length === 1 ? distinctPbfs[0] : `${distinctPbfs.length} Distributor`
+      })`
+    });
+    setIsBulkPayDebtModalOpen(true);
+  };
+
+  const handleProcessBulkDebtPayment = () => {
+    if (selectedDebtItems.length === 0) {
+      setIsBulkPayDebtModalOpen(false);
+      return;
+    }
+    setBulkDebtError(null);
+
+    // Validasi setiap faktur yang dipilih
+    const plan: Array<{
+      inv: (typeof selectedDebtItems)[number];
+      payAmount: number;
+      currentRemaining: number;
+      newPaid: number;
+      newRemaining: number;
+      newStatus: 'Lunas' | 'Sebagian' | 'Belum Lunas';
+    }> = [];
+
+    for (const inv of selectedDebtItems) {
+      const payAmount = Math.round(Number(bulkDebtAmounts[inv.id]) || 0);
+      const currentRemaining = inv.calculatedRemaining;
+      if (payAmount <= 0) {
+        setBulkDebtError(`Nominal pembayaran untuk faktur #${inv.invoiceNo} harus lebih dari Rp 0.`);
+        return;
+      }
+      if (payAmount > currentRemaining) {
+        setBulkDebtError(
+          `Nominal pembayaran faktur #${inv.invoiceNo} (Rp ${payAmount.toLocaleString('id-ID')}) melebihi sisa hutang (Rp ${currentRemaining.toLocaleString('id-ID')}).`
+        );
+        return;
+      }
+      const newPaid = inv.calculatedPaid + payAmount;
+      const newRemaining = Math.max(0, currentRemaining - payAmount);
+      const newStatus: 'Lunas' | 'Sebagian' | 'Belum Lunas' = newRemaining <= 0 ? 'Lunas' : 'Sebagian';
+      plan.push({ inv, payAmount, currentRemaining, newPaid, newRemaining, newStatus });
+    }
+
+    const updatedById = new Map<string, PurchaseInvoice>();
+    const newDebtPays: DebtPaymentRecord[] = [];
+    const newCashFlows: CashFlowRecord[] = [];
+    const tsBase = Date.now();
+    const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const nowIso = new Date().toISOString();
+
+    plan.forEach((entry, idx) => {
+      const { inv, payAmount, currentRemaining, newPaid, newRemaining, newStatus } = entry;
+      const updatedInv: PurchaseInvoice = {
+        ...inv,
+        status: newStatus,
+        paidAmount: newPaid,
+        remainingAmount: newRemaining
+      };
+      // Strip helper fields before saving
+      delete (updatedInv as any).calculatedPaid;
+      delete (updatedInv as any).calculatedRemaining;
+      delete (updatedInv as any).isOverdue;
+      delete (updatedInv as any).daysRemaining;
+      updatedById.set(inv.id, updatedInv);
+
+      const suffix = `${tsBase.toString().slice(-6)}-${idx + 1}`;
+      const payId = `PAY-HUTANG-${suffix}`;
+      newDebtPays.push({
+        id: payId,
+        invoiceId: inv.id,
+        invoiceNo: inv.invoiceNo,
+        pbfName: inv.pbfName,
+        paymentDate: bulkDebtForm.paymentDate,
+        amount: payAmount,
+        paymentMethod: bulkDebtForm.paymentMethod,
+        referenceNo: bulkDebtForm.referenceNo || undefined,
+        notes:
+          bulkDebtForm.notes ||
+          `Pembayaran gabungan faktur #${inv.invoiceNo} ke ${inv.pbfName}`,
+        petugas: userName,
+        previousBalance: currentRemaining,
+        remainingBalance: newRemaining,
+        createdAt: nowIso
+      });
+
+      newCashFlows.push({
+        id: `CSH-${suffix}`,
+        date: bulkDebtForm.paymentDate,
+        time: nowTime,
+        type: 'OUT',
+        category: 'Pembayaran Hutang PBF',
+        amount: payAmount,
+        referenceId: inv.id,
+        referenceNo: inv.invoiceNo,
+        partyName: inv.pbfName,
+        paymentMethod: bulkDebtForm.paymentMethod,
+        description:
+          bulkDebtForm.notes ||
+          `Pembayaran gabungan hutang ${isOpeningDebtInvoice(inv) ? 'awal distributor' : 'faktur PBF'} #${inv.invoiceNo}`,
+        petugas: userName,
+        createdAt: nowIso
+      });
+    });
+
+    const updatedInvoices = purchaseInvoices.map((inv) => updatedById.get(inv.id) || inv);
+    const changedInvoices = Array.from(updatedById.values());
+    const changedIds = changedInvoices
+      .map((i) => i.id)
+      .filter((id) => Boolean(id) && !isDemoPurchaseInvoiceId(id));
+
+    if (!isDemoSandbox && !isDemoMode() && changedIds.length > 0) {
+      markIdsPendingSync('purchase_invoices', changedIds);
+    }
+    onUpdatePurchaseInvoices(updatedInvoices, { skipRemoteUpload: true });
+
+    const nextDebtPayments = [...newDebtPays, ...debtPayments];
+    setDebtPayments(nextDebtPayments);
+    try {
+      demoSetItem('latisha_debt_payments', JSON.stringify(nextDebtPayments));
+    } catch {}
+
+    const nextCashFlow = [...newCashFlows, ...cashFlowRecords];
+    setCashFlowRecords(nextCashFlow);
+    try {
+      demoSetItem('latisha_cash_flow', JSON.stringify(nextCashFlow));
+    } catch {}
+
+    if (!isDemoSandbox && !isDemoMode()) {
+      if (changedInvoices.length > 0) {
+        seedPurchaseInvoicesToSupabase(changedInvoices)
+          .then((res) => {
+            if (res.needsTableSetup) setNeedsTableSetup(true);
+            if (res.success && changedIds.length > 0) {
+              confirmCloudSync('purchase_invoices', changedIds);
+            }
+          })
+          .catch(() => {});
+      }
+      seedDebtPaymentsToSupabase(newDebtPays)
+        .then((res) => {
+          if (res.needsTableSetup) setNeedsTableSetup(true);
+        })
+        .catch(() => {});
+      seedCashFlowsToSupabase(newCashFlows)
+        .then((res) => {
+          if (res.needsTableSetup) setNeedsTableSetup(true);
+        })
+        .catch(() => {});
+      setLastSyncedAt(
+        new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit'
+        })
+      );
+    }
+
+    const totalPrevBalance = plan.reduce((s, p) => s + p.currentRemaining, 0);
+    const totalPaidNow = plan.reduce((s, p) => s + p.payAmount, 0);
+    const totalRemAfter = plan.reduce((s, p) => s + p.newRemaining, 0);
+    const distinctPbfs = Array.from(new Set(plan.map((p) => p.inv.pbfName)));
+    const refSummary = plan.map((p) => p.inv.invoiceNo).join(', ');
+
+    if (onAddAuditLog) {
+      onAddAuditLog(
+        'Hutang & Piutang',
+        `Pembayaran massal ${plan.length} faktur hutang PBF (${refSummary}) sebesar Rp ${totalPaidNow.toLocaleString('id-ID')} via ${bulkDebtForm.paymentMethod}.`
+      );
+    }
+
+    setReceiptData({
+      type: 'HUTANG',
+      title: `BUKTI PENGELUARAN KAS / PEMBAYARAN GABUNGAN (${plan.length} FAKTUR PBF)`,
+      receiptNo: bulkDebtForm.referenceNo || `PAY-BULK-${tsBase.toString().slice(-6)}`,
+      date: bulkDebtForm.paymentDate,
+      partyName:
+        distinctPbfs.length === 1
+          ? distinctPbfs[0]
+          : `${distinctPbfs[0]} (+${distinctPbfs.length - 1} PBF lainnya)`,
+      referenceNo: refSummary,
+      amount: totalPaidNow,
+      paymentMethod: bulkDebtForm.paymentMethod,
+      petugas: userName,
+      notes: bulkDebtForm.notes,
+      previousBalance: totalPrevBalance,
+      remainingBalance: totalRemAfter
+    });
+
+    setIsBulkPayDebtModalOpen(false);
+    setSelectedDebtIds([]);
+    showToast(
+      `Pembayaran gabungan ${plan.length} faktur hutang PBF sebesar Rp ${totalPaidNow.toLocaleString('id-ID')} berhasil disimpan & disinkronkan!`
+    );
+  };
+
+  // =========================================================================
+  // HANDLERS: PELUNASAN MULTI-TAGIHAN PIUTANG (CHECKBOX BULK RECEIVABLE)
+  // =========================================================================
+  const handleOpenBulkPayReceivable = () => {
+    if (selectedReceivableItems.length === 0) return;
+    setBulkReceivableError(null);
+    const initialAmounts: Record<string, number> = {};
+    selectedReceivableItems.forEach((trx) => {
+      initialAmounts[trx.id] = trx.calculatedRemaining;
+    });
+    setBulkReceivableAmounts(initialAmounts);
+    const distinctParties = Array.from(new Set(selectedReceivableItems.map((t) => t.customerName)));
+    setBulkReceivableForm({
+      paymentMethod: 'Kas Apotek (Tunai)',
+      paymentDate: new Date().toISOString().split('T')[0],
+      referenceNo: `KWT-BULK-${Date.now().toString().slice(-6)}`,
+      notes: `Pelunasan gabungan ${selectedReceivableItems.length} tagihan piutang (${
+        distinctParties.length === 1 ? distinctParties[0] : `${distinctParties.length} Pelanggan/Mitra`
+      })`
+    });
+    setIsBulkPayReceivableModalOpen(true);
+  };
+
+  const handleProcessBulkReceivablePayment = () => {
+    if (selectedReceivableItems.length === 0) {
+      setIsBulkPayReceivableModalOpen(false);
+      return;
+    }
+    setBulkReceivableError(null);
+
+    const plan: Array<{
+      trx: (typeof selectedReceivableItems)[number];
+      payAmount: number;
+      currentRemaining: number;
+      newPaid: number;
+      newRemaining: number;
+      newStatus: 'Lunas' | 'Sebagian' | 'Belum Lunas';
+    }> = [];
+
+    for (const trx of selectedReceivableItems) {
+      const payAmount = Math.round(Number(bulkReceivableAmounts[trx.id]) || 0);
+      const currentRemaining = trx.calculatedRemaining;
+      if (payAmount <= 0) {
+        setBulkReceivableError(`Nominal pelunasan untuk tagihan #${trx.id} harus lebih dari Rp 0.`);
+        return;
+      }
+      if (payAmount > currentRemaining) {
+        setBulkReceivableError(
+          `Nominal pelunasan #${trx.id} (Rp ${payAmount.toLocaleString('id-ID')}) melebihi sisa piutang (Rp ${currentRemaining.toLocaleString('id-ID')}).`
+        );
+        return;
+      }
+      const newPaid = trx.calculatedPaid + payAmount;
+      const newRemaining = Math.max(0, currentRemaining - payAmount);
+      const newStatus: 'Lunas' | 'Sebagian' | 'Belum Lunas' = newRemaining <= 0 ? 'Lunas' : 'Sebagian';
+      plan.push({ trx, payAmount, currentRemaining, newPaid, newRemaining, newStatus });
+    }
+
+    const updatedById = new Map<string, Transaction>();
+    const newRecPays: ReceivablePaymentRecord[] = [];
+    const newCashFlows: CashFlowRecord[] = [];
+    const tsBase = Date.now();
+    const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const nowIso = new Date().toISOString();
+
+    plan.forEach((entry, idx) => {
+      const { trx, payAmount, currentRemaining, newPaid, newRemaining, newStatus } = entry;
+      const updatedTrx: Transaction = {
+        ...trx,
+        paymentStatus: newStatus,
+        paidAmount: newPaid,
+        payAmount: newPaid,
+        remainingAmount: newRemaining,
+        status: newStatus === 'Lunas' ? ('Selesai' as const) : trx.status
+      };
+      delete (updatedTrx as any).calculatedPaid;
+      delete (updatedTrx as any).calculatedRemaining;
+      delete (updatedTrx as any).calculatedStatus;
+      delete (updatedTrx as any).isOverdue;
+      delete (updatedTrx as any).daysRemaining;
+      updatedById.set(trx.id, updatedTrx);
+
+      const suffix = `${tsBase.toString().slice(-6)}-${idx + 1}`;
+      const payId = `PAY-PIUTANG-${suffix}`;
+      newRecPays.push({
+        id: payId,
+        transactionId: trx.id,
+        customerName: trx.customerName,
+        paymentDate: bulkReceivableForm.paymentDate,
+        amount: payAmount,
+        paymentMethod: bulkReceivableForm.paymentMethod,
+        referenceNo: bulkReceivableForm.referenceNo || undefined,
+        notes:
+          bulkReceivableForm.notes ||
+          `Pelunasan gabungan piutang #${trx.id} a/n ${trx.customerName}`,
+        petugas: userName,
+        previousBalance: currentRemaining,
+        remainingBalance: newRemaining,
+        createdAt: nowIso
+      });
+
+      newCashFlows.push({
+        id: `CSH-${suffix}`,
+        date: bulkReceivableForm.paymentDate,
+        time: nowTime,
+        type: 'IN',
+        category: 'Pelunasan Piutang POS',
+        amount: payAmount,
+        referenceId: trx.id,
+        referenceNo: trx.id,
+        partyName: trx.customerName,
+        paymentMethod: bulkReceivableForm.paymentMethod,
+        description:
+          bulkReceivableForm.notes ||
+          `Penerimaan gabungan pelunasan ${isOpeningReceivableTransaction(trx) ? 'piutang awal' : 'piutang'} #${trx.id}`,
+        petugas: userName,
+        createdAt: nowIso
+      });
+    });
+
+    const updatedTransactions = transactions.map((t) => updatedById.get(t.id) || t);
+    onUpdateTransactions(updatedTransactions);
+    try {
+      demoSetItem('latisha_transactions', JSON.stringify(updatedTransactions));
+    } catch {}
+
+    const nextReceivablePayments = [...newRecPays, ...receivablePayments];
+    setReceivablePayments(nextReceivablePayments);
+    try {
+      demoSetItem('latisha_receivable_payments', JSON.stringify(nextReceivablePayments));
+    } catch {}
+
+    const nextCashFlow = [...newCashFlows, ...cashFlowRecords];
+    setCashFlowRecords(nextCashFlow);
+    try {
+      demoSetItem('latisha_cash_flow', JSON.stringify(nextCashFlow));
+    } catch {}
+
+    if (!isDemoSandbox && !isDemoMode()) {
+      seedReceivablePaymentsToSupabase(newRecPays)
+        .then((res) => {
+          if (res.needsTableSetup) setNeedsTableSetup(true);
+        })
+        .catch(() => {});
+      seedCashFlowsToSupabase(newCashFlows)
+        .then((res) => {
+          if (res.needsTableSetup) setNeedsTableSetup(true);
+        })
+        .catch(() => {});
+      setLastSyncedAt(
+        new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit'
+        })
+      );
+    }
+
+    const totalPrevBalance = plan.reduce((s, p) => s + p.currentRemaining, 0);
+    const totalPaidNow = plan.reduce((s, p) => s + p.payAmount, 0);
+    const totalRemAfter = plan.reduce((s, p) => s + p.newRemaining, 0);
+    const distinctParties = Array.from(new Set(plan.map((p) => p.trx.customerName)));
+    const refSummary = plan.map((p) => p.trx.id).join(', ');
+
+    if (onAddAuditLog) {
+      onAddAuditLog(
+        'Hutang & Piutang',
+        `Pelunasan massal ${plan.length} tagihan piutang (${refSummary}) sebesar Rp ${totalPaidNow.toLocaleString('id-ID')} via ${bulkReceivableForm.paymentMethod}.`
+      );
+    }
+
+    setReceiptData({
+      type: 'PIUTANG',
+      title: `KUITANSI PENERIMAAN KAS / PELUNASAN GABUNGAN (${plan.length} TAGIHAN PIUTANG)`,
+      receiptNo: bulkReceivableForm.referenceNo || `KWT-BULK-${tsBase.toString().slice(-6)}`,
+      date: bulkReceivableForm.paymentDate,
+      partyName:
+        distinctParties.length === 1
+          ? distinctParties[0]
+          : `${distinctParties[0]} (+${distinctParties.length - 1} pihak lainnya)`,
+      referenceNo: refSummary,
+      amount: totalPaidNow,
+      paymentMethod: bulkReceivableForm.paymentMethod,
+      petugas: userName,
+      notes: bulkReceivableForm.notes,
+      previousBalance: totalPrevBalance,
+      remainingBalance: totalRemAfter
+    });
+
+    setIsBulkPayReceivableModalOpen(false);
+    setSelectedReceivableIds([]);
+    showToast(
+      `Pelunasan gabungan ${plan.length} tagihan piutang sebesar Rp ${totalPaidNow.toLocaleString('id-ID')} berhasil dicatat & disinkronkan!`
+    );
+  };
+
+  // =========================================================================
+  // HANDLERS: CATAT / EDIT / HAPUS PIUTANG AWAL (SALDO AWAL PELANGGAN / MITRA)
+  // =========================================================================
+  const generateOpeningReceivableRefNo = (baseDateStr?: string) => {
+    const cleanDate = (baseDateStr || new Date().toISOString().split('T')[0]).replace(/-/g, '');
+    const suffix = Math.floor(100 + Math.random() * 900);
+    return `PTG-AWAL-${cleanDate}-${suffix}`;
+  };
+
+  const handleSelectOpeningMitra = (mitra: Mitra) => {
+    setOpeningReceivableForm((prev) => ({
+      ...prev,
+      customerMode: 'mitra',
+      selectedMitraId: mitra.id,
+      customerName: mitra.name,
+      customerPhone: mitra.phone || prev.customerPhone,
+      customerAddress: mitra.address || prev.customerAddress
+    }));
+    setOpeningMitraSearch(mitra.name);
+    setIsMitraSearchFiltering(false);
+    setIsOpeningMitraDropdownOpen(false);
+  };
+
+  const handleOpenAddOpeningReceivable = () => {
+    const today = new Date().toISOString().split('T')[0];
+    setOpeningReceivableError(null);
+    setOpeningMitraSearch('');
+    setIsOpeningMitraDropdownOpen(false);
+    setIsMitraSearchFiltering(false);
+    setActiveMitraIndex(0);
+    setEditingOpeningReceivableId(null);
+    setOpeningReceivableForm({
+      customerMode: mitraList.length > 0 ? 'mitra' : 'custom',
+      selectedMitraId: '',
+      customerName: '',
+      customerPhone: '',
+      customerAddress: '',
+      referenceNo: generateOpeningReceivableRefNo(today),
+      date: today,
+      term: '30 Hari',
+      dueDate: calculateDueDateByTerm(today, '30 Hari'),
+      totalTagihan: 0,
+      priorPaidAmount: 0,
+      branchId: currentBranch?.id || branches[0]?.id || 'BR-01',
+      notes: ''
+    });
+    setIsOpeningReceivableModalOpen(true);
+  };
+
+  const handleOpenEditOpeningReceivable = (trx: Transaction) => {
+    setOpeningReceivableError(null);
+    setIsOpeningMitraDropdownOpen(false);
+    setIsMitraSearchFiltering(false);
+    setActiveMitraIndex(0);
+    setEditingOpeningReceivableId(trx.id);
+    const matchedMitra = mitraList.find(
+      (m) => m.name.trim().toLowerCase() === (trx.customerName || '').trim().toLowerCase()
+    );
+    setOpeningMitraSearch(matchedMitra ? matchedMitra.name : trx.customerName || '');
+    const appPaid = receivablePaymentStatsByTrxId.get(trx.id)?.totalPaid || 0;
+    const totalPaid =
+      trx.paidAmount !== undefined
+        ? Number(trx.paidAmount)
+        : trx.paymentStatus === 'Lunas'
+        ? Number(trx.total)
+        : Number(trx.payAmount) || 0;
+    const priorPaid = Math.max(0, totalPaid - appPaid);
+
+    setOpeningReceivableForm({
+      customerMode: matchedMitra ? 'mitra' : 'custom',
+      selectedMitraId: matchedMitra?.id || '',
+      customerName: trx.customerName || '',
+      customerPhone: trx.customerPhone || '',
+      customerAddress: trx.customerAddress || '',
+      referenceNo: trx.id,
+      date: (trx.date || new Date().toISOString().split('T')[0]).split(' ')[0],
+      term: trx.term || '30 Hari',
+      dueDate: trx.dueDate || (trx.date || '').split(' ')[0] || '',
+      totalTagihan: Number(trx.total) || 0,
+      priorPaidAmount: priorPaid,
+      branchId: trx.branchId || currentBranch?.id || branches[0]?.id || 'BR-01',
+      notes: trx.description || ''
+    });
+    setIsOpeningReceivableModalOpen(true);
+  };
+
+  const handleSaveOpeningReceivable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOpeningReceivableError(null);
+
+    const customerClean = openingReceivableForm.customerName.trim();
+    const refNoClean = openingReceivableForm.referenceNo.trim();
+    const totalVal = Math.round(Number(openingReceivableForm.totalTagihan) || 0);
+    const priorPaidVal = Math.max(0, Math.round(Number(openingReceivableForm.priorPaidAmount) || 0));
+
+    if (!customerClean) {
+      setOpeningReceivableError('Nama Pelanggan / Pasien / Mitra Faskes wajib diisi atau dipilih.');
+      return;
+    }
+    if (!refNoClean) {
+      setOpeningReceivableError('No. Faktur / Nomor Referensi piutang awal wajib diisi.');
+      return;
+    }
+    if (!openingReceivableForm.date) {
+      setOpeningReceivableError('Tanggal piutang awal wajib diisi.');
+      return;
+    }
+    if (totalVal <= 0) {
+      setOpeningReceivableError('Total nilai piutang awal harus lebih dari Rp 0.');
+      return;
+    }
+
+    const appPaid = editingOpeningReceivableId
+      ? receivablePaymentStatsByTrxId.get(editingOpeningReceivableId)?.totalPaid || 0
+      : 0;
+    const combinedPaid = priorPaidVal + appPaid;
+
+    if (combinedPaid > totalVal) {
+      setOpeningReceivableError(
+        `Total sudah diterima (Rp ${combinedPaid.toLocaleString('id-ID')}) melebihi total piutang awal (Rp ${totalVal.toLocaleString('id-ID')}).`
+      );
+      return;
+    }
+    if (!editingOpeningReceivableId && priorPaidVal >= totalVal) {
+      setOpeningReceivableError(
+        'Nominal sudah diterima sebelumnya harus lebih kecil dari Total Piutang Awal agar masih ada sisa piutang aktif yang dicatat.'
+      );
+      return;
+    }
+
+    const recordId = editingOpeningReceivableId || refNoClean;
+    if (!editingOpeningReceivableId) {
+      const duplicate = transactions.find(
+        (t) => t.id.trim().toLowerCase() === recordId.toLowerCase()
+      );
+      if (duplicate) {
+        setOpeningReceivableError(
+          `No. Faktur/Referensi "${recordId}" sudah tercatat sebelumnya. Gunakan nomor lain atau klik Isi Nomor Otomatis.`
+        );
+        return;
+      }
+    }
+
+    const remainingVal = Math.max(0, totalVal - combinedPaid);
+    const computedStatus: 'Lunas' | 'Sebagian' | 'Belum Lunas' =
+      remainingVal <= 0 ? 'Lunas' : combinedPaid > 0 ? 'Sebagian' : 'Belum Lunas';
+
+    const record: Transaction = {
+      id: recordId,
+      date: openingReceivableForm.date,
+      type: 'PIUTANG_AWAL',
+      kasir: userName,
+      customerName: customerClean,
+      customerPhone: openingReceivableForm.customerPhone.trim() || undefined,
+      customerAddress: openingReceivableForm.customerAddress.trim() || undefined,
+      dueDate: openingReceivableForm.dueDate || openingReceivableForm.date,
+      term: openingReceivableForm.term || '30 Hari',
+      usePpn: false,
+      status: 'Selesai',
+      subtotal: totalVal,
+      discount: 0,
+      chargeCC: 0,
+      total: totalVal,
+      payAmount: combinedPaid,
+      change: 0,
+      hppTotal: 0,
+      profit: 0,
+      paymentMethod: 'Tempo / Piutang Awal',
+      description:
+        openingReceivableForm.notes.trim() ||
+        `Saldo awal piutang ${customerClean}`,
+      paymentStatus: computedStatus,
+      paidAmount: combinedPaid,
+      remainingAmount: remainingVal,
+      items: [],
+      branchId: openingReceivableForm.branchId || currentBranch?.id || 'BR-01',
+      recordType: 'OPENING_RECEIVABLE'
+    };
+
+    const nextList = editingOpeningReceivableId
+      ? transactions.map((t) => (t.id === editingOpeningReceivableId ? record : t))
+      : [record, ...transactions];
+
+    setIsSavingOpeningReceivable(true);
+    try {
+      if (!isDemoSandbox && !isDemoMode()) {
+        markIdsPendingSync('transactions', [record.id]);
+      }
+      onUpdateTransactions(nextList, { skipRemoteUpload: true });
+      try {
+        demoSetItem('latisha_transactions', JSON.stringify(nextList));
+      } catch {}
+
+      if (onAddAuditLog) {
+        onAddAuditLog(
+          'Hutang & Piutang',
+          `${editingOpeningReceivableId ? 'Edit' : 'Catat'} piutang awal #${record.id} (${record.customerName}) total Rp ${totalVal.toLocaleString('id-ID')} · Sisa Rp ${remainingVal.toLocaleString('id-ID')}`
+        );
+      }
+
+      if (!isDemoSandbox && !isDemoMode()) {
+        const syncRes = await syncTransactionToSupabase(record);
+        if (syncRes.needsTableSetup) {
+          setNeedsTableSetup(true);
+          showToast(
+            `Piutang awal #${record.id} disimpan lokal. Tabel Supabase belum tersedia — klik Setup Tabel SQL lalu Sinkronkan.`
+          );
+        } else if (syncRes.success) {
+          confirmCloudSync('transactions', [record.id]);
+          setLastSyncedAt(
+            new Date().toLocaleTimeString('id-ID', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit'
+            })
+          );
+          showToast(
+            `Piutang awal ${record.customerName} (#${record.id}) berhasil ${editingOpeningReceivableId ? 'diperbarui' : 'dicatat'} & tersinkron ke Supabase!`
+          );
+        } else {
+          showToast(
+            `Piutang awal #${record.id} tersimpan lokal (antre sinkronisasi Supabase: ${syncRes.error || 'offline'}).`
+          );
+        }
+      } else {
+        showToast(
+          `Piutang awal ${record.customerName} (#${record.id}) berhasil ${editingOpeningReceivableId ? 'diperbarui' : 'dicatat'}.`
+        );
+      }
+
+      setIsOpeningReceivableModalOpen(false);
+      setEditingOpeningReceivableId(null);
+    } finally {
+      setIsSavingOpeningReceivable(false);
+    }
+  };
+
+  const handleConfirmDeleteOpeningReceivable = () => {
+    if (!deleteOpeningReceivableTarget) return;
+    const target = deleteOpeningReceivableTarget;
+    if (onDeleteOpeningReceivableRecord) {
+      onDeleteOpeningReceivableRecord(target.id);
+    } else {
+      const next = transactions.filter((t) => t.id !== target.id);
+      onUpdateTransactions(next, { skipRemoteUpload: true });
+      try {
+        demoSetItem('latisha_transactions', JSON.stringify(next));
+      } catch {}
+      if (!isDemoSandbox && !isDemoMode()) {
+        deleteTransactionsFromSupabase([target.id]).catch(() => {});
+      }
+    }
+    setDeleteOpeningReceivableTarget(null);
+    showToast(`Pencatatan piutang awal #${target.id} (${target.customerName}) berhasil dihapus.`);
+  };
+
   // Cetak Kuitansi
   const handlePrintReceiptWindow = () => {
     if (selectedTrxForPay) {
@@ -2395,10 +3329,63 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
             </div>
           </div>
 
+          {/* Bulk Selection Action Bar for Hutang PBF */}
+          {selectedDebtItems.length > 0 && (
+            <div className="px-6 py-3 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-700 text-white font-black">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{selectedDebtItems.length} Faktur Dipilih</span>
+                </span>
+                <span className="text-slate-700 font-semibold">
+                  Total Sisa Hutang Terpilih:{' '}
+                  <strong className="font-mono font-black text-rose-800 text-sm">
+                    Rp {selectedDebtTotalRemaining.toLocaleString('id-ID')}
+                  </strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDebtIds([])}
+                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-xs transition cursor-pointer"
+                >
+                  Batal Pilih
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenBulkPayDebt}
+                  className="px-4 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-black text-xs shadow-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+                >
+                  <DollarSign className="w-3.5 h-3.5" />
+                  <span>Bayar Faktur Terpilih ({selectedDebtItems.length})</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="bg-slate-100/75 text-slate-700 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
                 <tr>
+                  <th className="p-3 text-center w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Pilih semua faktur hutang belum lunas di halaman ini"
+                      title={
+                        selectableDebtPageItems.length === 0
+                          ? 'Tidak ada faktur belum lunas di halaman ini'
+                          : 'Pilih semua faktur belum lunas di halaman ini'
+                      }
+                      disabled={selectableDebtPageItems.length === 0}
+                      checked={allDebtPageSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someDebtPageSelected;
+                      }}
+                      onChange={toggleSelectAllDebtPage}
+                      className="w-4 h-4 rounded border-slate-300 text-rose-700 focus:ring-rose-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed accent-rose-700"
+                    />
+                  </th>
                   <th className="p-3 text-center w-10">No</th>
                   <th className="p-3">No. Faktur PBF</th>
                   <th className="p-3">Distributor / PBF</th>
@@ -2472,7 +3459,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
               <tbody className="divide-y divide-slate-100 font-medium">
                 {paginatedDebtList.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="p-8 text-center text-slate-400">
+                    <td colSpan={11} className="p-8 text-center text-slate-400">
                       <FileText className="w-8 h-8 mx-auto mb-2 opacity-40" />
                       <p className="font-bold">Tidak ada data faktur hutang yang cocok dengan filter.</p>
                     </td>
@@ -2480,12 +3467,33 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                 ) : (
                   paginatedDebtList.map((inv, idx) => {
                     const isFullyPaid = inv.status === 'Lunas' || inv.calculatedRemaining <= 0;
+                    const isChecked = !isFullyPaid && selectedDebtIds.includes(inv.id);
                     const rowNum = (safeDebtPage - 1) * debtPageSize + idx + 1;
                     const isOpening = isOpeningDebtInvoice(inv);
                     const payStat = debtPaymentStatsByInvoiceId.get(inv.id);
                     const hasAppPayments = (payStat?.count || 0) > 0;
                     return (
-                      <tr key={inv.id} className="hover:bg-slate-50/80 transition-colors">
+                      <tr
+                        key={inv.id}
+                        className={`transition-colors ${
+                          isChecked ? 'bg-rose-50/70 hover:bg-rose-50' : 'hover:bg-slate-50/80'
+                        }`}
+                      >
+                        <td className="p-3 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Pilih faktur ${inv.invoiceNo}`}
+                            title={
+                              isFullyPaid
+                                ? 'Faktur sudah lunas'
+                                : `Pilih faktur ${inv.invoiceNo} untuk pembayaran gabungan`
+                            }
+                            disabled={isFullyPaid}
+                            checked={isChecked}
+                            onChange={() => toggleSelectDebtId(inv.id)}
+                            className="w-4 h-4 rounded border-slate-300 text-rose-700 focus:ring-rose-500 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed accent-rose-700"
+                          />
+                        </td>
                         <td className="p-3 text-center font-mono text-slate-400">{rowNum}</td>
                         <td className="p-3 font-mono font-bold text-slate-900">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -2630,28 +3638,124 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         </div>
       )}
 
-      {/* TAB CONTENT 2: MANAJEMEN PIUTANG (PENJUALAN POS) */}
+      {/* TAB CONTENT 2: MANAJEMEN PIUTANG (PENJUALAN POS & PIUTANG AWAL) */}
       {activeTab === 'piutang' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2">
+          <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-3">
             <div>
               <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                 <User className="w-4 h-4 text-teal-700" />
-                <span>Daftar Piutang Pasien, Pelanggan, & Mitra Faskes (Penjualan POS)</span>
+                <span>Daftar Piutang Pasien, Pelanggan, & Mitra Faskes (Penjualan POS & Saldo Awal)</span>
               </h3>
               <p className="text-[11px] text-slate-500">
-                Terintegrasi langsung dengan tabel riwayat penjualan & kasir POS
+                Terintegrasi langsung dengan riwayat penjualan POS, pencatatan piutang awal, dan Supabase Cloud
               </p>
             </div>
-            <div className="text-xs text-slate-500">
-              Menampilkan <strong>{filteredReceivableList.length}</strong> dari {receivableItems.length} transaksi
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center bg-white border border-slate-200 rounded-xl p-0.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setReceivableSourceFilter('all')}
+                  className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                    receivableSourceFilter === 'all'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Semua ({receivableItems.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReceivableSourceFilter('sales')}
+                  className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                    receivableSourceFilter === 'sales'
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Penjualan POS ({receivableItems.length - openingReceivableCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReceivableSourceFilter('opening')}
+                  className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                    receivableSourceFilter === 'opening'
+                      ? 'bg-indigo-700 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Piutang Awal ({openingReceivableCount})
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleOpenAddOpeningReceivable}
+                className="px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-bold text-xs shadow-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Catat Piutang Awal</span>
+              </button>
             </div>
           </div>
+
+          {/* Bulk Selection Action Bar for Piutang */}
+          {selectedReceivableItems.length > 0 && (
+            <div className="px-6 py-3 bg-teal-50 border-b border-teal-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-700 text-white font-black">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{selectedReceivableItems.length} Tagihan Dipilih</span>
+                </span>
+                <span className="text-slate-700 font-semibold">
+                  Total Sisa Piutang Terpilih:{' '}
+                  <strong className="font-mono font-black text-teal-800 text-sm">
+                    Rp {selectedReceivableTotalRemaining.toLocaleString('id-ID')}
+                  </strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedReceivableIds([])}
+                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-xs transition cursor-pointer"
+                >
+                  Batal Pilih
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenBulkPayReceivable}
+                  className="px-4 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-black text-xs shadow-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+                >
+                  <DollarSign className="w-3.5 h-3.5" />
+                  <span>Terima Pelunasan Terpilih ({selectedReceivableItems.length})</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="bg-slate-100/75 text-slate-700 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
                 <tr>
+                  <th className="p-3 text-center w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Pilih semua piutang belum lunas di halaman ini"
+                      title={
+                        selectableReceivablePageItems.length === 0
+                          ? 'Tidak ada piutang belum lunas di halaman ini'
+                          : 'Pilih semua piutang belum lunas di halaman ini'
+                      }
+                      disabled={selectableReceivablePageItems.length === 0}
+                      checked={allReceivablePageSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someReceivablePageSelected;
+                      }}
+                      onChange={toggleSelectAllReceivablePage}
+                      className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed accent-teal-700"
+                    />
+                  </th>
                   <th className="p-3 text-center w-10">No</th>
                   <th className="p-3">No. Trx / Faktur</th>
                   <th className="p-3">Pelanggan / Pasien / Mitra</th>
@@ -2661,13 +3765,13 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                   <th className="p-3 text-right">Sudah Diterima</th>
                   <th className="p-3 text-right">Sisa Piutang</th>
                   <th className="p-3 text-center">Status</th>
-                  <th className="p-3 text-center w-36">Aksi</th>
+                  <th className="p-3 text-center w-40">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium">
                 {paginatedReceivableList.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="p-8 text-center text-slate-400">
+                    <td colSpan={11} className="p-8 text-center text-slate-400">
                       <FileText className="w-8 h-8 mx-auto mb-2 opacity-40" />
                       <p className="font-bold">Tidak ada data piutang yang cocok dengan filter.</p>
                     </td>
@@ -2675,20 +3779,58 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                 ) : (
                   paginatedReceivableList.map((trx, idx) => {
                     const isFullyPaid = trx.calculatedStatus === 'Lunas' || trx.calculatedRemaining <= 0;
+                    const isChecked = !isFullyPaid && selectedReceivableIds.includes(trx.id);
+                    const isOpeningRec = isOpeningReceivableTransaction(trx);
+                    const recPayStat = receivablePaymentStatsByTrxId.get(trx.id);
+                    const hasRecAppPayments = (recPayStat?.count || 0) > 0;
                     const rowNum = (safeReceivablePage - 1) * receivablePageSize + idx + 1;
                     return (
-                      <tr key={trx.id} className="hover:bg-slate-50/80 transition-colors">
+                      <tr
+                        key={trx.id}
+                        className={`transition-colors ${
+                          isChecked ? 'bg-teal-50/70 hover:bg-teal-50' : 'hover:bg-slate-50/80'
+                        }`}
+                      >
+                        <td className="p-3 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Pilih piutang ${trx.id}`}
+                            title={
+                              isFullyPaid
+                                ? 'Piutang sudah lunas'
+                                : `Pilih tagihan ${trx.id} untuk pelunasan gabungan`
+                            }
+                            disabled={isFullyPaid}
+                            checked={isChecked}
+                            onChange={() => toggleSelectReceivableId(trx.id)}
+                            className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-500 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed accent-teal-700"
+                          />
+                        </td>
                         <td className="p-3 text-center font-mono text-slate-400">{rowNum}</td>
                         <td className="p-3 font-mono font-bold text-slate-900">
-                          <div>{trx.id}</div>
-                          <div className="text-[10px] text-slate-400 font-normal">{trx.type}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{trx.id}</span>
+                            {isOpeningRec && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-sans text-[9px] font-black uppercase tracking-wide">
+                                Piutang Awal
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-normal">
+                            {isOpeningRec ? 'Saldo Awal Piutang' : trx.type}
+                          </div>
                         </td>
                         <td className="p-3">
                           <div className="font-bold text-slate-800">{trx.customerName}</div>
                           {trx.customerPhone && (
                             <div className="text-[10px] text-slate-500 font-mono">{trx.customerPhone}</div>
                           )}
-                          <div className="text-[10px] text-slate-400">Kasir: {trx.kasir}</div>
+                          <div className="text-[10px] text-slate-400">Petugas: {trx.kasir || '-'}</div>
+                          {isOpeningRec && trx.description && (
+                            <div className="text-[10px] text-teal-700 italic mt-0.5 line-clamp-1" title={trx.description}>
+                              {trx.description}
+                            </div>
+                          )}
                         </td>
                         <td className="p-3 font-mono text-slate-600">{trx.date.split(' ')[0]}</td>
                         <td className="p-3 font-mono">
@@ -2736,20 +3878,59 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                           )}
                         </td>
                         <td className="p-3 text-center">
-                          {!isFullyPaid ? (
-                            <button
-                              onClick={() => handleOpenPayReceivable(trx)}
-                              className="px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 mx-auto transition active:scale-95 cursor-pointer"
-                            >
-                              <DollarSign className="w-3.5 h-3.5" />
-                              <span>Bayar Piutang</span>
-                            </button>
-                          ) : (
-                            <span className="text-[11px] text-emerald-600 font-bold flex items-center justify-center gap-1">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Lunas</span>
-                            </span>
-                          )}
+                          <div className="flex items-center justify-center gap-1.5">
+                            {!isFullyPaid ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenPayReceivable(trx)}
+                                className="px-2.5 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-[11px] font-bold shadow-xs flex items-center gap-1 transition active:scale-95 cursor-pointer whitespace-nowrap"
+                              >
+                                <DollarSign className="w-3.5 h-3.5" />
+                                <span>Bayar</span>
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-emerald-600 font-bold flex items-center justify-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Lunas</span>
+                              </span>
+                            )}
+                            {isOpeningRec && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditOpeningReceivable(trx)}
+                                  title="Edit Piutang Awal"
+                                  className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 transition cursor-pointer"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (hasRecAppPayments) {
+                                      showToast(
+                                        `Piutang awal #${trx.id} sudah memiliki ${recPayStat?.count} riwayat pelunasan di Buku Kas dan tidak dapat dihapus demi integritas kas.`
+                                      );
+                                      return;
+                                    }
+                                    setDeleteOpeningReceivableTarget(trx);
+                                  }}
+                                  title={
+                                    hasRecAppPayments
+                                      ? 'Tidak dapat dihapus karena sudah ada transaksi pelunasan di Buku Kas'
+                                      : 'Hapus Pencatatan Piutang Awal'
+                                  }
+                                  className={`p-1.5 rounded-lg border transition ${
+                                    hasRecAppPayments
+                                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60'
+                                      : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 cursor-pointer'
+                                  }`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -2900,8 +4081,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 
       {/* MODAL 1: FORM PEMBAYARAN HUTANG PBF */}
       {selectedInvoiceForPay && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden border border-slate-200 animate-scale-up">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,660px)] max-w-[min(96vw,1000px)] shadow-2xl overflow-hidden border border-slate-200 my-auto animate-scale-up">
             <div className="px-6 py-4 bg-rose-900 text-white flex justify-between items-center">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-rose-800 rounded-xl text-rose-200">
@@ -3267,8 +4448,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 
       {/* MODAL 2: FORM PENERIMAAN / PELUNASAN PIUTANG POS */}
       {selectedTrxForPay && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden border border-slate-200 animate-scale-up">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,660px)] max-w-[min(96vw,1000px)] shadow-2xl overflow-hidden border border-slate-200 my-auto animate-scale-up">
             <div className="px-6 py-4 bg-teal-900 text-white flex justify-between items-center">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-teal-800 rounded-xl text-teal-200">
@@ -3686,8 +4867,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       )}
       {/* MODAL 5: PENCATATAN & EDIT HUTANG AWAL DISTRIBUTOR */}
       {isOpeningDebtModalOpen && (
-        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden border border-slate-200 my-6 animate-scale-up">
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(96vw,780px)] max-w-[min(97vw,1160px)] shadow-2xl overflow-hidden border border-slate-200 my-auto animate-scale-up">
             <div className="px-6 py-4 bg-indigo-950 text-white flex justify-between items-center">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-indigo-800/80 rounded-xl text-indigo-200 border border-indigo-600/40">
@@ -4346,6 +5527,1026 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                 <button
                   type="button"
                   onClick={handleConfirmDeleteOpeningDebt}
+                  className="px-5 py-2 bg-rose-700 hover:bg-rose-800 text-white rounded-xl font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Ya, Hapus Permanen</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 7: PEMBAYARAN GABUNGAN MULTI-FAKTUR HUTANG PBF */}
+      {isBulkPayDebtModalOpen && selectedDebtItems.length > 0 && (
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,920px)] max-w-[97vw] shadow-2xl overflow-hidden border border-slate-200 my-auto animate-scale-up">
+            <div className="px-6 py-4 bg-rose-900 text-white flex justify-between items-center">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-rose-800 rounded-xl text-rose-200">
+                  <DollarSign className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm">
+                    Pembayaran Gabungan Hutang PBF ({selectedDebtItems.length} Faktur)
+                  </h3>
+                  <p className="text-[11px] text-rose-200">
+                    Bayar beberapa faktur sekaligus dalam satu proses & tercatat otomatis di Buku Kas
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsBulkPayDebtModalOpen(false);
+                  setBulkDebtError(null);
+                }}
+                className="text-rose-200 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-slate-800">
+                  Rincian Faktur Terpilih ({selectedDebtItems.length} Faktur)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fullMap: Record<string, number> = {};
+                    selectedDebtItems.forEach((inv) => {
+                      fullMap[inv.id] = inv.calculatedRemaining;
+                    });
+                    setBulkDebtAmounts(fullMap);
+                  }}
+                  className="px-3 py-1 bg-rose-100 hover:bg-rose-200 text-rose-800 rounded-lg font-bold text-[11px] border border-rose-300 transition cursor-pointer"
+                >
+                  Lunasi Semua (100%)
+                </button>
+              </div>
+
+              <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                <div className="max-h-60 overflow-y-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-slate-100 text-slate-700 font-bold text-[10px] uppercase sticky top-0 z-10 border-b border-slate-200">
+                      <tr>
+                        <th className="p-2.5">No. Faktur & PBF</th>
+                        <th className="p-2.5 text-center">Jatuh Tempo</th>
+                        <th className="p-2.5 text-right">Sisa Hutang</th>
+                        <th className="p-2.5 text-right w-44">Nominal Bayar (Rp)</th>
+                        <th className="p-2.5 text-center w-10"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedDebtItems.map((inv) => {
+                        const val = bulkDebtAmounts[inv.id] ?? inv.calculatedRemaining;
+                        return (
+                          <tr key={inv.id} className="hover:bg-slate-50">
+                            <td className="p-2.5">
+                              <div className="font-mono font-bold text-slate-900">{inv.invoiceNo}</div>
+                              <div className="text-[10px] text-slate-500">{inv.pbfName}</div>
+                            </td>
+                            <td className="p-2.5 text-center font-mono text-[11px] text-slate-600">
+                              {inv.dueDate || '-'}
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-bold text-rose-700">
+                              Rp {inv.calculatedRemaining.toLocaleString('id-ID')}
+                            </td>
+                            <td className="p-2.5 text-right">
+                              <input
+                                type="number"
+                                min={1}
+                                max={inv.calculatedRemaining}
+                                value={val || ''}
+                                onChange={(e) =>
+                                  setBulkDebtAmounts((prev) => ({
+                                    ...prev,
+                                    [inv.id]: Math.max(0, Number(e.target.value) || 0)
+                                  }))
+                                }
+                                className="w-full p-1.5 border border-rose-300 rounded-lg text-right font-mono font-bold text-rose-900 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                              />
+                            </td>
+                            <td className="p-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const remaining = selectedDebtIds.filter((id) => id !== inv.id);
+                                  setSelectedDebtIds(remaining);
+                                  if (remaining.length === 0) setIsBulkPayDebtModalOpen(false);
+                                }}
+                                title="Keluarkan dari daftar bayar"
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="px-4 py-3 bg-rose-50 border-t border-rose-200 flex items-center justify-between">
+                  <span className="font-black text-rose-950 uppercase text-[11px]">
+                    Total Pembayaran Gabungan ({selectedDebtItems.length} Faktur):
+                  </span>
+                  <span className="font-mono font-black text-base text-rose-800">
+                    Rp{' '}
+                    {selectedDebtItems
+                      .reduce((sum, inv) => sum + Math.round(Number(bulkDebtAmounts[inv.id]) || 0), 0)
+                      .toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Metode Pembayaran *</label>
+                  <select
+                    value={bulkDebtForm.paymentMethod}
+                    onChange={(e) =>
+                      setBulkDebtForm((prev) => ({ ...prev, paymentMethod: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-semibold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  >
+                    {allDebtPaymentMethodOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tanggal Transaksi Bayar *</label>
+                  <input
+                    type="date"
+                    value={bulkDebtForm.paymentDate}
+                    onChange={(e) =>
+                      setBulkDebtForm((prev) => ({ ...prev, paymentDate: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    No. Bukti Transfer / Referensi
+                  </label>
+                  <input
+                    type="text"
+                    value={bulkDebtForm.referenceNo}
+                    onChange={(e) =>
+                      setBulkDebtForm((prev) => ({ ...prev, referenceNo: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Catatan Pembayaran</label>
+                  <input
+                    type="text"
+                    value={bulkDebtForm.notes}
+                    onChange={(e) =>
+                      setBulkDebtForm((prev) => ({ ...prev, notes: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+              </div>
+
+              {bulkDebtError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{bulkDebtError}</span>
+                </div>
+              )}
+
+              <div className="pt-4 flex items-center justify-end gap-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBulkPayDebtModalOpen(false);
+                    setBulkDebtError(null);
+                  }}
+                  className="px-5 py-2.5 bg-slate-200 hover:bg-slate-300 rounded-xl font-bold text-slate-700 transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleProcessBulkDebtPayment}
+                  className="px-6 py-2.5 bg-rose-700 hover:bg-rose-800 text-white rounded-xl font-black shadow-md flex items-center gap-2 transition active:scale-95 cursor-pointer"
+                >
+                  <DollarSign className="w-4 h-4" />
+                  <span>Proses Bayar {selectedDebtItems.length} Faktur</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 8: PELUNASAN GABUNGAN MULTI-TAGIHAN PIUTANG */}
+      {isBulkPayReceivableModalOpen && selectedReceivableItems.length > 0 && (
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,920px)] max-w-[97vw] shadow-2xl overflow-hidden border border-slate-200 my-auto animate-scale-up">
+            <div className="px-6 py-4 bg-teal-900 text-white flex justify-between items-center">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-teal-800 rounded-xl text-teal-200">
+                  <TrendingUp className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm">
+                    Penerimaan Pelunasan Gabungan ({selectedReceivableItems.length} Tagihan Piutang)
+                  </h3>
+                  <p className="text-[11px] text-teal-200">
+                    Lunasi beberapa tagihan piutang sekaligus & tercatat otomatis di Buku Kas Masuk
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsBulkPayReceivableModalOpen(false);
+                  setBulkReceivableError(null);
+                }}
+                className="text-teal-200 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-slate-800">
+                  Rincian Tagihan Piutang Terpilih ({selectedReceivableItems.length} Tagihan)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fullMap: Record<string, number> = {};
+                    selectedReceivableItems.forEach((trx) => {
+                      fullMap[trx.id] = trx.calculatedRemaining;
+                    });
+                    setBulkReceivableAmounts(fullMap);
+                  }}
+                  className="px-3 py-1 bg-teal-100 hover:bg-teal-200 text-teal-800 rounded-lg font-bold text-[11px] border border-teal-300 transition cursor-pointer"
+                >
+                  Lunasi Semua (100%)
+                </button>
+              </div>
+
+              <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                <div className="max-h-60 overflow-y-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-slate-100 text-slate-700 font-bold text-[10px] uppercase sticky top-0 z-10 border-b border-slate-200">
+                      <tr>
+                        <th className="p-2.5">No. Trx / Pelanggan</th>
+                        <th className="p-2.5 text-center">Jatuh Tempo</th>
+                        <th className="p-2.5 text-right">Sisa Piutang</th>
+                        <th className="p-2.5 text-right w-44">Nominal Diterima (Rp)</th>
+                        <th className="p-2.5 text-center w-10"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedReceivableItems.map((trx) => {
+                        const val = bulkReceivableAmounts[trx.id] ?? trx.calculatedRemaining;
+                        return (
+                          <tr key={trx.id} className="hover:bg-slate-50">
+                            <td className="p-2.5">
+                              <div className="font-mono font-bold text-slate-900">{trx.id}</div>
+                              <div className="text-[10px] text-slate-500">{trx.customerName}</div>
+                            </td>
+                            <td className="p-2.5 text-center font-mono text-[11px] text-slate-600">
+                              {trx.dueDate || '-'}
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-bold text-teal-800">
+                              Rp {trx.calculatedRemaining.toLocaleString('id-ID')}
+                            </td>
+                            <td className="p-2.5 text-right">
+                              <input
+                                type="number"
+                                min={1}
+                                max={trx.calculatedRemaining}
+                                value={val || ''}
+                                onChange={(e) =>
+                                  setBulkReceivableAmounts((prev) => ({
+                                    ...prev,
+                                    [trx.id]: Math.max(0, Number(e.target.value) || 0)
+                                  }))
+                                }
+                                className="w-full p-1.5 border border-teal-300 rounded-lg text-right font-mono font-bold text-teal-900 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                              />
+                            </td>
+                            <td className="p-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const remaining = selectedReceivableIds.filter((id) => id !== trx.id);
+                                  setSelectedReceivableIds(remaining);
+                                  if (remaining.length === 0) setIsBulkPayReceivableModalOpen(false);
+                                }}
+                                title="Keluarkan dari daftar pelunasan"
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="px-4 py-3 bg-teal-50 border-t border-teal-200 flex items-center justify-between">
+                  <span className="font-black text-teal-950 uppercase text-[11px]">
+                    Total Penerimaan Gabungan ({selectedReceivableItems.length} Tagihan):
+                  </span>
+                  <span className="font-mono font-black text-base text-teal-800">
+                    Rp{' '}
+                    {selectedReceivableItems
+                      .reduce(
+                        (sum, trx) => sum + Math.round(Number(bulkReceivableAmounts[trx.id]) || 0),
+                        0
+                      )
+                      .toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Metode Penerimaan *</label>
+                  <select
+                    value={bulkReceivableForm.paymentMethod}
+                    onChange={(e) =>
+                      setBulkReceivableForm((prev) => ({ ...prev, paymentMethod: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-semibold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  >
+                    <option value="Kas Apotek (Tunai)">Kas Apotek (Tunai)</option>
+                    <option value="Transfer Bank (BCA)">Transfer BCA</option>
+                    <option value="Transfer Bank (Mandiri)">Transfer Mandiri</option>
+                    <option value="Transfer Bank (BRI)">Transfer BRI</option>
+                    <option value="QRIS / Digital">QRIS / Digital</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tanggal Penerimaan *</label>
+                  <input
+                    type="date"
+                    value={bulkReceivableForm.paymentDate}
+                    onChange={(e) =>
+                      setBulkReceivableForm((prev) => ({ ...prev, paymentDate: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    No. Bukti / Kuitansi
+                  </label>
+                  <input
+                    type="text"
+                    value={bulkReceivableForm.referenceNo}
+                    onChange={(e) =>
+                      setBulkReceivableForm((prev) => ({ ...prev, referenceNo: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Catatan Penerimaan</label>
+                  <input
+                    type="text"
+                    value={bulkReceivableForm.notes}
+                    onChange={(e) =>
+                      setBulkReceivableForm((prev) => ({ ...prev, notes: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+
+              {bulkReceivableError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{bulkReceivableError}</span>
+                </div>
+              )}
+
+              <div className="pt-4 flex items-center justify-end gap-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBulkPayReceivableModalOpen(false);
+                    setBulkReceivableError(null);
+                  }}
+                  className="px-5 py-2.5 bg-slate-200 hover:bg-slate-300 rounded-xl font-bold text-slate-700 transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleProcessBulkReceivablePayment}
+                  className="px-6 py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-black shadow-md flex items-center gap-2 transition active:scale-95 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Proses Pelunasan {selectedReceivableItems.length} Tagihan</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 9: PENCATATAN & EDIT PIUTANG AWAL (SALDO AWAL PELANGGAN / MITRA) */}
+      {isOpeningReceivableModalOpen && (
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(96vw,780px)] max-w-[min(97vw,1160px)] shadow-2xl overflow-hidden border border-slate-200 my-auto animate-scale-up">
+            <div className="px-6 py-4 bg-teal-950 text-white flex justify-between items-center">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-teal-800/80 rounded-xl text-teal-200 border border-teal-600/40">
+                  <TrendingUp className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm">
+                    {editingOpeningReceivableId
+                      ? 'Edit Pencatatan Piutang Awal'
+                      : 'Catat Piutang Awal (Saldo Awal Pelanggan / Mitra)'}
+                  </h3>
+                  <p className="text-[11px] text-teal-200">
+                    Mencatat saldo piutang lama pelanggan/mitra tanpa menambah omzet penjualan berjalan & tersinkron ke Supabase
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpeningReceivableModalOpen(false);
+                  setOpeningReceivableError(null);
+                }}
+                className="text-teal-300 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveOpeningReceivable} className="p-6 space-y-4 text-xs">
+              {/* Pilihan Pelanggan / Mitra */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-black text-slate-800">
+                    Pelanggan / Pasien / Mitra Faskes *
+                  </label>
+                  {mitraList.length > 0 && (
+                    <div className="inline-flex rounded-lg bg-white border border-slate-300 p-0.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOpeningMitraDropdownOpen(false);
+                          setOpeningReceivableForm((prev) => ({
+                            ...prev,
+                            customerMode: 'mitra'
+                          }));
+                        }}
+                        className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                          openingReceivableForm.customerMode === 'mitra'
+                            ? 'bg-teal-700 text-white'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Pilih Master Mitra
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOpeningMitraDropdownOpen(false);
+                          setOpeningReceivableForm((prev) => ({
+                            ...prev,
+                            customerMode: 'custom',
+                            selectedMitraId: ''
+                          }));
+                        }}
+                        className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                          openingReceivableForm.customerMode === 'custom'
+                            ? 'bg-teal-700 text-white'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Ketik Manual
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {openingReceivableForm.customerMode === 'mitra' && mitraList.length > 0 ? (
+                  <div className="relative" ref={openingMitraContainerRef}>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        placeholder="Ketik untuk mencari nama Mitra Faskes, PIC, atau telepon..."
+                        value={openingMitraSearch}
+                        onFocus={(e) => {
+                          e.currentTarget.select();
+                          setIsMitraSearchFiltering(false);
+                          setActiveMitraIndex(0);
+                          setIsOpeningMitraDropdownOpen(true);
+                        }}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setOpeningMitraSearch(val);
+                          setIsMitraSearchFiltering(Boolean(val.trim()));
+                          setActiveMitraIndex(0);
+                          setIsOpeningMitraDropdownOpen(true);
+                          setOpeningReceivableForm((prev) => ({
+                            ...prev,
+                            selectedMitraId: '',
+                            customerName: ''
+                          }));
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setIsOpeningMitraDropdownOpen(true);
+                            setActiveMitraIndex((prev) =>
+                              filteredOpeningMitra.length > 0
+                                ? Math.min(prev + 1, filteredOpeningMitra.length - 1)
+                                : 0
+                            );
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setActiveMitraIndex((prev) => Math.max(prev - 1, 0));
+                          } else if (e.key === 'Enter') {
+                            if (isOpeningMitraDropdownOpen && filteredOpeningMitra.length > 0) {
+                              e.preventDefault();
+                              const target =
+                                filteredOpeningMitra[activeMitraIndex] || filteredOpeningMitra[0];
+                              if (target) handleSelectOpeningMitra(target);
+                            }
+                          } else if (e.key === 'Escape') {
+                            setIsOpeningMitraDropdownOpen(false);
+                          }
+                        }}
+                        className="w-full pl-9 pr-16 py-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      />
+                      <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                        {openingMitraSearch && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpeningMitraSearch('');
+                              setIsMitraSearchFiltering(false);
+                              setActiveMitraIndex(0);
+                              setIsOpeningMitraDropdownOpen(true);
+                              setOpeningReceivableForm((prev) => ({
+                                ...prev,
+                                selectedMitraId: '',
+                                customerName: ''
+                              }));
+                            }}
+                            title="Bersihkan pencarian"
+                            className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMitraSearchFiltering(false);
+                            setActiveMitraIndex(0);
+                            setIsOpeningMitraDropdownOpen((prev) => !prev);
+                          }}
+                          title="Tampilkan daftar Mitra"
+                          className="p-1 text-slate-400 hover:text-teal-700 rounded-md cursor-pointer"
+                        >
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform ${
+                              isOpeningMitraDropdownOpen ? 'rotate-180 text-teal-600' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isOpeningMitraDropdownOpen && (
+                      <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-40 max-h-56 overflow-y-auto divide-y divide-slate-100">
+                        {filteredOpeningMitra.length === 0 ? (
+                          <div className="p-3 text-center space-y-2">
+                            <p className="text-slate-500 text-[11px]">
+                              Tidak ditemukan Mitra yang cocok dengan &quot;{openingMitraSearch}&quot;.
+                            </p>
+                            {openingMitraSearch.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const manualName = openingMitraSearch.trim();
+                                  setOpeningReceivableForm((prev) => ({
+                                    ...prev,
+                                    customerMode: 'custom',
+                                    selectedMitraId: '',
+                                    customerName: manualName
+                                  }));
+                                  setIsOpeningMitraDropdownOpen(false);
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 font-bold text-[11px] cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                Gunakan &quot;{openingMitraSearch.trim()}&quot; secara manual
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          filteredOpeningMitra.map((m, idx) => {
+                            const isSelected = openingReceivableForm.selectedMitraId === m.id;
+                            const isHighlighted = idx === activeMitraIndex;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onMouseEnter={() => setActiveMitraIndex(idx)}
+                                onClick={() => handleSelectOpeningMitra(m)}
+                                className={`w-full px-3 py-2 text-left transition cursor-pointer flex items-start justify-between gap-2 ${
+                                  isSelected
+                                    ? 'bg-teal-50/90'
+                                    : isHighlighted
+                                    ? 'bg-slate-50'
+                                    : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 font-bold text-slate-800 truncate">
+                                    <span className="truncate">{m.name}</span>
+                                    {m.category && (
+                                      <span className="text-[10px] font-semibold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded shrink-0">
+                                        {m.category}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {(m.phone || m.address) && (
+                                    <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                                      {[m.phone, m.address].filter(Boolean).join(' • ')}
+                                    </div>
+                                  )}
+                                </div>
+                                {isSelected && (
+                                  <Check className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+                                )}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+
+                    {selectedOpeningMitra && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-500 px-1">
+                        <span className="inline-flex items-center gap-1 font-semibold text-teal-700">
+                          <Building2 className="w-3 h-3" />
+                          {selectedOpeningMitra.name}
+                        </span>
+                        {selectedOpeningMitra.phone && (
+                          <span>Telp: {selectedOpeningMitra.phone}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <input
+                    type="text"
+                    placeholder="Contoh: Klinik Pratama Sehat / Tn. Budi Santoso"
+                    value={openingReceivableForm.customerName}
+                    onChange={(e) =>
+                      setOpeningReceivableForm((prev) => ({
+                        ...prev,
+                        customerName: e.target.value
+                      }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                )}
+              </div>
+
+              {/* No Referensi & Kontak */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-700">
+                      No. Faktur / Referensi Piutang Awal *
+                    </label>
+                    {!editingOpeningReceivableId && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpeningReceivableForm((prev) => ({
+                            ...prev,
+                            referenceNo: generateOpeningReceivableRefNo(prev.date)
+                          }))
+                        }
+                        className="text-[10px] font-bold text-teal-700 hover:text-teal-900 underline cursor-pointer"
+                      >
+                        Isi Nomor Otomatis
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    readOnly={Boolean(editingOpeningReceivableId)}
+                    placeholder="Cth: PTG-AWAL-20261128-101"
+                    value={openingReceivableForm.referenceNo}
+                    onChange={(e) =>
+                      setOpeningReceivableForm((prev) => ({
+                        ...prev,
+                        referenceNo: e.target.value
+                      }))
+                    }
+                    className={`w-full p-2.5 border border-slate-300 rounded-xl font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500 ${
+                      editingOpeningReceivableId ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    No. Telepon / Kontak (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Cth: 0812-xxxx-xxxx"
+                    value={openingReceivableForm.customerPhone}
+                    onChange={(e) =>
+                      setOpeningReceivableForm((prev) => ({
+                        ...prev,
+                        customerPhone: e.target.value
+                      }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+
+              {/* Tanggal, Termin & Jatuh Tempo */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tanggal Piutang *</label>
+                  <input
+                    type="date"
+                    value={openingReceivableForm.date}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setOpeningReceivableForm((prev) => ({
+                        ...prev,
+                        date: nextDate,
+                        dueDate: calculateDueDateByTerm(nextDate, prev.term)
+                      }));
+                    }}
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Termin Tempo</label>
+                  <select
+                    value={openingReceivableForm.term}
+                    onChange={(e) => {
+                      const nextTerm = e.target.value;
+                      setOpeningReceivableForm((prev) => ({
+                        ...prev,
+                        term: nextTerm,
+                        dueDate: calculateDueDateByTerm(prev.date, nextTerm)
+                      }));
+                    }}
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-semibold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  >
+                    {allDebtTermOptions.map((opt) => (
+                      <option key={opt.label} value={opt.label}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tanggal Jatuh Tempo *</label>
+                  <input
+                    type="date"
+                    value={openingReceivableForm.dueDate}
+                    onChange={(e) =>
+                      setOpeningReceivableForm((prev) => ({ ...prev, dueDate: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+
+              {/* Nominal Piutang & Sudah Diterima */}
+              {(() => {
+                const appPaidSum = editingOpeningReceivableId
+                  ? receivablePaymentStatsByTrxId.get(editingOpeningReceivableId)?.totalPaid || 0
+                  : 0;
+                const totalNum = Math.round(Number(openingReceivableForm.totalTagihan) || 0);
+                const priorNum = Math.max(0, Math.round(Number(openingReceivableForm.priorPaidAmount) || 0));
+                const remainingPreview = Math.max(0, totalNum - priorNum - appPaidSum);
+                return (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Total Nilai Piutang Awal (Rp) *
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={openingReceivableForm.totalTagihan || ''}
+                          placeholder="0"
+                          onChange={(e) =>
+                            setOpeningReceivableForm((prev) => ({
+                              ...prev,
+                              totalTagihan: Number(e.target.value) || 0
+                            }))
+                          }
+                          className="w-full p-3 border-2 border-teal-300 rounded-xl font-mono font-black text-base text-teal-950 focus:outline-none focus:ring-2 focus:ring-teal-500 bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Sudah Diterima Sebelumnya (Rp)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={openingReceivableForm.priorPaidAmount || ''}
+                          placeholder="0 (jika belum ada cicilan lama)"
+                          onChange={(e) =>
+                            setOpeningReceivableForm((prev) => ({
+                              ...prev,
+                              priorPaidAmount: Math.max(0, Number(e.target.value) || 0)
+                            }))
+                          }
+                          className="w-full p-3 border border-slate-300 rounded-xl font-mono font-bold text-base text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="bg-teal-50/80 border border-teal-200 rounded-2xl p-3.5 space-y-1.5">
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-600 font-medium">Total Piutang Awal:</span>
+                        <span className="font-mono font-bold text-slate-900">
+                          Rp {totalNum.toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-600 font-medium">Diterima Sebelum Aplikasi:</span>
+                        <span className="font-mono font-semibold text-emerald-700">
+                          Rp {priorNum.toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      {appPaidSum > 0 && (
+                        <div className="flex justify-between items-center">
+                          <span className="text-slate-600 font-medium">Pelunasan Tercatat di Buku Kas:</span>
+                          <span className="font-mono font-semibold text-emerald-700">
+                            Rp {appPaidSum.toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between items-center border-t border-teal-200 pt-2">
+                        <span className="font-black text-teal-950">SISA PIUTANG AKTIF TERCATAT:</span>
+                        <span className="font-mono font-black text-base text-teal-800">
+                          Rp {remainingPreview.toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Cabang & Catatan */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {branches.length > 0 && (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Cabang Apotek</label>
+                    <select
+                      value={openingReceivableForm.branchId}
+                      onChange={(e) =>
+                        setOpeningReceivableForm((prev) => ({ ...prev, branchId: e.target.value }))
+                      }
+                      className="w-full p-2.5 border border-slate-300 rounded-xl font-semibold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    >
+                      {branches.map((br) => (
+                        <option key={br.id} value={br.id}>
+                          {br.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className={branches.length > 0 ? '' : 'sm:col-span-2'}>
+                  <label className="block font-bold text-slate-700 mb-1">Catatan / Keterangan</label>
+                  <input
+                    type="text"
+                    placeholder="Cth: Saldo awal piutang mitra sebelum cutover sistem"
+                    value={openingReceivableForm.notes}
+                    onChange={(e) =>
+                      setOpeningReceivableForm((prev) => ({ ...prev, notes: e.target.value }))
+                    }
+                    className="w-full p-2.5 border border-slate-300 rounded-xl text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+
+              {openingReceivableError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{openingReceivableError}</span>
+                </div>
+              )}
+
+              <div className="pt-4 flex items-center justify-end gap-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpeningReceivableModalOpen(false);
+                    setOpeningReceivableError(null);
+                  }}
+                  className="px-5 py-2.5 bg-slate-200 hover:bg-slate-300 rounded-xl font-bold text-slate-700 transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingOpeningReceivable}
+                  className="px-6 py-2.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white rounded-xl font-black shadow-md flex items-center gap-2 transition active:scale-95 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    {isSavingOpeningReceivable
+                      ? 'Menyimpan...'
+                      : editingOpeningReceivableId
+                      ? 'Simpan Perubahan Piutang Awal'
+                      : 'Simpan & Sinkronkan Piutang Awal'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 10: KONFIRMASI HAPUS PIUTANG AWAL */}
+      {deleteOpeningReceivableTarget && (
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden border border-slate-200 animate-scale-up">
+            <div className="px-6 py-4 bg-rose-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-amber-300" />
+                <h3 className="font-black text-sm">Hapus Pencatatan Piutang Awal?</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteOpeningReceivableTarget(null)}
+                className="text-rose-200 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs text-slate-700">
+              <p>
+                Anda akan menghapus pencatatan piutang awal{' '}
+                <strong className="text-slate-900">{deleteOpeningReceivableTarget.customerName}</strong>{' '}
+                dengan No. Referensi{' '}
+                <strong className="font-mono text-rose-700">#{deleteOpeningReceivableTarget.id}</strong>{' '}
+                sebesar{' '}
+                <strong className="font-mono text-slate-900">
+                  Rp {deleteOpeningReceivableTarget.total.toLocaleString('id-ID')}
+                </strong>.
+              </p>
+              <p className="text-[11px] text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                Penghapusan ini akan langsung tersinkronisasi ke database Supabase dan tidak mempengaruhi stok barang.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteOpeningReceivableTarget(null)}
+                  className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteOpeningReceivable}
                   className="px-5 py-2 bg-rose-700 hover:bg-rose-800 text-white rounded-xl font-black flex items-center gap-1.5 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

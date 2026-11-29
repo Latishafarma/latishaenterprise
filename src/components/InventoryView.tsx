@@ -2974,8 +2974,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
       {/* Add / Edit Modal (Responsive for Phone, Tablet, Desktop) */}
       {isModalOpen && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl sm:rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden border border-slate-200 my-auto max-h-[94vh] flex flex-col">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-2xl sm:rounded-3xl w-fit min-w-[min(96vw,840px)] max-w-[min(97vw,1180px)] shadow-2xl overflow-hidden border border-slate-200 my-auto max-h-[94vh] flex flex-col">
             <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-900 text-white flex justify-between items-center shrink-0">
               <h3 className="font-extrabold text-xs sm:text-sm uppercase tracking-wide">
                 {editId ? 'Edit Master Data Obat' : 'Tambah Obat Baru ke Master List'}

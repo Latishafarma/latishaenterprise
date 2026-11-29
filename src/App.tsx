@@ -8301,13 +8301,15 @@ export default function App() {
           markupMitra: pricing.markupMitra,
           batchNo: updated.batchNo,
           expDate: updated.expDate,
-          batches: updated.batches
+          batches: updated.batches,
+          rack: (invItem?.rack || '').trim() || m.rack
         }
       };
     };
 
     const prevMedsById = new Map(medicinesRef.current.map((m) => [m.id, m]));
-    const updatedMedicinesToSync = medicines
+    const currentMedsSnapshot = medicinesRef.current;
+    const updatedMedicinesToSync = currentMedsSnapshot
       .map((m) => applyAddToMedicine(m))
       .filter((r) => r.changed)
       .map((r) => r.med);
@@ -8332,7 +8334,7 @@ export default function App() {
 
     // Add mutations
     const newMutations: StockMutation[] = invoice.items.map((it) => {
-      const med = medicines.find((m) => m.id === it.medicineId);
+      const med = currentMedsSnapshot.find((m) => m.id === it.medicineId);
       const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
       const isBesar =
         !med?.satuanBesar ||
@@ -8352,7 +8354,7 @@ export default function App() {
         outQty: 0,
         balance: (med?.stock || 0) + inQtyKecil,
         ket: `Penerimaan Faktur PBF ${invoice.pbfName}`,
-        petugas: userName,
+        petugas: invoice.receivedBy || userName,
         branchId: currentBranch.id,
         batchNo: bNo,
         expDate: eDate,
@@ -8482,7 +8484,8 @@ export default function App() {
             markupMitra: pricing.markupMitra,
             batchNo: updatedBatch.batchNo,
             expDate: updatedBatch.expDate,
-            batches: updatedBatch.batches
+            batches: updatedBatch.batches,
+            rack: (invItem?.rack || '').trim() || baseMed.rack
           }
         };
       }
@@ -8491,7 +8494,8 @@ export default function App() {
     };
 
     const prevMedsByIdForUpdate = new Map(medicinesRef.current.map((m) => [m.id, m]));
-    const updatedMedicinesToSync = medicines
+    const currentMedsForUpdate = medicinesRef.current;
+    const updatedMedicinesToSync = currentMedsForUpdate
       .map((m) => applyUpdateToMedicine(m))
       .filter((r) => r.changed)
       .map((r) => r.med);
@@ -8532,7 +8536,7 @@ export default function App() {
     });
 
     affectedMedIds.forEach((medId) => {
-      const med = medicines.find((m) => m.id === medId);
+      const med = currentMedsForUpdate.find((m) => m.id === medId);
       if (!med) return;
       const ratio = Math.max(1, Number(med.rasioKonversi) || 1);
       const oldQty = wasDraftBeforeUpdate
@@ -8575,7 +8579,7 @@ export default function App() {
         ket: wasDraftBeforeUpdate
           ? `Proses Faktur PBF #${updated.invoiceNo} (${updated.pbfName})`
           : `Perubahan Faktur PBF #${updated.invoiceNo} (${updated.pbfName})`,
-        petugas: userName,
+        petugas: updated.receivedBy || userName,
         branchId: currentBranch.id,
         batchNo: bNo,
         expDate: eDate,
@@ -12892,6 +12896,105 @@ export default function App() {
     return { success: true, count: authoritative.length };
   };
 
+  const handleSyncReceivingSupabase = async (): Promise<{
+    success: boolean;
+    count?: number;
+    poCount?: number;
+    needsTableSetup?: boolean;
+    isDemo?: boolean;
+    error?: string;
+  }> => {
+    if (isDemoActive || isDemoMode()) {
+      return { success: false, isDemo: true };
+    }
+    const [invRes, poRes] = await Promise.all([
+      handleSyncPurchaseInvoicesSupabase().catch((err) => ({
+        success: false,
+        error: err?.message || String(err)
+      })),
+      handleSyncPurchaseOrdersSupabase().catch((err) => ({
+        success: false,
+        error: err?.message || String(err)
+      }))
+    ]);
+    if (!invRes.success && !poRes.success) {
+      return {
+        success: false,
+        needsTableSetup: Boolean((invRes as any).needsTableSetup || (poRes as any).needsTableSetup),
+        error: invRes.error || poRes.error || 'Gagal sinkronisasi data penerimaan barang ke Supabase.'
+      };
+    }
+    return {
+      success: Boolean(invRes.success),
+      count: (invRes as any).count,
+      poCount: (poRes as any).count,
+      needsTableSetup: Boolean((invRes as any).needsTableSetup),
+      error: !invRes.success ? invRes.error : undefined
+    };
+  };
+
+  const handleAddMasterMedicine = async (
+    m: Medicine,
+    options?: { recordInitialStock?: boolean }
+  ) => {
+    const prevMed = medicinesRef.current.find((item) => item.id === m.id);
+    const normalizedPreview = normalizeUniqueMedicines([m, ...medicinesRef.current]);
+    const finalMed =
+      normalizedPreview.items.find((item) => item.id === m.id) || normalizedPreview.items[0] || m;
+    medicinesRef.current = normalizedPreview.items;
+    setMedicines(normalizedPreview.items);
+    if (prevMed && hasMedicinePricingChanged(prevMed, finalMed)) {
+      syncPendingMitraOrdersRef.current?.(
+        [finalMed],
+        new Set([finalMed.id]),
+        'Master Data Obat'
+      );
+    }
+    const res = await syncMedicineWithTracking(finalMed).catch((err) => {
+      console.warn('Supabase medicine add error:', err);
+      return { success: false, error: err?.message || String(err) };
+    });
+    addAuditLog('Master Obat', `Tambah obat baru ${finalMed.name} (${finalMed.id})`);
+
+    if (options?.recordInitialStock && finalMed.stock > 0) {
+      const now = new Date();
+      const initMutation: StockMutation = {
+        id: `MUT-INIT-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
+        date: now.toISOString().split('T')[0],
+        time: now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+        medicineId: finalMed.id,
+        medicineName: finalMed.name,
+        refNo: `INIT-${finalMed.id}`,
+        type: 'STOK_AWAL',
+        inQty: finalMed.stock,
+        outQty: 0,
+        balance: finalMed.stock,
+        ket: 'Stok Awal',
+        petugas: userName,
+        branchId: currentBranch.id,
+        hpp: finalMed.hpp || 0,
+        batchNo: finalMed.batchNo || '-',
+        expDate: finalMed.expDate || '',
+        batchDetails: [
+          {
+            batchNo: finalMed.batchNo || '-',
+            expDate: finalMed.expDate || '',
+            qty: finalMed.stock
+          }
+        ]
+      };
+      setStockMutations((prev) => [initMutation, ...prev]);
+      if (!isDemoActive && !isDemoMode()) {
+        syncStockMutationToSupabase(initMutation)
+          .then((mutRes) => {
+            if (mutRes.needsTableSetup) setStockMutationsNeedsTableSetup(true);
+          })
+          .catch((err) => console.warn('Supabase stok awal mutation sync error:', err));
+      }
+    }
+    return { ...res, medicine: finalMed };
+  };
+
   const handleSyncDefectaAllSupabase = async (options?: {
     includeMaster?: boolean;
   }): Promise<{
@@ -13416,6 +13519,8 @@ export default function App() {
 
   const syncPurchaseOrdersFnRef = React.useRef(handleSyncPurchaseOrdersSupabase);
   syncPurchaseOrdersFnRef.current = handleSyncPurchaseOrdersSupabase;
+  const syncPurchaseInvoicesFnRef = React.useRef(handleSyncPurchaseInvoicesSupabase);
+  syncPurchaseInvoicesFnRef.current = handleSyncPurchaseInvoicesSupabase;
   const syncDisposalFnRef = React.useRef(handleSyncDisposalHistorySupabase);
   syncDisposalFnRef.current = handleSyncDisposalHistorySupabase;
   const syncPurchaseReturnsFnRef = React.useRef(handleSyncPurchaseReturnsSupabase);
@@ -13429,6 +13534,12 @@ export default function App() {
       const hasPendingDelete = getPendingDeleteIds('purchase_orders').length > 0;
       if (hasPendingSync || hasPendingDelete) {
         void syncPurchaseOrdersFnRef.current();
+      }
+      if (
+        getPendingSyncIdsSet('purchase_invoices').size > 0 ||
+        getPendingDeleteIds('purchase_invoices').length > 0
+      ) {
+        void syncPurchaseInvoicesFnRef.current();
       }
       if (
         getPendingSyncIdsSet('disposal_records').size > 0 ||
@@ -15294,6 +15405,8 @@ export default function App() {
                   queue={queue}
                   prescriptions={prescriptions}
                   currentBranch={currentBranch}
+                  disposalRecords={disposalRecords}
+                  stockMutations={stockMutations}
                   onNavigateTab={handleNavigateTab}
                 />
               )}
@@ -16037,6 +16150,15 @@ export default function App() {
                   invoices={purchaseInvoices}
                   medicines={medicines}
                   suppliers={suppliers}
+                  purchaseOrders={purchaseOrders}
+                  staffList={effectiveStaffList}
+                  userName={userName}
+                  activeRole={activeRole}
+                  currentBranch={currentBranch}
+                  isDemoSandbox={isDemoActive}
+                  onAddMedicine={handleAddMasterMedicine}
+                  onSyncSupabase={handleSyncReceivingSupabase}
+                  onSavePurchaseOrder={handleSavePurchaseOrder}
                   onAddInvoice={handleAddPurchaseInvoice}
                   onUpdateInvoice={handleUpdatePurchaseInvoice}
                   onDeleteInvoice={handleDeletePurchaseInvoice}
@@ -16118,6 +16240,7 @@ export default function App() {
                   purchaseInvoices={purchaseInvoices}
                   transactions={transactions}
                   suppliers={suppliers}
+                  mitraList={mitraList}
                   branches={branches}
                   currentBranch={currentBranch}
                   onUpdatePurchaseInvoices={(updated, options) => {
@@ -16189,6 +16312,31 @@ export default function App() {
                             console.warn('Supabase piutang transaction update error:', err)
                           );
                       }
+                    }
+                  }}
+                  onDeleteOpeningReceivableRecord={(id) => {
+                    transactionsMutationEpochRef.current += 1;
+                    const target = transactionsRef.current.find((t) => t.id === id);
+                    const next = transactionsRef.current.filter((t) => t.id !== id);
+                    setTransactions(next);
+                    persistTransactionsNow(next);
+                    markIdsDeleted('transactions', [id]);
+                    if (!isDemoActive && !isDemoMode()) {
+                      deleteTransactionsFromSupabase([id])
+                        .then((res) => {
+                          if (res.success) confirmCloudDeletes('transactions', [id]);
+                        })
+                        .catch((err) =>
+                          console.warn('Supabase opening receivable delete error:', err)
+                        );
+                    } else {
+                      confirmCloudDeletes('transactions', [id]);
+                    }
+                    if (target) {
+                      addAuditLog(
+                        'Hutang & Piutang',
+                        `Hapus pencatatan piutang awal #${target.id} (${target.customerName})`
+                      );
                     }
                   }}
                   userName={userName}

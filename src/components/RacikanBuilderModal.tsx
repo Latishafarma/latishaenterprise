@@ -383,8 +383,8 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl w-full max-w-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh] my-4 animate-fade-in">
+    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-3 overflow-y-auto">
+      <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,920px)] max-w-[97vw] shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh] my-auto animate-fade-in">
         {/* Header */}
         <div className="px-6 py-4 bg-gradient-to-r from-indigo-700 to-sky-700 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">

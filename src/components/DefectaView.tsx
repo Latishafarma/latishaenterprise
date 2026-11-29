@@ -2707,9 +2707,9 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
       {/* MODAL: FORM RE-ORDER / PESANAN PEMBELIAN */}
       {isOrderModalOpen && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-5xl shadow-2xl overflow-hidden border border-slate-200 my-6">
-            <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center sticky top-0 z-10">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,1180px)] max-w-[97vw] shadow-2xl overflow-hidden border border-slate-200 my-auto">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex justify-between items-center sticky top-0 z-10">
               <div className="flex items-center gap-2">
                 <ShoppingCart className="w-5 h-5 text-indigo-400" />
                 <h3 className="font-extrabold text-sm uppercase tracking-wide">
@@ -2721,7 +2721,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveOrder} className="p-6 space-y-4 text-xs max-h-[82vh] overflow-y-auto custom-scrollbar">
+            <form onSubmit={handleSaveOrder} className="p-4 sm:p-5 space-y-4 text-xs max-h-[86vh] overflow-y-auto custom-scrollbar">
               {orderFormError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-bold flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2849,21 +2849,21 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                     ))}
                 </datalist>
 
-                <div className="border border-slate-200 rounded-2xl overflow-x-auto shadow-xs">
-                  <table className="w-full text-left text-xs border-collapse">
+                <div className="border border-slate-200 rounded-2xl overflow-x-auto lg:overflow-x-visible shadow-xs">
+                  <table className="w-full text-left text-[11px] border-collapse">
                     <thead className="bg-slate-100 font-bold uppercase text-[10px] text-slate-700">
                       <tr>
-                        <th className="p-2.5 w-8 text-center">No</th>
-                        <th className="p-2.5">Nama Obat</th>
-                        <th className="p-2.5 text-center whitespace-nowrap">Bentuk Sediaan</th>
-                        <th className="p-2.5 text-center">Kelompok SP</th>
-                        <th className="p-2.5 text-center">Stok Sisa</th>
-                        <th className="p-2.5 text-center w-28 bg-amber-50 text-amber-900">Qty Pesan (Besar)</th>
-                        <th className="p-2.5 text-center">Total Satuan</th>
-                        <th className="p-2.5">Ket (Opsional)</th>
-                        <th className="p-2.5 text-right">Estimasi HNA</th>
-                        <th className="p-2.5 text-right">Subtotal</th>
-                        <th className="p-2.5 text-center w-12">Aksi</th>
+                        <th className="px-1.5 py-2.5 w-7 text-center">No</th>
+                        <th className="px-2 py-2.5 min-w-[140px]">Nama Obat</th>
+                        <th className="px-1.5 py-2.5 text-center whitespace-nowrap">Sediaan</th>
+                        <th className="px-1.5 py-2.5 text-center whitespace-nowrap">SP</th>
+                        <th className="px-1.5 py-2.5 text-center whitespace-nowrap">Stok Sisa</th>
+                        <th className="px-1.5 py-2.5 text-center bg-amber-50 text-amber-900 whitespace-nowrap">Qty Pesan</th>
+                        <th className="px-1.5 py-2.5 text-center whitespace-nowrap">Total Satuan</th>
+                        <th className="px-1.5 py-2.5 whitespace-nowrap">Ket (Opsional)</th>
+                        <th className="px-1.5 py-2.5 text-right whitespace-nowrap">Estimasi HNA</th>
+                        <th className="px-2 py-2.5 text-right whitespace-nowrap">Subtotal</th>
+                        <th className="px-1.5 py-2.5 text-center w-10">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
@@ -2879,16 +2879,16 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
                           return (
                             <tr key={it.id || idx} className="hover:bg-slate-50">
-                              <td className="p-2.5 text-center font-mono text-slate-400">{idx + 1}</td>
+                              <td className="px-1.5 py-2 text-center font-mono text-slate-400">{idx + 1}</td>
 
-                              <td className="p-2.5">
-                                <strong className="text-slate-900 block">{it.name}</strong>
+                              <td className="px-2 py-2">
+                                <strong className="text-slate-900 block leading-snug">{it.name}</strong>
                                 <span className="text-[10px] text-slate-400 font-mono">
                                   {it.kekuatan ? `${it.kekuatan} · ` : ''}({it.satuanBesar} isi {it.rasioKonversi} {it.satuanKecil})
                                 </span>
                               </td>
 
-                              <td className="p-2.5 text-center whitespace-nowrap">
+                              <td className="px-1.5 py-2 text-center whitespace-nowrap">
                                 <input
                                   type="text"
                                   list="poBentukSediaanList"
@@ -2896,63 +2896,63 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                                   placeholder="Tablet"
                                   onChange={(e) => handleUpdateItemForm(idx, e.target.value)}
                                   title="Bentuk sediaan tersinkron dari Master Obat (dapat disesuaikan)"
-                                  className="w-24 px-2 py-1 text-center text-[11px] font-bold text-indigo-800 bg-indigo-50/70 border border-indigo-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 focus:bg-white"
+                                  className="w-20 min-w-0 px-1.5 py-1 text-center text-[11px] font-bold text-indigo-800 bg-indigo-50/70 border border-indigo-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 focus:bg-white"
                                 />
                               </td>
 
-                              <td className="p-2.5 text-center whitespace-nowrap">
-                                <span className={`px-2 py-0.5 rounded text-[9px] font-black border ${meta.badgeClass}`}>
+                              <td className="px-1.5 py-2 text-center whitespace-nowrap">
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-black border ${meta.badgeClass}`}>
                                   {meta.code}
                                 </span>
                               </td>
 
-                              <td className="p-2.5 text-center font-mono text-rose-600 font-bold whitespace-nowrap">
+                              <td className="px-1.5 py-2 text-center font-mono text-rose-600 font-bold whitespace-nowrap">
                                 {it.currentStock} {it.satuanKecil}
                               </td>
 
-                              <td className="p-2.5 text-center bg-amber-50/50 whitespace-nowrap">
+                              <td className="px-1.5 py-2 text-center bg-amber-50/50 whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1 justify-center">
                                   <input
                                     type="number"
                                     min={1}
                                     value={it.qtyBesar}
                                     onChange={(e) => handleUpdateItemQty(idx, parseInt(e.target.value, 10) || 1)}
-                                    className="w-16 p-1 text-center font-mono font-black border rounded-lg bg-white text-indigo-900 focus:ring-1 focus:ring-indigo-500 outline-none"
+                                    className="w-14 min-w-0 p-1 text-center font-mono font-black border rounded-lg bg-white text-indigo-900 focus:ring-1 focus:ring-indigo-500 outline-none"
                                   />
                                   <span className="text-[10px] font-bold text-slate-600">{it.satuanBesar}</span>
                                 </div>
                               </td>
 
-                              <td className="p-2.5 text-center font-mono font-semibold text-slate-700 whitespace-nowrap">
+                              <td className="px-1.5 py-2 text-center font-mono font-semibold text-slate-700 whitespace-nowrap">
                                 {it.qtyKecil} {it.satuanKecil}
                               </td>
 
-                              <td className="p-2.5">
+                              <td className="px-1.5 py-2">
                                 <input
                                   type="text"
-                                  placeholder="Terbilang / Catatan item..."
+                                  placeholder="Catatan..."
                                   value={it.ket || ''}
                                   onChange={(e) => handleUpdateItemKet(idx, e.target.value)}
-                                  className="w-32 px-2 py-1 border rounded-lg text-[11px] bg-white outline-none focus:ring-1 focus:ring-indigo-500"
+                                  className="w-24 min-w-0 px-1.5 py-1 border rounded-lg text-[11px] bg-white outline-none focus:ring-1 focus:ring-indigo-500"
                                 />
                               </td>
 
-                              <td className="p-2.5 text-right whitespace-nowrap">
+                              <td className="px-1.5 py-2 text-right whitespace-nowrap">
                                 <RupiahInput
                                   value={it.estimatedHna}
                                   onChangeValue={(val) => handleUpdateItemHna(idx, val)}
                                   prefix="Rp"
-                                  containerClassName="relative inline-flex items-center w-36"
-                                  className="w-full pr-2 py-1 text-right font-mono font-bold text-[11px] text-slate-900 bg-white border border-slate-300 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500"
+                                  containerClassName="relative inline-flex items-center w-28"
+                                  className="w-full min-w-0 pr-1.5 py-1 text-right font-mono font-bold text-[11px] text-slate-900 bg-white border border-slate-300 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500"
                                   title="Estimasi HNA per satuan besar (otomatis dari Master Obat, dapat diubah manual)"
                                 />
                               </td>
 
-                              <td className="p-2.5 text-right font-mono font-black text-slate-900 whitespace-nowrap">
+                              <td className="px-2 py-2 text-right font-mono font-black text-slate-900 whitespace-nowrap">
                                 Rp {it.subtotal.toLocaleString('id-ID')}
                               </td>
 
-                              <td className="p-2.5 text-center">
+                              <td className="px-1.5 py-2 text-center">
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveOrderItem(idx)}
@@ -3073,8 +3073,8 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
       {/* MODAL: CARI OBAT UNTUK DITAMBAHKAN KE PESANAN */}
       {isMedicineSearchOpen && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden border border-slate-200">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] shadow-2xl overflow-hidden border border-slate-200 my-auto">
             <div className="px-5 py-3.5 bg-slate-900 text-white flex justify-between items-center">
               <h4 className="font-bold text-xs">Pilih Obat dari Master Data</h4>
               <button onClick={() => setIsMedicineSearchOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">

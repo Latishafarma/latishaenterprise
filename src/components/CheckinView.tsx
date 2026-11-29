@@ -659,8 +659,8 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
 
       {/* QR Scanner / QR Code Input Modal */}
       {showQrModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden border border-slate-200">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,520px)] max-w-[min(96vw,840px)] shadow-2xl overflow-hidden border border-slate-200 my-auto">
             <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <QrCode className="w-5 h-5 text-emerald-400" />

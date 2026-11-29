@@ -1452,8 +1452,8 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
 
       {/* MODAL 1: Penyesuaian Stok Manual (MASUK / KELUAR) */}
       {showAdjustModal && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 no-print">
-          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden">
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto no-print">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] shadow-2xl border border-slate-200 overflow-hidden my-auto">
             <div className="p-5 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="font-black text-base text-slate-900">

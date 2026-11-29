@@ -997,8 +997,8 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
 
       {/* Modal Simpan Arsip Laporan ke Supabase */}
       {showSaveArchiveModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,580px)] max-w-[min(96vw,920px)] p-6 shadow-2xl border border-slate-200 space-y-4 my-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-black text-base text-slate-900 flex items-center gap-2">
                 <Save className="w-4 h-4 text-emerald-600" />

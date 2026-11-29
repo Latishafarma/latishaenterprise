@@ -46,7 +46,7 @@ import {
   summarizeDisposalLosses
 } from '../utils/disposalLossHelper';
 import { openPrintWindow } from '../utils/printHelper';
-import { isOpeningDebtInvoice } from '../utils/supabaseClient';
+import { isOpeningDebtInvoice, isOpeningReceivableTransaction } from '../utils/supabaseClient';
 import { PaginationControls } from './PaginationControls';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
@@ -226,6 +226,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   // 1. Financial Calculations from Active Transactions (exclude cancelled/returned)
   const filteredTransactions = useMemo(() => {
     return transactions.filter((t) => {
+      if (isOpeningReceivableTransaction(t)) return false;
       if (t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
       const d = normalizeDateToYMD(t.date);
       return (!startDate || d >= startDate) && (!endDate || d <= endDate);

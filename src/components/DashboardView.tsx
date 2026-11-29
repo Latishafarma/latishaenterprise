@@ -37,9 +37,22 @@ import {
   Cell,
   Legend
 } from 'recharts';
-import { Transaction, Medicine, PatientQueue, EPrescription, Branch } from '../types';
+import {
+  Transaction,
+  Medicine,
+  PatientQueue,
+  EPrescription,
+  Branch,
+  ProductDisposalRecord,
+  StockMutation
+} from '../types';
 import { useFacilityProfiles } from '../utils/facilityProfileHelper';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
+import {
+  createDisposedBatchMatcher,
+  parseExpiryDateForMonitor
+} from '../utils/disposalLossHelper';
+import { isOpeningReceivableTransaction } from '../utils/supabaseClient';
 
 interface DashboardViewProps {
   transactions: Transaction[];
@@ -47,6 +60,8 @@ interface DashboardViewProps {
   queue: PatientQueue[];
   prescriptions: EPrescription[];
   currentBranch: Branch;
+  disposalRecords?: ProductDisposalRecord[];
+  stockMutations?: StockMutation[];
   onNavigateTab: (tab: string) => void;
 }
 
@@ -56,6 +71,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   queue,
   prescriptions,
   currentBranch,
+  disposalRecords = [],
+  stockMutations = [],
   onNavigateTab
 }) => {
   const { pharmacyProfile } = useFacilityProfiles();
@@ -63,8 +80,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [revenueRangeDays, setRevenueRangeDays] = useState<7 | 14 | 30>(14);
   const [revenueChartMode, setRevenueChartMode] = useState<'bar' | 'area'>('bar');
 
-  const totalRevenue = transactions.reduce((acc, t) => acc + t.total, 0);
-  const totalProfit = transactions.reduce((acc, t) => acc + (t.profit || 0), 0);
+  const salesOnlyTransactions = React.useMemo(
+    () =>
+      transactions.filter(
+        (t) => !isOpeningReceivableTransaction(t) && t.status !== 'Dibatalkan' && t.status !== 'Diretur'
+      ),
+    [transactions]
+  );
+  const totalRevenue = salesOnlyTransactions.reduce((acc, t) => acc + t.total, 0);
+  const totalProfit = salesOnlyTransactions.reduce((acc, t) => acc + (t.profit || 0), 0);
   const lowStockCount = medicines.filter((m) => m.stock <= m.minStock).length;
   const pendingRx = prescriptions.filter((p) => p.status === 'Pending Skrining').length;
   const totalAssetHpp = medicines.reduce((acc, m) => acc + m.stock * m.hpp, 0);
@@ -140,7 +164,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let countMitra = 0;
 
     transactions.forEach((t) => {
-      if (t.status === 'Dibatalkan' || t.status === 'Diretur') return;
+      if (isOpeningReceivableTransaction(t) || t.status === 'Dibatalkan' || t.status === 'Diretur') return;
       const dateKey = normalizeDateToYMD(t.date);
       const target = bucketMap.get(dateKey);
       if (!target) return;
@@ -232,25 +256,124 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // =========================================================================
   // MODUL 1: NOTIFIKASI OTOMATIS OBAT KEDALUWARSA (< 3 BULAN / 90 HARI)
+  // Per-batch monitoring: otomatis menyembunyikan batch dengan stok <= 0 atau batch yang sudah dimusnahkan.
   // =========================================================================
-  const now = new Date();
-  const nearExpMedicines = medicines
-    .map((m) => {
-      const expDateObj = new Date(m.expDate);
-      const diffMs = expDateObj.getTime() - now.getTime();
-      const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-      const valueLossHpp = m.stock * m.hpp;
-      return {
+  const disposedBatchMatcher = React.useMemo(
+    () =>
+      createDisposedBatchMatcher({
+        disposalHistory: disposalRecords,
+        stockMutations
+      }),
+    [disposalRecords, stockMutations]
+  );
+
+  const nearExpMedicines = React.useMemo(() => {
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const rows: Array<
+      Medicine & {
+        rowKey: string;
+        daysLeft: number;
+        valueLossHpp: number;
+        isExpired: boolean;
+        isCritical: boolean;
+        isWarning: boolean;
+      }
+    > = [];
+
+    medicines.forEach((m) => {
+      const hpp = Number(m.hpp) || 0;
+      const medStockNum = Math.max(0, Number(m.stock) || 0);
+      const validBatches = Array.isArray(m.batches)
+        ? m.batches.filter((b) => parseExpiryDateForMonitor(b.expDate) !== null)
+        : [];
+
+      if (validBatches.length > 0) {
+        const sumValidBatchStock = validBatches.reduce(
+          (sum, b) => sum + Math.max(0, Number(b.stock) || 0),
+          0
+        );
+        validBatches.forEach((b, idx) => {
+          const parsed = parseExpiryDateForMonitor(b.expDate);
+          if (!parsed) return;
+          let batchStock = Math.max(0, Number(b.stock) || 0);
+          if (validBatches.length === 1 && batchStock !== medStockNum) {
+            batchStock = medStockNum;
+          } else if (sumValidBatchStock === 0 && medStockNum > 0 && idx === 0) {
+            batchStock = medStockNum;
+          }
+          // Sembunyikan batch dengan stok 0 / habis
+          if (batchStock <= 0) return;
+
+          const resolvedBatchNo = (b.batchNo || m.batchNo || '-').trim() || '-';
+          // Sembunyikan batch yang sudah diproses pemusnahan
+          if (
+            disposedBatchMatcher({
+              medicineId: m.id,
+              batchId: b.id,
+              batchNo: resolvedBatchNo,
+              expDateIso: parsed.iso,
+              stock: batchStock
+            })
+          ) {
+            return;
+          }
+
+          const daysLeft = Math.round((parsed.date.getTime() - todayStart) / 86400000);
+          if (daysLeft > 90) return;
+
+          rows.push({
+            ...m,
+            rowKey: `${m.id}::${b.id || idx}::${parsed.iso}`,
+            batchNo: resolvedBatchNo,
+            expDate: b.expDate,
+            stock: batchStock,
+            daysLeft,
+            valueLossHpp: batchStock * hpp,
+            isExpired: daysLeft <= 0,
+            isCritical: daysLeft > 0 && daysLeft <= 30,
+            isWarning: daysLeft > 30 && daysLeft <= 90
+          });
+        });
+        return;
+      }
+
+      // Fallback single-batch / top-level expDate
+      if (medStockNum <= 0) return;
+      const parsedTop = parseExpiryDateForMonitor(m.expDate);
+      if (!parsedTop) return;
+
+      const resolvedTopBatchNo = (m.batchNo || '-').trim() || '-';
+      if (
+        disposedBatchMatcher({
+          medicineId: m.id,
+          batchNo: resolvedTopBatchNo,
+          expDateIso: parsedTop.iso,
+          stock: medStockNum
+        })
+      ) {
+        return;
+      }
+
+      const daysLeft = Math.round((parsedTop.date.getTime() - todayStart) / 86400000);
+      if (daysLeft > 90) return;
+
+      rows.push({
         ...m,
+        rowKey: `${m.id}::main::${parsedTop.iso}`,
+        batchNo: resolvedTopBatchNo,
+        expDate: m.expDate,
+        stock: medStockNum,
         daysLeft,
-        valueLossHpp,
+        valueLossHpp: medStockNum * hpp,
         isExpired: daysLeft <= 0,
         isCritical: daysLeft > 0 && daysLeft <= 30,
         isWarning: daysLeft > 30 && daysLeft <= 90
-      };
-    })
-    .filter((m) => m.daysLeft <= 90)
-    .sort((a, b) => a.daysLeft - b.daysLeft);
+      });
+    });
+
+    return rows.sort((a, b) => a.daysLeft - b.daysLeft || a.name.localeCompare(b.name));
+  }, [medicines, disposedBatchMatcher]);
 
   const totalLossHpp = nearExpMedicines.reduce((acc, m) => acc + m.valueLossHpp, 0);
   const expiredCount = nearExpMedicines.filter((m) => m.daysLeft <= 0).length;
@@ -475,7 +598,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Rp {totalRevenue.toLocaleString('id-ID')}
           </div>
           <span className="text-[11px] text-emerald-600 font-bold mt-1 block">
-            ✓ {transactions.length} Struk Terbayar
+            ✓ {salesOnlyTransactions.length} Struk Terbayar
           </span>
         </div>
 
@@ -940,7 +1063,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
                     return (
                       <tr
-                        key={m.id}
+                        key={m.rowKey}
                         className={`hover:bg-slate-50/80 transition ${
                           isExp
                             ? 'bg-rose-50/40'

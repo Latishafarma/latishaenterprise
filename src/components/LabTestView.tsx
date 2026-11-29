@@ -1169,7 +1169,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
             setActiveAnalystDropdown(null);
           }}
         >
-          <div className="bg-white rounded-3xl max-w-7xl w-full p-6 shadow-2xl my-6 space-y-5 border border-slate-200">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,1200px)] max-w-[97vw] p-4 sm:p-5 shadow-2xl my-auto space-y-4 border border-slate-200">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b pb-4">
               <div className="flex items-center gap-2.5">
@@ -1412,20 +1412,20 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                   </button>
                 </div>
 
-                <div className="border border-slate-200 rounded-2xl overflow-x-auto shadow-xs">
-                  <table className="w-full min-w-[1040px] text-left text-xs border-collapse">
+                <div className="border border-slate-200 rounded-2xl overflow-x-auto lg:overflow-x-visible shadow-xs">
+                  <table className="w-full text-left text-[11px] border-collapse">
                     <thead>
                       <tr className="bg-slate-100/80 border-b text-slate-600 font-bold uppercase text-[10px]">
-                        <th className="p-2.5 min-w-[190px]">Nama Parameter / Uji *</th>
-                        <th className="p-2.5 min-w-[190px]">Nama Produk (Master Data)</th>
-                        <th className="p-2.5 w-16 text-center">QTY</th>
-                        <th className="p-2.5 w-24">Nilai Hasil *</th>
-                        <th className="p-2.5 w-20">Satuan</th>
-                        <th className="p-2.5 w-32">
-                          <div className="flex items-center gap-1.5">
+                        <th className="px-2 py-2.5 min-w-[140px]">Nama Parameter / Uji *</th>
+                        <th className="px-2 py-2.5 min-w-[140px]">Nama Produk (Master Data)</th>
+                        <th className="px-1.5 py-2.5 w-14 text-center whitespace-nowrap">QTY</th>
+                        <th className="px-1.5 py-2.5 w-20 whitespace-nowrap">Nilai Hasil *</th>
+                        <th className="px-1.5 py-2.5 w-16 whitespace-nowrap">Satuan</th>
+                        <th className="px-1.5 py-2.5 w-28 whitespace-nowrap">
+                          <div className="flex items-center gap-1">
                             <span>Nilai Rujukan</span>
                             <span
-                              className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-black ${
+                              className={`text-[9px] px-1 py-0.2 rounded font-mono font-black ${
                                 customPatientGender === 'Perempuan'
                                   ? 'bg-pink-100 text-pink-700 border border-pink-300'
                                   : 'bg-blue-100 text-blue-700 border border-blue-300'
@@ -1436,10 +1436,10 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                             </span>
                           </div>
                         </th>
-                        <th className="p-2.5 w-28">Interpretasi</th>
-                        <th className="p-2.5 min-w-[110px]">Catatan</th>
-                        <th className="p-2.5 w-28 text-right" title="Mengambil Harga Jual Klinik dari Master Data Produk × QTY">Harga (Rp)</th>
-                        <th className="p-2.5 w-10 text-center">Hapus</th>
+                        <th className="px-1.5 py-2.5 w-24 whitespace-nowrap">Interpretasi</th>
+                        <th className="px-1.5 py-2.5 min-w-[90px]">Catatan</th>
+                        <th className="px-1.5 py-2.5 w-24 text-right whitespace-nowrap" title="Mengambil Harga Jual Klinik dari Master Data Produk × QTY">Harga (Rp)</th>
+                        <th className="px-1.5 py-2.5 w-9 text-center">Hapus</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">

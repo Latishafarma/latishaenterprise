@@ -2379,8 +2379,8 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
 
       {/* Modal Add / Edit Tariff & Jasa */}
       {showModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border border-slate-200">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border border-slate-200 my-auto">
             <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center shrink-0">
               <h3 className="font-extrabold text-sm uppercase tracking-wide flex items-center gap-2">
                 <Stethoscope className="w-4 h-4 text-emerald-400" />

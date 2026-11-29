@@ -3069,8 +3069,8 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       {/* MODAL: FORM INPUT RESEP DOKTER LUAR ("RX LUAR") & INTERACTION CHECKER */}
       {/* ===================================================================== */}
       {showExternalRxModal && (
-        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center z-[90] p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden border border-slate-300 my-6 flex flex-col max-h-[92vh]">
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-start sm:items-center justify-center z-[90] p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,1040px)] max-w-[97vw] shadow-2xl overflow-hidden border border-slate-300 my-auto flex flex-col max-h-[92vh]">
             {/* Modal Header */}
             <div className="px-6 py-4 bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-950 text-white flex justify-between items-center shrink-0">
               <div className="flex items-center gap-3">

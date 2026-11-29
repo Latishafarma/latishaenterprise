@@ -1657,8 +1657,8 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
 
       {/* ==================== MODAL TAMBAH / EDIT KEHADIRAN, CUTI & LEMBUR MINGGU ==================== */}
       {isFormOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] shadow-2xl border border-slate-200 overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
             <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <CalendarCheck2 className="w-5 h-5 text-emerald-400" />

@@ -2070,8 +2070,8 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
 
       {/* Modal: Tambah Masa ED Baru (+) */}
       {showAddThresholdModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-xl w-fit min-w-[min(95vw,520px)] max-w-[min(96vw,840px)] shadow-xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Tambah Masa ED Sistem</h3>
@@ -2166,8 +2166,8 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
 
       {/* Modal: Proses Pemusnahan / Retur ke PBF */}
       {actionModalMode && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-xl w-fit min-w-[min(97vw,960px)] max-w-[97vw] max-h-[92vh] flex flex-col shadow-xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">

@@ -8518,10 +8518,16 @@ export function supabaseRowToTransaction(row: Record<string, any>): Transaction 
     | 'Tempo'
     | undefined;
 
+  const idStr = String(row.id || `TRX-${Date.now()}`);
+  const typeStr = String(row.type || 'REGULER');
+  const isOpeningReceivable =
+    typeStr.toUpperCase() === 'PIUTANG_AWAL' ||
+    idStr.toUpperCase().startsWith('PTG-AWAL-');
+
   return {
-    id: String(row.id || `TRX-${Date.now()}`),
+    id: idStr,
     date: String(row.date || new Date().toISOString().split('T')[0]),
-    type: String(row.type || 'REGULER'),
+    type: typeStr,
     kasir: String(row.kasir || ''),
     customerName: String(row.customer_name ?? row.customerName ?? 'Reguler'),
     customerAddress: row.customer_address ?? row.customerAddress ?? undefined,
@@ -8572,7 +8578,8 @@ export function supabaseRowToTransaction(row: Record<string, any>): Transaction 
         : row.remainingAmount,
     assignedStaff,
     items,
-    branchId: String(row.branch_id ?? row.branchId ?? 'BR-01')
+    branchId: String(row.branch_id ?? row.branchId ?? 'BR-01'),
+    ...(isOpeningReceivable ? { recordType: 'OPENING_RECEIVABLE' as const } : {})
   };
 }
 
@@ -12543,13 +12550,55 @@ export function isOpeningDebtInvoice(inv?: Partial<PurchaseInvoice> | null): boo
   return String(inv.id || '').trim().toUpperCase().startsWith('HTG-AWAL-');
 }
 
+export function isOpeningReceivableTransaction(trx?: Partial<Transaction> | null): boolean {
+  if (!trx) return false;
+  if (trx.recordType === 'OPENING_RECEIVABLE') return true;
+  if (String(trx.type || '').trim().toUpperCase() === 'PIUTANG_AWAL') return true;
+  return String(trx.id || '').trim().toUpperCase().startsWith('PTG-AWAL-');
+}
+
 export function isDraftPurchaseInvoice(inv?: Partial<PurchaseInvoice> | null): boolean {
   if (!inv) return false;
   return inv.processingStatus === 'DRAFT';
 }
 
+// Track tables where optional extended receiving columns are not yet present in Supabase
+const purchaseInvoiceExtendedColsMissingTables = new Set<string>();
+
+const PURCHASE_INVOICE_EXTENDED_COLS = [
+  'po_number',
+  'received_by',
+  'processing_status',
+  'processed_at',
+  'notes',
+  'rack_locations'
+] as const;
+
+function stripExtendedPurchaseInvoiceColumns(row: Record<string, any>): Record<string, any> {
+  const clone = { ...row };
+  for (const col of PURCHASE_INVOICE_EXTENDED_COLS) {
+    delete clone[col];
+  }
+  return clone;
+}
+
+function isMissingExtendedPurchaseInvoiceColumnError(msg?: string, code?: string): boolean {
+  const m = String(msg || '').toLowerCase();
+  const c = String(code || '').toUpperCase();
+  if (c === '42703' || c === 'PGRST204') {
+    return PURCHASE_INVOICE_EXTENDED_COLS.some((col) => m.includes(col));
+  }
+  return (
+    (m.includes('column') || m.includes('schema cache')) &&
+    PURCHASE_INVOICE_EXTENDED_COLS.some((col) => m.includes(col))
+  );
+}
+
 // 1. Mappers: PurchaseInvoice <-> faktur_pembelian
-export function purchaseInvoiceToSupabaseRow(inv: PurchaseInvoice): Record<string, any> {
+export function purchaseInvoiceToSupabaseRow(
+  inv: PurchaseInvoice,
+  includeExtendedCols = true
+): Record<string, any> {
   const total = Number(inv.totalTagihan) || 0;
   const paid =
     inv.paidAmount !== undefined
@@ -12563,14 +12612,36 @@ export function purchaseInvoiceToSupabaseRow(inv: PurchaseInvoice): Record<strin
       : Math.max(0, total - paid);
 
   const cleanItems = Array.isArray(inv.items)
-    ? inv.items.filter((it: any) => !it?.[OPENING_DEBT_META_FLAG])
+    ? inv.items
+        .filter((it: any) => !it?.[OPENING_DEBT_META_FLAG])
+        .map((it: any) => {
+          const cleanRack = typeof it.rack === 'string' ? it.rack.trim() : '';
+          return {
+            ...it,
+            ...(it.orderedQty !== undefined ? { orderedQty: Number(it.orderedQty) || 0 } : {}),
+            ...(cleanRack ? { rack: cleanRack } : {})
+          };
+        })
     : [];
+
+  const distinctRacks = Array.from(
+    new Set(
+      cleanItems
+        .map((it: any) => (typeof it.rack === 'string' ? it.rack.trim() : ''))
+        .filter((r: string) => r.length > 0)
+    )
+  ).join(', ');
+
   const openingDebt = isOpeningDebtInvoice(inv);
   const trimmedNotes = (inv.notes || '').trim();
+  const trimmedPoNumber = (inv.poNumber || '').trim();
+  const trimmedReceivedBy = (inv.receivedBy || '').trim();
   const hasProcessingMeta =
     inv.processingStatus === 'DRAFT' ||
     inv.processingStatus === 'PROCESSED' ||
-    Boolean(inv.processedAt);
+    Boolean(inv.processedAt) ||
+    Boolean(trimmedPoNumber) ||
+    Boolean(trimmedReceivedBy);
   const serializedItems: any[] =
     openingDebt || trimmedNotes || hasProcessingMeta
       ? [
@@ -12580,12 +12651,14 @@ export function purchaseInvoiceToSupabaseRow(inv: PurchaseInvoice): Record<strin
             recordType: openingDebt ? 'OPENING_DEBT' : 'PURCHASE_INVOICE',
             notes: trimmedNotes,
             ...(inv.processingStatus ? { processingStatus: inv.processingStatus } : {}),
-            ...(inv.processedAt ? { processedAt: inv.processedAt } : {})
+            ...(inv.processedAt ? { processedAt: inv.processedAt } : {}),
+            ...(trimmedPoNumber ? { poNumber: trimmedPoNumber } : {}),
+            ...(trimmedReceivedBy ? { receivedBy: trimmedReceivedBy } : {})
           }
         ]
       : cleanItems;
 
-  return {
+  const baseRow: Record<string, any> = {
     id: inv.id,
     pbf_name: inv.pbfName || '',
     invoice_no: inv.invoiceNo || '',
@@ -12606,6 +12679,17 @@ export function purchaseInvoiceToSupabaseRow(inv: PurchaseInvoice): Record<strin
     branch_id: inv.branchId || 'BR-01',
     updated_at: new Date().toISOString()
   };
+
+  if (includeExtendedCols) {
+    baseRow.po_number = trimmedPoNumber;
+    baseRow.received_by = trimmedReceivedBy;
+    baseRow.processing_status = inv.processingStatus || 'PROCESSED';
+    baseRow.processed_at = inv.processedAt || null;
+    baseRow.notes = trimmedNotes;
+    baseRow.rack_locations = distinctRacks;
+  }
+
+  return baseRow;
 }
 
 export function supabaseRowToPurchaseInvoice(row: Record<string, any>): PurchaseInvoice {
@@ -12614,6 +12698,8 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
   let metaNotes: string | undefined;
   let metaProcessingStatus: PurchaseInvoice['processingStatus'] | undefined;
   let metaProcessedAt: string | undefined;
+  let metaPoNumber: string | undefined;
+  let metaReceivedBy: string | undefined;
 
   const rawItems = row.items;
   if (rawItems) {
@@ -12634,8 +12720,24 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
             if (typeof entry.processedAt === 'string' && entry.processedAt.trim()) {
               metaProcessedAt = entry.processedAt.trim();
             }
+            if (typeof entry.poNumber === 'string' && entry.poNumber.trim()) {
+              metaPoNumber = entry.poNumber.trim();
+            }
+            if (typeof entry.receivedBy === 'string' && entry.receivedBy.trim()) {
+              metaReceivedBy = entry.receivedBy.trim();
+            }
           } else if (entry) {
-            items.push(entry);
+            const parsedRack =
+              typeof entry.rack === 'string'
+                ? entry.rack.trim()
+                : typeof entry.rackLocation === 'string'
+                ? entry.rackLocation.trim()
+                : '';
+            items.push({
+              ...entry,
+              ...(entry.orderedQty !== undefined ? { orderedQty: Number(entry.orderedQty) || 0 } : {}),
+              ...(parsedRack ? { rack: parsedRack } : {})
+            });
           }
         });
       }
@@ -12681,6 +12783,24 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
       ? row.processing_status
       : undefined);
 
+  const processedAt =
+    metaProcessedAt ||
+    (typeof row.processed_at === 'string' && row.processed_at.trim()
+      ? row.processed_at.trim()
+      : undefined);
+
+  const poNumber =
+    metaPoNumber ||
+    (typeof row.po_number === 'string' && row.po_number.trim()
+      ? row.po_number.trim()
+      : undefined);
+
+  const receivedBy =
+    metaReceivedBy ||
+    (typeof row.received_by === 'string' && row.received_by.trim()
+      ? row.received_by.trim()
+      : undefined);
+
   return {
     id: idStr,
     pbfName: String(row.pbf_name ?? row.pbfName ?? ''),
@@ -12702,7 +12822,9 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
     branchId: String(row.branch_id ?? row.branchId ?? 'BR-01'),
     ...(isOpeningDebt ? { recordType: 'OPENING_DEBT' as const } : {}),
     ...(processingStatus ? { processingStatus } : {}),
-    ...(metaProcessedAt ? { processedAt: metaProcessedAt } : {}),
+    ...(processedAt ? { processedAt } : {}),
+    ...(poNumber ? { poNumber } : {}),
+    ...(receivedBy ? { receivedBy } : {}),
     ...(notes ? { notes } : {})
   };
 }
@@ -12952,8 +13074,15 @@ export async function syncPurchaseInvoiceToSupabase(
   }
 
   try {
-    const row = purchaseInvoiceToSupabaseRow(inv);
-    const { error } = await client.from(tableName).upsert(row, { onConflict: 'id' });
+    const includeExtended = !purchaseInvoiceExtendedColsMissingTables.has(tableName);
+    const row = purchaseInvoiceToSupabaseRow(inv, includeExtended);
+    let { error } = await client.from(tableName).upsert(row, { onConflict: 'id' });
+    if (error && includeExtended && isMissingExtendedPurchaseInvoiceColumnError(error.message, error.code)) {
+      purchaseInvoiceExtendedColsMissingTables.add(tableName);
+      const fallbackRow = stripExtendedPurchaseInvoiceColumns(row);
+      const retry = await client.from(tableName).upsert(fallbackRow, { onConflict: 'id' });
+      error = retry.error;
+    }
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
@@ -12993,19 +13122,27 @@ export async function seedPurchaseInvoicesToSupabase(
     };
   }
 
-  const rows = valid.map(purchaseInvoiceToSupabaseRow);
+  let includeExtended = !purchaseInvoiceExtendedColsMissingTables.has(tableName);
   const CHUNK_SIZE = 500;
   try {
-    for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-      const chunk = rows.slice(i, i + CHUNK_SIZE);
-      const { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
+    for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
+      const batch = valid.slice(i, i + CHUNK_SIZE);
+      const chunk = batch.map((inv) => purchaseInvoiceToSupabaseRow(inv, includeExtended));
+      let { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
+      if (error && includeExtended && isMissingExtendedPurchaseInvoiceColumnError(error.message, error.code)) {
+        purchaseInvoiceExtendedColsMissingTables.add(tableName);
+        includeExtended = false;
+        const fallbackChunk = chunk.map(stripExtendedPurchaseInvoiceColumns);
+        const retry = await client.from(tableName).upsert(fallbackChunk, { onConflict: 'id' });
+        error = retry.error;
+      }
       if (error) {
         const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
         if (needsTableSetup) missingTablesInSession.add(tableName);
         return { success: false, count: i, needsTableSetup, error: error.message };
       }
     }
-    return { success: true, count: rows.length };
+    return { success: true, count: valid.length };
   } catch (err: any) {
     return { success: false, count: 0, error: err?.message || String(err) };
   }
@@ -13569,7 +13706,8 @@ export const SUPABASE_DEBT_RECEIVABLE_SQL_SCHEMA = `-- =========================
 -- Jalankan skrip ini pada SQL Editor di Dashboard Supabase Anda
 -- ============================================================================
 
--- 1. TABEL FAKTUR PEMBELIAN & HUTANG PBF
+-- 1. TABEL FAKTUR PEMBELIAN, PENERIMAAN BARANG & HUTANG PBF
+-- Catatan: Kolom items (JSONB) menyimpan detail item obat termasuk orderedQty, qty, unit, batchNo, expDate, price, disc, subtotal, dan rack (Rak/Lokasi).
 CREATE TABLE IF NOT EXISTS faktur_pembelian (
   id VARCHAR(100) PRIMARY KEY,
   pbf_name TEXT NOT NULL,
@@ -13588,6 +13726,12 @@ CREATE TABLE IF NOT EXISTS faktur_pembelian (
   status VARCHAR(30) DEFAULT 'Belum Lunas',
   paid_amount NUMERIC(15,2) DEFAULT 0,
   remaining_amount NUMERIC(15,2) DEFAULT 0,
+  po_number VARCHAR(100) DEFAULT '',
+  received_by TEXT DEFAULT '',
+  processing_status VARCHAR(30) DEFAULT 'PROCESSED',
+  processed_at TIMESTAMPTZ,
+  notes TEXT DEFAULT '',
+  rack_locations TEXT DEFAULT '',
   branch_id VARCHAR(50) DEFAULT 'BR-01',
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -13596,6 +13740,12 @@ CREATE TABLE IF NOT EXISTS faktur_pembelian (
 ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(15,2) DEFAULT 0;
 ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS remaining_amount NUMERIC(15,2) DEFAULT 0;
 ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS items JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS po_number VARCHAR(100) DEFAULT '';
+ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS received_by TEXT DEFAULT '';
+ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS processing_status VARCHAR(30) DEFAULT 'PROCESSED';
+ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ;
+ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT '';
+ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS rack_locations TEXT DEFAULT '';
 ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS branch_id VARCHAR(50) DEFAULT 'BR-01';
 ALTER TABLE faktur_pembelian ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 ALTER TABLE faktur_pembelian REPLICA IDENTITY FULL;
@@ -13603,6 +13753,8 @@ ALTER TABLE faktur_pembelian REPLICA IDENTITY FULL;
 CREATE INDEX IF NOT EXISTS idx_faktur_pembelian_date ON faktur_pembelian (date DESC);
 CREATE INDEX IF NOT EXISTS idx_faktur_pembelian_status ON faktur_pembelian (status);
 CREATE INDEX IF NOT EXISTS idx_faktur_pembelian_pbf ON faktur_pembelian (pbf_name);
+CREATE INDEX IF NOT EXISTS idx_faktur_pembelian_po_number ON faktur_pembelian (po_number);
+CREATE INDEX IF NOT EXISTS idx_faktur_pembelian_processing_status ON faktur_pembelian (processing_status);
 
 -- 2. TABEL RIWAYAT PEMBAYARAN HUTANG PBF
 CREATE TABLE IF NOT EXISTS pembayaran_hutang (

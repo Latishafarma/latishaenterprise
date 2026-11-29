@@ -1122,8 +1122,8 @@ export const DiscountPromoView: React.FC<DiscountPromoViewProps> = ({
 
       {/* MODAL: FORM DISKON FLEKSIBEL */}
       {showDiscountModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(96vw,780px)] max-w-[min(97vw,1160px)] max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto">
             <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center">
@@ -1524,8 +1524,8 @@ export const DiscountPromoView: React.FC<DiscountPromoViewProps> = ({
 
       {/* MODAL: FORM PROMO PORTAL ORDER MITRA + LIVE PREVIEW */}
       {showPromoModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(96vw,880px)] max-w-[min(97vw,1220px)] max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto">
             <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center">

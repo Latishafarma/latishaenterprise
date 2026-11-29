@@ -587,8 +587,8 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-4">
+    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-3 overflow-y-auto">
+      <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,1000px)] max-w-[97vw] max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto">
         {/* Header */}
         <div className="px-6 py-4 bg-indigo-950 text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3">
@@ -1000,7 +1000,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
                 Belum ada item obat di dalam PO. Cari dan tambahkan obat di atas.
               </div>
             ) : (
-              <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+              <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto lg:overflow-x-visible">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">

@@ -1604,10 +1604,10 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
 
       {/* Quick Convert to Faktur Penjualan (POS) Modal */}
       {convertOrder && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
           <form
             onSubmit={handleConfirmConvert}
-            className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200 flex flex-col"
+            className="bg-white rounded-3xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] overflow-hidden shadow-2xl border border-slate-200 flex flex-col my-auto"
           >
             <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
               <div>

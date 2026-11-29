@@ -622,8 +622,8 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
 
       {/* Return Modal with Invoice Selector and 3 Action Buttons */}
       {isReturnModalOpen && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden border border-slate-200 my-6">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,1060px)] max-w-[97vw] shadow-2xl overflow-hidden border border-slate-200 my-auto">
             <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center sticky top-0 z-10">
               <div className="flex items-center gap-3">
                 <div className={`p-2 rounded-xl ${editingReturnId ? 'bg-amber-500/20 text-amber-400' : 'bg-rose-500/20 text-rose-400'}`}>

@@ -725,8 +725,8 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
 
       {/* Registration & Edit Modal */}
       {showModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden border border-slate-200">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,640px)] max-w-[min(96vw,980px)] shadow-2xl overflow-hidden border border-slate-200 my-auto">
             <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center">
               <h3 className="font-extrabold text-sm uppercase tracking-wide">
                 {(editPatientId !== null || editTargetPatient !== null) ? 'Edit Data Pasien' : 'Registrasi Pasien Baru'}

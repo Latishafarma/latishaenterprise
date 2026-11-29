@@ -45,7 +45,8 @@ import {
   SUPABASE_TRANSACTIONS_SQL_SCHEMA,
   DEFAULT_SALES_TABLE,
   getSupabaseConfig,
-  setSupabaseConfig
+  setSupabaseConfig,
+  isOpeningReceivableTransaction
 } from '../utils/supabaseClient';
 
 interface SalesHistoryViewProps {
@@ -398,6 +399,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     const curMonth = today.slice(0, 7);
 
     return transactions.filter((t) => {
+      if (isOpeningReceivableTransaction(t)) return false;
       // Search term
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
@@ -1512,9 +1514,9 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
       {/* MODAL 1: + Faktur Penjualan (PBF / Mitra) */}
       {showNewInvoiceModal && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl w-full max-w-7xl shadow-2xl border border-slate-200 overflow-hidden my-6">
-            <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-start sm:items-center justify-center p-2 sm:p-3 overflow-y-auto">
+          <div className="bg-white rounded-2xl w-fit min-w-[min(97vw,1180px)] max-w-[97vw] shadow-2xl border border-slate-200 overflow-hidden my-auto">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <FileText className="w-5 h-5 text-indigo-400" />
                 <div>
@@ -1524,13 +1526,13 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
               </div>
               <button
                 onClick={() => setShowNewInvoiceModal(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg"
+                className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveInvoice} className="p-4 sm:p-6 space-y-6 text-xs max-h-[82vh] overflow-y-auto custom-scrollbar">
+            <form onSubmit={handleSaveInvoice} className="p-4 sm:p-5 space-y-5 text-xs max-h-[86vh] overflow-y-auto custom-scrollbar">
               {invoiceErrorMsg && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1867,20 +1869,20 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                   </div>
                 </div>
 
-                <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                  <table className="w-full min-w-[980px] text-left text-xs">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto lg:overflow-x-visible">
+                  <table className="w-full text-left text-[11px]">
                     <thead className="bg-slate-100 text-slate-600 font-bold uppercase text-[10px] whitespace-nowrap">
                       <tr>
-                        <th className="p-2.5 text-center w-10">No</th>
-                        <th className="p-2.5 min-w-[190px]">Nama Obat / Sediaan</th>
-                        <th className="p-2.5 whitespace-nowrap">Zat Aktif &amp; Kekuatan</th>
-                        <th className="p-2.5 whitespace-nowrap">No. Batch & ED</th>
-                        <th className="p-2.5 text-center whitespace-nowrap">Qty</th>
-                        <th className="p-2.5 whitespace-nowrap min-w-[115px]">Satuan</th>
-                        <th className="p-2.5 text-right whitespace-nowrap min-w-[125px]">Harga</th>
-                        <th className="p-2.5 text-center whitespace-nowrap min-w-[135px]">Diskon</th>
-                        <th className="p-2.5 text-right whitespace-nowrap min-w-[125px]">Subtotal</th>
-                        <th className="p-2.5 text-center whitespace-nowrap w-14">Hapus</th>
+                        <th className="px-1.5 py-2.5 text-center w-8">No</th>
+                        <th className="px-2 py-2.5 min-w-[140px]">Nama Obat / Sediaan</th>
+                        <th className="px-2 py-2.5 whitespace-nowrap">Zat Aktif &amp; Kekuatan</th>
+                        <th className="px-2 py-2.5 whitespace-nowrap">No. Batch &amp; ED</th>
+                        <th className="px-1.5 py-2.5 text-center whitespace-nowrap">Qty</th>
+                        <th className="px-1.5 py-2.5 whitespace-nowrap">Satuan</th>
+                        <th className="px-1.5 py-2.5 text-right whitespace-nowrap">Harga</th>
+                        <th className="px-1.5 py-2.5 text-center whitespace-nowrap">Diskon</th>
+                        <th className="px-2 py-2.5 text-right whitespace-nowrap">Subtotal</th>
+                        <th className="px-1.5 py-2.5 text-center whitespace-nowrap w-10">Hapus</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1899,30 +1901,30 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
                           return (
                             <tr key={it.medicineId} className="hover:bg-slate-50">
-                              <td className="p-2.5 text-center font-bold text-slate-500">{idx + 1}</td>
-                              <td className="p-2.5 font-bold text-slate-800">{it.name}</td>
-                              <td className="p-2.5 text-slate-600">{it.kekuatan}</td>
-                              <td className="p-2.5 text-slate-600 font-mono text-[11px] whitespace-nowrap">
+                              <td className="px-1.5 py-2 text-center font-bold text-slate-500">{idx + 1}</td>
+                              <td className="px-2 py-2 font-bold text-slate-800">{it.name}</td>
+                              <td className="px-2 py-2 text-slate-600">{it.kekuatan}</td>
+                              <td className="px-2 py-2 text-slate-600 font-mono text-[11px] whitespace-nowrap">
                                 <div>{it.batchNo}</div>
                                 <div className="text-[10px] text-slate-400">ED: {it.expDate}</div>
                               </td>
-                              <td className="p-2.5 text-center">
+                              <td className="px-1.5 py-2 text-center">
                                 <input
                                   type="number"
                                   min={1}
                                   max={it.availableStock}
                                   value={it.qty}
                                   onChange={(e) => handleUpdateItemQty(idx, parseInt(e.target.value) || 1)}
-                                  className="w-16 p-1 border rounded text-center font-bold"
+                                  className="w-14 min-w-0 p-1 border rounded text-center font-bold"
                                 />
                                 <div className="text-[9px] text-slate-400 mt-0.5 whitespace-nowrap">Maks {it.availableStock}</div>
                               </td>
-                              <td className="p-2.5 text-slate-700 font-semibold">
+                              <td className="px-1.5 py-2 text-slate-700 font-semibold">
                                 {unitOptions.length > 1 ? (
                                   <select
                                     value={it.unit}
                                     onChange={(e) => handleUpdateItemUnit(idx, e.target.value)}
-                                    className="w-full min-w-[95px] p-1.5 border border-slate-300 rounded-lg bg-white text-xs font-bold text-slate-800 focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                                    className="w-full min-w-[78px] p-1 border border-slate-300 rounded-lg bg-white text-[11px] font-bold text-slate-800 focus:ring-1 focus:ring-indigo-500 cursor-pointer"
                                   >
                                     {unitOptions.map((u) => (
                                       <option key={u} value={u}>
@@ -1931,12 +1933,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                     ))}
                                   </select>
                                 ) : (
-                                  <span className="inline-block px-2.5 py-1 bg-slate-100 border border-slate-200 rounded-lg text-xs font-bold text-slate-800 whitespace-nowrap">
+                                  <span className="inline-block px-2 py-1 bg-slate-100 border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 whitespace-nowrap">
                                     {unitOptions[0] || it.unit}
                                   </span>
                                 )}
                               </td>
-                              <td className="p-2.5 text-right">
+                              <td className="px-1.5 py-2 text-right">
                                 <input
                                   type="text"
                                   inputMode="numeric"
@@ -1948,10 +1950,10 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                     )
                                   }
                                   placeholder="0"
-                                  className="w-24 p-1 border rounded text-right font-mono font-bold"
+                                  className="w-20 min-w-0 p-1 border rounded text-right font-mono font-bold"
                                 />
                               </td>
-                              <td className="p-2.5 text-center">
+                              <td className="px-1.5 py-2 text-center">
                                 <div className="inline-flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white">
                                   <select
                                     value={it.discountType}

@@ -1866,8 +1866,8 @@ export const TaxEstimationView: React.FC<TaxEstimationViewProps> = ({
 
       {/* Modal: Pengaturan WP OP */}
       {showConfigModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full overflow-hidden shadow-xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] overflow-hidden shadow-xl my-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900">
                 Pengaturan Wajib Pajak Orang Pribadi (WP OP)
@@ -2021,8 +2021,8 @@ export const TaxEstimationView: React.FC<TaxEstimationViewProps> = ({
 
       {/* Modal: Inline Staff Tax Edit */}
       {editingStaffRow && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full overflow-hidden shadow-xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 w-fit min-w-[min(95vw,520px)] max-w-[min(96vw,860px)] overflow-hidden shadow-xl my-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900">
                 Profil Pajak Petugas — {editingStaffRow.staffName}

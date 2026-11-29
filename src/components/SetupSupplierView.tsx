@@ -508,8 +508,8 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
 
       {/* MODAL FORM SUPPLIER */}
       {showModal && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden">
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] shadow-2xl border border-slate-200 overflow-hidden my-auto">
             <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Truck className="w-5 h-5 text-sky-400" />

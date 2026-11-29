@@ -2761,8 +2761,8 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
       {/* MODAL EKSEKUSI STRATEGI / PROMO POS / BANNER PORTAL                 */}
       {/* =================================================================== */}
       {actionModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-2xl w-fit min-w-[min(95vw,660px)] max-w-[min(96vw,1020px)] max-h-[90vh] overflow-y-auto p-5 space-y-4 my-auto">
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
