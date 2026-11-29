@@ -6,6 +6,7 @@ import { isDemoMode, demoGetItem, demoSetItem } from './demoSandbox';
 import { getDeletedIdsSet, getPendingSyncIdsSet } from './deletionRegistry';
 import { normalizeServiceFeeRole, normalizeServiceFeeType } from './serviceFeeHelper';
 import { getSavedRolePermissions, normalizeRolePermissionsMap, generateNextStaffId } from './staffRegistrationHelper';
+import { getLocalMedicineInitialStockMeta, saveLocalMedicineInitialStockMeta } from './initialStockMeta';
 
 import { CashierShiftSession, CashDenominationItem, CASH_DENOMINATIONS_LIST } from '../types';
 
@@ -4152,6 +4153,11 @@ function applyMissingColumnFallbackToRow(
     'markup_reguler',
     'markup_klinik',
     'markup_mitra',
+    'initial_stock',
+    'initial_stock_updated_at',
+    'initial_stock_updated_by',
+    'initial_stock_ref_no',
+    'initial_stock_batches',
     'updated_at',
     'branch_id'
   ];
@@ -4224,6 +4230,21 @@ export function medicineToSupabaseRow(m: Medicine) {
     } catch {}
   }
 
+  if (m.id && typeof m.initialStock === 'number' && Number.isFinite(m.initialStock) && (m.initialStockUpdatedAt || m.initialStockRefNo)) {
+    saveLocalMedicineInitialStockMeta(m.id, {
+      initialStock: Math.max(0, Math.round(m.initialStock)),
+      updatedAt: m.initialStockUpdatedAt || '',
+      updatedBy: m.initialStockUpdatedBy,
+      refNo: m.initialStockRefNo,
+      batches: m.initialStockBatches
+    });
+  }
+
+  const hasInitialStockRecap =
+    typeof m.initialStock === 'number' &&
+    Number.isFinite(m.initialStock) &&
+    Boolean(m.initialStockUpdatedAt || m.initialStockRefNo);
+
   return {
     id: m.id,
     barcode: m.barcode?.trim() ? m.barcode.trim() : null,
@@ -4249,6 +4270,11 @@ export function medicineToSupabaseRow(m: Medicine) {
     markup_klinik: m.markupKlinik ?? 100,
     markup_mitra: m.markupMitra ?? 25,
     stock: Number(m.stock) || 0,
+    initial_stock: hasInitialStockRecap ? Math.max(0, Math.round(m.initialStock!)) : null,
+    initial_stock_updated_at: hasInitialStockRecap ? m.initialStockUpdatedAt || null : null,
+    initial_stock_updated_by: hasInitialStockRecap ? m.initialStockUpdatedBy || null : null,
+    initial_stock_ref_no: hasInitialStockRecap ? m.initialStockRefNo || null : null,
+    initial_stock_batches: hasInitialStockRecap && Array.isArray(m.initialStockBatches) ? m.initialStockBatches : null,
     min_stock: Number(m.minStock) || 5,
     max_stock: Number(m.maxStock) || 100,
     batch_no: m.batchNo || '',
@@ -4480,6 +4506,41 @@ export function supabaseRowToMedicine(row: Record<string, any>): Medicine {
       ? localConsignmentMeta.consignmentCommissionPercent
       : undefined;
 
+  const localInitialStockMeta = getLocalMedicineInitialStockMeta(resolvedId);
+  const rawDbInitialStock = row.initial_stock ?? row.initialStock;
+  const hasDbInitialStock =
+    rawDbInitialStock !== null &&
+    rawDbInitialStock !== undefined &&
+    rawDbInitialStock !== '' &&
+    Number.isFinite(Number(rawDbInitialStock));
+  let parsedInitialStockBatches = Array.isArray(row.initial_stock_batches ?? row.initialStockBatches)
+    ? (row.initial_stock_batches ?? row.initialStockBatches)
+    : undefined;
+  if (!parsedInitialStockBatches && typeof (row.initial_stock_batches ?? row.initialStockBatches) === 'string') {
+    try {
+      const json = JSON.parse(row.initial_stock_batches ?? row.initialStockBatches);
+      if (Array.isArray(json)) parsedInitialStockBatches = json;
+    } catch {}
+  }
+
+  const resolvedInitialStock = hasDbInitialStock
+    ? Math.max(0, Math.round(Number(rawDbInitialStock)))
+    : localInitialStockMeta?.initialStock;
+  const resolvedInitialStockUpdatedAt =
+    String(row.initial_stock_updated_at ?? row.initialStockUpdatedAt ?? '').trim() ||
+    localInitialStockMeta?.updatedAt ||
+    undefined;
+  const resolvedInitialStockUpdatedBy =
+    String(row.initial_stock_updated_by ?? row.initialStockUpdatedBy ?? '').trim() ||
+    localInitialStockMeta?.updatedBy ||
+    undefined;
+  const resolvedInitialStockRefNo =
+    String(row.initial_stock_ref_no ?? row.initialStockRefNo ?? '').trim() ||
+    localInitialStockMeta?.refNo ||
+    undefined;
+  const resolvedInitialStockBatches =
+    parsedInitialStockBatches || localInitialStockMeta?.batches || undefined;
+
   return {
     id: resolvedId,
     barcode: row.barcode || '',
@@ -4503,6 +4564,15 @@ export function supabaseRowToMedicine(row: Record<string, any>): Medicine {
     markupKlinik: klinikPricing.markup,
     markupMitra: mitraPricing.markup,
     stock: Number(row.stock ?? row.stok_awal ?? 0),
+    ...(resolvedInitialStock !== undefined
+      ? {
+          initialStock: resolvedInitialStock,
+          initialStockUpdatedAt: resolvedInitialStockUpdatedAt,
+          initialStockUpdatedBy: resolvedInitialStockUpdatedBy,
+          initialStockRefNo: resolvedInitialStockRefNo,
+          initialStockBatches: resolvedInitialStockBatches
+        }
+      : {}),
     minStock: Number(row.min_stock ?? row.minStock ?? 5),
     maxStock: Number(row.max_stock ?? row.maxStock ?? 100),
     batchNo: row.batch_no || row.batchNo || '',
@@ -5562,6 +5632,11 @@ CREATE TABLE IF NOT EXISTS master_obat (
   markup_klinik NUMERIC(8,2) DEFAULT 100,     -- Default 100%
   markup_mitra NUMERIC(8,2) DEFAULT 25,       -- Default 25%
   stock NUMERIC(12,2) DEFAULT 0,
+  initial_stock NUMERIC(12,2),
+  initial_stock_updated_at VARCHAR(80),
+  initial_stock_updated_by VARCHAR(100),
+  initial_stock_ref_no VARCHAR(80),
+  initial_stock_batches JSONB,
   min_stock NUMERIC(12,2) DEFAULT 5,
   max_stock NUMERIC(12,2) DEFAULT 100,
   batch_no VARCHAR(50),
@@ -5665,6 +5740,11 @@ ALTER TABLE master_obat ALTER COLUMN markup_reguler SET DEFAULT 100;
 ALTER TABLE master_obat ALTER COLUMN markup_klinik SET DEFAULT 100;
 ALTER TABLE master_obat ALTER COLUMN markup_mitra SET DEFAULT 25;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS stock NUMERIC(12,2) DEFAULT 0;
+ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS initial_stock NUMERIC(12,2);
+ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS initial_stock_updated_at VARCHAR(80);
+ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS initial_stock_updated_by VARCHAR(100);
+ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS initial_stock_ref_no VARCHAR(80);
+ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS initial_stock_batches JSONB;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS min_stock NUMERIC(12,2) DEFAULT 5;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS max_stock NUMERIC(12,2) DEFAULT 100;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS batch_no VARCHAR(50);

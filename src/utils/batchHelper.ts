@@ -23,7 +23,10 @@ export function getNormalizedBatches(
           id: med.batches[0].id || `${med.id}-B1`,
           batchNo: med.batches[0].batchNo || med.batchNo || '-',
           expDate: med.batches[0].expDate || med.expDate || '',
-          stock: clampStock(Number(med.stock) || 0)
+          stock: clampStock(Number(med.stock) || 0),
+          ...(med.batches[0].initialStock !== undefined
+            ? { initialStock: Math.max(0, Math.round(Number(med.batches[0].initialStock) || 0)) }
+            : {})
         }
       ];
     }
@@ -32,7 +35,10 @@ export function getNormalizedBatches(
         id: b.id || `${med.id}-B${idx + 1}`,
         batchNo: b.batchNo || '-',
         expDate: b.expDate || '',
-        stock: clampStock(Number(b.stock) || 0)
+        stock: clampStock(Number(b.stock) || 0),
+        ...(b.initialStock !== undefined
+          ? { initialStock: Math.max(0, Math.round(Number(b.initialStock) || 0)) }
+          : {})
       }))
     );
   }
@@ -42,7 +48,10 @@ export function getNormalizedBatches(
       id: `${med.id}-B1`,
       batchNo: med.batchNo || '-',
       expDate: med.expDate || '',
-      stock: clampStock(Number(med.stock) || 0)
+      stock: clampStock(Number(med.stock) || 0),
+      ...(med.initialStock !== undefined
+        ? { initialStock: Math.max(0, Math.round(Number(med.initialStock) || 0)) }
+        : {})
     }
   ];
 }
@@ -65,7 +74,10 @@ export function resolvePrimaryBatchAndStock(
     expDate: (b.expDate || '').trim(),
     stock: allowNegativeStock
       ? Math.round(Number(b.stock) || 0)
-      : Math.max(0, Math.round(Number(b.stock) || 0))
+      : Math.max(0, Math.round(Number(b.stock) || 0)),
+    ...(b.initialStock !== undefined
+      ? { initialStock: Math.max(0, Math.round(Number(b.initialStock) || 0)) }
+      : {})
   }));
 
   const sorted = sortBatchesFEFO(cleaned);

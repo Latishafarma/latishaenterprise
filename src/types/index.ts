@@ -2,7 +2,8 @@ export interface MedicineBatch {
   id: string;
   batchNo: string;
   expDate: string;
-  stock: number; // in small unit (satuan terkecil)
+  stock: number; // in small unit (satuan terkecil) - live real-time system stock
+  initialStock?: number; // Rekap stok awal batch dari transaksi Stok Opname jenis 'STOK_AWAL' (bukan stok sistem)
 }
 
 export type MedicineOwnershipType = 'MILIK_SENDIRI' | 'KONSINYASI';
@@ -29,7 +30,12 @@ export interface Medicine {
   markupReguler?: number;
   markupKlinik?: number;
   markupMitra?: number;
-  stock: number;
+  stock: number; // Stok Saat Ini (stok sistem real-time: update setiap pembelian, penjualan, stok opname, dsb)
+  initialStock?: number; // Stok Awal: rekap hasil transaksi Stok Opname jenis 'STOK_AWAL' (bukan stok sistem; tidak terpengaruh penjualan/pembelian)
+  initialStockUpdatedAt?: string; // Waktu update terakhir transaksi Stok Opname jenis 'STOK_AWAL'
+  initialStockUpdatedBy?: string; // Petugas update terakhir Stok Awal
+  initialStockRefNo?: string; // Nomor referensi SO terakhir jenis 'STOK_AWAL'
+  initialStockBatches?: { batchNo: string; expDate: string; qty: number }[]; // Rincian batch saat Stok Opname jenis 'STOK_AWAL' terakhir
   minStock: number;
   maxStock: number;
   batchNo: string;
@@ -77,7 +83,7 @@ export interface StockMutation {
   medicineId: string;
   medicineName: string;
   refNo: string;
-  type: 'PEMBELIAN' | 'PENJUALAN' | 'TRANSFER_KELUAR' | 'TRANSFER_MASUK' | 'PENYESUAIAN' | 'RESEP_DOKTER' | 'RETUR PEMBELIAN' | 'STOK_OPNAME' | 'BATAL_BELI' | 'STOK_AWAL' | 'PEMUSNAHAN' | 'MASUK_KONSINYASI' | 'RETUR_KONSINYASI';
+  type: 'PEMBELIAN' | 'PENJUALAN' | 'TRANSFER_KELUAR' | 'TRANSFER_MASUK' | 'PENYESUAIAN' | 'RESEP_DOKTER' | 'RETUR PEMBELIAN' | 'STOK_OPNAME' | 'BATAL_OPNAME' | 'BATAL_BELI' | 'BATAL_JUAL' | 'STOK_AWAL' | 'PEMUSNAHAN' | 'MASUK_KONSINYASI' | 'RETUR_KONSINYASI';
   inQty: number;
   outQty: number;
   balance: number;

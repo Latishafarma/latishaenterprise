@@ -102,7 +102,7 @@ export function resolveMutationBatchDetails(
   }
 
   // 3. Cross-reference source documents (POS / Faktur Penjualan / Pembelian PBF / Stok Opname)
-  if (m.type === 'PENJUALAN' || m.type === 'RESEP_DOKTER') {
+  if (m.type === 'PENJUALAN' || m.type === 'RESEP_DOKTER' || m.type === 'BATAL_JUAL') {
     const trx = ctx.transactionById?.get(m.refNo);
     if (trx && Array.isArray(trx.items)) {
       const directMatches = trx.items.filter(
@@ -150,7 +150,7 @@ export function resolveMutationBatchDetails(
     }
   }
 
-  if (m.type === 'STOK_OPNAME' || m.type === 'STOK_AWAL') {
+  if (m.type === 'STOK_OPNAME' || m.type === 'STOK_AWAL' || m.type === 'BATAL_OPNAME') {
     const opn = ctx.opnameByRefNo?.get(m.refNo);
     if (opn && Array.isArray(opn.items)) {
       const matchedItem = opn.items.find((it) => it.medicineId === m.medicineId);
@@ -237,6 +237,8 @@ export function getTransactionTypeShortLabel(type: StockMutation['type'], ket?: 
       return 'Pembelian PBF';
     case 'STOK_OPNAME':
       return 'Stok Opname';
+    case 'BATAL_OPNAME':
+      return 'Batal Opname';
     case 'STOK_AWAL':
       return 'Stok Awal';
     case 'RETUR PEMBELIAN':
@@ -249,6 +251,8 @@ export function getTransactionTypeShortLabel(type: StockMutation['type'], ket?: 
       return 'Transfer Keluar';
     case 'BATAL_BELI':
       return 'Batal Pembelian';
+    case 'BATAL_JUAL':
+      return 'Batal Penjualan';
     default:
       return type;
   }

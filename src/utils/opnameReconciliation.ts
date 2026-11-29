@@ -1,5 +1,11 @@
-import { Medicine, MedicineBatch, Transaction } from '../types';
-import { getNormalizedBatches } from './batchHelper';
+import {
+  Medicine,
+  MedicineBatch,
+  StockMutationBatchDetail,
+  StockOpnameItemRecord,
+  Transaction
+} from '../types';
+import { getNormalizedBatches, resolvePrimaryBatchAndStock } from './batchHelper';
 
 export interface ParsedTimestamp {
   ms: number;
@@ -465,5 +471,180 @@ export function reconcileOpnameBatchesWithLiveDelta(params: {
     postCountTotalDelta,
     hasPostCountAdjustment,
     totalDifference
+  };
+}
+
+export interface OpnameReversalResult {
+  changed: boolean;
+  updatedMed: Medicine;
+  prevStock: number;
+  nextStock: number;
+  /** Desired reversal delta (-item.difference) */
+  targetReverseDelta: number;
+  /** Actual applied stock delta (nextStock - prevStock, clamped at 0) */
+  actualDelta: number;
+  reversedBatchDetails: StockMutationBatchDetail[];
+  primaryBatchNo: string;
+  primaryExpDate: string;
+}
+
+/**
+ * Reverses a previously posted Stock Opname item on a live Medicine (per-batch & FEFO-safe).
+ * - If opname added +N (surplus), reversal subtracts N from matching batch(es) with FEFO spillover.
+ * - If opname reduced -N (deficit), reversal restores +N to matching batch(es) (re-inserting batch if zeroed/removed).
+ * Preserves all intervening sales/purchases that happened after the opname.
+ */
+export function reverseOpnameItemOnMedicine(
+  med: Medicine,
+  item: StockOpnameItemRecord
+): OpnameReversalResult {
+  const prevStock = Math.max(0, Math.round(Number(med.stock) || 0));
+  const rawItemDiff = Math.round(Number(item.difference) || 0);
+  const targetReverseDelta = -rawItemDiff;
+
+  const opnameBatchesWithDiff = Array.isArray(item.batches)
+    ? item.batches.filter((b) => Math.round(Number(b.difference) || 0) !== 0)
+    : [];
+
+  if (opnameBatchesWithDiff.length === 0 && targetReverseDelta === 0) {
+    return {
+      changed: false,
+      updatedMed: med,
+      prevStock,
+      nextStock: prevStock,
+      targetReverseDelta: 0,
+      actualDelta: 0,
+      reversedBatchDetails: [],
+      primaryBatchNo: med.batchNo || '-',
+      primaryExpDate: med.expDate || ''
+    };
+  }
+
+  let workingBatches: MedicineBatch[] = getNormalizedBatches(med).map((b) => ({
+    ...b,
+    stock: Math.max(0, Math.round(Number(b.stock) || 0))
+  }));
+
+  const findMatchingBatchIndex = (batchNo?: string, expDate?: string): number => {
+    const cleanNo = String(batchNo || '-').trim().toLowerCase();
+    const cleanExp = String(expDate || '').trim();
+    const exactIdx = workingBatches.findIndex(
+      (wb) =>
+        String(wb.batchNo || '-').trim().toLowerCase() === cleanNo &&
+        String(wb.expDate || '').trim() === cleanExp
+    );
+    if (exactIdx !== -1) return exactIdx;
+    if (cleanNo && cleanNo !== '-') {
+      return workingBatches.findIndex(
+        (wb) => String(wb.batchNo || '-').trim().toLowerCase() === cleanNo
+      );
+    }
+    return -1;
+  };
+
+  const reversedBatchDetails: StockMutationBatchDetail[] = [];
+
+  if (opnameBatchesWithDiff.length > 0) {
+    let remainingDeductSpillover = 0;
+
+    opnameBatchesWithDiff.forEach((ob, idx) => {
+      const bDiff = Math.round(Number(ob.difference) || 0);
+      const bReverse = -bDiff;
+      const bNo = String(ob.batchNo || '-').trim() || '-';
+      const eDate = String(ob.expDate || '').trim();
+
+      reversedBatchDetails.push({
+        batchNo: bNo,
+        expDate: eDate,
+        qty: Math.abs(bReverse)
+      });
+
+      const matchIdx = findMatchingBatchIndex(bNo, eDate);
+      if (bReverse > 0) {
+        if (matchIdx !== -1) {
+          workingBatches[matchIdx].stock += bReverse;
+        } else {
+          workingBatches.push({
+            id: `${med.id}-REV-${Date.now().toString().slice(-5)}-${idx + 1}`,
+            batchNo: bNo,
+            expDate: eDate,
+            stock: bReverse
+          });
+        }
+      } else if (bReverse < 0) {
+        const toDeduct = Math.abs(bReverse);
+        if (matchIdx !== -1) {
+          const take = Math.min(workingBatches[matchIdx].stock, toDeduct);
+          workingBatches[matchIdx].stock -= take;
+          remainingDeductSpillover += toDeduct - take;
+        } else {
+          remainingDeductSpillover += toDeduct;
+        }
+      }
+    });
+
+    if (remainingDeductSpillover > 0) {
+      workingBatches = applyDeltaAcrossBatchesFEFO(workingBatches, -remainingDeductSpillover);
+    }
+  } else {
+    const bNo = String(item.batchNo || med.batchNo || '-').trim() || '-';
+    const eDate = String(item.expDate || med.expDate || '').trim();
+    reversedBatchDetails.push({
+      batchNo: bNo,
+      expDate: eDate,
+      qty: Math.abs(targetReverseDelta)
+    });
+
+    if (targetReverseDelta > 0) {
+      const matchIdx = findMatchingBatchIndex(bNo, eDate);
+      if (matchIdx !== -1) {
+        workingBatches[matchIdx].stock += targetReverseDelta;
+      } else if (bNo !== '-' || eDate) {
+        workingBatches.push({
+          id: `${med.id}-REV-${Date.now().toString().slice(-5)}`,
+          batchNo: bNo,
+          expDate: eDate,
+          stock: targetReverseDelta
+        });
+      } else {
+        workingBatches = applyDeltaAcrossBatchesFEFO(workingBatches, targetReverseDelta);
+      }
+    } else {
+      const matchIdx = findMatchingBatchIndex(bNo, eDate);
+      let remaining = Math.abs(targetReverseDelta);
+      if (matchIdx !== -1 && (bNo !== '-' || eDate)) {
+        const take = Math.min(workingBatches[matchIdx].stock, remaining);
+        workingBatches[matchIdx].stock -= take;
+        remaining -= take;
+      }
+      if (remaining > 0) {
+        workingBatches = applyDeltaAcrossBatchesFEFO(workingBatches, -remaining);
+      }
+    }
+  }
+
+  const resolved = resolvePrimaryBatchAndStock(workingBatches, med.batchNo, med.expDate, true);
+  const actualDelta = resolved.stock - prevStock;
+  const updatedMed: Medicine = {
+    ...med,
+    stock: resolved.stock,
+    batchNo: resolved.batchNo,
+    expDate: resolved.expDate,
+    batches: resolved.batches
+  };
+
+  return {
+    changed: actualDelta !== 0 || resolved.batchNo !== med.batchNo || resolved.expDate !== med.expDate,
+    updatedMed,
+    prevStock,
+    nextStock: resolved.stock,
+    targetReverseDelta,
+    actualDelta,
+    reversedBatchDetails:
+      reversedBatchDetails.length > 0
+        ? reversedBatchDetails
+        : [{ batchNo: resolved.batchNo || '-', expDate: resolved.expDate || '', qty: Math.abs(actualDelta) }],
+    primaryBatchNo: resolved.batchNo || '-',
+    primaryExpDate: resolved.expDate || ''
   };
 }

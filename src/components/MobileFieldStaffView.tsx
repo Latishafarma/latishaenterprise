@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef, useDeferredValue, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue, lazy, Suspense } from 'react';
 import {
   Smartphone,
   Stethoscope,
@@ -40,7 +40,8 @@ import {
   ScanBarcode,
   Camera,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Play
 } from 'lucide-react';
 import {
   Medicine,
@@ -59,6 +60,26 @@ import {
 } from '../types';
 import { announceQueueVoice } from '../utils/audio';
 import { getNormalizedBatches, resolvePrimaryBatchAndStock } from '../utils/batchHelper';
+import {
+  computeLiveSalesSince,
+  reconcileOpnameBatchesWithLiveDelta
+} from '../utils/opnameReconciliation';
+import {
+  OPNAME_SESSION_DURATION_MS,
+  OPNAME_MAX_ITEMS_PER_SESSION,
+  OPNAME_COUNTS_STORAGE_KEY,
+  OpnameSessionStatus,
+  OfficerOpnameSession,
+  DEFAULT_IDLE_OPNAME_SESSION,
+  formatCountdownMMSS,
+  formatDeviceTimeHMS,
+  loadOfficerOpnameSessions,
+  saveOfficerOpnameSessions
+} from '../utils/opnameSessionHelper';
+import {
+  getDeletedIdsSet,
+  getDeletedOpnameRefsSet
+} from '../utils/deletionRegistry';
 import {
   getClientOpnameSessionId,
   subscribeLiveOpnameActivityChannel,
@@ -94,6 +115,8 @@ interface MobileBatchEntry {
   batchNo: string;
   expDate: string;
   systemStock: number;
+  systemStockAtCount?: number;
+  countedAtIso?: string;
   physicalStock: string;
   physicalBesar?: string;
   physicalKecil?: string;
@@ -105,8 +128,12 @@ interface MobileCountState {
   physicalKecil?: string;
   batchEntries?: MobileBatchEntry[];
   batchModified?: boolean;
+  countedAt?: string;
+  countedAtIso?: string;
   notes?: string;
 }
+
+const EMPTY_MOBILE_COUNTS: Record<string, MobileCountState> = {};
 
 interface MobileFieldStaffViewProps {
   medicines: Medicine[];
@@ -399,7 +426,93 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   };
   
   // ================= STOK OPNAME (LIVE) STATE =================
-  const [sessionStartTime] = useState<string>(() => new Date().toISOString());
+  // Per-officer opname session & draft counts (berlaku sama untuk SEMUA petugas termasuk APJ/Owner)
+  const [selectedOpnameStaff, setSelectedOpnameStaff] = useState<string>(staffName);
+  useEffect(() => {
+    setSelectedOpnameStaff(staffName);
+  }, [staffName]);
+
+  const activeOfficerName = (selectedOpnameStaff || staffName || 'Petugas Lapangan').trim();
+  const activeOfficerKey = activeOfficerName.toLowerCase();
+
+  const [sessionsByOfficer, setSessionsByOfficer] = useState<Record<string, OfficerOpnameSession>>(
+    () => loadOfficerOpnameSessions()
+  );
+
+  const [countsByOfficer, setCountsByOfficer] = useState<
+    Record<string, Record<string, MobileCountState>>
+  >(() => {
+    try {
+      const saved = demoGetItem(OPNAME_COUNTS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+    return {};
+  });
+
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const fallbackSessionAnchorRef = useRef<string>(new Date().toISOString());
+
+  const rawOfficerSession = sessionsByOfficer[activeOfficerKey] || DEFAULT_IDLE_OPNAME_SESSION;
+  const isTimerExpiredNow =
+    rawOfficerSession.status === 'ACTIVE' &&
+    rawOfficerSession.expiresAtMs !== null &&
+    nowTickMs >= rawOfficerSession.expiresAtMs;
+
+  const effectiveSessionStatus: OpnameSessionStatus = isTimerExpiredNow
+    ? 'LOCKED_TIMEOUT'
+    : rawOfficerSession.status;
+
+  const remainingMs =
+    effectiveSessionStatus === 'ACTIVE' && rawOfficerSession.expiresAtMs !== null
+      ? Math.max(0, rawOfficerSession.expiresAtMs - nowTickMs)
+      : effectiveSessionStatus === 'LOCKED_QUOTA'
+      ? Math.max(0, rawOfficerSession.frozenRemainingMs ?? 0)
+      : effectiveSessionStatus === 'LOCKED_TIMEOUT'
+      ? 0
+      : OPNAME_SESSION_DURATION_MS;
+
+  const sessionStartTime = rawOfficerSession.startedAtIso || fallbackSessionAnchorRef.current;
+
+  const mobileCounts = countsByOfficer[activeOfficerKey] || EMPTY_MOBILE_COUNTS;
+
+  const setMobileCounts = useCallback(
+    (
+      updater:
+        | Record<string, MobileCountState>
+        | ((prev: Record<string, MobileCountState>) => Record<string, MobileCountState>)
+    ) => {
+      setCountsByOfficer((prevAll) => {
+        const prevForOfficer = prevAll[activeOfficerKey] || EMPTY_MOBILE_COUNTS;
+        const nextForOfficer =
+          typeof updater === 'function' ? updater(prevForOfficer) : updater;
+        if (nextForOfficer === prevForOfficer) return prevAll;
+        return {
+          ...prevAll,
+          [activeOfficerKey]: nextForOfficer
+        };
+      });
+    },
+    [activeOfficerKey]
+  );
+
+  // Persist per-officer sessions & counts (shared with Desktop StockOpnameView)
+  useEffect(() => {
+    saveOfficerOpnameSessions(sessionsByOfficer);
+  }, [sessionsByOfficer]);
+
+  useEffect(() => {
+    try {
+      demoSetItem(OPNAME_COUNTS_STORAGE_KEY, JSON.stringify(countsByOfficer));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [countsByOfficer]);
+
   const [opnameKind, setOpnameKind] = useState<StockOpnameKind>(() => {
     const saved = demoGetItem('latisha_opname_kind');
     return saved === 'STOK_AWAL' ? 'STOK_AWAL' : 'PENYESUAIAN_STOK';
@@ -419,9 +532,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   useEffect(() => {
     setOpnamePage(1);
   }, [deferredOpnameSearch, selectedRack, statusFilter]);
-  
-  // Physical count + Multi-Batch storage
-  const [mobileCounts, setMobileCounts] = useState<Record<string, MobileCountState>>({});
+
   const [showPostingConfirmModal, setShowPostingConfirmModal] = useState(false);
   const [postingSuccessMessage, setPostingSuccessMessage] = useState<string | null>(null);
   const [scannerTargetTab, setScannerTargetTab] = useState<'opname' | 'cekstok' | null>(null);
@@ -439,6 +550,12 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   const [focusedMedicineId, setFocusedMedicineId] = useState<string | null>(null);
   const [overriddenLocks, setOverriddenLocks] = useState<Record<string, boolean>>({});
   const activityControllerRef = useRef<LiveOpnameActivityController | null>(null);
+
+  // Clear focused row when switching active officer
+  useEffect(() => {
+    setFocusedMedicineId(null);
+    setNowTickMs(Date.now());
+  }, [activeOfficerKey]);
 
   useEffect(() => {
     const controller = subscribeLiveOpnameActivityChannel({
@@ -460,30 +577,11 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     return Array.from(set);
   }, [medicines]);
 
-  // Live sales map during this opname session from POS transactions
-  const liveSalesMap = useMemo(() => {
-    const sessionDate = new Date(sessionStartTime);
-    const map: Record<string, number> = {};
-
-    transactions.forEach((trx) => {
-      if (trx.status !== 'Dibatalkan' && trx.status !== 'Diretur') {
-        const trxDate = new Date(trx.date);
-        const isAfterSession = !isNaN(trxDate.getTime())
-          ? trxDate >= sessionDate
-          : trx.date >= sessionStartTime.slice(0, 10);
-
-        if (isAfterSession) {
-          trx.items?.forEach((item) => {
-            if (item.id) {
-              map[item.id] = (map[item.id] || 0) + (item.qty || 0);
-            }
-          });
-        }
-      }
-    });
-
-    return map;
-  }, [transactions, sessionStartTime]);
+  // Live sales map during this opname session from POS transactions (Indonesian locale date-safe)
+  const liveSalesMap = useMemo(
+    () => computeLiveSalesSince(transactions, sessionStartTime),
+    [transactions, sessionStartTime]
+  );
 
   const combinedMobileMedicines = useMemo(() => {
     if (extraScannedMeds.length === 0) return medicines;
@@ -491,19 +589,221 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     return [...medicines, ...extraScannedMeds.filter((em) => !seen.has(em.id))];
   }, [medicines, extraScannedMeds]);
 
+  // Distinct items counted/edited in this officer's active session (strictly capped at 10 items)
+  const countedSessionItemIds = useMemo(() => {
+    const set = new Set<string>();
+    Object.entries(mobileCounts).forEach(([medId, st]) => {
+      if (!st) return;
+      const anyBatchCounted = Boolean(st.batchEntries?.some((b) => b.physicalStock !== ''));
+      if (anyBatchCounted || st.physicalStock !== '' || st.batchModified) {
+        set.add(medId);
+      }
+    });
+    return set;
+  }, [mobileCounts]);
+
+  const sessionItemCount = countedSessionItemIds.size;
+  const remainingQuota = Math.max(0, OPNAME_MAX_ITEMS_PER_SESSION - sessionItemCount);
+
+  const lockCurrentOfficerSession = useCallback(
+    (reason: 'TIMEOUT' | 'QUOTA', silent?: boolean) => {
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      setSessionsByOfficer((prevAll) => {
+        const cur = prevAll[activeOfficerKey];
+        if (!cur || cur.status !== 'ACTIVE') return prevAll;
+        const frozenMs =
+          reason === 'TIMEOUT' ? 0 : Math.max(0, (cur.expiresAtMs ?? now) - now);
+        return {
+          ...prevAll,
+          [activeOfficerKey]: {
+            ...cur,
+            status: reason === 'TIMEOUT' ? 'LOCKED_TIMEOUT' : 'LOCKED_QUOTA',
+            lockedAtIso: nowIso,
+            lockedReason: reason,
+            frozenRemainingMs: frozenMs
+          }
+        };
+      });
+      setFocusedMedicineId(null);
+      if (!silent) {
+        setMobileScanBanner({
+          type: 'warning',
+          text:
+            reason === 'TIMEOUT'
+              ? `Timer 10 menit habis untuk ${activeOfficerName}! Sesi dikunci otomatis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
+              : `Kuota maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item tercapai untuk ${activeOfficerName}! Sesi dikunci otomatis meskipun waktu masih tersisa. Klik "Posting Hasil Opname" atau "Reset Sesi".`
+        });
+      }
+    },
+    [activeOfficerKey, activeOfficerName]
+  );
+
+  // Automatic 1-second timer tick while current officer's session is ACTIVE
+  useEffect(() => {
+    if (rawOfficerSession.status !== 'ACTIVE') return;
+    setNowTickMs(Date.now());
+    const intervalId = window.setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [rawOfficerSession.status, rawOfficerSession.expiresAtMs, activeOfficerKey]);
+
+  // Rule 1: Auto-lock session immediately when 10-minute timer reaches 00:00
+  useEffect(() => {
+    if (
+      rawOfficerSession.status === 'ACTIVE' &&
+      rawOfficerSession.expiresAtMs !== null &&
+      nowTickMs >= rawOfficerSession.expiresAtMs
+    ) {
+      lockCurrentOfficerSession('TIMEOUT');
+    }
+  }, [
+    rawOfficerSession.status,
+    rawOfficerSession.expiresAtMs,
+    nowTickMs,
+    lockCurrentOfficerSession
+  ]);
+
+  // Rule 2: Auto-lock session when 10 distinct items have been input (even if timer still has time left)
+  useEffect(() => {
+    if (
+      effectiveSessionStatus === 'ACTIVE' &&
+      sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION &&
+      (!focusedMedicineId || !countedSessionItemIds.has(focusedMedicineId))
+    ) {
+      lockCurrentOfficerSession('QUOTA');
+    }
+  }, [
+    effectiveSessionStatus,
+    sessionItemCount,
+    focusedMedicineId,
+    countedSessionItemIds,
+    lockCurrentOfficerSession
+  ]);
+
+  // Start a new 10-minute / max 10-item opname session using exact device clock
+  const handleStartOpnameSession = () => {
+    const now = new Date();
+    const startedAtIso = now.toISOString();
+    const expiresAtMs = now.getTime() + OPNAME_SESSION_DURATION_MS;
+
+    setNowTickMs(now.getTime());
+    setSessionsByOfficer((prevAll) => ({
+      ...prevAll,
+      [activeOfficerKey]: {
+        status: 'ACTIVE',
+        startedAtIso,
+        expiresAtMs,
+        lockedAtIso: null,
+        lockedReason: null,
+        frozenRemainingMs: null
+      }
+    }));
+    setMobileCounts({});
+    setFocusedMedicineId(null);
+    setOverriddenLocks({});
+    setMobileScanBanner({
+      type: 'success',
+      text: `Sesi opname ${activeOfficerName} dimulai pukul ${formatDeviceTimeHMS(startedAtIso)} WIB (Timer 10 menit · Maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+    });
+  };
+
+  // Reset active/locked session back to IDLE for current officer
+  const handleResetMobileSession = () => {
+    setMobileCounts({});
+    setSessionsByOfficer((prevAll) => ({
+      ...prevAll,
+      [activeOfficerKey]: { ...DEFAULT_IDLE_OPNAME_SESSION }
+    }));
+    setFocusedMedicineId(null);
+    setOverriddenLocks({});
+    activityControllerRef.current?.clearMyActivities();
+    setMobileScanBanner({
+      type: 'warning',
+      text: `Sesi opname ${activeOfficerName} direset. Klik "Mulai Opname" untuk memulai sesi baru.`
+    });
+  };
+
+  // Gate every input/mutation handler by session active status & 10-item quota (applies to ALL officers incl. APJ/Owner)
+  const canModifyMedicineInSession = (medId: string): boolean => {
+    if (effectiveSessionStatus === 'IDLE') {
+      setMobileScanBanner({
+        type: 'warning',
+        text: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (batas 10 menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+      });
+      return false;
+    }
+    if (effectiveSessionStatus === 'LOCKED_TIMEOUT') {
+      setMobileScanBanner({
+        type: 'warning',
+        text: `Sesi opname ${activeOfficerName} terkunci karena timer 10 menit habis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
+      });
+      return false;
+    }
+    if (effectiveSessionStatus === 'LOCKED_QUOTA') {
+      setMobileScanBanner({
+        type: 'warning',
+        text: `Sesi opname ${activeOfficerName} terkunci karena kuota maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item tercapai. Klik "Posting Hasil Opname" atau "Reset Sesi".`
+      });
+      return false;
+    }
+    if (!countedSessionItemIds.has(medId) && sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION) {
+      lockCurrentOfficerSession('QUOTA');
+      return false;
+    }
+    return true;
+  };
+
+  // Helper to get current batch entries merged with LIVE systemStock (preserving systemStockAtCount baselines for Case B)
   const getMutableMobileBatchEntries = (
     medId: string,
     prevCounts: Record<string, MobileCountState>
   ): MobileBatchEntry[] => {
-    const existing = prevCounts[medId]?.batchEntries;
-    if (existing && existing.length > 0) return existing.map((b) => ({ ...b }));
     const med = combinedMobileMedicines.find((m) => m.id === medId);
+    const liveBatches = med ? getNormalizedBatches(med) : [];
+    const liveById = new Map(liveBatches.map((b) => [b.id, b]));
+    const existing = prevCounts[medId]?.batchEntries;
+    if (existing && existing.length > 0) {
+      const matchedIds = new Set<string>();
+      const synced = existing.map((b) => {
+        const live = liveById.get(b.id);
+        if (live) matchedIds.add(live.id);
+        const liveStock = live ? Math.max(0, Math.round(Number(live.stock) || 0)) : b.systemStock;
+        return {
+          ...b,
+          systemStock: liveStock,
+          systemStockAtCount:
+            b.systemStockAtCount !== undefined
+              ? b.systemStockAtCount
+              : b.physicalStock !== ''
+              ? b.systemStock
+              : liveStock
+        };
+      });
+      for (const lb of liveBatches) {
+        if (!matchedIds.has(lb.id)) {
+          synced.push({
+            id: lb.id,
+            batchNo: lb.batchNo,
+            expDate: lb.expDate,
+            systemStock: lb.stock,
+            systemStockAtCount: lb.stock,
+            physicalStock: '',
+            physicalBesar: '',
+            physicalKecil: ''
+          });
+        }
+      }
+      return synced;
+    }
     if (!med) return [];
-    return getNormalizedBatches(med).map((b) => ({
+    return liveBatches.map((b) => ({
       id: b.id,
       batchNo: b.batchNo,
       expDate: b.expDate,
       systemStock: b.stock,
+      systemStockAtCount: b.stock,
       physicalStock: '',
       physicalBesar: '',
       physicalKecil: ''
@@ -527,6 +827,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     field: 'batchNo' | 'expDate',
     value: string
   ) => {
+    if (!canModifyMedicineInSession(medId)) return;
+    setFocusedMedicineId(medId);
     setMobileCounts((prev) => {
       const entries = getMutableMobileBatchEntries(medId, prev);
       const updatedEntries = entries.map((b) =>
@@ -547,6 +849,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
   // Add new Batch & ED row
   const handleAddBatchRow = (medId: string) => {
+    if (!canModifyMedicineInSession(medId)) return;
+    setFocusedMedicineId(medId);
     setMobileCounts((prev) => {
       const entries = getMutableMobileBatchEntries(medId, prev);
       const newEntry: MobileBatchEntry = {
@@ -554,6 +858,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         batchNo: '',
         expDate: '',
         systemStock: 0,
+        systemStockAtCount: 0,
         physicalStock: '',
         physicalBesar: '',
         physicalKecil: ''
@@ -574,6 +879,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
   // Remove Batch & ED row (when >1 exists)
   const handleRemoveBatchRow = (medId: string, batchId: string) => {
+    if (!canModifyMedicineInSession(medId)) return;
     setMobileCounts((prev) => {
       const entries = getMutableMobileBatchEntries(medId, prev);
       if (entries.length <= 1) return prev;
@@ -591,13 +897,26 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
   };
 
-  // Handle single count change per batch
+  // Handle single count change per batch (captures live systemStockAtCount baseline for Case B)
   const handleBatchCountChange = (medId: string, batchId: string, val: string) => {
+    if (!canModifyMedicineInSession(medId)) return;
+    const nowIso = new Date().toISOString();
+    const nowLabel = new Date().toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit'
+    });
     setMobileCounts((prev) => {
       const entries = getMutableMobileBatchEntries(medId, prev);
       const updatedEntries = entries.map((b) =>
         b.id === batchId
-          ? { ...b, physicalStock: val, physicalBesar: '', physicalKecil: val }
+          ? {
+              ...b,
+              physicalStock: val,
+              physicalBesar: '',
+              physicalKecil: val,
+              systemStockAtCount: b.systemStock,
+              countedAtIso: val !== '' ? nowIso : undefined
+            }
           : b
       );
       return {
@@ -606,6 +925,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
           ...(prev[medId] || {}),
           physicalStock: computeMobileSummaryFromEntries(updatedEntries),
           batchEntries: updatedEntries,
+          countedAt: nowLabel,
+          countedAtIso: nowIso,
           notes: prev[medId]?.notes || ''
         }
       };
@@ -621,16 +942,29 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     kecilVal: string,
     ratio: number
   ) => {
+    if (!canModifyMedicineInSession(medId)) return;
     const safeRatio = Math.max(1, ratio);
     const isBesarFilled = besarVal.trim() !== '';
     const isKecilFilled = kecilVal.trim() !== '';
+    const nowIso = new Date().toISOString();
+    const nowLabel = new Date().toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit'
+    });
 
     setMobileCounts((prev) => {
       const entries = getMutableMobileBatchEntries(medId, prev);
       const updatedEntries = entries.map((b) => {
         if (b.id !== batchId) return b;
         if (!isBesarFilled && !isKecilFilled) {
-          return { ...b, physicalStock: '', physicalBesar: '', physicalKecil: '' };
+          return {
+            ...b,
+            physicalStock: '',
+            physicalBesar: '',
+            physicalKecil: '',
+            systemStockAtCount: b.systemStock,
+            countedAtIso: undefined
+          };
         }
         const numBesar = isBesarFilled ? parseFloat(besarVal) || 0 : 0;
         const numKecil = isKecilFilled ? parseFloat(kecilVal) || 0 : 0;
@@ -639,7 +973,9 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
           ...b,
           physicalStock: total.toString(),
           physicalBesar: besarVal,
-          physicalKecil: kecilVal
+          physicalKecil: kecilVal,
+          systemStockAtCount: b.systemStock,
+          countedAtIso: nowIso
         };
       });
 
@@ -649,6 +985,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
           ...(prev[medId] || {}),
           physicalStock: computeMobileSummaryFromEntries(updatedEntries),
           batchEntries: updatedEntries,
+          countedAt: nowLabel,
+          countedAtIso: nowIso,
           notes: prev[medId]?.notes || ''
         }
       };
@@ -662,6 +1000,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     step: number,
     fallbackSystemStock: number
   ) => {
+    if (!canModifyMedicineInSession(medId)) return;
+    setFocusedMedicineId(medId);
     const entries = getMutableMobileBatchEntries(medId, mobileCounts);
     const target = entries.find((b) => b.id === batchId);
     const currentValStr = target?.physicalStock;
@@ -673,27 +1013,28 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     handleBatchCountChange(medId, batchId, String(nextVal));
   };
 
-  // Quick Match all batches with system stock
+  // Quick Match all batches with live system stock
   const handleMatchWithSystem = (med: Medicine) => {
+    if (!canModifyMedicineInSession(med.id)) return;
+    const willReachQuotaNow =
+      !countedSessionItemIds.has(med.id) &&
+      sessionItemCount + 1 >= OPNAME_MAX_ITEMS_PER_SESSION;
+
     const ratio = Math.max(1, med.rasioKonversi || 1);
-    const baseBatches = getNormalizedBatches(med);
+    const nowIso = new Date().toISOString();
+    const nowLabel = new Date().toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit'
+    });
 
     setMobileCounts((prev) => {
-      const existing = prev[med.id]?.batchEntries;
-      const source = existing && existing.length > 0 ? existing : baseBatches.map((b) => ({
-        id: b.id,
-        batchNo: b.batchNo,
-        expDate: b.expDate,
-        systemStock: b.stock,
-        physicalStock: '',
-        physicalBesar: '',
-        physicalKecil: ''
-      }));
-
+      const source = getMutableMobileBatchEntries(med.id, prev);
       const matchedEntries: MobileBatchEntry[] = source.map((b) => {
         const sStock = Math.max(0, b.systemStock);
         return {
           ...b,
+          systemStockAtCount: sStock,
+          countedAtIso: nowIso,
           physicalStock: sStock.toString(),
           physicalBesar: ratio > 1 ? Math.floor(sStock / ratio).toString() : '',
           physicalKecil: ratio > 1 ? (sStock % ratio).toString() : sStock.toString()
@@ -706,14 +1047,21 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
           ...(prev[med.id] || {}),
           physicalStock: computeMobileSummaryFromEntries(matchedEntries),
           batchEntries: matchedEntries,
+          countedAt: nowLabel,
+          countedAtIso: nowIso,
           notes: prev[med.id]?.notes || ''
         }
       };
     });
+
+    if (willReachQuotaNow) {
+      lockCurrentOfficerSession('QUOTA');
+    }
   };
 
   // Reset count for single med
   const handleResetCount = (medId: string) => {
+    if (!canModifyMedicineInSession(medId)) return;
     setMobileCounts((prev) => {
       const copy = { ...prev };
       delete copy[medId];
@@ -721,7 +1069,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
   };
 
-  // 4-Month Cutoff Date & Historical Opname Tracking (per Medicine & per User Account)
+  // 4-Month Cutoff Date & Historical Opname Tracking (per Medicine & per User Account, excluding deleted records)
   const fourMonthsAgoStr = useMemo(() => {
     const d = new Date();
     d.setMonth(d.getMonth() - 4);
@@ -732,12 +1080,15 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   }, []);
 
   const medicineOpnameHistoryMap = useMemo(() => {
+    const deletedIdsSet = getDeletedIdsSet('opname_records');
+    const deletedRefsSet = getDeletedOpnameRefsSet();
     const map: Record<
       string,
       { lastOpnameDate: string; lastPetugas: string; opnamedInLast4Months: boolean }
     > = {};
 
     opnameRecords.forEach((rec) => {
+      if (!rec?.id || deletedIdsSet.has(String(rec.id).trim())) return;
       const recDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
       if (!recDate) return;
       rec.items?.forEach((it) => {
@@ -756,7 +1107,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
 
     stockMutations
-      .filter((m) => m.type === 'STOK_OPNAME')
+      .filter((m) => m.type === 'STOK_OPNAME' && !deletedRefsSet.has(String(m.refNo || '').trim()))
       .forEach((m) => {
         const mutDate = m.date ? m.date.split('T')[0].split(' ')[0] : '';
         if (!mutDate || !m.medicineId) return;
@@ -776,6 +1127,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   }, [opnameRecords, stockMutations, fourMonthsAgoStr]);
 
   const userOpnameStatus = useMemo(() => {
+    const deletedIdsSet = getDeletedIdsSet('opname_records');
+    const deletedRefsSet = getDeletedOpnameRefsSet();
     const normalizeOfficer = (name: string) =>
       name
         .replace(/\b(apt|dr|drg|ns|prof|hj|h)\b\.?\s*/gi, '')
@@ -783,7 +1136,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         .toLowerCase()
         .replace(/[^a-z0-9]/g, '');
 
-    const targetNorm = normalizeOfficer(staffName || '');
+    const targetNorm = normalizeOfficer(activeOfficerName || '');
     const isSameUser = (petugasName?: string) => {
       if (!petugasName || !targetNorm) return false;
       const pNorm = normalizeOfficer(petugasName);
@@ -800,6 +1153,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     let hasOpnameInLast4Months = false;
 
     opnameRecords.forEach((rec) => {
+      if (!rec?.id || deletedIdsSet.has(String(rec.id).trim())) return;
       if (!isSameUser(rec.petugas)) return;
       const recDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
       if (!recDate) return;
@@ -812,7 +1166,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
 
     stockMutations
-      .filter((m) => m.type === 'STOK_OPNAME')
+      .filter((m) => m.type === 'STOK_OPNAME' && !deletedRefsSet.has(String(m.refNo || '').trim()))
       .forEach((m) => {
         if (!isSameUser(m.petugas)) return;
         const mutDate = m.date ? m.date.split('T')[0].split(' ')[0] : '';
@@ -829,53 +1183,30 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       hasOpnameInLast4Months,
       lastUserOpnameDate
     };
-  }, [opnameRecords, stockMutations, staffName, fourMonthsAgoStr]);
+  }, [opnameRecords, stockMutations, activeOfficerName, fourMonthsAgoStr]);
 
-  // Reconciled items for mobile (Multi-Batch & Dual-Satuan)
+  // Reconciled items for mobile (Multi-Batch, Dual-Satuan & Case B Auto-Reconciliation with Live POS)
   const reconciledItems = useMemo(() => {
     return combinedMobileMedicines.map((med) => {
       const liveSales = liveSalesMap[med.id] || 0;
-      const systemStock = med.stock;
       const countState = mobileCounts[med.id];
 
       const ratio = Math.max(1, med.rasioKonversi || 1);
       const satuanBesar = med.satuanBesar || 'Box';
       const satuanKecil = med.satuanKecil || med.unit || 'Unit';
-      const baseBatches = getNormalizedBatches(med);
 
-      let batchEntries: MobileBatchEntry[];
-      if (countState?.batchEntries && countState.batchEntries.length > 0) {
-        batchEntries = countState.batchEntries.map((be) => {
-          const hasB = be.physicalStock !== '';
-          const parsedB = hasB ? parseFloat(be.physicalStock) || 0 : be.systemStock;
-          let curB = be.physicalBesar;
-          let curK = be.physicalKecil;
-          if (hasB && curB === undefined && curK === undefined) {
-            if (ratio > 1) {
-              curB = Math.floor(parsedB / ratio).toString();
-              curK = (parsedB % ratio).toString();
-            } else {
-              curB = '';
-              curK = parsedB.toString();
-            }
-          }
-          return {
-            ...be,
-            physicalBesar: curB ?? '',
-            physicalKecil: curK ?? ''
-          };
-        });
-      } else {
-        batchEntries = baseBatches.map((b) => ({
-          id: b.id,
-          batchNo: b.batchNo,
-          expDate: b.expDate,
-          systemStock: b.stock,
-          physicalStock: '',
-          physicalBesar: '',
-          physicalKecil: ''
-        }));
-      }
+      const reconciliation = reconcileOpnameBatchesWithLiveDelta({
+        med,
+        savedEntries: countState?.batchEntries,
+        legacyPhysicalStock: countState?.physicalStock,
+        legacyPhysicalBesar: countState?.physicalBesar,
+        legacyPhysicalKecil: countState?.physicalKecil,
+        legacyCountedAtIso: countState?.countedAtIso,
+        ratio
+      });
+
+      const batchEntries = reconciliation.entries;
+      const systemStock = reconciliation.liveSystemTotal;
 
       const anyBatchCounted = batchEntries.some((b) => b.physicalStock !== '');
       const hasBatchModified = Boolean(countState?.batchModified);
@@ -886,12 +1217,10 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       const lastOpnameDate = medHistory?.lastOpnameDate || '';
       const isOpnamed4MonthsOrSession = hasCounted || opnamedInLast4Months;
 
-      const parsedPhysical = hasCounted
-        ? batchEntries.reduce((sum, b) => {
-            const val = b.physicalStock !== '' ? parseFloat(b.physicalStock) || 0 : b.systemStock;
-            return sum + Math.max(0, Math.round(val));
-          }, 0)
-        : systemStock;
+      const rawParsedPhysical = hasCounted ? reconciliation.rawPhysicalTotal : systemStock;
+      const parsedPhysical = hasCounted ? reconciliation.effectivePhysicalTotal : systemStock;
+      const postCountDelta = hasCounted ? reconciliation.postCountTotalDelta : 0;
+      const hasPostCountAdjustment = hasCounted && reconciliation.hasPostCountAdjustment;
 
       const difference = hasCounted ? parsedPhysical - systemStock : 0;
       const diffHpp = difference * med.hpp;
@@ -908,7 +1237,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
           id: b.id,
           batchNo: b.batchNo,
           expDate: b.expDate,
-          stock: b.physicalStock !== '' ? parseFloat(b.physicalStock) || 0 : b.systemStock
+          stock: b.effectivePhysical
         })),
         med.batchNo,
         med.expDate,
@@ -924,7 +1253,10 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         isOpnamed4MonthsOrSession,
         lastOpnameDate,
         hasBatchModified,
+        rawParsedPhysical,
         physicalStock: parsedPhysical,
+        postCountDelta,
+        hasPostCountAdjustment,
         batchEntries,
         previewPrimaryBatchNo: previewResolved.batchNo,
         previewPrimaryExpDate: previewResolved.expDate,
@@ -1000,7 +1332,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         myItems.push({
           medicineId: r.id,
           medicineName: r.name,
-          staffName: `${staffName} (Mobile)`,
+          staffName: `${activeOfficerName} (Mobile)`,
           sessionId: myMobileSessionId,
           physicalStock: r.hasCounted ? String(r.physicalStock) : '',
           unit: r.unit,
@@ -1016,7 +1348,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       activityControllerRef.current.publishMyActivities(myItems);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [mobileCounts, reconciledByIdMap, focusedMedicineId, staffName, myMobileSessionId]);
+  }, [mobileCounts, reconciledByIdMap, focusedMedicineId, activeOfficerName, myMobileSessionId]);
 
   // Opname KPI summary metrics
   const opnameMetrics = useMemo(() => {
@@ -1032,6 +1364,12 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     const deficitCount = diffItems.filter((i) => i.difference < 0).length;
     const surplusCount = diffItems.filter((i) => i.difference > 0).length;
     const totalDiffHpp = diffItems.reduce((acc, curr) => acc + curr.diffHpp, 0);
+    const postCountAdjustedItems = reconciledItems.filter((i) => i.hasPostCountAdjustment);
+    const postCountAdjustedCount = postCountAdjustedItems.length;
+    const postCountNetDeltaTotal = postCountAdjustedItems.reduce(
+      (acc, curr) => acc + curr.postCountDelta,
+      0
+    );
 
     return {
       totalItems,
@@ -1043,11 +1381,13 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       diffCount: diffItems.length,
       deficitCount,
       surplusCount,
-      totalDiffHpp
+      totalDiffHpp,
+      postCountAdjustedCount,
+      postCountNetDeltaTotal
     };
   }, [medicines.length, reconciledItems, remoteOpnameActivities]);
 
-  // Execute Posting Opname from Mobile (with Multi-Batch, FEFO & Jenis Stok Opname)
+  // Execute Posting Opname from Mobile (with Multi-Batch, FEFO, Case B Post-Count Auto-Sync & Session Reset)
   const handleExecutePostingOpname = () => {
     if (!onApplyStockOpname) {
       setMobileScanBanner({
@@ -1069,8 +1409,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     const isStokAwal = opnameKind === 'STOK_AWAL';
     const adjustments = countedItems.map((item) => {
       const finalBatchPayload = item.batchEntries.map((b) => {
-        const pStock =
-          b.physicalStock !== '' ? Math.max(0, Math.round(parseFloat(b.physicalStock) || 0)) : b.systemStock;
+        const pStock = b.effectivePhysical;
         return {
           id: b.id,
           batchNo: (b.batchNo || '').trim() || '-',
@@ -1095,6 +1434,17 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       );
 
       const finalDiff = resolvedFEFO.stock - item.systemStock;
+      const postCountNote = item.hasPostCountAdjustment
+        ? ` [Auto-Sinkron POS pasca-hitung: ${item.postCountDelta > 0 ? '+' : ''}${item.postCountDelta} ${item.unit}]`
+        : '';
+
+      const baseReason =
+        item.notes ||
+        (isStokAwal
+          ? `Stok Awal SO Mobile (${resolvedFEFO.stock} ${item.unit})`
+          : finalDiff === 0
+          ? 'Stok opname cocok (SO Mobile)'
+          : `Penyesuaian SO Mobile (${finalDiff > 0 ? '+' : ''}${finalDiff} ${item.unit})`);
 
       return {
         medicineId: item.id,
@@ -1108,28 +1458,26 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         batchNo: resolvedFEFO.batchNo,
         expDate: resolvedFEFO.expDate,
         batches: finalBatchPayload,
-        reason:
-          item.notes ||
-          (isStokAwal
-            ? `Stok Awal SO Mobile (${resolvedFEFO.stock} ${item.unit})`
-            : finalDiff === 0
-            ? 'Stok opname cocok (SO Mobile)'
-            : `Penyesuaian SO Mobile (${finalDiff > 0 ? '+' : ''}${finalDiff} ${item.unit})`)
+        reason: `${baseReason}${postCountNote}`
       };
     });
 
-    onApplyStockOpname(adjustments, undefined, staffName, opnameKind);
+    onApplyStockOpname(adjustments, undefined, activeOfficerName, opnameKind);
     setMobileCounts({});
+    setSessionsByOfficer((prevAll) => ({
+      ...prevAll,
+      [activeOfficerKey]: { ...DEFAULT_IDLE_OPNAME_SESSION }
+    }));
     setFocusedMedicineId(null);
     setOverriddenLocks({});
     activityControllerRef.current?.clearMyActivities();
     setShowPostingConfirmModal(false);
     setPostingSuccessMessage(
-      `Berhasil memposting ${adjustments.length} item (${isStokAwal ? 'Stok Awal' : 'Penyesuaian Stok'} — stok & Batch/ED FEFO diperbarui)!`
+      `Berhasil memposting ${adjustments.length} item (${isStokAwal ? 'Stok Awal' : 'Penyesuaian Stok'} — stok & Batch/ED FEFO diperbarui). Sesi ${activeOfficerName} selesai.`
     );
     setTimeout(() => {
       setPostingSuccessMessage(null);
-    }, 4500);
+    }, 5000);
   };
 
   // Barcode scan handler for Mobile Opname & Cek Stok (Camera & HID Physical Scanner)
@@ -1257,16 +1605,38 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         </div>
       </div>
 
-      {/* Staff ID & Live Opname Active Strip */}
-      <div className="bg-gradient-to-r from-slate-900 via-sky-900 to-indigo-900 text-white px-3.5 py-2 text-xs flex justify-between items-center border-b border-slate-700/60 shrink-0">
-        <div className="flex items-center gap-2">
-          <User className="w-3.5 h-3.5 text-sky-300" />
-          <span className="font-bold truncate max-w-[190px] text-[11px]">{staffName}</span>
+      {/* Staff ID & Live Opname Session Strip */}
+      <div className="bg-gradient-to-r from-slate-900 via-sky-900 to-indigo-900 text-white px-3.5 py-2 text-xs flex justify-between items-center border-b border-slate-700/60 shrink-0 gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <User className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+          <span className="font-bold truncate max-w-[170px] text-[11px]">{activeOfficerName}</span>
         </div>
-        <span className="text-[9px] bg-emerald-500/20 text-emerald-300 font-mono px-2 py-0.5 rounded-full font-bold border border-emerald-500/30 flex items-center gap-1">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-          Opname Live Aktif
-        </span>
+        {effectiveSessionStatus === 'ACTIVE' ? (
+          <span
+            className={`text-[9px] font-mono px-2 py-0.5 rounded-full font-bold border flex items-center gap-1 shrink-0 ${
+              remainingMs <= 120000
+                ? 'bg-rose-500/25 text-rose-200 border-rose-400/50 animate-pulse'
+                : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+            }`}
+          >
+            <Clock className="w-3 h-3" />
+            <span>
+              {formatCountdownMMSS(remainingMs)} · {sessionItemCount}/{OPNAME_MAX_ITEMS_PER_SESSION}
+            </span>
+          </span>
+        ) : effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA' ? (
+          <span className="text-[9px] bg-rose-500/25 text-rose-200 font-mono px-2 py-0.5 rounded-full font-bold border border-rose-400/50 flex items-center gap-1 shrink-0">
+            <Lock className="w-3 h-3" />
+            <span>
+              Terkunci ({sessionItemCount}/{OPNAME_MAX_ITEMS_PER_SESSION})
+            </span>
+          </span>
+        ) : (
+          <span className="text-[9px] bg-amber-500/20 text-amber-200 font-mono px-2 py-0.5 rounded-full font-bold border border-amber-400/40 flex items-center gap-1 shrink-0">
+            <Clock className="w-3 h-3" />
+            <span>Belum Dimulai</span>
+          </span>
+        )}
       </div>
 
       {/* Success Notification Banner */}
@@ -1385,41 +1755,278 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               </div>
             )}
 
-            {/* Live Counter Info Pill */}
-            <div className="p-3 bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-900 text-white rounded-2xl shadow-sm border border-emerald-800/40 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-emerald-400 font-extrabold text-xs">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Stok Opname Tanpa Tutup Apotek</span>
+            {/* ================= KONTROL SESI OPNAME MOBILE (TIMER 10 MENIT & KUOTA MAKS 10 ITEM) ================= */}
+            <div
+              className={`p-3 rounded-2xl border-2 shadow-sm space-y-2.5 ${
+                effectiveSessionStatus === 'ACTIVE'
+                  ? remainingMs <= 120000
+                    ? 'bg-gradient-to-br from-rose-950 via-slate-900 to-slate-900 text-white border-rose-500'
+                    : 'bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-900 text-white border-emerald-500/70'
+                  : effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                  ? 'bg-gradient-to-br from-rose-50 to-amber-50 text-rose-950 border-rose-400'
+                  : 'bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 text-white border-sky-500/50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-extrabold text-xs">
+                  {effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA' ? (
+                    <Lock className="w-4 h-4 text-rose-600 shrink-0" />
+                  ) : effectiveSessionStatus === 'ACTIVE' ? (
+                    <Clock className="w-4 h-4 text-emerald-400 shrink-0 animate-pulse" />
+                  ) : (
+                    <Sparkles className="w-4 h-4 text-sky-400 shrink-0" />
+                  )}
+                  <span>
+                    {effectiveSessionStatus === 'IDLE'
+                      ? 'Sesi Opname Belum Dimulai'
+                      : effectiveSessionStatus === 'ACTIVE'
+                      ? 'Sesi Opname Aktif (Live Sync)'
+                      : effectiveSessionStatus === 'LOCKED_TIMEOUT'
+                      ? 'Sesi Terkunci — Timer 10 Menit Habis'
+                      : `Sesi Terkunci — Kuota ${OPNAME_MAX_ITEMS_PER_SESSION} Item Tercapai`}
+                  </span>
                 </div>
-                <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-mono font-bold px-2 py-0.5 rounded-full">
-                  Live Sync
+                <span
+                  className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                    effectiveSessionStatus === 'ACTIVE'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                      : effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      ? 'bg-rose-200 text-rose-900'
+                      : 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                  }`}
+                >
+                  Maks {OPNAME_MAX_ITEMS_PER_SESSION} Item · 10 Mnt
                 </span>
               </div>
-              <p className="text-[10px] text-slate-300 leading-relaxed">
-                Kasir tetap bebas bertransaksi. Penjualan aktif otomatis dihitung secara *real-time* sehingga stok akhir apotek tetap akurat 100%.
-              </p>
+
+              {/* Officer Selector (Per-Petugas; aturan timer & kuota berlaku ke SEMUA termasuk APJ/Owner) */}
+              {staffList.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="mobile-opname-officer"
+                    className={`text-[10px] font-bold shrink-0 ${
+                      effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                        ? 'text-rose-800'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    Petugas:
+                  </label>
+                  <select
+                    id="mobile-opname-officer"
+                    value={activeOfficerName}
+                    onChange={(e) => setSelectedOpnameStaff(e.target.value)}
+                    className={`flex-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold outline-none border ${
+                      effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                        ? 'bg-white border-rose-300 text-slate-900'
+                        : 'bg-slate-800 border-slate-700 text-white'
+                    }`}
+                  >
+                    {!staffList.some((s) => s.name === staffName) && (
+                      <option value={staffName}>{staffName}</option>
+                    )}
+                    {staffList.map((s) => (
+                      <option key={s.id} value={s.name}>
+                        {s.name} ({s.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* IDLE STATE: Prominent Mulai Opname CTA */}
+              {effectiveSessionStatus === 'IDLE' && (
+                <div className="space-y-2">
+                  <p className="text-[10px] text-slate-300 leading-relaxed">
+                    Klik <strong>Mulai Opname</strong> untuk mencatat jam mulai sesuai waktu perangkat. Timer <strong>10 menit</strong> berjalan otomatis dengan batas maksimal <strong>{OPNAME_MAX_ITEMS_PER_SESSION} item per sesi</strong> untuk setiap petugas (termasuk APJ/Owner).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleStartOpnameSession}
+                    className="w-full py-2.5 px-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white rounded-xl font-black text-xs shadow-lg flex items-center justify-center gap-2 transition active:scale-[0.98]"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Mulai Opname Sekarang</span>
+                  </button>
+                </div>
+              )}
+
+              {/* ACTIVE STATE: Live Timer + Start Time + Quota Bar + Reset */}
+              {effectiveSessionStatus === 'ACTIVE' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-1.5 font-mono text-center">
+                    <div className="bg-slate-800/80 border border-slate-700/70 rounded-xl p-1.5">
+                      <span className="text-[9px] text-slate-400 font-sans block">Jam Mulai</span>
+                      <strong className="text-[11px] text-sky-300">
+                        {formatDeviceTimeHMS(rawOfficerSession.startedAtIso)}
+                      </strong>
+                    </div>
+                    <div
+                      className={`rounded-xl p-1.5 border ${
+                        remainingMs <= 120000
+                          ? 'bg-rose-900/70 border-rose-400 text-rose-100'
+                          : 'bg-emerald-900/50 border-emerald-500/50 text-emerald-200'
+                      }`}
+                    >
+                      <span className="text-[9px] font-sans block opacity-85">Sisa Timer</span>
+                      <strong className="text-sm font-black">{formatCountdownMMSS(remainingMs)}</strong>
+                    </div>
+                    <div
+                      className={`rounded-xl p-1.5 border ${
+                        sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION
+                          ? 'bg-amber-900/70 border-amber-400 text-amber-200'
+                          : 'bg-slate-800/80 border-slate-700/70 text-white'
+                      }`}
+                    >
+                      <span className="text-[9px] text-slate-400 font-sans block">Kuota Sesi</span>
+                      <strong className="text-sm font-black">
+                        {sessionItemCount}/{OPNAME_MAX_ITEMS_PER_SESSION}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.round((sessionItemCount / OPNAME_MAX_ITEMS_PER_SESSION) * 100))}%`
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="text-slate-300">
+                      Sisa kuota: <strong className="text-white">{remainingQuota} item</strong> · POS Live Auto-Sync aktif
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleResetMobileSession}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-700 text-slate-200 hover:text-white font-bold flex items-center gap-1 transition shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset Sesi</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* LOCKED STATE (TIMEOUT OR QUOTA) */}
+              {(effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA') && (
+                <div className="space-y-2">
+                  <p className="text-[10px] text-rose-900 leading-relaxed font-medium">
+                    {effectiveSessionStatus === 'LOCKED_TIMEOUT' ? (
+                      <>
+                        Batas waktu <strong>10 menit</strong> untuk <strong>{activeOfficerName}</strong> (mulai{' '}
+                        <span className="font-mono font-bold">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</span>) telah habis. Input dikunci otomatis.
+                      </>
+                    ) : (
+                      <>
+                        Kuota maksimal <strong>{OPNAME_MAX_ITEMS_PER_SESSION} item</strong> untuk{' '}
+                        <strong>{activeOfficerName}</strong> telah tercapai (sisa timer{' '}
+                        <span className="font-mono font-bold">{formatCountdownMMSS(remainingMs)}</span>). Input dikunci otomatis meskipun waktu masih tersisa.
+                      </>
+                    )}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={opnameMetrics.countedItems === 0}
+                      onClick={() => setShowPostingConfirmModal(true)}
+                      className="flex-1 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white rounded-xl font-extrabold text-[11px] flex items-center justify-center gap-1.5 shadow-sm"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Posting ({opnameMetrics.countedItems})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetMobileSession}
+                      className="py-2 px-3 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-xl font-extrabold text-[11px] flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Sesi</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Opname Mini KPIs */}
-              <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-slate-800 text-center font-mono">
-                <div className="bg-slate-800/70 p-1.5 rounded-xl">
+              <div
+                className={`grid grid-cols-4 gap-1.5 pt-1.5 border-t text-center font-mono ${
+                  effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                    ? 'border-rose-200'
+                    : 'border-slate-700/70'
+                }`}
+              >
+                <div
+                  className={`p-1.5 rounded-xl ${
+                    effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      ? 'bg-white/80'
+                      : 'bg-slate-800/70'
+                  }`}
+                >
                   <span className="text-[9px] text-slate-400 block font-sans">Sudah Opname</span>
-                  <strong className="text-white text-xs">{opnameMetrics.sudahOpnameCount}/{opnameMetrics.totalItems}</strong>
+                  <strong
+                    className={`text-xs ${
+                      effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                        ? 'text-slate-900'
+                        : 'text-white'
+                    }`}
+                  >
+                    {opnameMetrics.sudahOpnameCount}/{opnameMetrics.totalItems}
+                  </strong>
                 </div>
-                <div className="bg-slate-800/70 p-1.5 rounded-xl">
-                  <span className="text-[9px] text-emerald-400 block font-sans">Cocok</span>
-                  <strong className="text-emerald-400 text-xs">{opnameMetrics.matchCount}</strong>
+                <div
+                  className={`p-1.5 rounded-xl ${
+                    effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      ? 'bg-white/80'
+                      : 'bg-slate-800/70'
+                  }`}
+                >
+                  <span className="text-[9px] text-emerald-500 block font-sans">Cocok</span>
+                  <strong className="text-emerald-500 text-xs">{opnameMetrics.matchCount}</strong>
                 </div>
-                <div className="bg-slate-800/70 p-1.5 rounded-xl">
-                  <span className="text-[9px] text-rose-400 block font-sans">Kurang</span>
-                  <strong className="text-rose-400 text-xs">{opnameMetrics.deficitCount}</strong>
+                <div
+                  className={`p-1.5 rounded-xl ${
+                    effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      ? 'bg-white/80'
+                      : 'bg-slate-800/70'
+                  }`}
+                >
+                  <span className="text-[9px] text-rose-500 block font-sans">Kurang</span>
+                  <strong className="text-rose-500 text-xs">{opnameMetrics.deficitCount}</strong>
                 </div>
-                <div className="bg-slate-800/70 p-1.5 rounded-xl">
-                  <span className="text-[9px] text-sky-400 block font-sans">Lebih</span>
-                  <strong className="text-sky-400 text-xs">{opnameMetrics.surplusCount}</strong>
+                <div
+                  className={`p-1.5 rounded-xl ${
+                    effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      ? 'bg-white/80'
+                      : 'bg-slate-800/70'
+                  }`}
+                >
+                  <span className="text-[9px] text-sky-500 block font-sans">Lebih</span>
+                  <strong className="text-sky-500 text-xs">{opnameMetrics.surplusCount}</strong>
                 </div>
               </div>
             </div>
+
+            {/* Case B Auto-Sync Notification Banner when POS moved stock AFTER officer counted */}
+            {opnameMetrics.postCountAdjustedCount > 0 && (
+              <div className="p-2.5 bg-emerald-50 border border-emerald-300 rounded-2xl text-emerald-900 text-[10px] font-bold flex items-start gap-2">
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-black block">
+                    Auto-Sinkron POS Aktif ({opnameMetrics.postCountAdjustedCount} item)
+                  </span>
+                  <span className="font-medium text-emerald-800">
+                    Transaksi kasir pasca-hitung ({opnameMetrics.postCountNetDeltaTotal > 0 ? '+' : ''}
+                    {opnameMetrics.postCountNetDeltaTotal} unit) otomatis dikalkulasi pada angka fisik efektif agar stok tidak tertimpa.
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* Jenis Stok Opname Selector (Stok Awal vs Penyesuaian Stok) */}
             <div className="p-3 bg-white rounded-2xl border border-indigo-200 shadow-xs space-y-1.5">
@@ -1451,8 +2058,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               </select>
               <p className="text-[10px] text-slate-500 leading-snug">
                 {opnameKind === 'STOK_AWAL'
-                  ? 'Memperbarui Stok di Master Obat & tercatat di Kartu Stok sebagai mutasi Stok Awal.'
-                  : 'Memperbarui Stok di Master Obat & mencatat selisihnya sebagai Penyesuaian Stok (Stok Opname).'}
+                  ? 'Memperbarui Stok Awal (rekap + update terakhir) & Stok Saat Ini (sistem real-time) di Master Obat, serta tercatat sebagai STOK_AWAL.'
+                  : 'Hanya memperbarui Stok Saat Ini (sistem real-time) di Master Obat tanpa mengubah Stok Awal, serta mencatat selisihnya sebagai STOK_OPNAME.'}
               </p>
             </div>
 
@@ -1582,6 +2189,11 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                   const remoteActs = remoteOpnameActivities[med.id] || [];
                   const isBeingCountedByOther = remoteActs.length > 0;
                   const isLockedByOther = isBeingCountedByOther && !overriddenLocks[med.id];
+                  const isLockedBySession =
+                    effectiveSessionStatus !== 'ACTIVE' ||
+                    (!countedSessionItemIds.has(med.id) &&
+                      sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION);
+                  const isInputDisabled = isLockedByOther || isLockedBySession;
 
                   return (
                     <div
@@ -1698,10 +2310,26 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                         </div>
                       )}
 
+                      {/* Case B Post-Count Auto-Sync Indicator */}
+                      {med.hasPostCountAdjustment && (
+                        <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-[10px] font-bold flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1">
+                            <RefreshCw className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <span>
+                              Auto-Sinkron POS ({med.postCountDelta > 0 ? '+' : ''}
+                              {med.postCountDelta} {med.unit})
+                            </span>
+                          </span>
+                          <span className="font-mono text-[10px] bg-emerald-200/70 px-1.5 py-0.2 rounded shrink-0">
+                            {med.rawParsedPhysical} ➔ {med.physicalStock}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Stock Comparison Summary Grid */}
                       <div className="grid grid-cols-2 gap-2 p-2 bg-slate-50/80 rounded-xl border border-slate-200/60 font-mono text-[11px]">
                         <div>
-                          <span className="text-[9px] text-slate-500 font-sans block">Total Stok Sistem:</span>
+                          <span className="text-[9px] text-slate-500 font-sans block">Stok Sistem Live:</span>
                           <strong className="text-slate-800">{med.systemStock} {med.unit}</strong>
                           {med.ratio > 1 && (
                             <span className="text-[9px] text-slate-500 block">
@@ -1710,7 +2338,9 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                           )}
                         </div>
                         <div>
-                          <span className="text-[9px] text-slate-500 font-sans block">Total Fisik Dihitung:</span>
+                          <span className="text-[9px] text-slate-500 font-sans block">
+                            {med.hasPostCountAdjustment ? 'Fisik Efektif (Auto-Sync):' : 'Total Fisik Dihitung:'}
+                          </span>
                           <strong className={isCounted ? (diff === 0 ? 'text-emerald-700' : 'text-rose-700') : 'text-slate-400'}>
                             {isCounted ? `${med.physicalStock} ${med.unit}` : 'Belum diisi'}
                           </strong>
@@ -1726,9 +2356,6 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                       <div className="space-y-2">
                         {med.batchEntries.map((batch, bIdx) => {
                           const isBatchCounted = batch.physicalStock !== '';
-                          const batchPhysNum = isBatchCounted
-                            ? parseFloat(batch.physicalStock) || 0
-                            : batch.systemStock;
 
                           return (
                             <div
@@ -1741,12 +2368,18 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                   <span className="font-mono text-slate-500 font-normal">
                                     (Sis: {batch.systemStock} {med.unit})
                                   </span>
+                                  {isBatchCounted && batch.postCountDelta !== 0 && (
+                                    <span className="ml-1 font-mono text-[9px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded">
+                                      Efektif: {batch.effectivePhysical}
+                                    </span>
+                                  )}
                                 </span>
                                 {med.batchEntries.length > 1 && (
                                   <button
                                     type="button"
+                                    disabled={isInputDisabled}
                                     onClick={() => handleRemoveBatchRow(med.id, batch.id)}
-                                    className="text-rose-500 hover:text-rose-700 p-1 rounded"
+                                    className="text-rose-500 hover:text-rose-700 disabled:opacity-40 p-1 rounded"
                                     title="Hapus baris batch"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -1762,12 +2395,17 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                   </label>
                                   <input
                                     type="text"
+                                    disabled={isInputDisabled}
                                     placeholder="No. Batch..."
                                     value={batch.batchNo}
+                                    onFocus={() => setFocusedMedicineId(med.id)}
+                                    onBlur={() =>
+                                      setFocusedMedicineId((prev) => (prev === med.id ? null : prev))
+                                    }
                                     onChange={(e) =>
                                       handleBatchFieldChange(med.id, batch.id, 'batchNo', e.target.value)
                                     }
-                                    className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-[11px] text-slate-800 outline-none focus:ring-1 focus:ring-sky-500"
+                                    className="w-full px-2 py-1.5 bg-white disabled:bg-slate-100 disabled:text-slate-400 border border-slate-300 rounded-lg font-mono font-bold text-[11px] text-slate-800 outline-none focus:ring-1 focus:ring-sky-500"
                                   />
                                 </div>
                                 <div>
@@ -1777,16 +2415,21 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                   </label>
                                   <input
                                     type="date"
+                                    disabled={isInputDisabled}
                                     value={batch.expDate}
+                                    onFocus={() => setFocusedMedicineId(med.id)}
+                                    onBlur={() =>
+                                      setFocusedMedicineId((prev) => (prev === med.id ? null : prev))
+                                    }
                                     onChange={(e) =>
                                       handleBatchFieldChange(med.id, batch.id, 'expDate', e.target.value)
                                     }
-                                    className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-[11px] text-slate-800 outline-none focus:ring-1 focus:ring-sky-500"
+                                    className="w-full px-2 py-1.5 bg-white disabled:bg-slate-100 disabled:text-slate-400 border border-slate-300 rounded-lg font-mono font-bold text-[11px] text-slate-800 outline-none focus:ring-1 focus:ring-sky-500"
                                   />
                                 </div>
                               </div>
 
-                                  {/* Physical Count Input Controls for this Batch */}
+                              {/* Physical Count Input Controls for this Batch */}
                               {med.ratio > 1 ? (
                                 <div className="space-y-1">
                                   <div className="grid grid-cols-2 gap-1.5">
@@ -1798,7 +2441,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                         type="number"
                                         min="0"
                                         step="1"
-                                        disabled={isLockedByOther}
+                                        disabled={isInputDisabled}
                                         onFocus={() => setFocusedMedicineId(med.id)}
                                         onBlur={() =>
                                           setFocusedMedicineId((prev) => (prev === med.id ? null : prev))
@@ -1825,7 +2468,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                         type="number"
                                         min="0"
                                         step="1"
-                                        disabled={isLockedByOther}
+                                        disabled={isInputDisabled}
                                         onFocus={() => setFocusedMedicineId(med.id)}
                                         onBlur={() =>
                                           setFocusedMedicineId((prev) => (prev === med.id ? null : prev))
@@ -1847,7 +2490,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                   </div>
                                   <div className="text-[9px] text-slate-500 font-mono text-center">
                                     1 {med.satuanBesar} = {med.ratio} {med.satuanKecil}
-                                    {isBatchCounted && ` ➔ ${batchPhysNum} ${med.unit}`}
+                                    {isBatchCounted && ` ➔ ${batch.effectivePhysical} ${med.unit}`}
                                   </div>
                                 </div>
                               ) : (
@@ -1856,7 +2499,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                     type="number"
                                     min="0"
                                     step="1"
-                                    disabled={isLockedByOther}
+                                    disabled={isInputDisabled}
                                     onFocus={() => setFocusedMedicineId(med.id)}
                                     onBlur={() =>
                                       setFocusedMedicineId((prev) => (prev === med.id ? null : prev))
@@ -1871,7 +2514,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                   <div className="flex items-center gap-1">
                                     <button
                                       type="button"
-                                      disabled={isLockedByOther}
+                                      disabled={isInputDisabled}
                                       onClick={() =>
                                         handleBatchStepCount(med.id, batch.id, -1, batch.systemStock)
                                       }
@@ -1881,7 +2524,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={isLockedByOther}
+                                      disabled={isInputDisabled}
                                       onClick={() =>
                                         handleBatchStepCount(med.id, batch.id, 1, batch.systemStock)
                                       }
@@ -1891,7 +2534,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={isLockedByOther}
+                                      disabled={isInputDisabled}
                                       onClick={() =>
                                         handleBatchStepCount(med.id, batch.id, 5, batch.systemStock)
                                       }
@@ -1911,7 +2554,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                           <div className="flex items-center gap-2.5">
                             <button
                               type="button"
-                              disabled={isLockedByOther}
+                              disabled={isInputDisabled}
                               onClick={() => handleAddBatchRow(med.id)}
                               className="flex items-center gap-1 text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md font-bold hover:bg-sky-100 disabled:opacity-40"
                             >
@@ -1920,7 +2563,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              disabled={isLockedByOther}
+                              disabled={isInputDisabled}
                               onClick={() => handleMatchWithSystem(med)}
                               className="flex items-center gap-1 text-emerald-700 font-bold hover:underline disabled:opacity-40"
                             >
@@ -1929,7 +2572,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                             </button>
                           </div>
 
-                          {isCounted && (
+                          {isCounted && !isInputDisabled && (
                             <button
                               type="button"
                               onClick={() => handleResetCount(med.id)}
@@ -1972,12 +2615,23 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               )}
             </div>
 
-            {/* Bottom Fixed Action Bar for Mobile Posting */}
+            {/* Bottom Fixed Action Bar for Mobile Posting / Start Session */}
             <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto p-3 bg-white border-t border-slate-200 shadow-xl flex items-center justify-between gap-3 z-30">
               <div className="font-mono text-[11px]">
-                <div className="text-[10px] text-slate-500 font-sans">Total Dihitung:</div>
+                <div className="text-[10px] text-slate-500 font-sans flex items-center gap-1.5">
+                  <span>Kuota Sesi:</span>
+                  {effectiveSessionStatus === 'ACTIVE' && (
+                    <span
+                      className={`font-mono font-black ${
+                        remainingMs <= 120000 ? 'text-rose-600' : 'text-emerald-700'
+                      }`}
+                    >
+                      {formatCountdownMMSS(remainingMs)}
+                    </span>
+                  )}
+                </div>
                 <strong className="text-slate-900 text-xs">
-                  {opnameMetrics.countedItems} / {opnameMetrics.totalItems} Obat
+                  {sessionItemCount} / {OPNAME_MAX_ITEMS_PER_SESSION} Item
                 </strong>
                 {opnameMetrics.diffCount > 0 && (
                   <span className="text-rose-600 text-[10px] font-bold block">
@@ -1986,18 +2640,30 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                 )}
               </div>
 
-              <button
-                onClick={() => setShowPostingConfirmModal(true)}
-                disabled={opnameMetrics.countedItems === 0}
-                className={`py-2.5 px-4 rounded-xl font-extrabold text-xs flex items-center gap-2 shadow-md transition ${
-                  opnameMetrics.countedItems > 0
-                    ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white hover:from-emerald-700 hover:to-teal-800'
-                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                <Save className="w-4 h-4" />
-                <span>Posting Hasil Opname</span>
-              </button>
+              {effectiveSessionStatus === 'IDLE' ? (
+                <button
+                  type="button"
+                  onClick={handleStartOpnameSession}
+                  className="py-2.5 px-4 rounded-xl font-extrabold text-xs flex items-center gap-2 shadow-md transition bg-gradient-to-r from-emerald-600 to-teal-700 text-white hover:from-emerald-700 hover:to-teal-800"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Mulai Opname</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowPostingConfirmModal(true)}
+                  disabled={opnameMetrics.countedItems === 0}
+                  className={`py-2.5 px-4 rounded-xl font-extrabold text-xs flex items-center gap-2 shadow-md transition ${
+                    opnameMetrics.countedItems > 0
+                      ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white hover:from-emerald-700 hover:to-teal-800'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Posting Hasil Opname</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -2559,11 +3225,30 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               <strong className="text-indigo-800">
                 {opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok'}
               </strong>{' '}
-              untuk <strong className="text-slate-900">{opnameMetrics.countedItems} item obat</strong>.
-              Sistem akan otomatis memperbarui master stok dan mencatat kartu mutasi stok (FEFO).
+              untuk <strong className="text-slate-900">{opnameMetrics.countedItems} item obat</strong> atas nama{' '}
+              <strong className="text-slate-900">{activeOfficerName}</strong> (mulai{' '}
+              <span className="font-mono font-bold">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</span>).
+              {opnameKind === 'STOK_AWAL'
+                ? ' Sistem akan memperbarui Stok Awal (beserta waktu update terakhir) & Stok Saat Ini (real-time) pada Master Obat.'
+                : ' Sistem akan memperbarui Stok Saat Ini (real-time) pada Master Obat tanpa mengubah kolom Stok Awal.'}
             </p>
 
+            {opnameMetrics.postCountAdjustedCount > 0 && (
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-[10px] text-emerald-900 font-medium">
+                <strong className="text-emerald-800">Auto-Sinkron POS Live:</strong>{' '}
+                {opnameMetrics.postCountAdjustedCount} item mengalami transaksi kasir pasca-hitung (
+                {opnameMetrics.postCountNetDeltaTotal > 0 ? '+' : ''}
+                {opnameMetrics.postCountNetDeltaTotal} unit) dan sudah disinkronkan otomatis pada stok final.
+              </div>
+            )}
+
             <div className="p-3 bg-slate-50 rounded-2xl border space-y-1 font-mono text-[11px]">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Kuota Sesi Terpakai:</span>
+                <strong className="text-slate-800">
+                  {sessionItemCount} / {OPNAME_MAX_ITEMS_PER_SESSION} item
+                </strong>
+              </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Item Cocok:</span>
                 <strong className="text-emerald-700">{opnameMetrics.matchCount} item</strong>

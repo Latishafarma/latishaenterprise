@@ -59,12 +59,14 @@ interface SalesHistoryViewProps {
   userName: string;
   mitraList?: Mitra[];
   activeRole?: string;
-  onDeleteTransactions?: (ids: string[]) =>
+  onDeleteTransactions?: (ids: string[], snapshots?: Transaction[]) =>
     | void
     | Promise<{
         success?: boolean;
         needsTableSetup?: boolean;
         isDemo?: boolean;
+        restoredMedicineCount?: number;
+        restoredUnitsTotal?: number;
         error?: string;
       }>;
   onSyncSupabase?: () => Promise<{
@@ -500,32 +502,42 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const handleConfirmDeleteSelected = async () => {
     if (selectedTrxIds.length === 0 || isDeletingTrx) return;
     const ids = [...selectedTrxIds];
+    const idSet = new Set(ids);
+    const snapshots = transactions.filter((t) => idSet.has(t.id));
     setIsDeletingTrx(true);
     try {
-      const res = onDeleteTransactions ? await onDeleteTransactions(ids) : undefined;
+      const res = onDeleteTransactions ? await onDeleteTransactions(ids, snapshots) : undefined;
       setSelectedTrxIds([]);
       setConfirmDeleteModalOpen(false);
+      const restoredCount = Number(res?.restoredMedicineCount) || 0;
+      const restoredUnits = Number(res?.restoredUnitsTotal) || 0;
+      const stockInfo =
+        restoredCount > 0
+          ? ` Stok ${restoredCount} obat (+${restoredUnits} unit) & Kartu Stok Digital otomatis dikembalikan.`
+          : '';
       if (res && res.needsTableSetup) {
         setSyncToast({
           type: 'warning',
           message:
-            res.error ||
-            'Data dihapus secara lokal, tetapi kebijakan DELETE Supabase belum aktif. Jalankan ulang Skema SQL.'
+            (res.error ||
+              'Data dihapus secara lokal, tetapi kebijakan DELETE Supabase belum aktif. Jalankan ulang Skema SQL.') +
+            stockInfo
         });
       } else if (res && res.success === false && !res.isDemo) {
         setSyncToast({
           type: 'warning',
           message:
-            res.error
+            (res.error
               ? `${ids.length} transaksi dihapus lokal. Sinkronisasi hapus Supabase tertunda (${res.error}) dan akan diulang otomatis.`
-              : `${ids.length} transaksi dihapus lokal. Sinkronisasi hapus ke Supabase akan diulang otomatis saat koneksi tersedia.`
+              : `${ids.length} transaksi dihapus lokal. Sinkronisasi hapus ke Supabase akan diulang otomatis saat koneksi tersedia.`) +
+            stockInfo
         });
       } else {
         setSyncToast({
           type: 'success',
           message: `${ids.length} transaksi penjualan berhasil dihapus secara permanen${
             res?.isDemo ? ' (Mode Demo).' : ' dan disinkronkan dengan Supabase.'
-          }`
+          }${stockInfo}`
         });
       }
     } finally {
@@ -2871,8 +2883,9 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                 <p className="text-xs text-slate-500">Konfirmasi penghapusan data transaksi</p>
               </div>
             </div>
-            <p className="text-xs text-slate-700">
+            <p className="text-xs text-slate-700 leading-relaxed">
               Apakah Anda yakin ingin menghapus <strong className="text-rose-700 font-bold">{selectedTrxIds.length}</strong> transaksi yang dipilih secara permanen?
+              Stok obat pada transaksi aktif (berstatus <strong>Selesai</strong>) akan <strong>otomatis dikembalikan</strong> ke Master Obat &amp; Kartu Stok Digital.
             </p>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button

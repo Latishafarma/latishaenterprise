@@ -22,8 +22,7 @@ import {
   MedicineBatch,
   MedicineOwnershipType,
   Mitra,
-  Supplier,
-  isOwnerAdminRole
+  Supplier
 } from '../types';
 import { ConsignorSearchInput } from './ConsignorSearchInput';
 import {
@@ -131,7 +130,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
   medicines,
   suppliers = [],
   mitraList = [],
-  activeRole = 'APJ / Owner',
+  activeRole: _activeRole = 'APJ / Owner',
   branchId = 'cabang-pusat',
   initialName = '',
   initialSupplier = '',
@@ -143,12 +142,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
   onAddMedicine,
   onSaved
 }) => {
-  const isSuperAdmin = isOwnerAdminRole(activeRole);
-  const [isInitialStockEnabled, setIsInitialStockEnabled] = useState<boolean>(() => {
-    const saved = demoGetItem('latisha_master_stok_awal_enabled');
-    if (saved === null) return true;
-    return saved === 'true';
-  });
+  void _activeRole;
 
   const [customCategories, setCustomCategories] = useState<string[]>(() => {
     try {
@@ -260,8 +254,6 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
   // Reset & sync settings whenever modal opens
   useEffect(() => {
     if (!isOpen) return;
-    const savedInitialStock = demoGetItem('latisha_master_stok_awal_enabled');
-    setIsInitialStockEnabled(savedInitialStock === null ? true : savedInitialStock === 'true');
 
     try {
       const savedCustom = demoGetItem('latisha_custom_medicine_categories');
@@ -654,23 +646,6 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     setStatusResepFormError('');
   }, []);
 
-  const handleToggleInitialStock = () => {
-    if (!isSuperAdmin) {
-      showBanner(
-        'error',
-        'Akses ditolak: Pengaturan ON/OFF Stok Awal hanya dapat diaktifkan atau dinonaktifkan oleh akun APJ / Owner.'
-      );
-      return;
-    }
-    const next = !isInitialStockEnabled;
-    setIsInitialStockEnabled(next);
-    demoSetItem('latisha_master_stok_awal_enabled', String(next));
-    showBanner(
-      'success',
-      `Input Stok Awal pada Master Data Obat ${next ? 'DIAKTIFKAN (ON)' : 'DINONAKTIFKAN (OFF)'} oleh APJ / Owner.`
-    );
-  };
-
   // Live HNA & HPP (+11% PPN)
   const hna = Number(form.hnaBesar) || 0;
   const ratio = Math.max(1, Number(form.rasioKonversi) || 1);
@@ -813,12 +788,10 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
             }
           ];
 
-    const activeBatches = !isInitialStockEnabled
-      ? rawBatches.map((b) => ({
-          ...b,
-          stock: 0
-        }))
-      : rawBatches;
+    const activeBatches = rawBatches.map((b) => ({
+      ...b,
+      stock: 0
+    }));
 
     const resolvedFEFO = resolvePrimaryBatchAndStock(
       activeBatches,
@@ -903,9 +876,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
 
     setIsSaving(true);
     try {
-      const res = await Promise.resolve(
-        onAddMedicine(payload, { recordInitialStock: isInitialStockEnabled })
-      );
+      const res = await Promise.resolve(onAddMedicine(payload));
       if (res && typeof res === 'object' && res.success === false && res.error) {
         showBanner('error', `Gagal menyimpan obat baru ke Supabase: ${res.error}`);
         return;
@@ -2031,52 +2002,25 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
               </div>
             </div>
 
-            {/* Batch & FEFO Stock */}
+            {/* Batch & FEFO Stock: Stok Awal (Rekap Opname) vs Stok Saat Ini (Real-Time Sistem) */}
             <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-black text-slate-800 text-[11px] uppercase tracking-wider block">
-                    Informasi Stok Awal, Multi-Batch &amp; FEFO (First Expired First Out)
+                    Informasi Stok Awal, Stok Saat Ini &amp; Multi-Batch FEFO
                   </span>
                   <span className="text-[10px] text-slate-500">
-                    {isInitialStockEnabled
-                      ? 'Pengisian kolom Stok Awal otomatis tercatat di Kartu Stok Digital (Obat Masuk · Ket: Stok Awal).'
-                      : 'Input Stok Awal sedang DINONAKTIFKAN (OFF) oleh APJ / Owner.'}
+                    Stok Awal adalah rekap opname jenis &quot;Stok Awal&quot; (bukan stok sistem, tidak berubah oleh penjualan/pembelian). Stok Saat Ini adalah stok sistem real-time.
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleToggleInitialStock}
-                    disabled={!isSuperAdmin}
-                    title={
-                      isSuperAdmin
-                        ? 'Aktifkan/Nonaktifkan pengisian Stok Awal'
-                        : 'Hanya dapat diaktifkan/dinonaktifkan oleh akun APJ / Owner'
-                    }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10px] font-bold transition ${
-                      !isSuperAdmin
-                        ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                        : isInitialStockEnabled
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100 cursor-pointer'
-                        : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100 cursor-pointer'
-                    }`}
+                  <span
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border bg-indigo-50 border-indigo-200 text-indigo-800 text-[10px] font-bold"
+                    title="Kolom Stok Awal otomatis terisi & terupdate hanya dari transaksi Stok Opname jenis Stok Awal"
                   >
-                    {!isSuperAdmin && <Lock className="w-3 h-3 shrink-0" />}
-                    <span>Stok Awal:</span>
-                    <span
-                      className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
-                        isInitialStockEnabled ? 'bg-emerald-600' : 'bg-slate-300'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
-                          isInitialStockEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
-                        }`}
-                      />
-                    </span>
-                    <span className="font-black">{isInitialStockEnabled ? 'ON' : 'OFF'}</span>
-                  </button>
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>Stok Awal: Rekap Opname</span>
+                  </span>
                   <button
                     type="button"
                     onClick={() =>
@@ -2105,7 +2049,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                 {form.batches.map((b, bIdx) => (
                   <div
                     key={b.id || bIdx}
-                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-white p-2.5 rounded-xl border border-slate-200"
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start bg-white p-2.5 rounded-xl border border-slate-200"
                   >
                     <div className="sm:col-span-4">
                       <label className="block text-[10px] font-bold text-slate-600 mb-1">
@@ -2130,8 +2074,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                               ...prev,
                               batches: nextBatches,
                               batchNo: resolved.batchNo,
-                              expDate: resolved.expDate,
-                              stock: resolved.stock
+                              expDate: resolved.expDate
                             };
                           });
                         }}
@@ -2162,8 +2105,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                               ...prev,
                               batches: nextBatches,
                               batchNo: resolved.batchNo,
-                              expDate: resolved.expDate,
-                              stock: resolved.stock
+                              expDate: resolved.expDate
                             };
                           });
                         }}
@@ -2173,46 +2115,24 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                     <div className={form.batches.length > 1 ? 'sm:col-span-3' : 'sm:col-span-4'}>
                       <label className="flex items-center justify-between gap-1 text-[10px] font-bold text-slate-600 mb-1">
                         <span>Stok Awal ({form.satuanKecil || 'Unit'})</span>
-                        {!isInitialStockEnabled && (
-                          <span className="text-[9px] font-black text-rose-600 uppercase">OFF</span>
-                        )}
+                        <span className="text-[9px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 rounded">
+                          Opname
+                        </span>
                       </label>
                       <input
                         type="number"
                         min={0}
-                        disabled={!isInitialStockEnabled}
-                        value={b.stock}
-                        onChange={(e) => {
-                          if (!isInitialStockEnabled) return;
-                          const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                          setForm((prev) => {
-                            const nextBatches = prev.batches.map((item, idx) =>
-                              idx === bIdx ? { ...item, stock: val } : item
-                            );
-                            const resolved = resolvePrimaryBatchAndStock(
-                              nextBatches,
-                              prev.batchNo,
-                              prev.expDate,
-                              false
-                            );
-                            return {
-                              ...prev,
-                              batches: nextBatches,
-                              batchNo: resolved.batchNo,
-                              expDate: resolved.expDate,
-                              stock: resolved.stock
-                            };
-                          });
-                        }}
-                        className={`w-full p-2 border rounded-xl font-mono font-bold text-xs ${
-                          isInitialStockEnabled
-                            ? 'bg-white text-slate-900'
-                            : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                        }`}
+                        readOnly
+                        value={0}
+                        title="Stok Awal hanya diperbarui oleh transaksi Stok Opname jenis Stok Awal (bukan stok sistem)"
+                        className="w-full p-2 border rounded-xl font-mono font-bold text-xs bg-indigo-50/60 text-indigo-950 border-indigo-200 cursor-default tabular-nums"
                       />
+                      <p className="mt-1 text-[10px] leading-snug text-slate-500">
+                        Update terakhir: Belum ada opname jenis Stok Awal
+                      </p>
                     </div>
                     {form.batches.length > 1 && (
-                      <div className="sm:col-span-1 flex justify-end pb-1">
+                      <div className="sm:col-span-1 flex justify-end pt-5">
                         <button
                           type="button"
                           onClick={() => {
@@ -2228,8 +2148,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                                 ...prev,
                                 batches: nextBatches,
                                 batchNo: resolved.batchNo,
-                                expDate: resolved.expDate,
-                                stock: resolved.stock
+                                expDate: resolved.expDate
                               };
                             });
                           }}
@@ -2246,15 +2165,21 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div>
-                  <label className="block font-bold text-slate-600 mb-1">
-                    Total Stok Awal (Semua Batch)
+                  <label className="flex items-center justify-between gap-1 font-bold text-slate-700 mb-1">
+                    <span>Stok Saat Ini</span>
+                    <span className="text-[9px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                      Sistem Real-Time
+                    </span>
                   </label>
                   <input
                     type="number"
                     readOnly
-                    value={form.stock}
-                    className="w-full p-2.5 border rounded-xl font-mono font-black bg-slate-100 text-slate-800 tabular-nums"
+                    value={0}
+                    className="w-full p-2.5 border border-emerald-200 rounded-xl font-mono font-black bg-emerald-50/70 text-emerald-950 tabular-nums cursor-default"
                   />
+                  <p className="mt-1 text-[10px] leading-snug text-slate-500">
+                    Stok sistem real-time — otomatis update setiap transaksi pembelian, penjualan, dan stok opname.
+                  </p>
                 </div>
                 <div>
                   <label className="block font-bold text-slate-600 mb-1">Buffer Minimum</label>
