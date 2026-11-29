@@ -43,6 +43,11 @@ import {
   isOwnerAdminRole
 } from '../types';
 import { ConsignorSearchInput } from './ConsignorSearchInput';
+import {
+  ActiveIngredientHistoryInput,
+  MedicineUnitAutocompleteField,
+  recordActiveIngredientHistory
+} from './MedicineFormSmartFields';
 import { getNormalizedBatches, resolvePrimaryBatchAndStock } from '../utils/batchHelper';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import {
@@ -1378,6 +1383,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           barcode: form.barcode.trim() || existingMedForEdit?.barcode || ''
         }
       : getNextUniqueIdentity();
+
+    recordActiveIngredientHistory(form.kekuatan);
 
     const payload: Medicine = {
       id: nextIdentity.id,
@@ -3447,16 +3454,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <label className="block font-bold text-slate-700 mb-1">
                     Zat Aktif &amp; Kekuatan *
                   </label>
-                  <input
-                    type="text"
+                  <ActiveIngredientHistoryInput
+                    value={form.kekuatan}
+                    onChange={(val) => setForm({ ...form, kekuatan: val })}
+                    medicines={medicines}
                     required
                     placeholder="Contoh: Paracetamol 500 mg"
-                    value={form.kekuatan}
-                    onChange={(e) => setForm({ ...form, kekuatan: e.target.value })}
-                    className="w-full p-2.5 border rounded-xl font-mono font-bold bg-white focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                   <span className="text-[10px] text-slate-400 mt-0.5 block">
-                    Nama zat aktif generik beserta dosis
+                    Nama zat aktif generik beserta dosis (klik saran riwayat yang muncul)
                   </span>
                 </div>
                 <div>
@@ -3750,22 +3756,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block font-bold text-slate-600 mb-1">Satuan Besar</label>
-                    <input
-                      type="text"
-                      placeholder="Contoh: Box / Karton"
+                    <MedicineUnitAutocompleteField
+                      kind="besar"
                       value={form.satuanBesar}
-                      onChange={(e) => setForm({ ...form, satuanBesar: e.target.value })}
-                      className="w-full p-2.5 border rounded-xl font-bold bg-white"
+                      onChange={(val) => setForm({ ...form, satuanBesar: val })}
+                      medicines={medicines}
+                      placeholder="Cari / pilih: Box, Dus, Karton"
                     />
                   </div>
                   <div>
                     <label className="block font-bold text-slate-600 mb-1">Satuan Terkecil</label>
-                    <input
-                      type="text"
-                      placeholder="Contoh: Strip / Tablet / Botol"
+                    <MedicineUnitAutocompleteField
+                      kind="kecil"
                       value={form.satuanKecil}
-                      onChange={(e) => setForm({ ...form, satuanKecil: e.target.value })}
-                      className="w-full p-2.5 border rounded-xl font-bold bg-white"
+                      onChange={(val) => setForm({ ...form, satuanKecil: val })}
+                      medicines={medicines}
+                      placeholder="Cari / pilih: Strip, Tablet, Botol"
                     />
                   </div>
                   <div>

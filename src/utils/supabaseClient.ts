@@ -478,6 +478,143 @@ export async function isSupabaseTableAvailable(
   }
 }
 
+// ============================================================================
+// RESILIENT SUPABASE FETCH (Concurrency Limiter + 522 Retry + Circuit Breaker)
+// Prevents startup burst from saturating Supabase Micro/Free Postgres (HTTP 522)
+// ============================================================================
+const MAX_CONCURRENT_SUPABASE_REQUESTS = 4;
+const SUPABASE_REQUEST_TIMEOUT_MS = 15000;
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504, 520, 522, 524]);
+
+let activeSupabaseRequests = 0;
+const supabaseRequestQueue: Array<() => void> = [];
+let consecutiveGatewayFailures = 0;
+let supabaseOutageCooldownUntil = 0;
+
+export function resetSupabaseOutageCircuit(): void {
+  consecutiveGatewayFailures = 0;
+  supabaseOutageCooldownUntil = 0;
+}
+
+function acquireSupabaseSlot(): Promise<void> {
+  if (activeSupabaseRequests < MAX_CONCURRENT_SUPABASE_REQUESTS) {
+    activeSupabaseRequests++;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    supabaseRequestQueue.push(() => {
+      activeSupabaseRequests++;
+      resolve();
+    });
+  });
+}
+
+function releaseSupabaseSlot(): void {
+  activeSupabaseRequests = Math.max(0, activeSupabaseRequests - 1);
+  const next = supabaseRequestQueue.shift();
+  if (next) next();
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatSupabaseNetworkError(rawMsg: string): string {
+  const lower = String(rawMsg || '').toLowerCase();
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('522') ||
+    lower.includes('timeout') ||
+    lower.includes('aborted') ||
+    lower.includes('cooldown')
+  ) {
+    return 'Koneksi ke server Supabase timeout (HTTP 522 / tidak merespons). Pastikan proyek Supabase aktif (tidak Paused) lalu coba sinkronkan lagi. Data lokal tetap aman.';
+  }
+  return rawMsg;
+}
+
+const resilientSupabaseFetch: typeof fetch = async (input, init) => {
+  const method = String(init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+  const isIdempotentRead = method === 'GET' || method === 'HEAD';
+
+  // Fast-fail queued background reads during active 30s outage cooldown so browser & DB aren't hammered
+  if (isIdempotentRead && Date.now() < supabaseOutageCooldownUntil) {
+    throw new Error('Supabase server unreachable (HTTP 522 cooldown active)');
+  }
+
+  const maxAttempts = isIdempotentRead ? 3 : 2;
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (isIdempotentRead && Date.now() < supabaseOutageCooldownUntil) {
+      throw new Error('Supabase server unreachable (HTTP 522 cooldown active)');
+    }
+
+    await acquireSupabaseSlot();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const externalSignal = init?.signal;
+    const onExternalAbort = () => controller?.abort();
+    if (externalSignal && controller) {
+      if (externalSignal.aborted) {
+        releaseSupabaseSlot();
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const timeoutId = controller
+      ? setTimeout(() => controller.abort(), SUPABASE_REQUEST_TIMEOUT_MS)
+      : undefined;
+
+    try {
+      const response = await fetch(input, {
+        ...init,
+        signal: controller ? controller.signal : init?.signal
+      });
+
+      if (TRANSIENT_GATEWAY_STATUSES.has(response.status)) {
+        consecutiveGatewayFailures++;
+        if (consecutiveGatewayFailures >= 4) {
+          supabaseOutageCooldownUntil = Date.now() + 30_000;
+        }
+        if (attempt < maxAttempts && Date.now() >= supabaseOutageCooldownUntil) {
+          await sleepMs(1000 * attempt);
+          continue;
+        }
+        return response;
+      }
+
+      // Healthy response reached Supabase origin
+      consecutiveGatewayFailures = 0;
+      supabaseOutageCooldownUntil = 0;
+      return response;
+    } catch (err: any) {
+      lastError = err;
+      // Do not retry if caller explicitly aborted
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      consecutiveGatewayFailures++;
+      if (consecutiveGatewayFailures >= 4) {
+        supabaseOutageCooldownUntil = Date.now() + 30_000;
+      }
+      if (attempt < maxAttempts && Date.now() >= supabaseOutageCooldownUntil) {
+        await sleepMs(1100 * attempt);
+        continue;
+      }
+      throw err;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (externalSignal && controller) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+      releaseSupabaseSlot();
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Supabase request failed');
+};
+
 export function getSupabaseClient(): SupabaseClient | null {
   // Absolute Sandbox Isolation: never connect to or mutate production Supabase in Demo Mode
   if (isDemoMode()) {
@@ -499,6 +636,9 @@ export function getSupabaseClient(): SupabaseClient | null {
       auth: {
         persistSession: false,
         autoRefreshToken: false
+      },
+      global: {
+        fetch: resilientSupabaseFetch
       }
     });
 
@@ -3323,9 +3463,10 @@ export async function deleteRmeFromSupabase(
   return deleteRmesFromSupabase([id]);
 }
 
-// Inbound: Fetch all RME Records from Supabase
+// Inbound: Fetch RME Records from Supabase (bounded & resilient to HTTP 522 timeouts)
 export async function fetchRmeFromSupabase(options?: {
   forceRefresh?: boolean;
+  limit?: number;
 }): Promise<{
   data: RMERecord[] | null;
   isEmpty?: boolean;
@@ -3334,6 +3475,9 @@ export async function fetchRmeFromSupabase(options?: {
   error?: string;
 }> {
   if (isDemoMode()) return { data: null, isDemo: true };
+  if (options?.forceRefresh) {
+    resetSupabaseOutageCircuit();
+  }
   const client = getSupabaseClient();
   if (!client) {
     return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
@@ -3350,24 +3494,29 @@ export async function fetchRmeFromSupabase(options?: {
     };
   }
 
+  const safeLimit = Math.max(1, Math.min(2000, Math.round(Number(options?.limit) || 500)));
+
   try {
     const { data, error } = await client
       .from(tableName)
       .select('*')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .limit(safeLimit);
 
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
-      console.warn('[Supabase Fetch RME Error]:', error.message);
-      return { data: null, needsTableSetup, error: error.message };
+      const friendlyErr = formatSupabaseNetworkError(error.message);
+      console.warn('[Supabase Fetch RME Error]:', friendlyErr);
+      return { data: null, needsTableSetup, error: friendlyErr };
     }
 
     const records: RMERecord[] = (data || []).map(supabaseRowToRme);
     return { data: records, isEmpty: records.length === 0 };
   } catch (err: any) {
-    console.warn('[Supabase Fetch RME Exception]:', err);
-    return { data: null, error: err?.message || String(err) };
+    const friendlyErr = formatSupabaseNetworkError(err?.message || String(err));
+    console.warn('[Supabase Fetch RME Exception]:', friendlyErr);
+    return { data: null, error: friendlyErr };
   }
 }
 
@@ -3462,6 +3611,7 @@ CREATE TABLE IF NOT EXISTS medical_records (
 CREATE INDEX IF NOT EXISTS idx_medical_records_rm ON medical_records (rm_id);
 CREATE INDEX IF NOT EXISTS idx_medical_records_patient ON medical_records (patient_name);
 CREATE INDEX IF NOT EXISTS idx_medical_records_date ON medical_records (date);
+CREATE INDEX IF NOT EXISTS idx_medical_records_created_at ON medical_records (created_at DESC);
 
 -- Aktifkan Realtime Replication & Replica Identity Full agar event DELETE mengirim payload.old.id
 ALTER TABLE medical_records REPLICA IDENTITY FULL;
