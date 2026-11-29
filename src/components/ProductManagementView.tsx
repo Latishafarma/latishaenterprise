@@ -15,7 +15,9 @@ import {
   Edit3,
   Database,
   Copy,
-  Check
+  Check,
+  ChevronDown,
+  UserCheck
 } from 'lucide-react';
 import {
   Medicine,
@@ -24,7 +26,8 @@ import {
   Branch,
   EdAlertThreshold,
   ProductDisposalRecord,
-  StockMutation
+  StockMutation,
+  Staff
 } from '../types';
 import { getDeletedDisposalBaSet } from '../utils/disposalLossHelper';
 import {
@@ -115,6 +118,7 @@ export type DisposalHistoryRecord = ProductDisposalRecord;
 interface ProductManagementViewProps {
   medicines: Medicine[];
   suppliers?: Supplier[];
+  staffList?: Staff[];
   purchaseInvoices?: PurchaseInvoice[];
   disposalHistory?: ProductDisposalRecord[];
   stockMutations?: StockMutation[];
@@ -336,9 +340,111 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
   needsDisposalTableSetup = false,
   needsReturnTableSetup = false,
   isDemoSandbox = false,
-  onNavigateTab
+  onNavigateTab,
+  staffList = []
 }) => {
-  const { pharmacyProfile, apjProfile } = useFacilityProfiles();
+  const { pharmacyProfile, apjProfile, dpjProfile } = useFacilityProfiles();
+
+  // Build unified staff profile options for Saksi Pemusnahan (Nama, NIP/SIP/SIPA/SIPTTK, Jabatan)
+  const witnessStaffOptions = useMemo(() => {
+    const formatRoleLabel = (rawRole?: string, isDpj?: boolean): string => {
+      const r = String(rawRole || '').trim();
+      if (!r || r === 'TTK') return 'Tenaga Teknis Kefarmasian (TTK)';
+      if (r === 'APJ / Owner') return 'Apoteker Penanggung Jawab (APJ)';
+      if (r === 'Apoteker') return 'Apoteker';
+      if (r === 'Dokter') return isDpj ? 'Dokter Penanggung Jawab (DPJ)' : 'Dokter';
+      if (r === 'Perawat / Bidan' || r === 'Perawat / Nakes Lapangan') return 'Perawat / Bidan';
+      return r;
+    };
+
+    let sourceStaff: Staff[] = Array.isArray(staffList) && staffList.length > 0 ? staffList : [];
+    if (sourceStaff.length === 0) {
+      try {
+        const raw = demoGetItem('latisha_staff');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) sourceStaff = parsed;
+        }
+      } catch {}
+    }
+
+    const map = new Map<
+      string,
+      { id: string; name: string; nip: string; roleLabel: string; badge: string }
+    >();
+
+    const apjNameLower = (apjProfile?.name || '').trim().toLowerCase();
+    const dpjNameLower = (dpjProfile?.name || '').trim().toLowerCase();
+
+    sourceStaff
+      .filter((st) => st && st.status !== 'Non-Aktif' && String(st.name || '').trim())
+      .forEach((st) => {
+        const cleanName = String(st.name || '').trim();
+        const key = cleanName.toLowerCase();
+        const isApjMatch = Boolean(apjNameLower && key === apjNameLower);
+        const isDpjMatch = Boolean(dpjNameLower && key === dpjNameLower);
+        const license =
+          st.sipNumber?.trim() ||
+          st.sipbNumber?.trim() ||
+          st.estrNumber?.trim() ||
+          (isApjMatch ? apjProfile?.sipa?.trim() || apjProfile?.stra?.trim() : '') ||
+          (isDpjMatch ? dpjProfile?.sip?.trim() || dpjProfile?.idi?.trim() : '') ||
+          st.npwpNik?.trim() ||
+          '';
+        const roleLabel = formatRoleLabel(st.role, st.isDpj);
+        map.set(key, {
+          id: st.id || key,
+          name: cleanName,
+          nip: license,
+          roleLabel,
+          badge: st.role || 'Petugas'
+        });
+      });
+
+    if (apjProfile?.name?.trim()) {
+      const cleanApj = apjProfile.name.trim();
+      const key = cleanApj.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: 'APJ-PROFILE',
+          name: cleanApj,
+          nip: apjProfile.sipa?.trim() || apjProfile.stra?.trim() || '',
+          roleLabel: 'Apoteker Penanggung Jawab (APJ)',
+          badge: 'APJ / Owner'
+        });
+      }
+    }
+
+    if (dpjProfile?.name?.trim()) {
+      const cleanDpj = dpjProfile.name.trim();
+      const key = cleanDpj.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: 'DPJ-PROFILE',
+          name: cleanDpj,
+          nip: dpjProfile.sip?.trim() || dpjProfile.idi?.trim() || '',
+          roleLabel: 'Dokter Penanggung Jawab (DPJ)',
+          badge: 'Dokter'
+        });
+      }
+    }
+
+    if (userName?.trim()) {
+      const cleanUser = userName.trim();
+      const key = cleanUser.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: 'ACTIVE-USER',
+          name: cleanUser,
+          nip: '',
+          roleLabel: 'Tenaga Teknis Kefarmasian (TTK)',
+          badge: 'Petugas Aktif'
+        });
+      }
+    }
+
+    return Array.from(map.values());
+  }, [staffList, apjProfile, dpjProfile, userName]);
 
   // Merge built-in defaults with any custom ED thresholds persisted in PharmacyProfile / Supabase
   const edThresholds = useMemo<EdAlertThreshold[]>(() => {
@@ -426,11 +532,66 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
   const [disposalWitness2Name, setDisposalWitness2Name] = useState<string>('');
   const [disposalWitness2Nip, setDisposalWitness2Nip] = useState<string>('');
   const [disposalWitness2Role, setDisposalWitness2Role] = useState<string>('');
+  const [openWitnessDropdown, setOpenWitnessDropdown] = useState<1 | 2 | null>(null);
+  const [isWitnessFilterActive, setIsWitnessFilterActive] = useState<boolean>(false);
+  const witness1BoxRef = useRef<HTMLDivElement | null>(null);
+  const witness2BoxRef = useRef<HTMLDivElement | null>(null);
   const [disposalReason, setDisposalReason] = useState<string>('Obat Kadaluwarsa (ED)');
   const [returnPbfName, setReturnPbfName] = useState<string>('');
   const [returnInvoiceNo, setReturnInvoiceNo] = useState<string>('');
   const [returnReason, setReturnReason] = useState<string>('Produk mendekati ED / sudah ED sesuai kesepakatan PBF');
   const [actionFormError, setActionFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openWitnessDropdown) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        openWitnessDropdown === 1 &&
+        witness1BoxRef.current &&
+        !witness1BoxRef.current.contains(target)
+      ) {
+        setOpenWitnessDropdown(null);
+        setIsWitnessFilterActive(false);
+      } else if (
+        openWitnessDropdown === 2 &&
+        witness2BoxRef.current &&
+        !witness2BoxRef.current.contains(target)
+      ) {
+        setOpenWitnessDropdown(null);
+        setIsWitnessFilterActive(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenWitnessDropdown(null);
+        setIsWitnessFilterActive(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [openWitnessDropdown]);
+
+  const applyWitnessStaffProfile = (
+    slot: 1 | 2,
+    profile: { name: string; nip: string; roleLabel: string }
+  ) => {
+    if (slot === 1) {
+      setDisposalWitness1Name(profile.name);
+      setDisposalWitness1Nip(profile.nip || '');
+      setDisposalWitness1Role(profile.roleLabel || 'Tenaga Teknis Kefarmasian (TTK)');
+    } else {
+      setDisposalWitness2Name(profile.name);
+      setDisposalWitness2Nip(profile.nip || '');
+      setDisposalWitness2Role(profile.roleLabel || 'Tenaga Teknis Kefarmasian (TTK)');
+    }
+    setOpenWitnessDropdown(null);
+    setIsWitnessFilterActive(false);
+  };
 
   // In-app Print Preview Modal state (safe React rendering, zero raw HTML injection)
   const [printPreviewDoc, setPrintPreviewDoc] = useState<
@@ -941,12 +1102,20 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
           ? `${pharmacyProfile.name}${fullAddress ? `, ${fullAddress}` : ''}`
           : currentBranch.name
       );
-      setDisposalWitness1Name(userName || '');
-      setDisposalWitness1Nip('');
-      setDisposalWitness1Role('Tenaga Teknis Kefarmasian (TTK)');
+      const matchedUserProfile =
+        witnessStaffOptions.find(
+          (st) => st.name.toLowerCase() === String(userName || '').trim().toLowerCase()
+        ) || witnessStaffOptions[0];
+      setDisposalWitness1Name(matchedUserProfile?.name || userName || '');
+      setDisposalWitness1Nip(matchedUserProfile?.nip || '');
+      setDisposalWitness1Role(
+        matchedUserProfile?.roleLabel || 'Tenaga Teknis Kefarmasian (TTK)'
+      );
       setDisposalWitness2Name('');
       setDisposalWitness2Nip('');
       setDisposalWitness2Role('');
+      setOpenWitnessDropdown(null);
+      setIsWitnessFilterActive(false);
       setDisposalReason(
         targetRows.every((r) => r.status === 'ED')
           ? 'Kadaluwarsa (ED)'
@@ -2267,17 +2436,127 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <div>
+                        <div ref={witness1BoxRef} className="relative">
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Saksi 1 — Nama
+                            Saksi 1 — Nama (Profil Petugas)
                           </label>
                           <input
                             type="text"
+                            autoComplete="off"
                             value={disposalWitness1Name}
-                            onChange={(e) => setDisposalWitness1Name(e.target.value)}
-                            placeholder="Nama tenaga kefarmasian"
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-900 focus:outline-none focus:border-sky-500"
+                            onFocus={() => {
+                              setOpenWitnessDropdown(1);
+                              setIsWitnessFilterActive(false);
+                            }}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDisposalWitness1Name(val);
+                              setOpenWitnessDropdown(1);
+                              setIsWitnessFilterActive(true);
+                              const exact = witnessStaffOptions.find(
+                                (st) => st.name.toLowerCase() === val.trim().toLowerCase()
+                              );
+                              if (exact) {
+                                setDisposalWitness1Nip(exact.nip || '');
+                                setDisposalWitness1Role(
+                                  exact.roleLabel || 'Tenaga Teknis Kefarmasian (TTK)'
+                                );
+                              }
+                            }}
+                            placeholder="Pilih / cari petugas saksi 1..."
+                            className="w-full pl-2.5 pr-12 py-1.5 border border-slate-300 rounded-md bg-white text-slate-900 focus:outline-none focus:border-sky-500"
                           />
+                          <div className="absolute right-1.5 top-[26px] flex items-center gap-0.5">
+                            {disposalWitness1Name && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDisposalWitness1Name('');
+                                  setDisposalWitness1Nip('');
+                                  setOpenWitnessDropdown(1);
+                                  setIsWitnessFilterActive(false);
+                                }}
+                                title="Kosongkan Saksi 1"
+                                className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenWitnessDropdown((prev) => (prev === 1 ? null : 1));
+                                setIsWitnessFilterActive(false);
+                              }}
+                              title="Pilih dari Profil Petugas"
+                              className="p-0.5 text-slate-400 hover:text-sky-600 rounded cursor-pointer"
+                            >
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 transition-transform ${
+                                  openWitnessDropdown === 1 ? 'rotate-180 text-sky-600' : ''
+                                }`}
+                              />
+                            </button>
+                          </div>
+                          {openWitnessDropdown === 1 && (
+                            <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-white border border-slate-200 rounded-lg shadow-xl max-h-48 overflow-y-auto divide-y divide-slate-100">
+                              <div className="px-2.5 py-1 bg-slate-50 text-[10px] font-bold text-slate-500 flex items-center justify-between">
+                                <span>Daftar Profil Petugas ({witnessStaffOptions.length})</span>
+                                <span>Klik untuk isi otomatis</span>
+                              </div>
+                              {(() => {
+                                const q = isWitnessFilterActive
+                                  ? disposalWitness1Name.trim().toLowerCase()
+                                  : '';
+                                const filtered = q
+                                  ? witnessStaffOptions.filter(
+                                      (st) =>
+                                        st.name.toLowerCase().includes(q) ||
+                                        st.roleLabel.toLowerCase().includes(q) ||
+                                        st.nip.toLowerCase().includes(q)
+                                    )
+                                  : witnessStaffOptions;
+                                if (filtered.length === 0) {
+                                  return (
+                                    <div className="px-2.5 py-2 text-[11px] text-slate-500">
+                                      Menggunakan nama saksi manual: &ldquo;{disposalWitness1Name}&rdquo;
+                                    </div>
+                                  );
+                                }
+                                return filtered.map((st) => {
+                                  const isSelected =
+                                    st.name.toLowerCase() ===
+                                    disposalWitness1Name.trim().toLowerCase();
+                                  return (
+                                    <button
+                                      key={`w1-${st.id}`}
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        applyWitnessStaffProfile(1, st);
+                                      }}
+                                      className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 hover:bg-sky-50 transition cursor-pointer ${
+                                        isSelected ? 'bg-sky-50/80' : 'bg-white'
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="font-bold text-xs text-slate-800 truncate">
+                                          {st.name}
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 truncate">
+                                          {st.roleLabel}
+                                          {st.nip ? ` • ${st.nip}` : ''}
+                                        </div>
+                                      </div>
+                                      {isSelected && (
+                                        <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                                      )}
+                                    </button>
+                                  );
+                                });
+                              })()}
+                            </div>
+                          )}
                         </div>
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -2287,7 +2566,7 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                             type="text"
                             value={disposalWitness1Nip}
                             onChange={(e) => setDisposalWitness1Nip(e.target.value)}
-                            placeholder="Opsional (NIP / SIPTTK)"
+                            placeholder="Otomatis dari profil / isi manual"
                             className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white font-mono text-slate-800 focus:outline-none focus:border-sky-500"
                           />
                         </div>
@@ -2305,17 +2584,128 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                         </div>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-slate-200/80">
-                        <div>
+                        <div ref={witness2BoxRef} className="relative">
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Saksi 2 — Nama (Opsional)
+                            Saksi 2 — Nama (Profil Petugas / Opsional)
                           </label>
                           <input
                             type="text"
+                            autoComplete="off"
                             value={disposalWitness2Name}
-                            onChange={(e) => setDisposalWitness2Name(e.target.value)}
-                            placeholder="Petugas Dinkes / BPOM / TTK lain"
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-900 focus:outline-none focus:border-sky-500"
+                            onFocus={() => {
+                              setOpenWitnessDropdown(2);
+                              setIsWitnessFilterActive(false);
+                            }}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDisposalWitness2Name(val);
+                              setOpenWitnessDropdown(2);
+                              setIsWitnessFilterActive(true);
+                              const exact = witnessStaffOptions.find(
+                                (st) => st.name.toLowerCase() === val.trim().toLowerCase()
+                              );
+                              if (exact) {
+                                setDisposalWitness2Nip(exact.nip || '');
+                                setDisposalWitness2Role(
+                                  exact.roleLabel || 'Tenaga Teknis Kefarmasian (TTK)'
+                                );
+                              }
+                            }}
+                            placeholder="Pilih petugas / Dinkes / BPOM..."
+                            className="w-full pl-2.5 pr-12 py-1.5 border border-slate-300 rounded-md bg-white text-slate-900 focus:outline-none focus:border-sky-500"
                           />
+                          <div className="absolute right-1.5 top-[26px] flex items-center gap-0.5">
+                            {disposalWitness2Name && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDisposalWitness2Name('');
+                                  setDisposalWitness2Nip('');
+                                  setDisposalWitness2Role('');
+                                  setOpenWitnessDropdown(2);
+                                  setIsWitnessFilterActive(false);
+                                }}
+                                title="Kosongkan Saksi 2"
+                                className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenWitnessDropdown((prev) => (prev === 2 ? null : 2));
+                                setIsWitnessFilterActive(false);
+                              }}
+                              title="Pilih dari Profil Petugas"
+                              className="p-0.5 text-slate-400 hover:text-sky-600 rounded cursor-pointer"
+                            >
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 transition-transform ${
+                                  openWitnessDropdown === 2 ? 'rotate-180 text-sky-600' : ''
+                                }`}
+                              />
+                            </button>
+                          </div>
+                          {openWitnessDropdown === 2 && (
+                            <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-white border border-slate-200 rounded-lg shadow-xl max-h-48 overflow-y-auto divide-y divide-slate-100">
+                              <div className="px-2.5 py-1 bg-slate-50 text-[10px] font-bold text-slate-500 flex items-center justify-between">
+                                <span>Daftar Profil Petugas ({witnessStaffOptions.length})</span>
+                                <span>Klik untuk isi otomatis</span>
+                              </div>
+                              {(() => {
+                                const q = isWitnessFilterActive
+                                  ? disposalWitness2Name.trim().toLowerCase()
+                                  : '';
+                                const filtered = q
+                                  ? witnessStaffOptions.filter(
+                                      (st) =>
+                                        st.name.toLowerCase().includes(q) ||
+                                        st.roleLabel.toLowerCase().includes(q) ||
+                                        st.nip.toLowerCase().includes(q)
+                                    )
+                                  : witnessStaffOptions;
+                                if (filtered.length === 0) {
+                                  return (
+                                    <div className="px-2.5 py-2 text-[11px] text-slate-500">
+                                      Menggunakan nama saksi manual: &ldquo;{disposalWitness2Name}&rdquo;
+                                    </div>
+                                  );
+                                }
+                                return filtered.map((st) => {
+                                  const isSelected =
+                                    st.name.toLowerCase() ===
+                                    disposalWitness2Name.trim().toLowerCase();
+                                  return (
+                                    <button
+                                      key={`w2-${st.id}`}
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        applyWitnessStaffProfile(2, st);
+                                      }}
+                                      className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 hover:bg-sky-50 transition cursor-pointer ${
+                                        isSelected ? 'bg-sky-50/80' : 'bg-white'
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="font-bold text-xs text-slate-800 truncate">
+                                          {st.name}
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 truncate">
+                                          {st.roleLabel}
+                                          {st.nip ? ` • ${st.nip}` : ''}
+                                        </div>
+                                      </div>
+                                      {isSelected && (
+                                        <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                                      )}
+                                    </button>
+                                  );
+                                });
+                              })()}
+                            </div>
+                          )}
                         </div>
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -2325,7 +2715,7 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                             type="text"
                             value={disposalWitness2Nip}
                             onChange={(e) => setDisposalWitness2Nip(e.target.value)}
-                            placeholder="NIP / No. Izin Praktik"
+                            placeholder="Otomatis dari profil / isi manual"
                             className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white font-mono text-slate-800 focus:outline-none focus:border-sky-500"
                           />
                         </div>
@@ -2337,7 +2727,7 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                             type="text"
                             value={disposalWitness2Role}
                             onChange={(e) => setDisposalWitness2Role(e.target.value)}
-                            placeholder="Contoh: Petugas Dinkes Kab/Kota"
+                            placeholder="Contoh: Tenaga Teknis Kefarmasian / Dinkes"
                             className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-800 focus:outline-none focus:border-sky-500"
                           />
                         </div>
@@ -2611,12 +3001,37 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                     />
                   </div>
                 </div>
+                <datalist id="ba-witness-staff-profiles">
+                  {witnessStaffOptions.map((st) => (
+                    <option
+                      key={`ba-opt-${st.id}`}
+                      value={st.name}
+                      label={`${st.roleLabel}${st.nip ? ` • ${st.nip}` : ''}`}
+                    />
+                  ))}
+                </datalist>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
+                    list="ba-witness-staff-profiles"
                     value={printPreviewDoc.record.witness1Name ?? printPreviewDoc.record.witness ?? ''}
-                    onChange={(e) => handleUpdatePreviewBaMeta({ witness1Name: e.target.value })}
-                    placeholder="Saksi 1 — Nama"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const matched = witnessStaffOptions.find(
+                        (st) => st.name.toLowerCase() === val.trim().toLowerCase()
+                      );
+                      if (matched) {
+                        handleUpdatePreviewBaMeta({
+                          witness1Name: matched.name,
+                          witness1Nip: matched.nip || '',
+                          witness1Role:
+                            matched.roleLabel || 'Tenaga Teknis Kefarmasian (TTK)'
+                        });
+                      } else {
+                        handleUpdatePreviewBaMeta({ witness1Name: val });
+                      }
+                    }}
+                    placeholder="Saksi 1 — Nama (Profil Petugas)"
                     className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-900"
                   />
                   <input
@@ -2637,9 +3052,25 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
+                    list="ba-witness-staff-profiles"
                     value={printPreviewDoc.record.witness2Name ?? ''}
-                    onChange={(e) => handleUpdatePreviewBaMeta({ witness2Name: e.target.value })}
-                    placeholder="Saksi 2 — Nama (Opsional)"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const matched = witnessStaffOptions.find(
+                        (st) => st.name.toLowerCase() === val.trim().toLowerCase()
+                      );
+                      if (matched) {
+                        handleUpdatePreviewBaMeta({
+                          witness2Name: matched.name,
+                          witness2Nip: matched.nip || '',
+                          witness2Role:
+                            matched.roleLabel || 'Tenaga Teknis Kefarmasian (TTK)'
+                        });
+                      } else {
+                        handleUpdatePreviewBaMeta({ witness2Name: val });
+                      }
+                    }}
+                    placeholder="Saksi 2 — Nama (Profil Petugas / Opsional)"
                     className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-900"
                   />
                   <input

@@ -16805,6 +16805,7 @@ export default function App() {
                 <ProductManagementView
                   medicines={medicines}
                   suppliers={suppliers}
+                  staffList={effectiveStaffList}
                   purchaseInvoices={purchaseInvoices}
                   disposalHistory={disposalRecords}
                   stockMutations={stockMutations}
