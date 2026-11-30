@@ -1555,18 +1555,20 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
       }))
     };
 
+    const serializedSpJson = JSON.stringify(spData);
     try {
-      demoSetItem('latisha_active_print_sp', JSON.stringify(spData));
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('latisha_active_print_sp', serializedSpJson);
+      }
+      demoSetItem('latisha_active_print_sp', serializedSpJson);
     } catch (e) {
       console.warn('Storage error:', e);
     }
 
-    const serializedData = encodeURIComponent(JSON.stringify(spData));
     openPrintWindow('surat-pesanan', {
       poId: latestPo.id,
       spType,
-      supplier: latestPo.supplierName,
-      data: serializedData
+      supplier: latestPo.supplierName
     });
 
     // Record SP print log and sync 2-way to Supabase so Riwayat Surat Pesanan tracks print count & timestamp

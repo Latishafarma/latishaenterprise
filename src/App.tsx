@@ -473,6 +473,7 @@ import {
   markTriggeredCheckInOverdueAlert,
   getTodayIsoLocal
 } from './utils/attendanceService';
+import { getMergedPrintSearchParams } from './utils/printHelper';
 import { buildRestrictedSaleAlarm, RestrictedSaleAlarm } from './utils/medicineRegulation';
 import {
   loadPortalActivityLogs,
@@ -710,7 +711,7 @@ const clearPendingScheduleOps = () => {
 };
 
 export default function App() {
-  const searchParams = new URLSearchParams(window.location.search);
+  const searchParams = getMergedPrintSearchParams();
   const printMode = searchParams.get('print');
 
   if (printMode) {

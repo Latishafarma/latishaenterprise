@@ -7,16 +7,83 @@ import {
 import { demoGetItem, demoSetItem, isDemoMode } from './demoSandbox';
 import { hasLocalServerBackend, safeBackendFetch } from './serverBridgeHelper';
 
+const PRINT_PAYLOAD_KEY_MAP: Record<string, string> = {
+  rme: 'latisha_active_print_rme',
+  'copy-resep': 'latisha_active_print_rme',
+  'surat-sakit': 'latisha_active_print_rme',
+  'laporan-morbiditas': 'latisha_active_print_morbiditas',
+  'hasil-lab': 'latisha_active_print_lab',
+  'faktur-penjualan': 'latisha_active_print_trx',
+  'kwitansi-penjualan': 'latisha_active_print_trx',
+  'struk-pos': 'latisha_active_print_receipt',
+  'kartu-pasien': 'latisha_active_print_patient',
+  'nota-retur': 'latisha_active_print_retur',
+  'retur-pembelian': 'latisha_active_print_retur',
+  'telaah-drp': 'latisha_active_print_drp',
+  'skrining-resep': 'latisha_active_print_skrining',
+  'etiket-obat': 'latisha_active_print_etiket',
+  'surat-pesanan': 'latisha_active_print_sp'
+};
+
+// Keys that must NEVER be placed in the HTTP query string (to prevent 414 Request-URI Too Large)
+const HASH_ONLY_PARAM_KEYS = new Set(['_pharm', '_apj', '_dpj', '_payload', 'data']);
+const MAX_SINGLE_QUERY_PARAM_LENGTH = 200;
+const MAX_TOTAL_QUERY_STRING_LENGTH = 1500;
+
+/**
+ * Merges URL query parameters (?...) and client-side hash parameters (#...) into a single
+ * URLSearchParams instance. Because hash fragments are never sent to the HTTP server/proxy,
+ * heavy inline print fallback payloads can be passed safely without causing HTTP 414 errors.
+ */
+export function getMergedPrintSearchParams(): URLSearchParams {
+  if (typeof window === 'undefined') return new URLSearchParams();
+  const merged = new URLSearchParams(window.location.search || '');
+  try {
+    const rawHash = (window.location.hash || '').replace(/^#/, '');
+    if (rawHash && rawHash.includes('=')) {
+      const hashParams = new URLSearchParams(rawHash);
+      hashParams.forEach((value, key) => {
+        if (!merged.has(key)) {
+          merged.set(key, value);
+        }
+      });
+    }
+  } catch {}
+  return merged;
+}
+
 /**
  * Universal print window helper that opens a clean top-level tab
  * to bypass iframe sandbox restrictions (e.g. 'Ignored call to print()')
+ * while keeping HTTP Request-URI strictly short to prevent 414 Request-URI Too Large.
  */
 export function openPrintWindow(mode: string, params: Record<string, string> = {}) {
   const demoActive = isDemoMode();
   const backendAvailable = hasLocalServerBackend();
-  const searchParams = new URLSearchParams({ print: mode, ...params });
-  if (demoActive && !searchParams.get('mode')) {
-    searchParams.set('mode', 'demo');
+  const queryParams = new URLSearchParams();
+  const hashParams = new URLSearchParams();
+
+  queryParams.set('print', mode);
+
+  // Route short routing/filter params to query string, and large/sensitive payloads to client-side hash
+  Object.entries(params || {}).forEach(([key, rawVal]) => {
+    if (rawVal === undefined || rawVal === null) return;
+    const val = String(rawVal);
+    const shouldGoToHash =
+      HASH_ONLY_PARAM_KEYS.has(key) ||
+      val.length > MAX_SINGLE_QUERY_PARAM_LENGTH ||
+      queryParams.toString().length + key.length + encodeURIComponent(val).length + 4 >
+        MAX_TOTAL_QUERY_STRING_LENGTH;
+
+    if (shouldGoToHash) {
+      hashParams.set(key, val);
+    } else {
+      queryParams.set(key, val);
+    }
+  });
+
+  if (demoActive && !queryParams.get('mode')) {
+    queryParams.set('mode', 'demo');
   }
 
   try {
@@ -39,7 +106,7 @@ export function openPrintWindow(mode: string, params: Record<string, string> = {
     }
 
     const { logoUrl, ...pharmWithoutLogo } = pharmProfile;
-    const pharmForUrl = logoUrl
+    const pharmForHash = logoUrl
       ? demoActive || !backendAvailable
         ? logoUrl.length < 4000
           ? pharmProfile
@@ -47,32 +114,21 @@ export function openPrintWindow(mode: string, params: Record<string, string> = {
         : { ...pharmWithoutLogo, logoUrl: `/api/facility-logo?t=${Date.now()}` }
       : pharmWithoutLogo;
 
-    searchParams.set('_pharm', JSON.stringify(pharmForUrl));
-    searchParams.set('_apj', JSON.stringify(apjProfile));
-    searchParams.set('_dpj', JSON.stringify(dpjProfile));
+    // Place profile JSON strictly in the URL fragment (#) so it is NEVER sent in the HTTP Request-URI
+    hashParams.set('_pharm', JSON.stringify(pharmForHash));
+    hashParams.set('_apj', JSON.stringify(apjProfile));
+    hashParams.set('_dpj', JSON.stringify(dpjProfile));
 
     const savedUserName = demoGetItem('latisha_user_name');
-    if (savedUserName && !searchParams.get('petugas')) {
-      searchParams.set('petugas', savedUserName);
+    if (savedUserName && !queryParams.get('petugas') && !hashParams.get('petugas')) {
+      if (savedUserName.length <= 100 && queryParams.toString().length < MAX_TOTAL_QUERY_STRING_LENGTH) {
+        queryParams.set('petugas', savedUserName);
+      } else {
+        hashParams.set('petugas', savedUserName);
+      }
     }
 
-    const payloadKeyMap: Record<string, string> = {
-      rme: 'latisha_active_print_rme',
-      'copy-resep': 'latisha_active_print_rme',
-      'surat-sakit': 'latisha_active_print_rme',
-      'laporan-morbiditas': 'latisha_active_print_morbiditas',
-      'hasil-lab': 'latisha_active_print_lab',
-      'faktur-penjualan': 'latisha_active_print_trx',
-      'kwitansi-penjualan': 'latisha_active_print_trx',
-      'struk-pos': 'latisha_active_print_receipt',
-      'kartu-pasien': 'latisha_active_print_patient',
-      'nota-retur': 'latisha_active_print_retur',
-      'retur-pembelian': 'latisha_active_print_retur',
-      'telaah-drp': 'latisha_active_print_drp',
-      'skrining-resep': 'latisha_active_print_skrining',
-      'etiket-obat': 'latisha_active_print_etiket'
-    };
-    const storageKey = payloadKeyMap[mode];
+    const storageKey = PRINT_PAYLOAD_KEY_MAP[mode];
     if (storageKey) {
       const rawPayload =
         (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(storageKey) : null) ||
@@ -87,8 +143,9 @@ export function openPrintWindow(mode: string, params: Record<string, string> = {
           });
         }
 
-        if (rawPayload.length < 8000) {
-          searchParams.set('_payload', rawPayload);
+        // Put inline fallback payload ONLY in the client-side hash fragment (#), never in ?query
+        if (rawPayload.length < 16000) {
+          hashParams.set('_payload', rawPayload);
         }
       }
     }
@@ -96,7 +153,9 @@ export function openPrintWindow(mode: string, params: Record<string, string> = {
     console.warn('Error serializing print parameters:', e);
   }
 
-  const printUrl = `?${searchParams.toString()}`;
+  const queryStr = queryParams.toString();
+  const hashStr = hashParams.toString();
+  const printUrl = hashStr ? `?${queryStr}#${hashStr}` : `?${queryStr}`;
 
   let opened = false;
   try {
@@ -123,7 +182,4 @@ export function openPrintWindow(mode: string, params: Record<string, string> = {
       console.warn('Fallback anchor click blocked:', e);
     }
   }
-
-  // Note: Printing is handled smoothly by the dedicated print view tab (PrintView.tsx)
-  // once its DOM, images, and fonts are fully loaded.
 }

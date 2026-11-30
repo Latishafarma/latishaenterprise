@@ -70,7 +70,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         'retur-pembelian': 'latisha_active_print_retur',
         'telaah-drp': 'latisha_active_print_drp',
         'skrining-resep': 'latisha_active_print_skrining',
-        'etiket-obat': MEDICATION_LABEL_PRINT_KEY
+        'etiket-obat': MEDICATION_LABEL_PRINT_KEY,
+        'surat-pesanan': 'latisha_active_print_sp'
       };
       const storageKey = payloadKeyMap[mode];
       if (storageKey) {
@@ -131,7 +132,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       'retur-pembelian': 'latisha_active_print_retur',
       'telaah-drp': 'latisha_active_print_drp',
       'skrining-resep': 'latisha_active_print_skrining',
-      'etiket-obat': MEDICATION_LABEL_PRINT_KEY
+      'etiket-obat': MEDICATION_LABEL_PRINT_KEY,
+      'surat-pesanan': 'latisha_active_print_sp'
     };
     const storageKey = payloadKeyMap[mode];
     const demoActive = isDemoMode();
@@ -356,13 +358,19 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     let defectaItems: any[] = [];
     let spData: any = null;
 
-    // 1. First priority: decode directly from URL query param (100% resilient across iframe sandboxes and tabs)
-    if (dataParam) {
+    // 1. First priority: decode directly from URL/hash data or _payload param (100% resilient across iframe sandboxes and tabs)
+    const inlineSpParam = dataParam || searchParams.get('_payload');
+    if (inlineSpParam) {
       try {
-        const decoded = decodeURIComponent(dataParam);
-        spData = JSON.parse(decoded);
-        if (spData?.items && Array.isArray(spData.items) && spData.items.length > 0) {
-          defectaItems = spData.items;
+        let parsedSp: any = null;
+        try {
+          parsedSp = JSON.parse(inlineSpParam);
+        } catch {
+          parsedSp = JSON.parse(decodeURIComponent(inlineSpParam));
+        }
+        if (parsedSp?.items && Array.isArray(parsedSp.items) && parsedSp.items.length > 0) {
+          spData = parsedSp;
+          defectaItems = parsedSp.items;
         }
       } catch (err) {
         console.warn('URL data param decode error:', err);
@@ -403,10 +411,13 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       }
     }
 
-    // 3. Third priority: localStorage latisha_active_print_sp
+    // 3. Third priority: sessionStorage / localStorage latisha_active_print_sp
     if (defectaItems.length === 0) {
       try {
-        const savedSp = demoGetItem('latisha_active_print_sp');
+        const savedSp =
+          (typeof sessionStorage !== 'undefined'
+            ? sessionStorage.getItem('latisha_active_print_sp')
+            : null) || demoGetItem('latisha_active_print_sp');
         if (savedSp) {
           const parsed = JSON.parse(savedSp);
           if (parsed?.items && Array.isArray(parsed.items) && parsed.items.length > 0) {

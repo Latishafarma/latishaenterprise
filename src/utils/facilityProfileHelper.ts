@@ -336,22 +336,39 @@ export const syncFacilityProfileToServer = (payload: {
   } catch {}
 };
 
+const getUrlOrHashParam = (key: string): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    if (window.location?.search) {
+      const sp = new URLSearchParams(window.location.search);
+      const val = sp.get(key);
+      if (val) return val;
+    }
+    if (window.location?.hash) {
+      const rawHash = window.location.hash.replace(/^#/, '');
+      if (rawHash.includes('=')) {
+        const hp = new URLSearchParams(rawHash);
+        const val = hp.get(key);
+        if (val) return val;
+      }
+    }
+  } catch {}
+  return null;
+};
+
 export const getSavedPharmacyProfile = (): PharmacyProfile => {
   try {
-    if (typeof window !== 'undefined' && window.location?.search) {
-      const params = new URLSearchParams(window.location.search);
-      const urlPharm = params.get('_pharm');
-      if (urlPharm) {
-        const rawUrlObj = JSON.parse(urlPharm);
-        if (rawUrlObj?.logoUrl) {
-          try {
-            demoSetItem('latisha_facility_logo', rawUrlObj.logoUrl);
-          } catch {}
-        }
-        const parsedFromUrl = sanitizeLegacyDummyPharmacy(rawUrlObj);
-        demoSetItem('latisha_pharmacy_profile', JSON.stringify(parsedFromUrl));
-        return parsedFromUrl;
+    const urlPharm = getUrlOrHashParam('_pharm');
+    if (urlPharm) {
+      const rawUrlObj = JSON.parse(urlPharm);
+      if (rawUrlObj?.logoUrl) {
+        try {
+          demoSetItem('latisha_facility_logo', rawUrlObj.logoUrl);
+        } catch {}
       }
+      const parsedFromUrl = sanitizeLegacyDummyPharmacy(rawUrlObj);
+      demoSetItem('latisha_pharmacy_profile', JSON.stringify(parsedFromUrl));
+      return parsedFromUrl;
     }
     const saved = demoGetItem('latisha_pharmacy_profile');
     if (saved) {
@@ -376,15 +393,12 @@ export const getOfficialBankAccounts = (profile?: PharmacyProfile | null): Pharm
 
 export const getSavedAPJProfile = (): APJProfile => {
   try {
-    if (typeof window !== 'undefined' && window.location?.search) {
-      const params = new URLSearchParams(window.location.search);
-      const urlApj = params.get('_apj');
-      if (urlApj) {
-        const rawUrlApj = JSON.parse(urlApj);
-        const parsedFromUrl = { ...DEFAULT_APJ_PROFILE, ...rawUrlApj };
-        demoSetItem('latisha_apj_profile', JSON.stringify(parsedFromUrl));
-        return parsedFromUrl;
-      }
+    const urlApj = getUrlOrHashParam('_apj');
+    if (urlApj) {
+      const rawUrlApj = JSON.parse(urlApj);
+      const parsedFromUrl = { ...DEFAULT_APJ_PROFILE, ...rawUrlApj };
+      demoSetItem('latisha_apj_profile', JSON.stringify(parsedFromUrl));
+      return parsedFromUrl;
     }
     const saved = demoGetItem('latisha_apj_profile');
     if (saved) {
@@ -399,18 +413,15 @@ export const getSavedAPJProfile = (): APJProfile => {
 
 export const getSavedDPJProfile = (): DPJProfile => {
   try {
-    if (typeof window !== 'undefined' && window.location?.search) {
-      const params = new URLSearchParams(window.location.search);
-      const urlDpj = params.get('_dpj');
-      if (urlDpj) {
-        const rawUrlDpj = JSON.parse(urlDpj);
-        const parsedFromUrl = { ...DEFAULT_DPJ_PROFILE, ...rawUrlDpj };
-        if (parsedFromUrl.specialization === 'Dokter Umum & Pemeriksaan Keluarga') {
-          parsedFromUrl.specialization = 'Dokter Umum';
-        }
-        demoSetItem('latisha_dpj_profile', JSON.stringify(parsedFromUrl));
-        return parsedFromUrl;
+    const urlDpj = getUrlOrHashParam('_dpj');
+    if (urlDpj) {
+      const rawUrlDpj = JSON.parse(urlDpj);
+      const parsedFromUrl = { ...DEFAULT_DPJ_PROFILE, ...rawUrlDpj };
+      if (parsedFromUrl.specialization === 'Dokter Umum & Pemeriksaan Keluarga') {
+        parsedFromUrl.specialization = 'Dokter Umum';
       }
+      demoSetItem('latisha_dpj_profile', JSON.stringify(parsedFromUrl));
+      return parsedFromUrl;
     }
     const saved = demoGetItem('latisha_dpj_profile');
     if (saved) {

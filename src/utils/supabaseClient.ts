@@ -5169,8 +5169,8 @@ export async function fetchMedicinesPaginatedFromSupabase(params: {
   };
 
   try {
-    // Handle direct small ID subset (.in('id', includeIds)) cleanly via PostgREST pagination
-    if (hasIncludeFilter && params.includeIds!.length <= 150 && params.stockStatusFilter !== 'MENIPIS') {
+    // Handle direct small ID subset (.in('id', includeIds)) cleanly via PostgREST pagination (keep <= 60 to avoid 414 Request-URI Too Large)
+    if (hasIncludeFilter && params.includeIds!.length <= 60 && params.stockStatusFilter !== 'MENIPIS') {
       const executeIncludedPagedQuery = async (useLegacyKekuatan: boolean) => {
         let query = client
           .from(tableName)
@@ -5549,7 +5549,7 @@ export async function fetchMedicinesByIdsFromSupabase(
   const collected: Medicine[] = [];
 
   try {
-    const CHUNK = 150;
+    const CHUNK = 50;
     for (let i = 0; i < uniqueIds.length; i += CHUNK) {
       const slice = uniqueIds.slice(i, i + CHUNK);
       const { data, error } = await client.from(tableName).select('*').in('id', slice);
@@ -7748,26 +7748,30 @@ export async function deletePrescriptionsFromSupabase(
   const tableName = prescriptionTable || DEFAULT_PRESCRIPTION_TABLE;
 
   try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({ error: { message: `Timeout menghapus riwayat resep dari ${tableName}` } });
-      }, timeoutMs);
-    });
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+      const chunk = cleanIds.slice(i, i + CHUNK_SIZE);
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({ error: { message: `Timeout menghapus riwayat resep dari ${tableName}` } });
+        }, timeoutMs);
+      });
 
-    const deletePromise =
-      cleanIds.length === 1
-        ? client.from(tableName).delete().eq('id', cleanIds[0])
-        : client.from(tableName).delete().in('id', cleanIds);
+      const deletePromise =
+        chunk.length === 1
+          ? client.from(tableName).delete().eq('id', chunk[0])
+          : client.from(tableName).delete().in('id', chunk);
 
-    const result = await Promise.race([deletePromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
+      const result = await Promise.race([deletePromise, timeoutPromise]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
 
-    const { error } = result as { error: { message: string; code?: string } | null };
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      console.warn(`[Supabase Riwayat Skrining Resep] Delete error (${tableName}):`, error.message);
-      return { success: false, needsTableSetup, error: error.message };
+      const { error } = result as { error: { message: string; code?: string } | null };
+      if (error) {
+        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+        console.warn(`[Supabase Riwayat Skrining Resep] Delete error (${tableName}):`, error.message);
+        return { success: false, needsTableSetup, error: error.message };
+      }
     }
     return { success: true };
   } catch (err: any) {
@@ -9690,7 +9694,7 @@ export async function deleteStockMutationsFromSupabase(
   }
 
   try {
-    const CHUNK_SIZE = 200;
+    const CHUNK_SIZE = 50;
     for (let i = 0; i < validIds.length; i += CHUNK_SIZE) {
       const chunkIds = validIds.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).delete().in('id', chunkIds);
@@ -10893,7 +10897,11 @@ export function subscribeLiveOpnameActivityChannel(options: {
         .filter((r: any) => r.medicine_id && !activeMedIds.has(String(r.medicine_id)))
         .map((r: any) => String(r.id));
       if (toDeleteIds.length > 0) {
-        await client.from(DEFAULT_ACTIVE_OPNAME_TABLE).delete().in('id', toDeleteIds);
+        const CHUNK_SIZE = 50;
+        for (let i = 0; i < toDeleteIds.length; i += CHUNK_SIZE) {
+          const chunk = toDeleteIds.slice(i, i + CHUNK_SIZE);
+          await client.from(DEFAULT_ACTIVE_OPNAME_TABLE).delete().in('id', chunk);
+        }
       }
     } catch {}
   };
@@ -15945,7 +15953,7 @@ export async function deletePurchaseOrdersFromSupabase(
   }
 
   try {
-    const CHUNK_SIZE = 200;
+    const CHUNK_SIZE = 50;
     for (let i = 0; i < validIds.length; i += CHUNK_SIZE) {
       const chunkIds = validIds.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).delete().in('id', chunkIds);
@@ -16350,11 +16358,15 @@ export async function deleteMarketingCampaignsFromSupabase(
   }
 
   try {
-    const { error } = await client.from(tableName).delete().in('id', validIds);
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      if (needsTableSetup) missingTablesInSession.add(tableName);
-      return { success: false, needsTableSetup, error: error.message };
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < validIds.length; i += CHUNK_SIZE) {
+      const chunk = validIds.slice(i, i + CHUNK_SIZE);
+      const { error } = await client.from(tableName).delete().in('id', chunk);
+      if (error) {
+        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+        if (needsTableSetup) missingTablesInSession.add(tableName);
+        return { success: false, needsTableSetup, error: error.message };
+      }
     }
     return { success: true };
   } catch (err: any) {
@@ -17250,7 +17262,7 @@ export async function deleteDisposalHistoryFromSupabase(
   }
 
   try {
-    const CHUNK_SIZE = 200;
+    const CHUNK_SIZE = 50;
     for (let i = 0; i < validIds.length; i += CHUNK_SIZE) {
       const chunkIds = validIds.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).delete().in('id', chunkIds);
@@ -17632,7 +17644,7 @@ export async function deletePurchaseReturnsFromSupabase(
   }
 
   try {
-    const CHUNK_SIZE = 200;
+    const CHUNK_SIZE = 50;
     for (let i = 0; i < validIds.length; i += CHUNK_SIZE) {
       const chunkIds = validIds.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).delete().in('id', chunkIds);
