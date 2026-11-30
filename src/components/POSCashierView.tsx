@@ -3281,6 +3281,12 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         <div className="col-span-4 flex justify-end gap-2">
           <button
             onClick={() => {
+              if (!activeShift) {
+                setCheckoutValidationError(
+                  'Kasir belum dibuka: silakan klik tombol "Buka Kasir" terlebih dahulu sebelum memproses pembayaran.'
+                );
+                return;
+              }
               if (missingRequiredStaffServices.length > 0) {
                 setCheckoutValidationError(
                   `Checkout diblokir: wajib memilih petugas untuk item jasa (${missingRequiredStaffServices
@@ -3301,11 +3307,20 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               setPayAmount(grandTotal);
               setShowPaymentModal(true);
             }}
-            disabled={cart.length === 0}
-            className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black rounded-xl text-xs uppercase tracking-wider shadow-md transition flex items-center justify-center gap-2 disabled:opacity-50"
+            disabled={cart.length === 0 || !activeShift}
+            title={
+              !activeShift
+                ? 'Silakan klik "Buka Kasir" terlebih dahulu sebelum melakukan transaksi pembayaran.'
+                : undefined
+            }
+            className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black rounded-xl text-xs uppercase tracking-wider shadow-md transition flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <CreditCard className="w-4 h-4" />
-            <span>Bayar & Simpan (Rp {grandTotal.toLocaleString('id-ID')})</span>
+            <span>
+              {!activeShift
+                ? 'Bayar & Simpan (Belum Buka Kasir)'
+                : `Bayar & Simpan (Rp ${grandTotal.toLocaleString('id-ID')})`}
+            </span>
           </button>
         </div>
       </div>
