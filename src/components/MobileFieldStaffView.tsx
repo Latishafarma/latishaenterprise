@@ -56,7 +56,8 @@ import {
   StaffAttendanceRecord,
   SundayOvertimeType,
   Branch,
-  normalizeStaffRole
+  normalizeStaffRole,
+  isConsignmentMedicine
 } from '../types';
 import { announceQueueVoice } from '../utils/audio';
 import { getNormalizedBatches, resolvePrimaryBatchAndStock } from '../utils/batchHelper';
@@ -131,6 +132,8 @@ interface MobileCountState {
   physicalKecil?: string;
   batchEntries?: MobileBatchEntry[];
   batchModified?: boolean;
+  hppBesar?: string;
+  hppKecil?: string;
   countedAt?: string;
   countedAtIso?: string;
   notes?: string;
@@ -151,6 +154,8 @@ interface MobileFieldStaffViewProps {
       reason: string;
       systemStock?: number;
       hpp?: number;
+      hppBesar?: number;
+      hppUpdated?: boolean;
       sellPrice?: number;
       unit?: string;
       batchNo?: string;
@@ -598,7 +603,10 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     Object.entries(mobileCounts).forEach(([medId, st]) => {
       if (!st) return;
       const anyBatchCounted = Boolean(st.batchEntries?.some((b) => b.physicalStock !== ''));
-      if (anyBatchCounted || st.physicalStock !== '' || st.batchModified) {
+      const hasHppEdit =
+        (st.hppBesar !== undefined && st.hppBesar.trim() !== '') ||
+        (st.hppKecil !== undefined && st.hppKecil.trim() !== '');
+      if (anyBatchCounted || st.physicalStock !== '' || st.batchModified || hasHppEdit) {
         set.add(medId);
       }
     });
@@ -996,6 +1004,62 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
   };
 
+  // Handle bidirectional HPP edit per medicine (Satuan Besar <-> Satuan Kecil), synced with main app
+  const handleMobileHppChange = (
+    medId: string,
+    unitType: 'besar' | 'kecil',
+    rawVal: string,
+    ratio: number
+  ) => {
+    if (!canModifyMedicineInSession(medId)) return;
+    const safeRatio = Math.max(1, ratio || 1);
+    const sanitized = rawVal.replace(/[^\d.]/g, '');
+    const nowLabel = new Date().toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+    setMobileCounts((prev) => {
+      const cur = prev[medId] || { physicalStock: '' };
+      if (sanitized === '') {
+        return {
+          ...prev,
+          [medId]: {
+            ...cur,
+            hppBesar: '',
+            hppKecil: ''
+          }
+        };
+      }
+      const numVal = Math.max(0, Math.round(parseFloat(sanitized) || 0));
+      const nextBesar = unitType === 'besar' ? numVal : Math.round(numVal * safeRatio);
+      const nextKecil = unitType === 'kecil' ? numVal : Math.round(numVal / safeRatio);
+      return {
+        ...prev,
+        [medId]: {
+          ...cur,
+          hppBesar: unitType === 'besar' ? sanitized : nextBesar.toString(),
+          hppKecil: unitType === 'kecil' ? sanitized : nextKecil.toString(),
+          countedAt: cur.countedAt || nowLabel
+        }
+      };
+    });
+  };
+
+  const handleMobileResetHpp = (medId: string) => {
+    if (!canModifyMedicineInSession(medId)) return;
+    setMobileCounts((prev) => {
+      const cur = prev[medId];
+      if (!cur) return prev;
+      const next = { ...cur };
+      delete next.hppBesar;
+      delete next.hppKecil;
+      return {
+        ...prev,
+        [medId]: next
+      };
+    });
+  };
+
   // Adjust count by step (+1, -1, +5, etc.) per batch
   const handleBatchStepCount = (
     medId: string,
@@ -1230,6 +1294,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       const medHistory = medicineOpnameHistoryMap[med.id];
       const opnamedInLast4Months = Boolean(medHistory?.opnamedInLast4Months);
       const lastOpnameDate = medHistory?.lastOpnameDate || '';
+      const lastOpnamePetugas = medHistory?.lastPetugas || '';
       const isOpnamed4MonthsOrSession = hasCounted || opnamedInLast4Months;
 
       const rawParsedPhysical = hasCounted ? reconciliation.rawPhysicalTotal : systemStock;
@@ -1237,8 +1302,39 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       const postCountDelta = hasCounted ? reconciliation.postCountTotalDelta : 0;
       const hasPostCountAdjustment = hasCounted && reconciliation.hasPostCountAdjustment;
 
+      // HPP calculation & bidirectional override (identical to main StockOpnameView)
+      const currentHppBesar = Math.round(
+        (med.hnaBesar || ((med.hpp || 0) * ratio) / 1.11) * 1.11
+      );
+      const currentHppKecil = Math.round(currentHppBesar / ratio);
+
+      const hasHppBesarInput = countState?.hppBesar !== undefined;
+      const hasHppKecilInput = countState?.hppKecil !== undefined;
+      const parsedHppBesarInput =
+        hasHppBesarInput && countState.hppBesar!.trim() !== ''
+          ? Math.max(0, Math.round(parseFloat(countState.hppBesar!) || 0))
+          : null;
+      const parsedHppKecilInput =
+        hasHppKecilInput && countState.hppKecil!.trim() !== ''
+          ? Math.max(0, Math.round(parseFloat(countState.hppKecil!) || 0))
+          : null;
+
+      const effectiveHppBesar =
+        parsedHppBesarInput !== null
+          ? parsedHppBesarInput
+          : parsedHppKecilInput !== null
+          ? Math.round(parsedHppKecilInput * ratio)
+          : currentHppBesar;
+      const effectiveHppKecil =
+        parsedHppKecilInput !== null
+          ? parsedHppKecilInput
+          : Math.round(effectiveHppBesar / ratio);
+      const hasHppModified =
+        (parsedHppBesarInput !== null || parsedHppKecilInput !== null) &&
+        (effectiveHppBesar !== currentHppBesar || effectiveHppKecil !== currentHppKecil);
+
       const difference = hasCounted ? parsedPhysical - systemStock : 0;
-      const diffHpp = difference * med.hpp;
+      const diffHpp = difference * effectiveHppKecil;
 
       let status: 'MATCH' | 'SURPLUS' | 'DEFICIT' | 'UNCOUNTED' = 'UNCOUNTED';
       if (hasCounted) {
@@ -1267,11 +1363,19 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         opnamedInLast4Months,
         isOpnamed4MonthsOrSession,
         lastOpnameDate,
+        lastOpnamePetugas,
         hasBatchModified,
         rawParsedPhysical,
         physicalStock: parsedPhysical,
         postCountDelta,
         hasPostCountAdjustment,
+        currentHppBesar,
+        currentHppKecil,
+        effectiveHppBesar,
+        effectiveHppKecil,
+        hppBesarInput: countState?.hppBesar,
+        hppKecilInput: countState?.hppKecil,
+        hasHppModified,
         batchEntries,
         previewPrimaryBatchNo: previewResolved.batchNo,
         previewPrimaryExpDate: previewResolved.expDate,
@@ -1369,6 +1473,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   const opnameMetrics = useMemo(() => {
     const totalItems = medicines.length;
     const countedItems = reconciledItems.filter((i) => i.hasCounted).length;
+    const hppModifiedCount = reconciledItems.filter((i) => i.hasHppModified).length;
+    const readyToApplyCount = reconciledItems.filter((i) => i.hasCounted || i.hasHppModified).length;
     const sudahOpnameCount = reconciledItems.filter((i) => i.isOpnamed4MonthsOrSession).length;
     const belumOpnameCount = reconciledItems.filter((i) => !i.isOpnamed4MonthsOrSession).length;
     const beingCountedByOtherCount = reconciledItems.filter(
@@ -1389,6 +1495,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     return {
       totalItems,
       countedItems,
+      hppModifiedCount,
+      readyToApplyCount,
       sudahOpnameCount,
       belumOpnameCount,
       beingCountedByOtherCount,
@@ -1402,7 +1510,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     };
   }, [medicines.length, reconciledItems, remoteOpnameActivities]);
 
-  // Execute Posting Opname from Mobile (with Multi-Batch, FEFO, Case B Post-Count Auto-Sync & Session Reset)
+  // Execute Posting Opname from Mobile (with Multi-Batch, FEFO, HPP update, Case B Post-Count Auto-Sync & Session Reset)
   const handleExecutePostingOpname = () => {
     if (!onApplyStockOpname) {
       setMobileScanBanner({
@@ -1412,11 +1520,11 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       return;
     }
 
-    const countedItems = reconciledItems.filter((i) => i.hasCounted);
+    const countedItems = reconciledItems.filter((i) => i.hasCounted || i.hasHppModified);
     if (countedItems.length === 0) {
       setMobileScanBanner({
         type: 'warning',
-        text: 'Belum ada item obat yang dihitung atau diubah Batch/ED-nya.'
+        text: 'Belum ada item obat yang dihitung, diubah HPP-nya, atau diubah Batch/ED-nya.'
       });
       return;
     }
@@ -1452,13 +1560,18 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       const postCountNote = item.hasPostCountAdjustment
         ? ` [Auto-Sinkron POS pasca-hitung: ${item.postCountDelta > 0 ? '+' : ''}${item.postCountDelta} ${item.unit}]`
         : '';
+      const hppNote = item.hasHppModified
+        ? ` · Update HPP/${item.satuanBesar}: Rp ${item.effectiveHppBesar.toLocaleString('id-ID')}`
+        : '';
 
       const baseReason =
         item.notes ||
         (isStokAwal
           ? `Stok Awal SO Mobile (${resolvedFEFO.stock} ${item.unit})`
           : finalDiff === 0
-          ? 'Stok opname cocok (SO Mobile)'
+          ? item.hasHppModified
+            ? 'Update HPP & Harga Jual via SO Mobile'
+            : 'Stok opname cocok (SO Mobile)'
           : `Penyesuaian SO Mobile (${finalDiff > 0 ? '+' : ''}${finalDiff} ${item.unit})`);
 
       return {
@@ -1467,13 +1580,15 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         finalStock: resolvedFEFO.stock,
         difference: finalDiff,
         systemStock: item.systemStock,
-        hpp: item.hpp,
+        hpp: item.effectiveHppKecil,
+        hppBesar: item.effectiveHppBesar,
+        hppUpdated: item.hasHppModified,
         sellPrice: item.sellPrice,
         unit: item.unit,
         batchNo: resolvedFEFO.batchNo,
         expDate: resolvedFEFO.expDate,
         batches: finalBatchPayload,
-        reason: `${baseReason}${postCountNote}`
+        reason: `${baseReason}${postCountNote}${hppNote}`
       };
     });
 
@@ -2259,13 +2374,23 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                       )}
                       {/* Medicine Info Header */}
                       <div className="flex justify-between items-start gap-2">
-                        <div className="space-y-0.5">
-                          <h4 className="font-extrabold text-slate-900 text-xs leading-snug">
-                            {med.name}
-                          </h4>
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="font-extrabold text-slate-900 text-xs leading-snug">
+                              {med.name}
+                            </h4>
+                            {isConsignmentMedicine(med) && (
+                              <span
+                                title={`Barang Titipan Konsinyasi • Penitip: ${med.consignorName || med.supplier || '-'}`}
+                                className="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 border border-violet-200 text-[9px] font-black uppercase"
+                              >
+                                Konsinyasi
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-1.5 gap-y-0.5 items-center">
                             <span className="bg-slate-100 text-slate-700 font-bold px-1.5 py-0.2 rounded font-mono">
-                              {med.rack || 'Tanpa Rak'}
+                              Rak: {med.rack || '-'}
                             </span>
                             {med.batchEntries.length > 1 ? (
                               <span className="bg-sky-100 text-sky-800 px-1.5 py-0.2 rounded font-bold">
@@ -2300,95 +2425,276 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                             </span>
                           ) : diff < 0 ? (
                             <span className="text-[10px] bg-rose-100 text-rose-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 font-mono">
-                              <Minus className="w-3 h-3" />
+                              <TrendingDown className="w-3 h-3" />
                               {diff} {med.unit}
                             </span>
                           ) : (
-                            <span className="text-[10px] bg-sky-100 text-sky-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 font-mono">
-                              <Plus className="w-3 h-3" />
+                            <span className="text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 font-mono">
+                              <TrendingUp className="w-3 h-3" />
                               +{diff} {med.unit}
                             </span>
                           )}
                         </div>
                       </div>
 
-                      {/* Live Counter Sales Warning */}
-                      {med.liveSales > 0 && (
-                        <div className="p-2 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-[10px] font-bold flex items-center justify-between">
-                          <span className="flex items-center gap-1.5">
-                            <RefreshCw className="w-3 h-3 text-amber-600 animate-spin" />
-                            <span>Terjual di Kasir POS Sesi Ini:</span>
+                      {/* Kolom Sinkron Aplikasi Utama: Stok Sistem | Terjual Live | Selisih | Nilai Selisih (HPP) */}
+                      <div className="grid grid-cols-2 gap-1.5 p-2 bg-slate-50/90 rounded-xl border border-slate-200/80 font-mono text-[11px]">
+                        {/* 1. Stok Sistem */}
+                        <div className="p-1.5 bg-white rounded-lg border border-slate-200/70">
+                          <span className="text-[9px] text-slate-500 font-sans font-bold uppercase block">
+                            Stok Sistem
                           </span>
-                          <span className="font-mono bg-amber-200/80 px-1.5 py-0.2 rounded">
-                            +{med.liveSales} {med.unit}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Case B Post-Count Auto-Sync Indicator */}
-                      {med.hasPostCountAdjustment && (
-                        <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-[10px] font-bold flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1">
-                            <RefreshCw className="w-3 h-3 text-emerald-600 shrink-0" />
-                            <span>
-                              Auto-Sinkron POS ({med.postCountDelta > 0 ? '+' : ''}
-                              {med.postCountDelta} {med.unit})
-                            </span>
-                          </span>
-                          <span className="font-mono text-[10px] bg-emerald-200/70 px-1.5 py-0.2 rounded shrink-0">
-                            {med.rawParsedPhysical} ➔ {med.physicalStock}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Stock Comparison Summary Grid */}
-                      <div className="grid grid-cols-2 gap-2 p-2 bg-slate-50/80 rounded-xl border border-slate-200/60 font-mono text-[11px]">
-                        <div>
-                          <span className="text-[9px] text-slate-500 font-sans block">Stok Sistem Live:</span>
-                          <strong className="text-slate-800">{med.systemStock} {med.unit}</strong>
+                          <strong className="text-slate-900 text-xs block">
+                            {med.systemStock} {med.unit}
+                          </strong>
                           {med.ratio > 1 && (
-                            <span className="text-[9px] text-slate-500 block">
+                            <span className="text-[9px] text-slate-500 block leading-tight">
                               ({Math.floor(med.systemStock / med.ratio)} {med.satuanBesar} + {med.systemStock % med.ratio} {med.satuanKecil})
                             </span>
                           )}
                         </div>
-                        <div>
-                          <span className="text-[9px] text-slate-500 font-sans block">
-                            {med.hasPostCountAdjustment ? 'Fisik Efektif (Auto-Sync):' : 'Total Fisik Dihitung:'}
+
+                        {/* 2. Terjual Live */}
+                        <div className="p-1.5 bg-white rounded-lg border border-slate-200/70">
+                          <span className="text-[9px] text-slate-500 font-sans font-bold uppercase block">
+                            Terjual Live
                           </span>
-                          <strong className={isCounted ? (diff === 0 ? 'text-emerald-700' : 'text-rose-700') : 'text-slate-400'}>
-                            {isCounted ? `${med.physicalStock} ${med.unit}` : 'Belum diisi'}
-                          </strong>
-                          {med.hasBatchModified && (
-                            <span className="text-[9px] text-sky-700 font-sans block font-bold">
-                              FEFO Utama: {med.previewPrimaryBatchNo}
+                          {med.liveSales > 0 ? (
+                            <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                              <strong className="text-indigo-800 text-xs">
+                                -{med.liveSales} {med.unit}
+                              </strong>
+                              <span className="text-[8px] font-sans font-bold px-1 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                POS
+                              </span>
+                            </div>
+                          ) : (
+                            <strong className="text-slate-400 text-xs block">-</strong>
+                          )}
+                          {med.hasPostCountAdjustment && (
+                            <span className="inline-block mt-0.5 text-[8px] font-sans font-extrabold px-1 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 leading-tight">
+                              Auto-Sinkron {med.postCountDelta > 0 ? '+' : ''}
+                              {med.postCountDelta} ({med.rawParsedPhysical}➔{med.physicalStock})
                             </span>
                           )}
                         </div>
+
+                        {/* 3. Selisih */}
+                        <div className="p-1.5 bg-white rounded-lg border border-slate-200/70">
+                          <span className="text-[9px] text-slate-500 font-sans font-bold uppercase block">
+                            Selisih
+                          </span>
+                          {isCounted ? (
+                            diff === 0 ? (
+                              <strong className="text-emerald-700 text-xs block">
+                                Cocok (0 {med.unit})
+                              </strong>
+                            ) : diff > 0 ? (
+                              <>
+                                <strong className="text-blue-700 text-xs block">
+                                  +{diff} {med.unit}
+                                </strong>
+                                {med.ratio > 1 && (
+                                  <span className="text-[9px] text-blue-700 block leading-tight">
+                                    (+{Math.floor(diff / med.ratio)} {med.satuanBesar} +{diff % med.ratio} {med.satuanKecil})
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <strong className="text-rose-700 text-xs block">
+                                  {diff} {med.unit}
+                                </strong>
+                                {med.ratio > 1 && (
+                                  <span className="text-[9px] text-rose-700 block leading-tight">
+                                    (-{Math.floor(Math.abs(diff) / med.ratio)} {med.satuanBesar} {Math.abs(diff) % med.ratio} {med.satuanKecil})
+                                  </span>
+                                )}
+                              </>
+                            )
+                          ) : (
+                            <strong className="text-slate-400 text-xs block">-</strong>
+                          )}
+                          {isCounted && (
+                            <span className="text-[9px] text-slate-500 font-sans block leading-tight">
+                              {med.hasPostCountAdjustment ? 'Efektif' : 'Fisik'}:{' '}
+                              <strong className="font-mono text-slate-700">
+                                {med.physicalStock} {med.unit}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+
+                        {/* 4. Nilai Selisih (HPP) */}
+                        <div className="p-1.5 bg-white rounded-lg border border-slate-200/70">
+                          <span className="text-[9px] text-slate-500 font-sans font-bold uppercase block">
+                            Nilai Selisih (HPP)
+                          </span>
+                          {isCounted ? (
+                            med.diffHpp === 0 ? (
+                              <strong className="text-slate-500 text-xs block">Rp 0</strong>
+                            ) : med.diffHpp > 0 ? (
+                              <strong className="text-blue-700 text-xs block">
+                                +Rp {Math.round(med.diffHpp).toLocaleString('id-ID')}
+                              </strong>
+                            ) : (
+                              <strong className="text-rose-700 text-xs block">
+                                -Rp {Math.round(Math.abs(med.diffHpp)).toLocaleString('id-ID')}
+                              </strong>
+                            )
+                          ) : (
+                            <strong className="text-slate-400 text-xs block">-</strong>
+                          )}
+                          <span className="text-[9px] text-slate-400 font-mono block leading-tight">
+                            @Rp {med.effectiveHppKecil.toLocaleString('id-ID')}/{med.satuanKecil}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Kolom HPP (Editable 2-Arah: Satuan Besar & Satuan Kecil, sinkron dengan Aplikasi Utama) */}
+                      <div className="p-2 bg-slate-50/90 rounded-xl border border-slate-200/80 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[9px] font-extrabold uppercase text-slate-600">
+                            HPP (Harga Pokok)
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {med.hasHppModified && !isInputDisabled && (
+                              <button
+                                type="button"
+                                onClick={() => handleMobileResetHpp(med.id)}
+                                className="text-[9px] font-bold text-rose-600 hover:text-rose-800"
+                                title="Kembalikan HPP ke Master Obat"
+                              >
+                                Reset HPP
+                              </button>
+                            )}
+                            <span className="text-[9px] font-mono text-slate-400">
+                              Awal: Rp {med.currentHppBesar.toLocaleString('id-ID')}/{med.satuanBesar}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className={med.ratio > 1 ? 'grid grid-cols-2 gap-1.5' : ''}>
+                          <div>
+                            <label className="block text-[9px] font-bold text-slate-500 uppercase mb-0.5 truncate">
+                              HPP / {med.satuanBesar}
+                            </label>
+                            <div className="relative">
+                              <span className="absolute left-2 top-1.5 text-[10px] font-bold text-slate-400">
+                                Rp
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                disabled={isInputDisabled}
+                                value={
+                                  med.hppBesarInput !== undefined
+                                    ? med.hppBesarInput
+                                    : String(med.currentHppBesar)
+                                }
+                                onFocus={() => setFocusedMedicineId(med.id)}
+                                onBlur={() =>
+                                  setFocusedMedicineId((prev) => (prev === med.id ? null : prev))
+                                }
+                                onChange={(e) =>
+                                  handleMobileHppChange(med.id, 'besar', e.target.value, med.ratio)
+                                }
+                                placeholder={String(med.currentHppBesar)}
+                                className={`w-full pl-7 pr-2 py-1 text-right font-mono font-extrabold text-[11px] rounded-lg border outline-none transition disabled:bg-slate-100 disabled:text-slate-400 ${
+                                  med.hasHppModified
+                                    ? 'bg-amber-50 border-amber-400 text-amber-950 focus:ring-2 focus:ring-amber-500'
+                                    : 'bg-white border-slate-300 text-slate-900 focus:ring-2 focus:ring-indigo-500'
+                                }`}
+                              />
+                            </div>
+                          </div>
+
+                          {med.ratio > 1 && (
+                            <div>
+                              <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5 truncate">
+                                HPP / {med.satuanKecil}
+                              </label>
+                              <div className="relative">
+                                <span className="absolute left-2 top-1.5 text-[10px] font-bold text-slate-400">
+                                  Rp
+                                </span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  disabled={isInputDisabled}
+                                  value={
+                                    med.hppKecilInput !== undefined
+                                      ? med.hppKecilInput
+                                      : String(med.currentHppKecil)
+                                  }
+                                  onFocus={() => setFocusedMedicineId(med.id)}
+                                  onBlur={() =>
+                                    setFocusedMedicineId((prev) => (prev === med.id ? null : prev))
+                                  }
+                                  onChange={(e) =>
+                                    handleMobileHppChange(med.id, 'kecil', e.target.value, med.ratio)
+                                  }
+                                  placeholder={String(med.currentHppKecil)}
+                                  className={`w-full pl-7 pr-2 py-1 text-right font-mono font-bold text-[11px] rounded-lg border outline-none transition disabled:bg-slate-100 disabled:text-slate-400 ${
+                                    med.hasHppModified
+                                      ? 'bg-amber-50 border-amber-300 text-amber-900 focus:ring-2 focus:ring-amber-500'
+                                      : 'bg-white border-slate-200 text-slate-700 focus:ring-2 focus:ring-indigo-500'
+                                  }`}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {med.hasHppModified && (
+                          <div className="px-2 py-1 rounded-md bg-amber-100/90 border border-amber-300 text-[9px] font-bold text-amber-900 leading-tight">
+                            Master HPP &amp; Harga Jual (+%Markup) akan diperbarui saat posting
+                          </div>
+                        )}
                       </div>
 
                       {/* Multi-Batch & ED Per-Batch Cards */}
                       <div className="space-y-2">
                         {med.batchEntries.map((batch, bIdx) => {
                           const isBatchCounted = batch.physicalStock !== '';
+                          const batchExpTime = batch.expDate ? new Date(batch.expDate).getTime() : NaN;
+                          const isBatchExpired = !isNaN(batchExpTime) && batchExpTime < Date.now();
+                          const isBatchNearExp =
+                            !isNaN(batchExpTime) &&
+                            !isBatchExpired &&
+                            batchExpTime <= Date.now() + 90 * 86400000;
 
                           return (
                             <div
                               key={batch.id}
                               className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2"
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[10px] font-extrabold text-slate-700 uppercase">
-                                  Batch #{bIdx + 1}{' '}
-                                  <span className="font-mono text-slate-500 font-normal">
-                                    (Sis: {batch.systemStock} {med.unit})
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  <span className="text-[10px] font-extrabold text-slate-700 uppercase">
+                                    {med.batchEntries.length > 1 ? `Batch #${bIdx + 1}` : 'Batch Utama'}{' '}
+                                    <span className="font-mono text-slate-500 font-normal">
+                                      (Sis: {batch.systemStock} {med.unit})
+                                    </span>
                                   </span>
-                                  {isBatchCounted && batch.postCountDelta !== 0 && (
-                                    <span className="ml-1 font-mono text-[9px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded">
-                                      Efektif: {batch.effectivePhysical}
+                                  {isBatchExpired && (
+                                    <span className="text-[9px] font-bold bg-rose-100 text-rose-800 px-1 py-0.2 rounded border border-rose-200">
+                                      EXPIRED
                                     </span>
                                   )}
-                                </span>
+                                  {isBatchNearExp && (
+                                    <span className="text-[9px] font-bold bg-amber-100 text-amber-800 px-1 py-0.2 rounded border border-amber-200">
+                                      ED Dekat
+                                    </span>
+                                  )}
+                                  {isBatchCounted && batch.postCountDelta !== 0 && (
+                                    <span className="font-mono text-[9px] bg-emerald-100 text-emerald-800 px-1 py-0.2 rounded">
+                                      Saat hitung: {batch.systemStockAtCount} · Efektif: {batch.effectivePhysical}
+                                    </span>
+                                  )}
+                                </div>
                                 {med.batchEntries.length > 1 && (
                                   <button
                                     type="button"
@@ -2668,9 +2974,9 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPostingConfirmModal(true)}
-                  disabled={opnameMetrics.countedItems === 0}
+                  disabled={opnameMetrics.readyToApplyCount === 0}
                   className={`py-2.5 px-4 rounded-xl font-extrabold text-xs flex items-center gap-2 shadow-md transition ${
-                    opnameMetrics.countedItems > 0
+                    opnameMetrics.readyToApplyCount > 0
                       ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white hover:from-emerald-700 hover:to-teal-800'
                       : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   }`}
@@ -3240,7 +3546,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               <strong className="text-indigo-800">
                 {opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok'}
               </strong>{' '}
-              untuk <strong className="text-slate-900">{opnameMetrics.countedItems} item obat</strong> atas nama{' '}
+              untuk <strong className="text-slate-900">{opnameMetrics.readyToApplyCount} item obat</strong> atas nama{' '}
               <strong className="text-slate-900">{activeOfficerName}</strong> (mulai{' '}
               <span className="font-mono font-bold">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</span>).
               {opnameKind === 'STOK_AWAL'
@@ -3274,12 +3580,19 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Item Selisih Lebih:</span>
-                <strong className="text-sky-700">{opnameMetrics.surplusCount} item</strong>
+                <strong className="text-blue-700">{opnameMetrics.surplusCount} item</strong>
               </div>
+              {opnameMetrics.hppModifiedCount > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-amber-700">Pembaruan HPP &amp; Harga Jual:</span>
+                  <strong className="text-amber-800">{opnameMetrics.hppModifiedCount} item</strong>
+                </div>
+              )}
               <div className="flex justify-between pt-1 border-t text-xs">
-                <span className="text-slate-600 font-bold">Nilai Selisih HPP:</span>
-                <strong className={opnameMetrics.totalDiffHpp < 0 ? 'text-rose-700' : 'text-emerald-700'}>
-                  Rp {Math.round(opnameMetrics.totalDiffHpp).toLocaleString('id-ID')}
+                <span className="text-slate-600 font-bold">Nilai Selisih (HPP):</span>
+                <strong className={opnameMetrics.totalDiffHpp < 0 ? 'text-rose-700' : opnameMetrics.totalDiffHpp > 0 ? 'text-blue-700' : 'text-emerald-700'}>
+                  {opnameMetrics.totalDiffHpp > 0 ? '+' : opnameMetrics.totalDiffHpp < 0 ? '-' : ''}Rp{' '}
+                  {Math.round(Math.abs(opnameMetrics.totalDiffHpp)).toLocaleString('id-ID')}
                 </strong>
               </div>
             </div>
