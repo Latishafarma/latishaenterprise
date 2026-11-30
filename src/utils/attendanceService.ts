@@ -1304,3 +1304,207 @@ export const markTriggeredCheckInOverdueAlert = (isoDate: string, scheduleId: st
     // ignore sessionStorage failure
   }
 };
+
+// ================= MANDATORY CHECK-IN ACCESS GATE (EFFECTIVE 2026-12-01) =================
+
+export const ATTENDANCE_GATE_EFFECTIVE_DATE = '2026-12-01';
+
+export type AttendanceAccessState =
+  | 'EXEMPT_DEMO'
+  | 'EXEMPT_OWNER'
+  | 'PRE_ENFORCEMENT'
+  | 'ACTIVE_SHIFT'
+  | 'NEEDS_CHECKIN'
+  | 'ON_LEAVE'
+  | 'CHECKED_OUT';
+
+export interface AttendanceAccessGateResult {
+  state: AttendanceAccessState;
+  effectiveDate: string;
+  todayIso: string;
+  isEnforcedDate: boolean;
+  canAccessDesktop: boolean;
+  canAccessMobileOpname: boolean;
+  canAccessMobileCekStok: boolean;
+  canAccessMobileAntrean: boolean;
+  canAccessMobileAbsensi: boolean;
+  todayRecord: StaffAttendanceRecord | null;
+}
+
+/**
+ * Resolves the best matching attendance record for a given staff member on a specific ISO date.
+ * Prioritizes active checked-in shifts, then completed shifts, then leave records, tie-breaking by latest updatedAt.
+ */
+export const findTodayAttendanceRecordForStaff = (params: {
+  records: StaffAttendanceRecord[];
+  todayIso: string;
+  staffId?: string;
+  staffName?: string;
+}): StaffAttendanceRecord | null => {
+  const { records, todayIso, staffId, staffName } = params;
+  const cleanName = (staffName || '').trim().toLowerCase();
+  if (!staffId && !cleanName) return null;
+
+  const matches = records.filter((r) => {
+    if (r.date !== todayIso) return false;
+    const idMatch = Boolean(staffId && r.staffId && r.staffId === staffId);
+    const nameMatch = Boolean(
+      cleanName && r.staffName && r.staffName.trim().toLowerCase() === cleanName
+    );
+    return idMatch || nameMatch;
+  });
+
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+
+  const rankRecord = (r: StaffAttendanceRecord): number => {
+    const hasCheckIn = Boolean(r.checkInTime && r.checkInTime.trim() !== '');
+    const hasCheckOut = Boolean(r.checkOutTime && r.checkOutTime.trim() !== '');
+    if (r.status !== 'Cuti' && hasCheckIn && !hasCheckOut) return 3;
+    if (r.status !== 'Cuti' && hasCheckIn && hasCheckOut) return 2;
+    if (r.status === 'Cuti') return 1;
+    return 0;
+  };
+
+  return [...matches].sort((a, b) => {
+    const rankDiff = rankRecord(b) - rankRecord(a);
+    if (rankDiff !== 0) return rankDiff;
+    return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  })[0];
+};
+
+/**
+ * Evaluates mandatory Check-In access gate policy effective 1 Desember 2026:
+ * - Demo Mode is exempt.
+ * - APJ / Owner accounts are exempt.
+ * - All non-APJ/Owner accounts require Check-In starting 2026-12-01.
+ * - After Check-Out, non-APJ/Owner staff can ONLY access Cek Stok (and Absensi summary) in Mode Mobile.
+ */
+export const evaluateAttendanceAccessGate = (params: {
+  records: StaffAttendanceRecord[];
+  staffId?: string;
+  staffName?: string;
+  isOwnerAdmin: boolean;
+  isDemo: boolean;
+  todayIso?: string;
+}): AttendanceAccessGateResult => {
+  const todayIso = params.todayIso || getTodayIsoLocal();
+  const isEnforcedDate = todayIso >= ATTENDANCE_GATE_EFFECTIVE_DATE;
+
+  const todayRecord = findTodayAttendanceRecordForStaff({
+    records: params.records,
+    todayIso,
+    staffId: params.staffId,
+    staffName: params.staffName
+  });
+
+  if (params.isDemo) {
+    return {
+      state: 'EXEMPT_DEMO',
+      effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
+      todayIso,
+      isEnforcedDate,
+      canAccessDesktop: true,
+      canAccessMobileOpname: true,
+      canAccessMobileCekStok: true,
+      canAccessMobileAntrean: true,
+      canAccessMobileAbsensi: true,
+      todayRecord
+    };
+  }
+
+  if (params.isOwnerAdmin) {
+    return {
+      state: 'EXEMPT_OWNER',
+      effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
+      todayIso,
+      isEnforcedDate,
+      canAccessDesktop: true,
+      canAccessMobileOpname: true,
+      canAccessMobileCekStok: true,
+      canAccessMobileAntrean: true,
+      canAccessMobileAbsensi: true,
+      todayRecord
+    };
+  }
+
+  if (!isEnforcedDate) {
+    return {
+      state: 'PRE_ENFORCEMENT',
+      effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
+      todayIso,
+      isEnforcedDate: false,
+      canAccessDesktop: true,
+      canAccessMobileOpname: true,
+      canAccessMobileCekStok: true,
+      canAccessMobileAntrean: true,
+      canAccessMobileAbsensi: true,
+      todayRecord
+    };
+  }
+
+  // Enforced (>= 2026-12-01) for all non-APJ/Owner accounts
+  if (todayRecord) {
+    if (todayRecord.status === 'Cuti') {
+      return {
+        state: 'ON_LEAVE',
+        effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
+        todayIso,
+        isEnforcedDate: true,
+        canAccessDesktop: false,
+        canAccessMobileOpname: false,
+        canAccessMobileCekStok: false,
+        canAccessMobileAntrean: false,
+        canAccessMobileAbsensi: true,
+        todayRecord
+      };
+    }
+
+    const hasCheckIn = Boolean(todayRecord.checkInTime && todayRecord.checkInTime.trim() !== '');
+    const hasCheckOut = Boolean(todayRecord.checkOutTime && todayRecord.checkOutTime.trim() !== '');
+
+    if (hasCheckIn && !hasCheckOut) {
+      return {
+        state: 'ACTIVE_SHIFT',
+        effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
+        todayIso,
+        isEnforcedDate: true,
+        canAccessDesktop: true,
+        canAccessMobileOpname: true,
+        canAccessMobileCekStok: true,
+        canAccessMobileAntrean: true,
+        canAccessMobileAbsensi: true,
+        todayRecord
+      };
+    }
+
+    if (hasCheckIn && hasCheckOut) {
+      return {
+        state: 'CHECKED_OUT',
+        effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
+        todayIso,
+        isEnforcedDate: true,
+        canAccessDesktop: false,
+        canAccessMobileOpname: false,
+        canAccessMobileCekStok: true,
+        canAccessMobileAntrean: false,
+        canAccessMobileAbsensi: true,
+        todayRecord
+      };
+    }
+  }
+
+  return {
+    state: 'NEEDS_CHECKIN',
+    effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
+    todayIso,
+    isEnforcedDate: true,
+    canAccessDesktop: false,
+    canAccessMobileOpname: false,
+    canAccessMobileCekStok: false,
+    canAccessMobileAntrean: false,
+    canAccessMobileAbsensi: true,
+    todayRecord
+  };
+};
+

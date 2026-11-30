@@ -217,6 +217,7 @@ const SetupSupplierView = lazy(() => import('./components/SetupSupplierView').th
 const DiscountPromoView = lazy(() => import('./components/DiscountPromoView').then((m) => ({ default: m.DiscountPromoView })));
 const AuditTrailView = lazy(() => import('./components/AuditTrailView').then((m) => ({ default: m.AuditTrailView })));
 const MobileFieldStaffView = lazy(() => import('./components/MobileFieldStaffView').then((m) => ({ default: m.MobileFieldStaffView })));
+const AttendanceAccessGateView = lazy(() => import('./components/AttendanceAccessGateView').then((m) => ({ default: m.AttendanceAccessGateView })));
 const PrintView = lazy(() => import('./components/PrintView').then((m) => ({ default: m.PrintView })));
 const PurchaseReturnHistoryView = lazy(() => import('./components/PurchaseReturnHistoryView').then((m) => ({ default: m.PurchaseReturnHistoryView })));
 const DebtReceivableView = lazy(() => import('./components/DebtReceivableView').then((m) => ({ default: m.DebtReceivableView })));
@@ -465,6 +466,8 @@ import { playRestrictedSaleAlarmAudio, stopRestrictedSaleAlarmAudio, playCheckIn
 import {
   ATTENDANCE_UPDATED_EVENT,
   loadLocalAttendanceRecords,
+  syncAllAttendanceWithSupabase,
+  evaluateAttendanceAccessGate,
   findOverdueUncheckedSchedules,
   hasTriggeredCheckInOverdueAlert,
   markTriggeredCheckInOverdueAlert,
@@ -775,6 +778,7 @@ export default function App() {
     });
   }, []);
   const [isMobileMode, setIsMobileMode] = useState<boolean>(false);
+  const [mobileInitialTab, setMobileInitialTab] = useState<'stokopname' | 'cekstok' | 'antrean' | 'absensi' | undefined>(undefined);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => {
     return demoGetItem('latisha_desktop_sidebar_collapsed') === 'true';
@@ -6164,12 +6168,7 @@ export default function App() {
         setActiveTab(fallbackTab);
       }
     }
-
-    // Disable mobile field mode if employee no longer has 'mobile-lapangan' permission
-    if (isMobileMode && !effectivePerms.includes('mobile-lapangan')) {
-      setIsMobileMode(false);
-    }
-  }, [currentStaff, activeStaffId, activeRole, rolePermissions, activeTab, isMobileMode, userName]);
+  }, [currentStaff, activeStaffId, activeRole, rolePermissions, activeTab, userName]);
 
   const addAuditLog = (module: string, detail: string) => {
     auditLogSequence += 1;
@@ -15939,21 +15938,90 @@ export default function App() {
     };
   }, [userName, opnameRecords, stockMutations, allowedPermissions]);
 
-  // Lightweight Overdue Check-In Monitor (> 5 mins past scheduled start time) for logged-in staff
+  // Lightweight Overdue Check-In Monitor (> 5 mins past scheduled start time) & Mandatory Check-In Gate (effective 2026-12-01)
   const [globalAttendanceRecords, setGlobalAttendanceRecords] = useState<StaffAttendanceRecord[]>(() =>
     loadLocalAttendanceRecords()
   );
   const [overdueCurrentUserSchedules, setOverdueCurrentUserSchedules] = useState<DutySchedule[]>([]);
   const [dismissedCheckInBanner, setDismissedCheckInBanner] = useState<boolean>(false);
+  const [dismissedPreGateBanner, setDismissedPreGateBanner] = useState<boolean>(false);
+  const [todayIsoForGate, setTodayIsoForGate] = useState<string>(() => getTodayIsoLocal());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const nextIso = getTodayIsoLocal();
+      setTodayIsoForGate((prev) => (prev === nextIso ? prev : nextIso));
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!isLoggedIn) return;
+    setGlobalAttendanceRecords(loadLocalAttendanceRecords());
     const onAttUpdated = () => setGlobalAttendanceRecords(loadLocalAttendanceRecords());
     window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
+
+    // Immediately pull latest attendance records from Supabase on login (non-demo)
+    // so check-in/check-out performed on mobile/another device is recognized immediately.
+    if (!isDemoActive && !isDemoMode()) {
+      syncAllAttendanceWithSupabase()
+        .then((res) => {
+          if (res.records) setGlobalAttendanceRecords(res.records);
+        })
+        .catch(() => {});
+    }
+
     return () => {
       window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
     };
-  }, [isLoggedIn]);
+  }, [isLoggedIn, isDemoActive]);
+
+  const attendanceGate = useMemo(
+    () =>
+      evaluateAttendanceAccessGate({
+        records: globalAttendanceRecords,
+        staffId: currentStaff?.id || activeStaffId || undefined,
+        staffName: currentStaff?.name || userName,
+        isOwnerAdmin:
+          isOwnerAdminRole(activeRole) || currentStaffRoles.some((r) => isOwnerAdminRole(r)),
+        isDemo: isDemoActive || isDemoMode(),
+        todayIso: todayIsoForGate
+      }),
+    [
+      globalAttendanceRecords,
+      currentStaff?.id,
+      currentStaff?.name,
+      activeStaffId,
+      userName,
+      activeRole,
+      currentStaffRoles,
+      isDemoActive,
+      todayIsoForGate
+    ]
+  );
+
+  // While desktop access is locked by the Attendance Gate, periodically sync from Supabase
+  // so checking in on mobile automatically unlocks desktop without manual refresh.
+  useEffect(() => {
+    if (!isLoggedIn || isDemoActive || isDemoMode() || attendanceGate.canAccessDesktop) return;
+    const interval = window.setInterval(() => {
+      syncAllAttendanceWithSupabase()
+        .then((res) => {
+          if (res.records) setGlobalAttendanceRecords(res.records);
+        })
+        .catch(() => {});
+    }, 30000);
+    return () => window.clearInterval(interval);
+  }, [isLoggedIn, isDemoActive, attendanceGate.canAccessDesktop]);
+
+  // Enforce mobile-lapangan RBAC only when desktop is not gated.
+  // When desktop is gated (NEEDS_CHECKIN / CHECKED_OUT / ON_LEAVE), all non-APJ/Owner accounts
+  // are allowed to enter Mode Mobile (for Check-In or post-Check-Out Cek Stok).
+  useEffect(() => {
+    if (isMobileMode && attendanceGate.canAccessDesktop && !allowedPermissions.includes('mobile-lapangan')) {
+      setIsMobileMode(false);
+    }
+  }, [isMobileMode, attendanceGate.canAccessDesktop, allowedPermissions]);
 
   useEffect(() => {
     if (!isLoggedIn || showPublicPortal || showMitraPortal) {
@@ -16861,9 +16929,24 @@ export default function App() {
         currentStaff={currentStaff}
         allowedPermissions={allowedPermissions}
         isMobileMode={isMobileMode}
-        onToggleMobileMode={() => setIsMobileMode(!isMobileMode)}
+        onToggleMobileMode={() => {
+          if (!attendanceGate.canAccessDesktop) {
+            if (isMobileMode) {
+              setIsMobileMode(false);
+              setMobileInitialTab(undefined);
+            } else {
+              setMobileInitialTab(attendanceGate.state === 'CHECKED_OUT' ? 'cekstok' : 'absensi');
+              setIsMobileMode(true);
+            }
+            return;
+          }
+          setMobileInitialTab(undefined);
+          setIsMobileMode(!isMobileMode);
+        }}
         onLogout={() => {
           setIsLoggedIn(false);
+          setIsMobileMode(false);
+          setMobileInitialTab(undefined);
           setLoginNameInput('');
           setLoginIdInput('');
           setLoginErrorMessage('');
@@ -16871,15 +16954,21 @@ export default function App() {
         }}
         onSyncNow={handleSyncNow}
         isSyncing={isSyncing}
-        onOpenLiveMonitor={() => handleNavigateTab('fo-antrean')}
+        onOpenLiveMonitor={() => {
+          if (attendanceGate.canAccessDesktop) handleNavigateTab('fo-antrean');
+        }}
         onOpenSettings={(tab) => {
+          if (!attendanceGate.canAccessDesktop) return;
           setSettingsInitialTab(tab || 'apotek');
           setIsSettingsModalOpen(true);
         }}
         pendingShiftApprovalCount={pendingShiftApprovalCount}
-        onNavigateToCashierShiftApproval={() => handleNavigateTab('pos-kasir')}
+        onNavigateToCashierShiftApproval={() => {
+          if (attendanceGate.canAccessDesktop) handleNavigateTab('pos-kasir');
+        }}
         pendingStaffValidationCount={pendingValidationStaff.length}
         onOpenStaffValidation={() => {
+          if (!attendanceGate.canAccessDesktop) return;
           setSettingsInitialTab('pegawai');
           setIsSettingsModalOpen(true);
         }}
@@ -17198,8 +17287,8 @@ export default function App() {
 
       {/* Main View Area */}
       <div className="flex flex-1 overflow-hidden min-w-0">
-        {/* Sidebar Navigation */}
-        {!isMobileMode && (
+        {/* Sidebar Navigation (hidden in Mobile Mode or while Desktop Access is locked by Attendance Gate) */}
+        {!isMobileMode && attendanceGate.canAccessDesktop && (
           <Sidebar
             activeTab={pendingTabTarget || activeTab}
             setActiveTab={handleNavigateTab}
@@ -17217,8 +17306,55 @@ export default function App() {
 
         {/* Viewport Content */}
         <main className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6 pb-24 sm:pb-20 lg:pb-20 custom-scrollbar bg-slate-100 print:p-0 print:bg-white">
+          {/* Pre-Enforcement Notice Banner (before 1 Desember 2026) for all non-APJ/Owner accounts in non-Demo mode */}
+          {!isMobileMode && attendanceGate.state === 'PRE_ENFORCEMENT' && !dismissedPreGateBanner && (
+            <div className="no-print print:hidden mb-4 p-3.5 rounded-2xl bg-slate-900 text-white border border-teal-500/50 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <span className="p-2 bg-teal-500/20 text-teal-300 rounded-xl shrink-0">
+                  <Clock className="w-4 h-4" />
+                </span>
+                <div>
+                  <p className="font-black text-teal-300 text-xs sm:text-sm">
+                    Pemberitahuan Kebijakan Wajib Check-In Absensi — Efektif 1 Desember 2026
+                  </p>
+                  <p className="text-[11px] text-slate-200 mt-0.5 leading-relaxed">
+                    Mulai <strong>1 Desember 2026</strong>, seluruh akun petugas (non-APJ/Owner) wajib melakukan{' '}
+                    <strong>Check-In absensi</strong> sebelum dapat mengakses aplikasi Latisha Enterprise.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!attendanceGate.todayRecord?.checkInTime && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (allowedPermissions.includes('rme-jadwal')) {
+                        handleNavigateTab('rme-jadwal');
+                      } else {
+                        setMobileInitialTab('absensi');
+                        setIsMobileMode(true);
+                      }
+                    }}
+                    className="px-3 py-1.5 bg-teal-500 hover:bg-teal-400 text-slate-950 rounded-xl font-extrabold text-[11px] flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Check-In Hari Ini</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDismissedPreGateBanner(true)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer transition"
+                  title="Tutup pemberitahuan"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Global User Alarm Banner when user has not done Stock Opname in the last 4 months (shown outside StockOpnameView since StockOpnameView renders its own detailed alarm) */}
-          {!isMobileMode && activeTab !== 'inv-stok-opname' && currentUserOpnameAlarmInfo.shouldWarn && (
+          {!isMobileMode && attendanceGate.canAccessDesktop && activeTab !== 'inv-stok-opname' && currentUserOpnameAlarmInfo.shouldWarn && (
             <div className="no-print print:hidden mb-4 p-3.5 rounded-2xl bg-gradient-to-r from-rose-600 via-red-600 to-rose-700 text-white border-2 border-rose-300 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div className="flex items-start sm:items-center gap-2.5">
                 <span className="p-2 bg-white/20 rounded-xl shrink-0 animate-bounce">
@@ -17250,7 +17386,7 @@ export default function App() {
           )}
 
           {/* Global Overdue Check-In Alert (> 5 mins past shift start) for logged-in user */}
-          {overdueCurrentUserSchedules.length > 0 && !dismissedCheckInBanner && activeTab !== 'rme-jadwal' && (
+          {attendanceGate.canAccessDesktop && overdueCurrentUserSchedules.length > 0 && !dismissedCheckInBanner && activeTab !== 'rme-jadwal' && (
             <div className="no-print print:hidden mb-4 p-3.5 rounded-2xl bg-amber-50 border border-amber-300 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div className="flex items-start sm:items-center gap-2.5">
                 <span className="p-2 bg-rose-600 text-white rounded-xl shrink-0">
@@ -17308,7 +17444,10 @@ export default function App() {
               queue={queue}
               transactions={transactions}
               onApplyStockOpname={handleApplyStockOpname}
-              onCloseMobileMode={() => setIsMobileMode(false)}
+              onCloseMobileMode={() => {
+                setIsMobileMode(false);
+                setMobileInitialTab(undefined);
+              }}
               staffName={userName}
               opnameRecords={opnameRecords}
               stockMutations={stockMutations}
@@ -17316,6 +17455,36 @@ export default function App() {
               schedules={schedules}
               currentStaffId={currentStaff?.id}
               currentBranch={currentBranch}
+              onAuditLog={addAuditLog}
+              initialTab={mobileInitialTab}
+              isDemoSandbox={isDemoActive}
+            />
+          ) : !attendanceGate.canAccessDesktop ? (
+            <AttendanceAccessGateView
+              gate={attendanceGate}
+              staff={currentStaff || null}
+              userName={userName}
+              activeRole={activeRole}
+              currentBranch={currentBranch}
+              schedules={schedules}
+              onAttendanceRecordsUpdated={(records) => setGlobalAttendanceRecords(records)}
+              onOpenMobileCekStok={() => {
+                setMobileInitialTab('cekstok');
+                setIsMobileMode(true);
+              }}
+              onOpenMobileAbsensi={() => {
+                setMobileInitialTab('absensi');
+                setIsMobileMode(true);
+              }}
+              onLogout={() => {
+                setIsLoggedIn(false);
+                setIsMobileMode(false);
+                setMobileInitialTab(undefined);
+                setLoginNameInput('');
+                setLoginIdInput('');
+                setLoginErrorMessage('');
+                demoSetItem('latisha_is_logged_in', 'false');
+              }}
               onAuditLog={addAuditLog}
             />
           ) : !allowedPermissions.includes(activeTab) ? (

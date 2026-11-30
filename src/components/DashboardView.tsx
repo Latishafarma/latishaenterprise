@@ -54,6 +54,7 @@ import {
 } from '../utils/disposalLossHelper';
 import { isOpeningReceivableTransaction } from '../utils/supabaseClient';
 import { getDeletedIdsSet } from '../utils/deletionRegistry';
+import { useIsOwnerAdmin } from '../utils/roleAccess';
 
 interface DashboardViewProps {
   transactions: Transaction[];
@@ -77,6 +78,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab
 }) => {
   const { pharmacyProfile } = useFacilityProfiles();
+  const isOwnerAdmin = useIsOwnerAdmin();
   const [edFilter, setEdFilter] = useState<'all' | 'critical' | 'expired'>('all');
   const [revenueRangeDays, setRevenueRangeDays] = useState<7 | 14 | 30>(14);
   const [revenueChartMode, setRevenueChartMode] = useState<'bar' | 'area'>('bar');
@@ -602,8 +604,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* 4 Top KPI Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+      {/* Top KPI Metrics (Estimasi Laba Kotor & Valuasi Stok HPP hanya untuk APJ / Owner) */}
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-2 ${
+          isOwnerAdmin ? 'lg:grid-cols-4' : 'lg:grid-cols-2'
+        } gap-4 text-xs`}
+      >
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
           <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
             Total Omzet Penjualan
@@ -616,17 +622,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </span>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-          <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-            Estimasi Laba Kotor (Profit)
-          </span>
-          <div className="font-mono font-black text-2xl text-emerald-600 mt-1">
-            Rp {totalProfit.toLocaleString('id-ID')}
+        {isOwnerAdmin && (
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
+              Estimasi Laba Kotor (Profit)
+            </span>
+            <div className="font-mono font-black text-2xl text-emerald-600 mt-1">
+              Rp {totalProfit.toLocaleString('id-ID')}
+            </div>
+            <span className="text-[11px] text-slate-500 font-medium mt-1 block">
+              Margin Penjualan Farmasi
+            </span>
           </div>
-          <span className="text-[11px] text-slate-500 font-medium mt-1 block">
-            Margin Penjualan Farmasi
-          </span>
-        </div>
+        )}
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
           <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
@@ -640,17 +648,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </span>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-          <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-            Valuasi Stok Inventaris (HPP)
-          </span>
-          <div className="font-mono font-black text-2xl text-slate-900 mt-1">
-            Rp {totalAssetHpp.toLocaleString('id-ID')}
+        {isOwnerAdmin && (
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
+              Valuasi Stok Inventaris (HPP)
+            </span>
+            <div className="font-mono font-black text-2xl text-slate-900 mt-1">
+              Rp {totalAssetHpp.toLocaleString('id-ID')}
+            </div>
+            <span className="text-[11px] text-slate-500 font-medium mt-1 block">
+              {medicines.length} Produk Master Obat
+            </span>
           </div>
-          <span className="text-[11px] text-slate-500 font-medium mt-1 block">
-            {medicines.length} Produk Master Obat
-          </span>
-        </div>
+        )}
       </div>
 
       {/* ========================================================================= */}

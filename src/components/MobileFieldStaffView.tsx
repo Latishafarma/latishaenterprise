@@ -115,7 +115,9 @@ import {
   isSundayDate,
   formatIsoToIdDate,
   formatMinutesDuration,
-  verifyAttendanceLocationWithinRadius
+  verifyAttendanceLocationWithinRadius,
+  evaluateAttendanceAccessGate,
+  findTodayAttendanceRecordForStaff
 } from '../utils/attendanceService';
 
 interface MobileBatchEntry {
@@ -187,6 +189,8 @@ interface MobileFieldStaffViewProps {
   currentStaffId?: string;
   currentBranch?: Branch;
   onAuditLog?: (module: string, action: string) => void;
+  initialTab?: 'stokopname' | 'cekstok' | 'antrean' | 'absensi';
+  isDemoSandbox?: boolean;
 }
 
 export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
@@ -202,17 +206,23 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   schedules = [],
   currentStaffId,
   currentBranch,
-  onAuditLog
+  onAuditLog,
+  initialTab,
+  isDemoSandbox = false
 }) => {
-  // Mobile Tab: default to 'stokopname' as requested by user
-  const [mobileTab, setMobileTab] = useState<'stokopname' | 'cekstok' | 'antrean' | 'absensi'>('stokopname');
+  // Mobile Tab: default to initialTab or 'stokopname'
+  const [mobileTab, setMobileTab] = useState<'stokopname' | 'cekstok' | 'antrean' | 'absensi'>(
+    initialTab || 'stokopname'
+  );
   const isOwnerAdmin = useIsOwnerAdmin();
+  const [dismissedPreGateBanner, setDismissedPreGateBanner] = useState(false);
 
   // ================= MOBILE ATTENDANCE (KEHADIRAN, CUTI & LEMBUR MINGGU) STATE =================
   const [mobileAttendanceRecords, setMobileAttendanceRecords] = useState<StaffAttendanceRecord[]>(() =>
     loadLocalAttendanceRecords()
   );
   const [mobileAttendanceSynced, setMobileAttendanceSynced] = useState(false);
+  const [isRefreshingGateSync, setIsRefreshingGateSync] = useState(false);
   const [mobileAttendanceStaffId, setMobileAttendanceStaffId] = useState<string>('');
   const [mobileRequestMode, setMobileRequestMode] = useState<'none' | 'cuti' | 'lembur'>('none');
   const [mobileReqDate, setMobileReqDate] = useState<string>(() => getTodayIsoLocal());
@@ -224,11 +234,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   const [mobileAttendanceNoticeType, setMobileAttendanceNoticeType] = useState<'success' | 'error'>('success');
   const [isVerifyingMobileLocation, setIsVerifyingMobileLocation] = useState(false);
 
-  const resolvedMobileStaff: Staff | null = useMemo(() => {
-    if (mobileAttendanceStaffId) {
-      const picked = staffList.find((s) => s.id === mobileAttendanceStaffId);
-      if (picked) return picked;
-    }
+  // Logged-in staff identity (always bound to current account — non-APJ/Owner cannot spoof another staff)
+  const loggedInMobileStaff: Staff | null = useMemo(() => {
     if (currentStaffId) {
       const byId = staffList.find((s) => s.id === currentStaffId);
       if (byId) return byId;
@@ -238,16 +245,24 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       (s) => s.name.trim().toLowerCase() === cleanName || cleanName.includes(s.name.trim().toLowerCase())
     );
     if (byName) return byName;
-    if (staffList.length > 0) return staffList[0];
+    if (staffList.length > 0 && isOwnerAdmin) return staffList[0];
     return {
       id: currentStaffId || 'STF-MOBILE',
       name: staffName || 'Petugas Lapangan',
       role: 'Apoteker',
       phone: '',
-      branchId: 'BR-01',
+      branchId: currentBranch?.id || 'BR-01',
       status: 'Aktif'
     };
-  }, [mobileAttendanceStaffId, currentStaffId, staffName, staffList]);
+  }, [currentStaffId, staffName, staffList, isOwnerAdmin, currentBranch?.id]);
+
+  const resolvedMobileStaff: Staff | null = useMemo(() => {
+    if (isOwnerAdmin && mobileAttendanceStaffId) {
+      const picked = staffList.find((s) => s.id === mobileAttendanceStaffId);
+      if (picked) return picked;
+    }
+    return loggedInMobileStaff;
+  }, [isOwnerAdmin, mobileAttendanceStaffId, staffList, loggedInMobileStaff]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -256,20 +271,117 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     return () => window.removeEventListener(ATTENDANCE_UPDATED_EVENT, handleUpdated);
   }, []);
 
-  // Lazy-sync attendance from Supabase ONLY when user opens the Absensi tab
+  // Keep todayIso reactive across midnight so 1 Dec 2026 & daily resets activate automatically
+  const [todayIsoMobile, setTodayIsoMobile] = useState<string>(() => getTodayIsoLocal());
   useEffect(() => {
-    if (mobileTab !== 'absensi' || mobileAttendanceSynced) return;
+    const timer = window.setInterval(() => {
+      const nextIso = getTodayIsoLocal();
+      setTodayIsoMobile((prev) => (prev === nextIso ? prev : nextIso));
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const isEffectiveDemoMobile = isDemoSandbox || isDemoMode();
+
+  // Evaluate Mandatory Check-In Access Gate (Effective 1 Desember 2026)
+  const mobileAttendanceGate = useMemo(
+    () =>
+      evaluateAttendanceAccessGate({
+        records: mobileAttendanceRecords,
+        staffId: loggedInMobileStaff?.id || currentStaffId,
+        staffName: loggedInMobileStaff?.name || staffName,
+        isOwnerAdmin,
+        isDemo: isEffectiveDemoMobile,
+        todayIso: todayIsoMobile
+      }),
+    [
+      mobileAttendanceRecords,
+      loggedInMobileStaff?.id,
+      loggedInMobileStaff?.name,
+      currentStaffId,
+      staffName,
+      isOwnerAdmin,
+      isEffectiveDemoMobile,
+      todayIsoMobile
+    ]
+  );
+
+  // Sync attendance from Supabase immediately on mount (non-demo) so cross-device check-in/out is recognized immediately
+  useEffect(() => {
+    if (mobileAttendanceSynced || isEffectiveDemoMobile) return;
     setMobileAttendanceSynced(true);
-    if (!isDemoMode()) {
+    syncAllAttendanceWithSupabase()
+      .then((res) => {
+        if (res.records) setMobileAttendanceRecords(res.records);
+      })
+      .catch(() => {});
+  }, [mobileAttendanceSynced, isEffectiveDemoMobile]);
+
+  // Periodically refresh attendance from Supabase while access is restricted (e.g. checked in on desktop)
+  useEffect(() => {
+    if (isEffectiveDemoMobile) return;
+    const isRestrictedState =
+      mobileAttendanceGate.state === 'NEEDS_CHECKIN' ||
+      mobileAttendanceGate.state === 'ON_LEAVE' ||
+      mobileAttendanceGate.state === 'CHECKED_OUT';
+    if (!isRestrictedState) return;
+    const interval = window.setInterval(() => {
       syncAllAttendanceWithSupabase()
         .then((res) => {
           if (res.records) setMobileAttendanceRecords(res.records);
         })
         .catch(() => {});
-    }
-  }, [mobileTab, mobileAttendanceSynced]);
+    }, 30000);
+    return () => window.clearInterval(interval);
+  }, [isEffectiveDemoMobile, mobileAttendanceGate.state]);
 
-  const todayIsoMobile = useMemo(() => getTodayIsoLocal(), []);
+  // Respect requested initialTab when allowed by gate
+  useEffect(() => {
+    if (!initialTab) return;
+    if (initialTab === 'stokopname' && !mobileAttendanceGate.canAccessMobileOpname) return;
+    if (initialTab === 'cekstok' && !mobileAttendanceGate.canAccessMobileCekStok) return;
+    if (initialTab === 'antrean' && !mobileAttendanceGate.canAccessMobileAntrean) return;
+    setMobileTab(initialTab);
+  }, [
+    initialTab,
+    mobileAttendanceGate.canAccessMobileOpname,
+    mobileAttendanceGate.canAccessMobileCekStok,
+    mobileAttendanceGate.canAccessMobileAntrean
+  ]);
+
+  // Auto-redirect away from locked tabs when Attendance Access Gate restricts access
+  useEffect(() => {
+    if (mobileTab === 'stokopname' && !mobileAttendanceGate.canAccessMobileOpname) {
+      setMobileTab(mobileAttendanceGate.canAccessMobileCekStok ? 'cekstok' : 'absensi');
+    } else if (mobileTab === 'cekstok' && !mobileAttendanceGate.canAccessMobileCekStok) {
+      setMobileTab('absensi');
+    } else if (mobileTab === 'antrean' && !mobileAttendanceGate.canAccessMobileAntrean) {
+      setMobileTab(mobileAttendanceGate.canAccessMobileCekStok ? 'cekstok' : 'absensi');
+    }
+  }, [
+    mobileTab,
+    mobileAttendanceGate.canAccessMobileOpname,
+    mobileAttendanceGate.canAccessMobileCekStok,
+    mobileAttendanceGate.canAccessMobileAntrean
+  ]);
+
+  const handleManualRefreshAttendanceGate = async () => {
+    if (isRefreshingGateSync || isEffectiveDemoMobile) return;
+    setIsRefreshingGateSync(true);
+    try {
+      const res = await syncAllAttendanceWithSupabase();
+      if (res.records) setMobileAttendanceRecords(res.records);
+      setMobileAttendanceNoticeType('success');
+      setMobileAttendanceNotice('Status absensi terbaru telah disinkronkan dari server.');
+      setTimeout(() => setMobileAttendanceNotice(null), 4000);
+    } catch {
+      setMobileAttendanceNoticeType('error');
+      setMobileAttendanceNotice('Gagal menyinkronkan absensi dari server.');
+    } finally {
+      setIsRefreshingGateSync(false);
+    }
+  };
+
   const isTodaySundayMobile = useMemo(() => isSundayDate(todayIsoMobile), [todayIsoMobile]);
   const todayDayNameMobile = useMemo(() => getScheduleDayFromIso(todayIsoMobile), [todayIsoMobile]);
 
@@ -280,11 +392,12 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
   const todayStaffRecordMobile = useMemo(() => {
     if (!resolvedMobileStaff) return null;
-    return (
-      mobileAttendanceRecords.find(
-        (r) => r.staffId === resolvedMobileStaff.id && r.date === todayIsoMobile
-      ) || null
-    );
+    return findTodayAttendanceRecordForStaff({
+      records: mobileAttendanceRecords,
+      todayIso: todayIsoMobile,
+      staffId: resolvedMobileStaff.id,
+      staffName: resolvedMobileStaff.name
+    });
   }, [mobileAttendanceRecords, resolvedMobileStaff, todayIsoMobile]);
 
   const recentStaffRecordsMobile = useMemo(() => {
@@ -1793,30 +1906,81 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       {/* 4 Navigation Tabs */}
       <div className="grid grid-cols-4 bg-white border-b text-[10px] font-bold shrink-0">
         <button
-          onClick={() => setMobileTab('stokopname')}
+          type="button"
+          disabled={!mobileAttendanceGate.canAccessMobileOpname}
+          onClick={() => {
+            if (mobileAttendanceGate.canAccessMobileOpname) setMobileTab('stokopname');
+          }}
+          title={
+            !mobileAttendanceGate.canAccessMobileOpname
+              ? mobileAttendanceGate.state === 'CHECKED_OUT'
+                ? 'Terkunci setelah Check-Out — hanya Cek Stok yang dapat diakses'
+                : 'Wajib Check-In absensi terlebih dahulu'
+              : 'Stok Opname'
+          }
           className={`py-2.5 flex flex-col items-center gap-1 border-b-2 transition ${
-            mobileTab === 'stokopname'
+            !mobileAttendanceGate.canAccessMobileOpname
+              ? 'border-transparent text-slate-300 bg-slate-50/70 cursor-not-allowed'
+              : mobileTab === 'stokopname'
               ? 'border-emerald-600 text-emerald-700 bg-emerald-50/60'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          <ClipboardCheck className={`w-4 h-4 ${mobileTab === 'stokopname' ? 'text-emerald-600' : 'text-slate-400'}`} />
+          <span className="relative inline-flex items-center justify-center">
+            <ClipboardCheck
+              className={`w-4 h-4 ${
+                !mobileAttendanceGate.canAccessMobileOpname
+                  ? 'text-slate-300'
+                  : mobileTab === 'stokopname'
+                  ? 'text-emerald-600'
+                  : 'text-slate-400'
+              }`}
+            />
+            {!mobileAttendanceGate.canAccessMobileOpname && (
+              <Lock className="w-2.5 h-2.5 text-rose-500 absolute -top-1 -right-2" />
+            )}
+          </span>
           <span>Opname</span>
         </button>
 
         <button
-          onClick={() => setMobileTab('cekstok')}
+          type="button"
+          disabled={!mobileAttendanceGate.canAccessMobileCekStok}
+          onClick={() => {
+            if (mobileAttendanceGate.canAccessMobileCekStok) setMobileTab('cekstok');
+          }}
+          title={
+            !mobileAttendanceGate.canAccessMobileCekStok
+              ? 'Wajib Check-In absensi terlebih dahulu'
+              : 'Cek Stok'
+          }
           className={`py-2.5 flex flex-col items-center gap-1 border-b-2 transition ${
-            mobileTab === 'cekstok'
+            !mobileAttendanceGate.canAccessMobileCekStok
+              ? 'border-transparent text-slate-300 bg-slate-50/70 cursor-not-allowed'
+              : mobileTab === 'cekstok'
               ? 'border-sky-600 text-sky-700 bg-sky-50/60'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          <Boxes className={`w-4 h-4 ${mobileTab === 'cekstok' ? 'text-sky-600' : 'text-slate-400'}`} />
+          <span className="relative inline-flex items-center justify-center">
+            <Boxes
+              className={`w-4 h-4 ${
+                !mobileAttendanceGate.canAccessMobileCekStok
+                  ? 'text-slate-300'
+                  : mobileTab === 'cekstok'
+                  ? 'text-sky-600'
+                  : 'text-slate-400'
+              }`}
+            />
+            {!mobileAttendanceGate.canAccessMobileCekStok && (
+              <Lock className="w-2.5 h-2.5 text-rose-500 absolute -top-1 -right-2" />
+            )}
+          </span>
           <span>Cek Stok</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setMobileTab('absensi')}
           className={`py-2.5 flex flex-col items-center gap-1 border-b-2 transition ${
             mobileTab === 'absensi'
@@ -1829,22 +1993,128 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         </button>
 
         <button
-          onClick={() => setMobileTab('antrean')}
+          type="button"
+          disabled={!mobileAttendanceGate.canAccessMobileAntrean}
+          onClick={() => {
+            if (mobileAttendanceGate.canAccessMobileAntrean) setMobileTab('antrean');
+          }}
+          title={
+            !mobileAttendanceGate.canAccessMobileAntrean
+              ? mobileAttendanceGate.state === 'CHECKED_OUT'
+                ? 'Terkunci setelah Check-Out — hanya Cek Stok yang dapat diakses'
+                : 'Wajib Check-In absensi terlebih dahulu'
+              : 'Panggil Antrean'
+          }
           className={`py-2.5 flex flex-col items-center gap-1 border-b-2 transition ${
-            mobileTab === 'antrean'
+            !mobileAttendanceGate.canAccessMobileAntrean
+              ? 'border-transparent text-slate-300 bg-slate-50/70 cursor-not-allowed'
+              : mobileTab === 'antrean'
               ? 'border-amber-600 text-amber-700 bg-amber-50/60'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          <Volume2 className={`w-4 h-4 ${mobileTab === 'antrean' ? 'text-amber-600' : 'text-slate-400'}`} />
+          <span className="relative inline-flex items-center justify-center">
+            <Volume2
+              className={`w-4 h-4 ${
+                !mobileAttendanceGate.canAccessMobileAntrean
+                  ? 'text-slate-300'
+                  : mobileTab === 'antrean'
+                  ? 'text-amber-600'
+                  : 'text-slate-400'
+              }`}
+            />
+            {!mobileAttendanceGate.canAccessMobileAntrean && (
+              <Lock className="w-2.5 h-2.5 text-rose-500 absolute -top-1 -right-2" />
+            )}
+          </span>
           <span>Panggil</span>
         </button>
       </div>
 
       {/* Content Area */}
       <div className="flex-1 p-3.5 overflow-y-auto space-y-3 text-xs custom-scrollbar">
+        {/* Mandatory Check-In Gate Status Banner */}
+        {mobileAttendanceGate.state === 'NEEDS_CHECKIN' && (
+          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 space-y-2 shadow-xs">
+            <div className="flex items-start gap-2">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="text-[11px] leading-relaxed">
+                <p className="font-black text-amber-950">
+                  Wajib Check-In Absensi Terlebih Dahulu (Efektif 1 Des 2026)
+                </p>
+                <p className="text-[10px] text-amber-900 mt-0.5">
+                  Fitur Opname, Cek Stok, dan Panggil Antrean terkunci sampai Anda melakukan Check-In hari ini.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleManualRefreshAttendanceGate}
+              disabled={isRefreshingGateSync}
+              className="w-full py-1.5 px-3 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold text-[10px] flex items-center justify-center gap-1.5 transition"
+            >
+              <RefreshCw className={`w-3 h-3 ${isRefreshingGateSync ? 'animate-spin' : ''}`} />
+              <span>{isRefreshingGateSync ? 'Menyinkronkan...' : 'Sinkronkan Status Absensi dari Server'}</span>
+            </button>
+          </div>
+        )}
+
+        {mobileAttendanceGate.state === 'ON_LEAVE' && (
+          <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-950 flex items-start gap-2 shadow-xs">
+            <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+            <div className="text-[11px] leading-relaxed">
+              <p className="font-black">Status Cuti — Fitur Operasional Terkunci</p>
+              <p className="text-[10px] text-indigo-800 mt-0.5">
+                Anda tercatat sedang Cuti hari ini. Menu operasional tidak dapat diakses.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {mobileAttendanceGate.state === 'CHECKED_OUT' && (
+          <div className="p-3 rounded-2xl bg-sky-50 border border-sky-200 text-sky-950 flex items-center justify-between gap-2 shadow-xs">
+            <div className="flex items-start gap-2">
+              <Boxes className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+              <div className="text-[11px] leading-relaxed">
+                <p className="font-black text-sky-950">Mode Pasca Check-Out — Hanya Akses Cek Stok</p>
+                <p className="text-[10px] text-sky-800 mt-0.5">
+                  Anda sudah Check-Out hari ini ({mobileAttendanceGate.todayRecord?.checkInTime}–{mobileAttendanceGate.todayRecord?.checkOutTime} WIB). Opname &amp; Panggil terkunci.
+                </p>
+              </div>
+            </div>
+            {mobileTab !== 'cekstok' && (
+              <button
+                type="button"
+                onClick={() => setMobileTab('cekstok')}
+                className="px-2.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-extrabold text-[10px] shrink-0 transition"
+              >
+                Buka Cek Stok
+              </button>
+            )}
+          </div>
+        )}
+
+        {mobileAttendanceGate.state === 'PRE_ENFORCEMENT' && !dismissedPreGateBanner && (
+          <div className="p-2.5 rounded-2xl bg-slate-900 text-white border border-teal-500/40 flex items-start justify-between gap-2 text-[10px] shadow-xs">
+            <div className="flex items-start gap-2">
+              <Clock className="w-3.5 h-3.5 text-teal-300 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                <strong className="text-teal-300">Info Kebijakan (Mulai 1 Des 2026):</strong> Seluruh akun petugas wajib Check-In absensi sebelum mengakses aplikasi.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedPreGateBanner(true)}
+              className="p-0.5 text-slate-400 hover:text-white shrink-0"
+              aria-label="Tutup pemberitahuan"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* ================= TAB 1: STOK OPNAME (LIVE) ================= */}
-        {mobileTab === 'stokopname' && (
+        {mobileTab === 'stokopname' && mobileAttendanceGate.canAccessMobileOpname && (
           <div className="space-y-3">
             {/* Alarm Peringatan Akun User: Belum Melakukan Stok Opname 4 Bulan Terakhir */}
             {!userOpnameStatus.hasOpnameInLast4Months && (
@@ -3027,7 +3297,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         )}
 
         {/* ================= TAB 2: CEK STOK OBAT ================= */}
-        {mobileTab === 'cekstok' && (
+        {mobileTab === 'cekstok' && mobileAttendanceGate.canAccessMobileCekStok && (
           <div className="space-y-3">
             {mobileScanBanner && (
               <div
@@ -3158,7 +3428,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         )}
 
         {/* ================= TAB 3: PANGGIL ANTREAN ================= */}
-        {mobileTab === 'antrean' && (
+        {mobileTab === 'antrean' && mobileAttendanceGate.canAccessMobileAntrean && (
           <div className="text-center space-y-6 py-6">
             <div className="p-6 bg-slate-900 text-white rounded-3xl space-y-2">
               <span className="text-[10px] uppercase text-slate-400 font-bold">Antrean Sekarang</span>
