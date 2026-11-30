@@ -1098,6 +1098,7 @@ export interface Supplier {
   email?: string;
   licenseNo?: string; // No Izin PBF / Distribusi
   picName?: string; // Nama Sales / PIC
+  paymentTerm?: string; // Termin Pembayaran default supplier (cth: 'Cash / COD', '14 Hari', '30 Hari', '45 Hari', '60 Hari')
   createdAt: string;
 }
 

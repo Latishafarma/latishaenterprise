@@ -19,7 +19,8 @@ import {
   Copy,
   Check,
   AlertCircle,
-  CheckCircle2
+  CheckCircle2,
+  Clock
 } from 'lucide-react';
 import { Supplier } from '../types';
 import {
@@ -29,6 +30,7 @@ import {
   setSupabaseConfig
 } from '../utils/supabaseClient';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
+import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 
 interface SetupSupplierViewProps {
   suppliers: Supplier[];
@@ -75,6 +77,35 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
     text: string;
   } | null>(null);
 
+  // Shared Termin Pembayaran Options (synced with Faktur Pembelian & Catat Hutang Awal via latisha_custom_debt_terms_v1)
+  const DEFAULT_SUPPLIER_TERMS = useMemo(
+    () => [
+      { label: 'Cash / COD', displayLabel: 'Cash / COD (Tunai Saat Terima)', days: 0 },
+      { label: '14 Hari', displayLabel: 'Tempo 14 Hari', days: 14 },
+      { label: '30 Hari', displayLabel: 'Tempo 30 Hari', days: 30 },
+      { label: '60 Hari', displayLabel: 'Tempo 60 Hari', days: 60 }
+    ],
+    []
+  );
+  const [customTerms, setCustomTerms] = useState<{ label: string; days: number }[]>(() => {
+    try {
+      const saved = demoGetItem('latisha_custom_debt_terms_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (t: any) => t && typeof t.label === 'string' && t.label.trim() && Number.isFinite(Number(t.days))
+          );
+        }
+      }
+    } catch {}
+    return [];
+  });
+  const [isAddingCustomTerm, setIsAddingCustomTerm] = useState(false);
+  const [newCustomTermLabel, setNewCustomTermLabel] = useState('');
+  const [newCustomTermDays, setNewCustomTermDays] = useState<number>(45);
+  const [customTermError, setCustomTermError] = useState<string | null>(null);
+
   // Form State
   const [formData, setFormData] = useState({
     name: '',
@@ -82,8 +113,63 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
     phone: '',
     email: '',
     licenseNo: '',
-    picName: ''
+    picName: '',
+    paymentTerm: '30 Hari'
   });
+
+  const allTermOptions = useMemo(() => {
+    const map = new Map<string, { label: string; displayLabel: string; days: number }>();
+    DEFAULT_SUPPLIER_TERMS.forEach((t) => {
+      map.set(t.label.toLowerCase(), t);
+    });
+    customTerms.forEach((t) => {
+      const clean = t.label.trim();
+      const key = clean.toLowerCase();
+      if (key && !map.has(key)) {
+        const d = Math.max(0, Number(t.days) || 0);
+        map.set(key, {
+          label: clean,
+          displayLabel: clean.toLowerCase().includes('hari') || d === 0 ? clean : `${clean} (${d} Hari)`,
+          days: d
+        });
+      }
+    });
+    const curTerm = (formData.paymentTerm || '').trim();
+    if (curTerm && !map.has(curTerm.toLowerCase())) {
+      map.set(curTerm.toLowerCase(), {
+        label: curTerm,
+        displayLabel: curTerm,
+        days: 30
+      });
+    }
+    return Array.from(map.values());
+  }, [DEFAULT_SUPPLIER_TERMS, customTerms, formData.paymentTerm]);
+
+  const handleSaveCustomTerm = () => {
+    setCustomTermError(null);
+    const daysVal = Math.round(Number(newCustomTermDays));
+    if (!Number.isFinite(daysVal) || daysVal < 0) {
+      setCustomTermError('Waktu termin (jumlah hari) harus berupa angka 0 atau lebih.');
+      return;
+    }
+    const labelClean =
+      newCustomTermLabel.trim() || (daysVal === 0 ? 'Cash / COD' : `${daysVal} Hari`);
+
+    const nextCustomList = [
+      ...customTerms.filter((t) => t.label.trim().toLowerCase() !== labelClean.toLowerCase()),
+      ...(DEFAULT_SUPPLIER_TERMS.some((t) => t.label.toLowerCase() === labelClean.toLowerCase())
+        ? []
+        : [{ label: labelClean, days: daysVal }])
+    ];
+
+    setCustomTerms(nextCustomList);
+    try {
+      demoSetItem('latisha_custom_debt_terms_v1', JSON.stringify(nextCustomList));
+    } catch {}
+    setFormData((prev) => ({ ...prev, paymentTerm: labelClean }));
+    setIsAddingCustomTerm(false);
+    setNewCustomTermLabel('');
+  };
 
   const filteredSuppliers = useMemo(() => {
     return suppliers.filter((s) => {
@@ -95,7 +181,8 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
         const matchEmail = (s.email || '').toLowerCase().includes(q);
         const matchPic = (s.picName || '').toLowerCase().includes(q);
         const matchLicense = (s.licenseNo || '').toLowerCase().includes(q);
-        return matchName || matchAddress || matchPhone || matchEmail || matchPic || matchLicense;
+        const matchTerm = (s.paymentTerm || '').toLowerCase().includes(q);
+        return matchName || matchAddress || matchPhone || matchEmail || matchPic || matchLicense || matchTerm;
       }
       return true;
     });
@@ -104,13 +191,16 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
   const handleOpenAddModal = () => {
     setEditingSupplier(null);
     setFormError(null);
+    setIsAddingCustomTerm(false);
+    setCustomTermError(null);
     setFormData({
       name: '',
       address: '',
       phone: '',
       email: '',
       licenseNo: '',
-      picName: ''
+      picName: '',
+      paymentTerm: '30 Hari'
     });
     setShowModal(true);
   };
@@ -118,13 +208,16 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
   const handleOpenEditModal = (supplier: Supplier) => {
     setEditingSupplier(supplier);
     setFormError(null);
+    setIsAddingCustomTerm(false);
+    setCustomTermError(null);
     setFormData({
       name: supplier.name,
       address: supplier.address,
       phone: supplier.phone,
       email: supplier.email || '',
       licenseNo: supplier.licenseNo || '',
-      picName: supplier.picName || ''
+      picName: supplier.picName || '',
+      paymentTerm: supplier.paymentTerm || ''
     });
     setShowModal(true);
   };
@@ -137,6 +230,7 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
     }
 
     setFormError(null);
+    const cleanPaymentTerm = formData.paymentTerm.trim() || undefined;
 
     if (editingSupplier) {
       const updated: Supplier = {
@@ -146,7 +240,8 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
         phone: formData.phone.trim(),
         email: formData.email.trim(),
         licenseNo: formData.licenseNo.trim(),
-        picName: formData.picName.trim()
+        picName: formData.picName.trim(),
+        paymentTerm: cleanPaymentTerm
       };
       onUpdateSupplier(updated);
       setSyncToast({
@@ -164,6 +259,7 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
         email: formData.email.trim(),
         licenseNo: formData.licenseNo.trim(),
         picName: formData.picName.trim(),
+        paymentTerm: cleanPaymentTerm,
         createdAt: new Date().toISOString().split('T')[0]
       };
       onAddSupplier(newSupplier);
@@ -419,13 +515,14 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
                 <th className="p-3">Kontak / Telepon</th>
                 <th className="p-3">No. Izin PBF & Email</th>
                 <th className="p-3">PIC / Salesman</th>
+                <th className="p-3">Termin Pembayaran</th>
                 <th className="p-3 text-center w-24">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredSuppliers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-slate-400">
+                  <td colSpan={8} className="p-8 text-center text-slate-400">
                     <Truck className="w-8 h-8 mx-auto mb-2 opacity-40 text-slate-400" />
                     <p className="font-bold">Belum ada data supplier atau PBF yang ditemukan.</p>
                     <p className="text-[11px] mt-0.5">Klik tombol "+ Tambah Supplier Baru" untuk mendaftarkan rekanan distributor farmasi.</p>
@@ -478,6 +575,16 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
                         </div>
                       ) : (
                         <span className="text-slate-400 text-[10px]">-</span>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      {s.paymentTerm ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[11px] whitespace-nowrap">
+                          <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                          <span>{s.paymentTerm}</span>
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 text-[10px]">Default (30 Hari)</span>
                       )}
                     </td>
                     <td className="p-3 text-center">
@@ -603,18 +710,116 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Nama Kontak Person / Salesman (Opsional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="Contoh: Bpk. Bambang Irawan (Sales Executive)"
-                  value={formData.picName}
-                  onChange={(e) => setFormData({ ...formData, picName: e.target.value })}
-                  className="w-full p-2.5 border rounded-xl font-medium bg-white focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Nama Kontak Person / Salesman (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Contoh: Bpk. Bambang Irawan (Sales Executive)"
+                    value={formData.picName}
+                    onChange={(e) => setFormData({ ...formData, picName: e.target.value })}
+                    className="w-full p-2.5 border rounded-xl font-medium bg-white focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Termin Pembayaran Default
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={formData.paymentTerm}
+                      onChange={(e) => setFormData({ ...formData, paymentTerm: e.target.value })}
+                      className="w-full flex-1 p-2.5 border rounded-xl font-bold bg-white focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    >
+                      <option value="">-- Tidak Ditentukan (Default 30 Hari) --</option>
+                      {allTermOptions.map((opt) => (
+                        <option key={opt.label} value={opt.label}>
+                          {opt.displayLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomTermError(null);
+                        setNewCustomTermLabel('');
+                        setNewCustomTermDays(45);
+                        setIsAddingCustomTerm((prev) => !prev);
+                      }}
+                      title="Tambah jenis atau waktu termin pembayaran baru"
+                      aria-label="Tambah jenis atau waktu termin pembayaran baru"
+                      className={`p-2.5 rounded-xl border font-bold transition cursor-pointer shrink-0 ${
+                        isAddingCustomTerm
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300'
+                      }`}
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    Otomatis mengisi Termin &amp; Tanggal Jatuh Tempo saat memilih supplier di Faktur Pembelian &amp; Hutang Awal.
+                  </p>
+                </div>
               </div>
+
+              {isAddingCustomTerm && (
+                <div className="p-3.5 bg-sky-50/80 border border-sky-200 rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-sky-900 text-[11px]">
+                      Tambah Jenis / Waktu Termin Pembayaran Baru
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingCustomTerm(false)}
+                      className="text-slate-400 hover:text-slate-600 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div className="sm:col-span-6">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                        Nama / Jenis Termin (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Cth: 45 Hari / Tempo 21 Hari / Net 90"
+                        value={newCustomTermLabel}
+                        onChange={(e) => setNewCustomTermLabel(e.target.value)}
+                        className="w-full p-2 border border-sky-200 rounded-lg bg-white text-xs font-bold focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                        Waktu (Hari) *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={newCustomTermDays}
+                        onChange={(e) => setNewCustomTermDays(Number(e.target.value))}
+                        className="w-full p-2 border border-sky-200 rounded-lg bg-white text-xs font-mono font-bold focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="button"
+                        onClick={handleSaveCustomTerm}
+                        className="w-full py-2 px-3 bg-sky-600 hover:bg-sky-700 text-white rounded-lg font-bold text-xs transition cursor-pointer"
+                      >
+                        Simpan Termin
+                      </button>
+                    </div>
+                  </div>
+                  {customTermError && (
+                    <p className="text-[11px] font-bold text-rose-600">{customTermError}</p>
+                  )}
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
                 <button

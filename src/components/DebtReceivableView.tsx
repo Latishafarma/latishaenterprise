@@ -867,12 +867,26 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const parseTermDays = (termStr: string, customList = customDebtTerms): number => {
     const clean = (termStr || '').trim();
     if (!clean) return 0;
-    const allKnown = [...DEFAULT_DEBT_TERMS, ...customList];
-    const matched = allKnown.find((t) => t.label.toLowerCase() === clean.toLowerCase());
+    let storedCustom: { label: string; days: number }[] = [];
+    try {
+      const saved = demoGetItem('latisha_custom_debt_terms_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          storedCustom = parsed.filter(
+            (t: any) => t && typeof t.label === 'string' && t.label.trim() && Number.isFinite(Number(t.days))
+          );
+        }
+      }
+    } catch {}
+    const allKnown = [...DEFAULT_DEBT_TERMS, ...customList, ...storedCustom];
+    const matched = allKnown.find((t) => t.label.trim().toLowerCase() === clean.toLowerCase());
     if (matched) return Math.max(0, Number(matched.days) || 0);
     if (/cod|cash|tunai/i.test(clean)) return 0;
     const dayMatch = clean.match(/(\d+)\s*hari/i);
     if (dayMatch) return parseInt(dayMatch[1], 10);
+    const netMatch = clean.match(/net\s*(\d+)/i);
+    if (netMatch) return parseInt(netMatch[1], 10);
     const weekMatch = clean.match(/(\d+)\s*minggu/i);
     if (weekMatch) return parseInt(weekMatch[1], 10) * 7;
     const monthMatch = clean.match(/(\d+)\s*bulan/i);
@@ -1926,16 +1940,20 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   };
 
   const handleSelectOpeningSupplier = (sup: Supplier) => {
+    const supplierTerm = (sup.paymentTerm || '').trim();
     setOpeningDebtForm((prev) => {
       const prevMatched = suppliers.find((s) => s.id === prev.selectedSupplierId);
       const shouldUpdateSalesman =
         !prev.salesman.trim() || prev.salesman === (prevMatched?.picName || '');
+      const nextTerm = supplierTerm || prev.term;
       return {
         ...prev,
         supplierMode: 'master',
         selectedSupplierId: sup.id,
         pbfName: sup.name,
-        salesman: shouldUpdateSalesman ? sup.picName || '' : prev.salesman
+        salesman: shouldUpdateSalesman ? sup.picName || '' : prev.salesman,
+        term: nextTerm,
+        dueDate: supplierTerm ? calculateDueDateByTerm(prev.date, nextTerm) : prev.dueDate
       };
     });
     setOpeningSupplierSearch(sup.name);
@@ -5495,6 +5513,11 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 font-bold text-slate-800 truncate">
                                     <span className="truncate">{sup.name}</span>
+                                    {sup.paymentTerm && (
+                                      <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded shrink-0">
+                                        {sup.paymentTerm}
+                                      </span>
+                                    )}
                                     {sup.picName && (
                                       <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded shrink-0">
                                         PIC: {sup.picName}
@@ -5523,6 +5546,11 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                           <Building2 className="w-3 h-3" />
                           {selectedOpeningSupplier.name}
                         </span>
+                        {selectedOpeningSupplier.paymentTerm && (
+                          <span className="px-1.5 py-0.2 bg-amber-50 text-amber-700 border border-amber-200 rounded font-bold">
+                            Termin: {selectedOpeningSupplier.paymentTerm}
+                          </span>
+                        )}
                         {selectedOpeningSupplier.picName && (
                           <span>PIC: {selectedOpeningSupplier.picName}</span>
                         )}

@@ -11241,6 +11241,7 @@ export function supplierToSupabaseRow(s: Supplier): Record<string, any> {
     email: s.email || '',
     license_no: s.licenseNo || '',
     pic_name: s.picName || '',
+    payment_term: s.paymentTerm || '',
     created_at_date: s.createdAt || new Date().toISOString().split('T')[0],
     updated_at: new Date().toISOString()
   };
@@ -11253,6 +11254,8 @@ export function supabaseRowToSupplier(row: Record<string, any>): Supplier {
       ? rawCreated.split('T')[0].split(' ')[0]
       : new Date().toISOString().split('T')[0];
 
+  const rawTerm = String(row.payment_term ?? row.paymentTerm ?? row.termin_pembayaran ?? '').trim();
+
   return {
     id: String(row.id || `SUP-${Date.now().toString().slice(-4)}`),
     name: String(row.name || 'Supplier / PBF'),
@@ -11261,6 +11264,7 @@ export function supabaseRowToSupplier(row: Record<string, any>): Supplier {
     email: row.email ? String(row.email) : '',
     licenseNo: String(row.license_no ?? row.licenseNo ?? ''),
     picName: String(row.pic_name ?? row.picName ?? ''),
+    paymentTerm: rawTerm || undefined,
     createdAt: createdStr
   };
 }
@@ -11381,7 +11385,17 @@ export async function syncSupplierToSupabase(
     const result = await Promise.race([upsertPromise, timeoutPromise]);
     if (timeoutHandle) clearTimeout(timeoutHandle);
 
-    const { error } = result as { error: { message: string; code?: string } | null };
+    let { error } = result as { error: { message: string; code?: string } | null };
+    if (error && /payment_term/i.test(error.message || '')) {
+      const { payment_term: _omitTerm, ...fallbackRow } = row;
+      const retryRes = await client
+        .from(tableName)
+        .upsert(fallbackRow, { onConflict: 'id' })
+        .select('id')
+        .limit(1);
+      error = retryRes.error as { message: string; code?: string } | null;
+    }
+
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
@@ -11437,7 +11451,13 @@ export async function seedSuppliersToSupabase(
     const result = await Promise.race([upsertPromise, timeoutPromise]);
     if (timeoutHandle) clearTimeout(timeoutHandle);
 
-    const { error } = result as { error: { message: string; code?: string } | null };
+    let { error } = result as { error: { message: string; code?: string } | null };
+    if (error && /payment_term/i.test(error.message || '')) {
+      const fallbackRows = rows.map(({ payment_term: _omitTerm, ...rest }) => rest);
+      const retryRes = await client.from(tableName).upsert(fallbackRows, { onConflict: 'id' });
+      error = retryRes.error as { message: string; code?: string } | null;
+    }
+
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
@@ -11540,6 +11560,7 @@ CREATE TABLE IF NOT EXISTS supplier (
   email VARCHAR(150),
   license_no VARCHAR(150),
   pic_name VARCHAR(255),
+  payment_term VARCHAR(100),
   created_at_date VARCHAR(50),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -11549,6 +11570,7 @@ CREATE TABLE IF NOT EXISTS supplier (
 ALTER TABLE supplier ADD COLUMN IF NOT EXISTS email VARCHAR(150);
 ALTER TABLE supplier ADD COLUMN IF NOT EXISTS license_no VARCHAR(150);
 ALTER TABLE supplier ADD COLUMN IF NOT EXISTS pic_name VARCHAR(255);
+ALTER TABLE supplier ADD COLUMN IF NOT EXISTS payment_term VARCHAR(100);
 ALTER TABLE supplier ADD COLUMN IF NOT EXISTS created_at_date VARCHAR(50);
 ALTER TABLE supplier ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 

@@ -138,15 +138,30 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   const parseTermDays = (termStr: string, customList = customInvoiceTerms): number => {
     const clean = (termStr || '').trim();
     if (!clean) return 0;
+    let storedCustom: { label: string; days: number }[] = [];
+    try {
+      const saved = demoGetItem('latisha_custom_debt_terms_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          storedCustom = parsed.filter(
+            (t: any) => t && typeof t.label === 'string' && t.label.trim() && Number.isFinite(Number(t.days))
+          );
+        }
+      }
+    } catch {}
     const allKnown = [
       ...DEFAULT_INVOICE_TERMS.map((t) => ({ label: t.label, days: t.days })),
-      ...customList
+      ...customList,
+      ...storedCustom
     ];
-    const matched = allKnown.find((t) => t.label.toLowerCase() === clean.toLowerCase());
+    const matched = allKnown.find((t) => t.label.trim().toLowerCase() === clean.toLowerCase());
     if (matched) return Math.max(0, Number(matched.days) || 0);
     if (/cod|cash|tunai/i.test(clean)) return 0;
     const dayMatch = clean.match(/(\d+)\s*hari/i);
     if (dayMatch) return parseInt(dayMatch[1], 10);
+    const netMatch = clean.match(/net\s*(\d+)/i);
+    if (netMatch) return parseInt(netMatch[1], 10);
     const weekMatch = clean.match(/(\d+)\s*minggu/i);
     if (weekMatch) return parseInt(weekMatch[1], 10) * 7;
     const monthMatch = clean.match(/(\d+)\s*bulan/i);
@@ -289,11 +304,17 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   const handleSelectSupplier = (s: Supplier) => {
     setSelectedSupplierObj(s);
     setSupplierSearch(s.name);
-    setForm((prev) => ({
-      ...prev,
-      pbfName: s.name,
-      salesman: s.picName || prev.salesman
-    }));
+    const supplierTerm = (s.paymentTerm || '').trim();
+    setForm((prev) => {
+      const nextTerm = supplierTerm || prev.term;
+      return {
+        ...prev,
+        pbfName: s.name,
+        salesman: s.picName || prev.salesman,
+        term: nextTerm,
+        dueDate: supplierTerm ? calculateDueDate(prev.date, nextTerm) : prev.dueDate
+      };
+    });
     setIsSupplierDropdownOpen(false);
   };
 
@@ -607,6 +628,17 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     diskonTotalPersen: 0
   });
   const [receiveItems, setReceiveItems] = useState<PurchaseItem[]>([]);
+
+  const receiveTermOptions = useMemo(() => {
+    const curTerm = (receiveForm.term || '').trim();
+    if (!curTerm || allInvoiceTermOptions.some((opt) => opt.label.toLowerCase() === curTerm.toLowerCase())) {
+      return allInvoiceTermOptions;
+    }
+    return [
+      ...allInvoiceTermOptions,
+      { label: curTerm, displayLabel: curTerm, days: parseTermDays(curTerm) }
+    ];
+  }, [allInvoiceTermOptions, receiveForm.term]);
 
   // Multi-select Petugas Penerima Barang dropdown state
   const [selectedReceiveStaff, setSelectedReceiveStaff] = useState<string[]>(() =>
@@ -1285,6 +1317,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     const matchedSup = suppliers.find(
       (s) => s.id === po.supplierId || s.name.toLowerCase() === (po.supplierName || '').toLowerCase()
     );
+    const resolvedTerm = (matchedSup?.paymentTerm || '').trim() || '30 Hari';
     const defaultStaff = getDefaultSelectedStaff();
     setReceivingSourcePoId(po.id);
     setReceivingDraftInvoiceId(null);
@@ -1296,8 +1329,8 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       pbfName: po.supplierName || '',
       invoiceNo: '',
       date: now,
-      term: '30 Hari',
-      dueDate: calculateDueDate(now, '30 Hari'),
+      term: resolvedTerm,
+      dueDate: calculateDueDate(now, resolvedTerm),
       salesman: matchedSup?.picName || '',
       receivedBy: defaultStaff.join('; '),
       notes: po.notes ? `Penerimaan dari ${po.poNumber} - ${po.notes}` : `Penerimaan dari ${po.poNumber}`,
@@ -1370,14 +1403,20 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     const matchedSup = suppliers.find(
       (s) => s.id === foundPo.supplierId || s.name.toLowerCase() === (foundPo.supplierName || '').toLowerCase()
     );
-    setReceiveForm((prev) => ({
-      ...prev,
-      pbfName: foundPo.supplierName || prev.pbfName,
-      salesman: matchedSup?.picName || prev.salesman,
-      notes: foundPo.notes
-        ? `Penerimaan dari ${foundPo.poNumber} - ${foundPo.notes}`
-        : `Penerimaan dari ${foundPo.poNumber}`
-    }));
+    const supplierTerm = (matchedSup?.paymentTerm || '').trim();
+    setReceiveForm((prev) => {
+      const nextTerm = supplierTerm || prev.term;
+      return {
+        ...prev,
+        pbfName: foundPo.supplierName || prev.pbfName,
+        salesman: matchedSup?.picName || prev.salesman,
+        term: nextTerm,
+        dueDate: supplierTerm ? calculateDueDate(prev.date, nextTerm) : prev.dueDate,
+        notes: foundPo.notes
+          ? `Penerimaan dari ${foundPo.poNumber} - ${foundPo.notes}`
+          : `Penerimaan dari ${foundPo.poNumber}`
+      };
+    });
     setReceiveSupplierSearch(foundPo.supplierName || '');
     setReceiveItems(mapPoToReceiveItems(foundPo));
   };
@@ -2774,11 +2813,18 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                             onClick={() => handleSelectSupplier(s)}
                             className="p-2.5 hover:bg-teal-50 cursor-pointer transition text-left"
                           >
-                            <div className="font-bold text-slate-800 flex items-center justify-between">
-                              <span>{s.name}</span>
-                              <span className="text-[9px] font-mono px-1.5 py-0.2 bg-teal-100 text-teal-700 rounded">
-                                {s.id}
-                              </span>
+                            <div className="font-bold text-slate-800 flex items-center justify-between gap-1.5">
+                              <span className="truncate">{s.name}</span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {s.paymentTerm && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded">
+                                    {s.paymentTerm}
+                                  </span>
+                                )}
+                                <span className="text-[9px] font-mono px-1.5 py-0.2 bg-teal-100 text-teal-700 rounded">
+                                  {s.id}
+                                </span>
+                              </div>
                             </div>
                             <div className="text-[10px] text-slate-500 truncate mt-0.5">{s.address}</div>
                             {s.phone && (
@@ -2796,9 +2842,14 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
 
                   {/* Selected Supplier Details Snippet */}
                   {selectedSupplierObj && (
-                    <div className="mt-1 text-[10px] text-slate-500 flex items-center gap-1 truncate">
+                    <div className="mt-1 text-[10px] text-slate-500 flex items-center gap-1.5 truncate">
                       <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
                       <span className="truncate">{selectedSupplierObj.address}</span>
+                      {selectedSupplierObj.paymentTerm && (
+                        <span className="shrink-0 px-1.5 py-0.2 bg-amber-50 text-amber-700 border border-amber-200 rounded font-bold">
+                          Termin: {selectedSupplierObj.paymentTerm}
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
@@ -3582,17 +3633,30 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                           <div
                             key={s.id}
                             onClick={() => {
-                              setReceiveForm((prev) => ({
-                                ...prev,
-                                pbfName: s.name,
-                                salesman: s.picName || prev.salesman
-                              }));
+                              const supplierTerm = (s.paymentTerm || '').trim();
+                              setReceiveForm((prev) => {
+                                const nextTerm = supplierTerm || prev.term;
+                                return {
+                                  ...prev,
+                                  pbfName: s.name,
+                                  salesman: s.picName || prev.salesman,
+                                  term: nextTerm,
+                                  dueDate: supplierTerm ? calculateDueDate(prev.date, nextTerm) : prev.dueDate
+                                };
+                              });
                               setReceiveSupplierSearch(s.name);
                               setIsReceiveSupplierOpen(false);
                             }}
                             className="p-2.5 hover:bg-emerald-50 cursor-pointer transition"
                           >
-                            <div className="font-bold text-slate-800">{s.name}</div>
+                            <div className="font-bold text-slate-800 flex items-center justify-between gap-1.5">
+                              <span className="truncate">{s.name}</span>
+                              {s.paymentTerm && (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded shrink-0">
+                                  {s.paymentTerm}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[10px] text-slate-500 truncate">{s.address}</div>
                           </div>
                         ))
@@ -3650,7 +3714,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                     }}
                     className="w-full p-2.5 border rounded-xl font-bold bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                   >
-                    {allInvoiceTermOptions.map((opt) => (
+                    {receiveTermOptions.map((opt) => (
                       <option key={opt.label} value={opt.label}>
                         {opt.displayLabel}
                       </option>
