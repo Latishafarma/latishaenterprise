@@ -24,6 +24,7 @@ import {
   resolveTransactionStaffFees
 } from './serviceFeeHelper';
 import { getDeletedIdsSet } from './deletionRegistry';
+import { isOpeningReceivableTransaction } from './supabaseClient';
 import {
   buildStaffPayrollSummary,
   loadLocalPayrollConfig
@@ -418,8 +419,11 @@ export function calculateWpOpProductTax(params: {
   let globalWpOpProductPeriod = 0;
 
   const mixedAndExcludedItems: PphMixedTransactionExclusionItem[] = [];
+  const deletedTrxIds = getDeletedIdsSet('transactions');
 
   (transactions || []).forEach((trx) => {
+    if (!trx?.id || deletedTrxIds.has(String(trx.id).trim())) return;
+    if (isOpeningReceivableTransaction(trx)) return;
     const trxYmd = normalizeTransactionDateToYMD(trx.date);
     if (!trxYmd) return;
 
@@ -708,6 +712,8 @@ export function calculatePph21Breakdown(params: {
 
   // Fallback untuk transaksi POS aktif dalam periode yang belum tercatat di ledger
   (transactions || []).forEach((trx) => {
+    if (!trx?.id || deletedTrxIds.has(String(trx.id).trim())) return;
+    if (isOpeningReceivableTransaction(trx)) return;
     if (trx.status === 'Dibatalkan' || trx.status === 'Diretur') return;
     if (trxIdsCoveredByLedger.has(trx.id)) return;
     const d = normalizeTransactionDateToYMD(trx.date);

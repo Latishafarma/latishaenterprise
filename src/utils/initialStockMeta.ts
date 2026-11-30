@@ -1,6 +1,10 @@
 import { Medicine, MedicineBatch, StockMutation, StockOpnameRecord } from '../types';
 import { demoGetItem, demoSetItem } from './demoSandbox';
-import { getDeletedIdsSet, getDeletedOpnameRefsSet } from './deletionRegistry';
+import { getDeletedIdsSet } from './deletionRegistry';
+import {
+  getCancelledOrDeletedOpnameRefsSet,
+  normalizeOpnameRefKey
+} from './opnameReportHelper';
 
 export interface MedicineInitialStockBatchRecord {
   batchNo: string;
@@ -154,23 +158,25 @@ export function findLatestStokAwalMetaFromOpnameRecords(
   medId: string,
   opnameRecords: StockOpnameRecord[] = [],
   excludeRecordId?: string,
-  excludeRefNo?: string
+  excludeRefNo?: string,
+  stockMutations: StockMutation[] = []
 ): MedicineInitialStockMeta | null {
   const cleanId = String(medId || '').trim();
   if (!cleanId || !Array.isArray(opnameRecords) || opnameRecords.length === 0) return null;
 
   const deletedIds = getDeletedIdsSet('opname_records');
-  const deletedRefs = getDeletedOpnameRefsSet();
+  const deletedRefs = getCancelledOrDeletedOpnameRefsSet(stockMutations);
   const cleanExcludeId = String(excludeRecordId || '').trim();
-  const cleanExcludeRef = String(excludeRefNo || '').trim();
+  const cleanExcludeRefKey = normalizeOpnameRefKey(excludeRefNo);
 
   let best: { meta: MedicineInitialStockMeta; ts: number; orderIdx: number } | null = null;
 
   opnameRecords.forEach((rec, idx) => {
     const recId = String(rec.id || '').trim();
     const recRef = String(rec.refNo || '').trim();
+    const recRefKey = normalizeOpnameRefKey(recRef);
     if (!recId || deletedIds.has(recId) || (cleanExcludeId && recId === cleanExcludeId)) return;
-    if (recRef && (deletedRefs.has(recRef) || (cleanExcludeRef && recRef === cleanExcludeRef))) return;
+    if (recRefKey && (deletedRefs.has(recRefKey) || (cleanExcludeRefKey && recRefKey === cleanExcludeRefKey))) return;
     if (!isStokAwalOpnameRecord(rec)) return;
     if (!Array.isArray(rec.items)) return;
 
@@ -233,10 +239,16 @@ export function resolveMedicineInitialStockInfo(
 
   if (!med || !med.id) return empty;
 
-  const deletedRefs = getDeletedOpnameRefsSet();
+  const deletedRefs = getCancelledOrDeletedOpnameRefsSet(stockMutations);
 
   // 1. Check active (non-deleted) STOK_AWAL opname records
-  const fromOpname = findLatestStokAwalMetaFromOpnameRecords(med.id, opnameRecords);
+  const fromOpname = findLatestStokAwalMetaFromOpnameRecords(
+    med.id,
+    opnameRecords,
+    undefined,
+    undefined,
+    stockMutations
+  );
 
   // 2. Check medicine-level fields + local storage cache (skip if its refNo was deleted)
   const localMeta = getLocalMedicineInitialStockMeta(med.id);
@@ -258,8 +270,9 @@ export function resolveMedicineInitialStockInfo(
       }
     : localMeta;
 
+  const rawMedRefKey = normalizeOpnameRefKey(rawMedMeta?.refNo);
   const validMedMeta =
-    rawMedMeta && (!rawMedMeta.refNo || !deletedRefs.has(rawMedMeta.refNo))
+    rawMedMeta && (!rawMedRefKey || !deletedRefs.has(rawMedRefKey))
       ? rawMedMeta
       : null;
 
@@ -280,10 +293,11 @@ export function resolveMedicineInitialStockInfo(
       if (String(m.medicineId || '').trim() !== med.id) return;
       if (m.type !== 'STOK_AWAL') return;
       const rn = String(m.refNo || '').trim();
+      const rnKey = normalizeOpnameRefKey(rn);
       const isFromOpname =
-        rn.toUpperCase().startsWith('SO-') || /stok opname/i.test(String(m.ket || ''));
+        rnKey.startsWith('SO-') || /stok opname/i.test(String(m.ket || ''));
       if (!isFromOpname) return;
-      if (rn && deletedRefs.has(rn)) return;
+      if (rnKey && deletedRefs.has(rnKey)) return;
 
       const combinedTs = [String(m.date || '').trim(), String(m.time || '').trim()]
         .filter(Boolean)

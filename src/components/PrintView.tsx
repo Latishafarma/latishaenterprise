@@ -7,6 +7,8 @@ import {
   computeDisposalRecordTotalLoss,
   summarizeDisposalLosses
 } from '../utils/disposalLossHelper';
+import { buildUnifiedActiveOpnameRecords } from '../utils/opnameReportHelper';
+import { isOpeningReceivableTransaction } from '../utils/supabaseClient';
 import {
   getSavedPharmacyProfile,
   getSavedAPJProfile,
@@ -2439,13 +2441,19 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       if (savedMeds) medicinesList = JSON.parse(savedMeds);
       const savedMuts = demoGetItem('latisha_stock_mutations');
       if (savedMuts) stockMutationsList = JSON.parse(savedMuts);
-      const savedOpnames = demoGetItem('latisha_stock_opnames');
+      const savedOpnames =
+        demoGetItem('latisha_stock_opname_records') || demoGetItem('latisha_stock_opnames');
       if (savedOpnames) opnameRecordsList = JSON.parse(savedOpnames);
       const savedDisposals = demoGetItem('latisha_product_disposal_history');
       if (savedDisposals) disposalRecordsList = JSON.parse(savedDisposals);
     } catch (e) {}
 
+    const deletedTrxIdsGlobal = getDeletedIdsSet('transactions');
+    const deletedRmeIdsGlobal = getDeletedIdsSet('rme_records');
+
     const filteredTrx = transactions.filter((t) => {
+      if (!t?.id || deletedTrxIdsGlobal.has(String(t.id).trim())) return false;
+      if (isOpeningReceivableTransaction(t)) return false;
       if (t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
       const d = normalizeTransactionDateToYMD(t.date);
       return (!startDate || d >= startDate) && (!endDate || d <= endDate);
@@ -2455,14 +2463,25 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const totalHpp = filteredTrx.reduce((acc, t) => acc + t.hppTotal, 0);
     const grossProfit = totalOmzet - totalHpp;
 
-    const filteredOpnamesPrint = opnameRecordsList.filter((rec) => {
+    const activeOpnamesPrint = buildUnifiedActiveOpnameRecords({
+      opnameRecords: opnameRecordsList,
+      stockMutations: stockMutationsList,
+      medicines: medicinesList,
+      defaultBranchName: pharmacyProfile.name || 'Apotek Latisha Farma'
+    });
+    const filteredOpnamesPrint = activeOpnamesPrint.filter((rec) => {
       const d = normalizeTransactionDateToYMD(rec.date);
       return (!startDate || d >= startDate) && (!endDate || d <= endDate);
     });
-    const netOpnameNominalPrint = filteredOpnamesPrint.reduce(
-      (acc, r) => acc + (Number(r.netNominalDiff) || 0),
+    const totalOpnameSurplusPrint = filteredOpnamesPrint.reduce(
+      (acc, r) => acc + (Number(r.totalSurplusNominal) || 0),
       0
     );
+    const totalOpnameDeficitPrint = filteredOpnamesPrint.reduce(
+      (acc, r) => acc + (Number(r.totalDeficitNominal) || 0),
+      0
+    );
+    const netOpnameNominalPrint = totalOpnameSurplusPrint - totalOpnameDeficitPrint;
 
     const unifiedDisposalPrint = buildUnifiedDisposalLossRecords({
       disposalRecords: disposalRecordsList,
@@ -2509,6 +2528,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       const activeLedgerTrxIds = new Set(activeLedgerEntries.map((e) => e.transaction_id));
 
       const filteredRme = rmeRecords.filter((r) => {
+        if (!r?.id || deletedRmeIdsGlobal.has(String(r.id).trim())) return false;
         const d = normalizeTransactionDateToYMD(r.date);
         return (!startDate || d >= startDate) && (!endDate || d <= endDate);
       });
@@ -2610,6 +2630,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         {renderFloatingTopBar(
           tabParam === 'fee-medis'
             ? 'Rekap Gaji, Fee, dan Lembur Hari Minggu'
+            : tabParam === 'hasil-stokopname'
+            ? 'Laporan Hasil Stok Opname & Nominal Selisih'
             : tabParam === 'kerugian-pemusnahan'
             ? 'Laporan Beban Kerugian Pemusnahan Obat (HPP)'
             : 'Laporan Keuangan & Rekapitulasi'
@@ -2646,6 +2668,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <div className="mt-2 inline-block px-4 py-1 bg-emerald-50 text-emerald-900 rounded-full font-black text-xs uppercase border border-emerald-300">
                 {tabParam === 'fee-medis'
                   ? 'REKAPITULASI GAJI, FEE LAYANAN MEDIS, DAN LEMBUR HARI MINGGU'
+                  : tabParam === 'hasil-stokopname'
+                  ? 'LAPORAN HASIL STOK OPNAME & NOMINAL SELISIH (HPP)'
                   : tabParam === 'kerugian-pemusnahan'
                   ? 'LAPORAN BEBAN KERUGIAN PEMUSNAHAN OBAT ED / RUSAK (HPP)'
                   : 'LAPORAN KEUANGAN RESMI & REKAPITULASI PELAYANAN'}
@@ -2832,9 +2856,97 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 )}
               </div>
             </>
-          ) : (
+          ) : tabParam === 'hasil-stokopname' ? (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <span className="text-[10px] text-slate-500 uppercase block font-bold">Total Sesi Opname</span>
+                  <span className="text-sm font-black font-mono text-slate-900 mt-1 block">
+                    {filteredOpnamesPrint.length} Sesi
+                  </span>
+                </div>
+                <div className="p-3 bg-blue-50 rounded-xl border border-blue-200">
+                  <span className="text-[10px] text-blue-700 uppercase block font-bold">Selisih Lebih (+)</span>
+                  <span className="text-sm font-black font-mono text-blue-800 mt-1 block">
+                    +Rp {totalOpnameSurplusPrint.toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div className="p-3 bg-rose-50 rounded-xl border border-rose-200">
+                  <span className="text-[10px] text-rose-700 uppercase block font-bold">Selisih Kurang (-)</span>
+                  <span className="text-sm font-black font-mono text-rose-800 mt-1 block">
+                    -Rp {totalOpnameDeficitPrint.toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
+                  <span className="text-[10px] text-emerald-800 uppercase block font-bold">Selisih Bersih (HPP)</span>
+                  <span className={`text-sm font-black font-mono mt-1 block ${netOpnameNominalPrint >= 0 ? 'text-emerald-800' : 'text-rose-700'}`}>
+                    {netOpnameNominalPrint >= 0 ? '+' : '-'}Rp {Math.abs(netOpnameNominalPrint).toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <h3 className="font-bold text-xs uppercase tracking-wider text-slate-800">
+                  Rincian Sesi Stok Opname Aktif ({startDate} s.d. {endDate}):
+                </h3>
+                {filteredOpnamesPrint.length === 0 ? (
+                  <p className="p-4 text-center text-slate-500 border border-dashed rounded-xl">
+                    Tidak ada riwayat stok opname aktif pada periode {startDate} s.d. {endDate}.
+                  </p>
+                ) : (
+                  filteredOpnamesPrint.map((rec) => (
+                    <div key={rec.id} className="border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="p-2.5 bg-slate-100 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2 text-[11px]">
+                        <div>
+                          <span className="font-mono font-black text-indigo-800 mr-2">{rec.refNo}</span>
+                          <span className="font-bold text-slate-800">{rec.date} · {rec.time}</span>
+                          <span className="ml-2 text-slate-600">Petugas: <strong>{rec.petugas}</strong></span>
+                        </div>
+                        <div className="font-mono font-black">
+                          Selisih Bersih:{' '}
+                          <span className={rec.netNominalDiff >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                            {rec.netNominalDiff >= 0 ? '+' : '-'}Rp {Math.abs(rec.netNominalDiff).toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      </div>
+                      <table className="w-full text-left text-[11px] border-collapse">
+                        <thead className="bg-slate-50 font-bold text-[10px] uppercase text-slate-600">
+                          <tr>
+                            <th className="p-2 border">Nama Obat</th>
+                            <th className="p-2 border text-center">Sistem</th>
+                            <th className="p-2 border text-center">Fisik</th>
+                            <th className="p-2 border text-center">Selisih</th>
+                            <th className="p-2 border text-right">HPP</th>
+                            <th className="p-2 border text-right">Nominal Selisih</th>
+                            <th className="p-2 border">Keterangan</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y text-slate-700">
+                          {(rec.items || []).map((it, idx) => (
+                            <tr key={`${rec.id}-${idx}`}>
+                              <td className="p-2 border font-bold text-slate-900">{it.medicineName}</td>
+                              <td className="p-2 border text-center font-mono">{it.systemStock} {it.unit}</td>
+                              <td className="p-2 border text-center font-mono font-bold">{it.physicalStock} {it.unit}</td>
+                              <td className="p-2 border text-center font-mono font-bold">
+                                {it.difference > 0 ? `+${it.difference}` : it.difference} {it.unit}
+                              </td>
+                              <td className="p-2 border text-right font-mono">Rp {it.hpp.toLocaleString('id-ID')}</td>
+                              <td className={`p-2 border text-right font-mono font-bold ${it.nominalDiffHpp > 0 ? 'text-blue-700' : it.nominalDiffHpp < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                {it.nominalDiffHpp >= 0 ? '+' : '-'}Rp {Math.abs(it.nominalDiffHpp).toLocaleString('id-ID')}
+                              </td>
+                              <td className="p-2 border text-slate-600">{it.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                   <span className="text-[10px] text-slate-500 uppercase block font-bold">Total Omzet Penjualan</span>
                   <span className="text-sm font-black font-mono text-slate-900 mt-1 block">
@@ -2847,6 +2959,12 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     Rp {totalHpp.toLocaleString('id-ID')}
                   </span>
                 </div>
+                <div className="p-3 bg-indigo-50 rounded-xl border border-indigo-200">
+                  <span className="text-[10px] text-indigo-800 uppercase block font-bold">Selisih Stok Opname</span>
+                  <span className={`text-sm font-black font-mono mt-1 block ${netOpnameNominalPrint >= 0 ? 'text-indigo-800' : 'text-rose-700'}`}>
+                    {netOpnameNominalPrint >= 0 ? '+' : '-'}Rp {Math.abs(netOpnameNominalPrint).toLocaleString('id-ID')}
+                  </span>
+                </div>
                 <div className="p-3 bg-rose-50 rounded-xl border border-rose-200">
                   <span className="text-[10px] text-rose-800 uppercase block font-bold">Beban Pemusnahan (HPP)</span>
                   <span className="text-sm font-black font-mono text-rose-700 mt-1 block">
@@ -2854,7 +2972,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                   </span>
                 </div>
                 <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-                  <span className="text-[10px] text-emerald-800 uppercase block font-bold">Laba Setelah Pemusnahan</span>
+                  <span className="text-[10px] text-emerald-800 uppercase block font-bold">Laba Setelah Penyesuaian</span>
                   <span className={`text-sm font-black font-mono mt-1 block ${estimatedNetProfitPrint < 0 ? 'text-rose-700' : 'text-emerald-800'}`}>
                     {estimatedNetProfitPrint < 0 ? '-' : ''}Rp {Math.abs(estimatedNetProfitPrint).toLocaleString('id-ID')}
                   </span>
@@ -3525,7 +3643,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       if (savedRme) rmeRecords = JSON.parse(savedRme);
     } catch (e) {}
 
+    const deletedRmeIdsMorbid = getDeletedIdsSet('rme_records');
     const filteredRecords = rmeRecords.filter((ex) => {
+      if (!ex?.id || deletedRmeIdsMorbid.has(String(ex.id).trim())) return false;
       const matchDate = (!startDate || ex.date >= startDate) && (!endDate || ex.date <= endDate);
       return matchDate;
     });

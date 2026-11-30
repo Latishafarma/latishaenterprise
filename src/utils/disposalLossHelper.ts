@@ -97,6 +97,8 @@ export function buildUnifiedDisposalLossRecords(params: {
   disposalRecords.forEach((rec) => {
     if (!rec || !rec.id) return;
     if (deletedIds.has(String(rec.id).trim())) return;
+    const rawBaKey = String(rec.baNumber || '').trim().toUpperCase();
+    if (rawBaKey && deletedBaSet.has(rawBaKey)) return;
     const normalizedItems: ProductDisposalItem[] = (Array.isArray(rec.items) ? rec.items : []).map(
       (it) => {
         const qty = Math.max(0, Math.round(Number(it.qty) || 0));
@@ -393,7 +395,14 @@ export function createDisposedBatchMatcher(params: {
     }
   };
 
+  const deletedIds = getDeletedIdsSet('disposal_records');
+  const deletedBaSet = getDeletedDisposalBaSet();
+
   disposalHistory.forEach((rec) => {
+    if (!rec || !rec.id) return;
+    if (deletedIds.has(String(rec.id).trim())) return;
+    const rawBaKey = String(rec.baNumber || '').trim().toUpperCase();
+    if (rawBaKey && deletedBaSet.has(rawBaKey)) return;
     (rec.items || []).forEach((it) => {
       registerDisposedItem({
         medicineId: it.medicineId,
@@ -404,7 +413,6 @@ export function createDisposedBatchMatcher(params: {
     });
   });
 
-  const deletedBaSet = getDeletedDisposalBaSet();
   stockMutations.forEach((mut) => {
     if (mut.type !== 'PEMUSNAHAN') return;
     const refKey = String(mut.refNo || '').trim().toUpperCase();

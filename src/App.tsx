@@ -160,6 +160,10 @@ import {
   reconcilePendingOrdersWithMedicines
 } from './utils/batchHelper';
 import {
+  getCancelledOrDeletedOpnameRefsSet,
+  normalizeOpnameRefKey
+} from './utils/opnameReportHelper';
+import {
   computeDisposalItemSubtotal,
   markDisposalBaDeleted,
   unmarkDisposalBaDeleted
@@ -15181,7 +15185,13 @@ export default function App() {
     let hasUserOpnameIn4Months = false;
     let lastUserOpnameDate = '';
 
+    const deletedOpnameIdsSet = getDeletedIdsSet('opname_records');
+    const cancelledOpnameRefsSet = getCancelledOrDeletedOpnameRefsSet(stockMutations);
+
     opnameRecords.forEach((rec) => {
+      if (!rec?.id || deletedOpnameIdsSet.has(String(rec.id).trim())) return;
+      const refKey = normalizeOpnameRefKey(rec.refNo);
+      if (refKey && cancelledOpnameRefsSet.has(refKey)) return;
       if (!isSameOfficer(rec.petugas)) return;
       const rDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
       if (!rDate) return;
@@ -15189,9 +15199,12 @@ export default function App() {
       if (rDate >= cutoffStr) hasUserOpnameIn4Months = true;
     });
 
-    const deletedOpnameRefsSet = getDeletedOpnameRefsSet();
     stockMutations
-      .filter((m) => m.type === 'STOK_OPNAME' && !deletedOpnameRefsSet.has(String(m.refNo || '').trim()))
+      .filter((m) => {
+        if (m.type !== 'STOK_OPNAME') return false;
+        const refKey = normalizeOpnameRefKey(m.refNo);
+        return !refKey || !cancelledOpnameRefsSet.has(refKey);
+      })
       .forEach((m) => {
         if (!isSameOfficer(m.petugas)) return;
         const mDate = m.date ? m.date.split('T')[0].split(' ')[0] : '';

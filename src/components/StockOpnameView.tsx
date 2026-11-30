@@ -89,9 +89,13 @@ import {
 import {
   getDeletedIdsSet,
   getPendingDeleteIds,
-  confirmCloudDeletes,
-  getDeletedOpnameRefsSet
+  confirmCloudDeletes
 } from '../utils/deletionRegistry';
+import {
+  buildUnifiedActiveOpnameRecords,
+  getCancelledOrDeletedOpnameRefsSet,
+  normalizeOpnameRefKey
+} from '../utils/opnameReportHelper';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 
 interface StockOpnameViewProps {
@@ -261,80 +265,13 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
   // Combine opnameRecords and any non-deleted legacy STOK_OPNAME mutations into unified history records
   const allOpnameHistory = useMemo<StockOpnameRecord[]>(() => {
-    const deletedIdsSet = getDeletedIdsSet('opname_records');
-    const deletedRefsSet = getDeletedOpnameRefsSet();
-
-    const list: StockOpnameRecord[] = opnameRecords.filter(
-      (r) => r?.id && !deletedIdsSet.has(String(r.id).trim())
-    );
-    const existingRefNos = new Set(list.map((r) => r.refNo));
-
-    const opnameMuts = stockMutations.filter(
-      (m) =>
-        m.type === 'STOK_OPNAME' &&
-        m.refNo &&
-        !existingRefNos.has(m.refNo) &&
-        !deletedRefsSet.has(String(m.refNo).trim())
-    );
-    if (opnameMuts.length > 0) {
-      const grouped = new Map<string, StockMutation[]>();
-      opnameMuts.forEach((m) => {
-        const key = `${m.date}__${m.refNo}`;
-        if (deletedIdsSet.has(`OPN-HIST-${key}`)) return;
-        if (!grouped.has(key)) grouped.set(key, []);
-        grouped.get(key)!.push(m);
-      });
-
-      grouped.forEach((muts, key) => {
-        const first = muts[0];
-        const items: StockOpnameItemRecord[] = muts.map((m) => {
-          const med = medicines.find((item) => item.id === m.medicineId);
-          const hpp = m.hpp ?? med?.hpp ?? 0;
-          const sellPrice = med?.sellPrice ?? 0;
-          const diff = m.inQty > 0 ? m.inQty : -m.outQty;
-          const sysStock = m.balance - diff;
-          return {
-            medicineId: m.medicineId,
-            medicineName: m.medicineName,
-            unit: med?.unit || 'Unit',
-            hpp,
-            sellPrice,
-            systemStock: sysStock,
-            physicalStock: m.balance,
-            difference: diff,
-            nominalDiffHpp: diff * hpp,
-            nominalDiffSell: diff * sellPrice,
-            reason: m.ket
-          };
-        });
-
-        const surplusItems = items.filter((i) => i.difference > 0);
-        const deficitItems = items.filter((i) => i.difference < 0);
-        const totalSurplusNominal = surplusItems.reduce((acc, i) => acc + i.nominalDiffHpp, 0);
-        const totalDeficitNominal = deficitItems.reduce((acc, i) => acc + Math.abs(i.nominalDiffHpp), 0);
-
-        list.push({
-          id: `OPN-HIST-${key}`,
-          refNo: first.refNo,
-          date: first.date.split(' ')[0].split('T')[0],
-          time: first.time,
-          petugas: first.petugas,
-          branchId: first.branchId,
-          branchName: currentBranch.name,
-          totalItemsCounted: items.length,
-          matchCount: items.filter((i) => i.difference === 0).length,
-          surplusCount: surplusItems.length,
-          deficitCount: deficitItems.length,
-          totalSurplusNominal,
-          totalDeficitNominal,
-          netNominalDiff: totalSurplusNominal - totalDeficitNominal,
-          notes: 'Rekonsiliasi Kartu Stok Opname',
-          items
-        });
-      });
-    }
-
-    return list.sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+    void historyRefreshTick;
+    return buildUnifiedActiveOpnameRecords({
+      opnameRecords,
+      stockMutations,
+      medicines,
+      defaultBranchName: currentBranch.name
+    });
   }, [opnameRecords, stockMutations, medicines, currentBranch.name, historyRefreshTick]);
 
   // Filtered History by Date Range and Search (used in local/demo/offline fallback)
@@ -425,8 +362,13 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
         if (res.data) {
           const deletedSet = getDeletedIdsSet('opname_records');
+          const cancelledRefsSet = getCancelledOrDeletedOpnameRefsSet(stockMutations);
           const stubbornIds = res.data
-            .filter((r) => r.id && deletedSet.has(String(r.id).trim()))
+            .filter((r) => {
+              if (!r?.id) return false;
+              const refKey = normalizeOpnameRefKey(r.refNo);
+              return deletedSet.has(String(r.id).trim()) || (Boolean(refKey) && cancelledRefsSet.has(refKey));
+            })
             .map((r) => String(r.id).trim());
           if (stubbornIds.length > 0) {
             deleteOpnameRecordsFromSupabase(stubbornIds)
@@ -438,9 +380,12 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
               .catch(() => {});
           }
 
-          const cleanPage = res.data.filter(
-            (r) => r.id && !deletedSet.has(String(r.id).trim())
-          );
+          const cleanPage = res.data.filter((r) => {
+            if (!r?.id || deletedSet.has(String(r.id).trim())) return false;
+            const refKey = normalizeOpnameRefKey(r.refNo);
+            if (refKey && cancelledRefsSet.has(refKey)) return false;
+            return true;
+          });
           const removedOnPage = res.data.length - cleanPage.length;
           const adjustedTotal = Math.max(cleanPage.length, res.totalCount - removedOnPage);
           const adjustedTotalPages = Math.max(1, Math.ceil(adjustedTotal / historyPageSize));
@@ -537,9 +482,13 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       });
     });
 
-    const deletedRefsSet = getDeletedOpnameRefsSet();
+    const cancelledRefsSet = getCancelledOrDeletedOpnameRefsSet(stockMutations);
     stockMutations
-      .filter((m) => m.type === 'STOK_OPNAME' && !deletedRefsSet.has(String(m.refNo || '').trim()))
+      .filter((m) => {
+        if (m.type !== 'STOK_OPNAME') return false;
+        const refKey = normalizeOpnameRefKey(m.refNo);
+        return !refKey || !cancelledRefsSet.has(refKey);
+      })
       .forEach((m) => {
         const mutDate = m.date ? m.date.split('T')[0].split(' ')[0] : '';
         if (!mutDate || !m.medicineId) return;
@@ -594,9 +543,13 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       }
     });
 
-    const deletedRefsSet = getDeletedOpnameRefsSet();
+    const cancelledRefsSet = getCancelledOrDeletedOpnameRefsSet(stockMutations);
     stockMutations
-      .filter((m) => m.type === 'STOK_OPNAME' && !deletedRefsSet.has(String(m.refNo || '').trim()))
+      .filter((m) => {
+        if (m.type !== 'STOK_OPNAME') return false;
+        const refKey = normalizeOpnameRefKey(m.refNo);
+        return !refKey || !cancelledRefsSet.has(refKey);
+      })
       .forEach((m) => {
         if (!isSameUser(m.petugas)) return;
         const mutDate = m.date ? m.date.split('T')[0].split(' ')[0] : '';

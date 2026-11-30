@@ -65,6 +65,10 @@ import {
   reconcileOpnameBatchesWithLiveDelta
 } from '../utils/opnameReconciliation';
 import {
+  getCancelledOrDeletedOpnameRefsSet,
+  normalizeOpnameRefKey
+} from '../utils/opnameReportHelper';
+import {
   OPNAME_SESSION_DURATION_MS,
   OPNAME_MAX_ITEMS_PER_SESSION,
   OPNAME_COUNTS_STORAGE_KEY,
@@ -78,7 +82,6 @@ import {
 } from '../utils/opnameSessionHelper';
 import {
   getDeletedIdsSet,
-  getDeletedOpnameRefsSet
 } from '../utils/deletionRegistry';
 import {
   getClientOpnameSessionId,
@@ -1081,7 +1084,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
   const medicineOpnameHistoryMap = useMemo(() => {
     const deletedIdsSet = getDeletedIdsSet('opname_records');
-    const deletedRefsSet = getDeletedOpnameRefsSet();
+    const cancelledRefsSet = getCancelledOrDeletedOpnameRefsSet(stockMutations);
     const map: Record<
       string,
       { lastOpnameDate: string; lastPetugas: string; opnamedInLast4Months: boolean }
@@ -1089,6 +1092,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
     opnameRecords.forEach((rec) => {
       if (!rec?.id || deletedIdsSet.has(String(rec.id).trim())) return;
+      const refKey = normalizeOpnameRefKey(rec.refNo);
+      if (refKey && cancelledRefsSet.has(refKey)) return;
       const recDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
       if (!recDate) return;
       rec.items?.forEach((it) => {
@@ -1107,7 +1112,11 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
 
     stockMutations
-      .filter((m) => m.type === 'STOK_OPNAME' && !deletedRefsSet.has(String(m.refNo || '').trim()))
+      .filter((m) => {
+        if (m.type !== 'STOK_OPNAME') return false;
+        const refKey = normalizeOpnameRefKey(m.refNo);
+        return !refKey || !cancelledRefsSet.has(refKey);
+      })
       .forEach((m) => {
         const mutDate = m.date ? m.date.split('T')[0].split(' ')[0] : '';
         if (!mutDate || !m.medicineId) return;
@@ -1128,7 +1137,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
   const userOpnameStatus = useMemo(() => {
     const deletedIdsSet = getDeletedIdsSet('opname_records');
-    const deletedRefsSet = getDeletedOpnameRefsSet();
+    const cancelledRefsSet = getCancelledOrDeletedOpnameRefsSet(stockMutations);
     const normalizeOfficer = (name: string) =>
       name
         .replace(/\b(apt|dr|drg|ns|prof|hj|h)\b\.?\s*/gi, '')
@@ -1154,6 +1163,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
     opnameRecords.forEach((rec) => {
       if (!rec?.id || deletedIdsSet.has(String(rec.id).trim())) return;
+      const refKey = normalizeOpnameRefKey(rec.refNo);
+      if (refKey && cancelledRefsSet.has(refKey)) return;
       if (!isSameUser(rec.petugas)) return;
       const recDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
       if (!recDate) return;
@@ -1166,7 +1177,11 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
 
     stockMutations
-      .filter((m) => m.type === 'STOK_OPNAME' && !deletedRefsSet.has(String(m.refNo || '').trim()))
+      .filter((m) => {
+        if (m.type !== 'STOK_OPNAME') return false;
+        const refKey = normalizeOpnameRefKey(m.refNo);
+        return !refKey || !cancelledRefsSet.has(refKey);
+      })
       .forEach((m) => {
         if (!isSameUser(m.petugas)) return;
         const mutDate = m.date ? m.date.split('T')[0].split(' ')[0] : '';

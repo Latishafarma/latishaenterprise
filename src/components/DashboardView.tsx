@@ -53,6 +53,7 @@ import {
   parseExpiryDateForMonitor
 } from '../utils/disposalLossHelper';
 import { isOpeningReceivableTransaction } from '../utils/supabaseClient';
+import { getDeletedIdsSet } from '../utils/deletionRegistry';
 
 interface DashboardViewProps {
   transactions: Transaction[];
@@ -80,13 +81,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [revenueRangeDays, setRevenueRangeDays] = useState<7 | 14 | 30>(14);
   const [revenueChartMode, setRevenueChartMode] = useState<'bar' | 'area'>('bar');
 
-  const salesOnlyTransactions = React.useMemo(
-    () =>
-      transactions.filter(
-        (t) => !isOpeningReceivableTransaction(t) && t.status !== 'Dibatalkan' && t.status !== 'Diretur'
-      ),
-    [transactions]
-  );
+  const salesOnlyTransactions = React.useMemo(() => {
+    const deletedTrxIds = getDeletedIdsSet('transactions');
+    return transactions.filter(
+      (t) =>
+        t?.id &&
+        !deletedTrxIds.has(String(t.id).trim()) &&
+        !isOpeningReceivableTransaction(t) &&
+        t.status !== 'Dibatalkan' &&
+        t.status !== 'Diretur'
+    );
+  }, [transactions]);
   const totalRevenue = salesOnlyTransactions.reduce((acc, t) => acc + t.total, 0);
   const totalProfit = salesOnlyTransactions.reduce((acc, t) => acc + (t.profit || 0), 0);
   const lowStockCount = medicines.filter((m) => m.stock <= m.minStock).length;
@@ -163,8 +168,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let countKlinik = 0;
     let countMitra = 0;
 
+    const deletedTrxIds = getDeletedIdsSet('transactions');
     transactions.forEach((t) => {
-      if (isOpeningReceivableTransaction(t) || t.status === 'Dibatalkan' || t.status === 'Diretur') return;
+      if (
+        !t?.id ||
+        deletedTrxIds.has(String(t.id).trim()) ||
+        isOpeningReceivableTransaction(t) ||
+        t.status === 'Dibatalkan' ||
+        t.status === 'Diretur'
+      ) {
+        return;
+      }
       const dateKey = normalizeDateToYMD(t.date);
       const target = bucketMap.get(dateKey);
       if (!target) return;

@@ -37,6 +37,7 @@ import {
   setSupabaseConfig
 } from '../utils/supabaseClient';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
+import { getDeletedIdsSet } from '../utils/deletionRegistry';
 
 interface RMEReportsViewProps {
   rmeRecords: RMERecord[];
@@ -114,9 +115,11 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
     () => getSupabaseConfig().morbidityReportTable || DEFAULT_MORBIDITY_REPORT_TABLE
   );
 
-  // Filter Kunjungan
+  // Filter Kunjungan (kecualikan RME yang sudah dihapus)
   const filteredKunjungan = useMemo(() => {
+    const deletedRmeIds = getDeletedIdsSet('rme_records');
     return rmeRecords.filter((ex) => {
+      if (!ex?.id || deletedRmeIds.has(String(ex.id).trim())) return false;
       const matchDate = (!startDate || ex.date >= startDate) && (!endDate || ex.date <= endDate);
       const min = minAge !== '' ? parseInt(minAge, 10) : null;
       const max = maxAge !== '' ? parseInt(maxAge, 10) : null;
@@ -132,9 +135,11 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
     });
   }, [rmeRecords, startDate, endDate, minAge, maxAge, searchQuery]);
 
-  // Filter Kasus
+  // Filter Kasus (kecualikan RME yang sudah dihapus)
   const filteredKasus = useMemo(() => {
+    const deletedRmeIds = getDeletedIdsSet('rme_records');
     return rmeRecords.filter((ex) => {
+      if (!ex?.id || deletedRmeIds.has(String(ex.id).trim())) return false;
       const matchDate = (!startDate || ex.date >= startDate) && (!endDate || ex.date <= endDate);
       const min = minAge !== '' ? parseInt(minAge, 10) : null;
       const max = maxAge !== '' ? parseInt(maxAge, 10) : null;
@@ -150,9 +155,11 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
     });
   }, [rmeRecords, startDate, endDate, minAge, maxAge, searchQuery]);
 
-  // Filter Anak (Pediatrik 0-18 tahun)
+  // Filter Anak (Pediatrik 0-18 tahun, kecualikan RME yang sudah dihapus)
   const filteredAnak = useMemo(() => {
+    const deletedRmeIds = getDeletedIdsSet('rme_records');
     return rmeRecords.filter((ex) => {
+      if (!ex?.id || deletedRmeIds.has(String(ex.id).trim())) return false;
       const isPediatric = ex.age >= 0 && ex.age <= 18;
       const matchDate = (!startDate || ex.date >= startDate) && (!endDate || ex.date <= endDate);
       const q = searchQuery.toLowerCase();

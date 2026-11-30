@@ -1036,10 +1036,16 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     return diff;
   };
 
-  // 1. DATA HUTANG (Dari purchaseInvoices yang sudah diproses)
+  // 1. DATA HUTANG (Dari purchaseInvoices yang sudah diproses, kecualikan yang sudah dihapus)
   const debtItems = useMemo(() => {
+    const deletedInvIds = getDeletedIdsSet('purchase_invoices');
     return purchaseInvoices
-      .filter((inv) => inv.processingStatus !== 'DRAFT')
+      .filter(
+        (inv) =>
+          inv?.id &&
+          !deletedInvIds.has(String(inv.id).trim()) &&
+          inv.processingStatus !== 'DRAFT'
+      )
       .map((inv) => {
         const total = inv.totalTagihan;
         let paid = inv.paidAmount;
@@ -1060,11 +1066,13 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       });
   }, [purchaseInvoices]);
 
-  // 2. DATA PIUTANG (Dari transactions & Pencatatan Piutang Awal)
+  // 2. DATA PIUTANG (Dari transactions & Pencatatan Piutang Awal, kecualikan yang dihapus/dibatalkan/diretur)
   // Menangkap transaksi tempo, faktur penjualan mitra, piutang awal, atau transaksi dengan sisa piutang > 0
   const receivableItems = useMemo(() => {
+    const deletedTrxIds = getDeletedIdsSet('transactions');
     return transactions
       .filter((trx) => {
+        if (!trx?.id || deletedTrxIds.has(String(trx.id).trim())) return false;
         if (trx.status === 'Dibatalkan' || trx.status === 'Diretur') return false;
         if (isOpeningReceivableTransaction(trx)) return true;
         const isTempoMethod =

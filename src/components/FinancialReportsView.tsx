@@ -48,6 +48,7 @@ import {
   computeDisposalRecordTotalLoss,
   summarizeDisposalLosses
 } from '../utils/disposalLossHelper';
+import { buildUnifiedActiveOpnameRecords } from '../utils/opnameReportHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { isOpeningDebtInvoice, isOpeningReceivableTransaction } from '../utils/supabaseClient';
 import { PaginationControls } from './PaginationControls';
@@ -239,9 +240,11 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     }
   };
 
-  // 1. Financial Calculations from Active Transactions (exclude cancelled/returned)
+  // 1. Financial Calculations from Active Transactions (exclude deleted/cancelled/returned & opening receivables)
   const filteredTransactions = useMemo(() => {
+    const deletedTrxIds = getDeletedIdsSet('transactions');
     return transactions.filter((t) => {
+      if (!t?.id || deletedTrxIds.has(String(t.id).trim())) return false;
       if (isOpeningReceivableTransaction(t)) return false;
       if (t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
       const d = normalizeDateToYMD(t.date);
@@ -253,9 +256,11 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   const totalHpp = filteredTransactions.reduce((acc, t) => acc + t.hppTotal, 0);
   const grossProfit = totalOmzet - totalHpp;
 
-  // 2. Filtered RME Records from Ruang Periksa Dokter
+  // 2. Filtered RME Records from Ruang Periksa Dokter (exclude deleted RME records)
   const filteredRmeRecords = useMemo(() => {
+    const deletedRmeIds = getDeletedIdsSet('rme_records');
     return rmeRecords.filter((r) => {
+      if (!r?.id || deletedRmeIds.has(String(r.id).trim())) return false;
       const d = normalizeDateToYMD(r.date);
       return (!startDate || d >= startDate) && (!endDate || d <= endDate);
     });
@@ -782,71 +787,15 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     ? totalStaffFeesAccumulated
     : filteredRmeRecords.reduce((acc, r) => acc + (r.doctorFee || 20000) + (r.medicalSupportFee || 5000) + (r.adminFee || 1000), 0);
 
-  // 6. Laporan Hasil Stokopname & Nominal Selisih Stokopname
+  // 6. Laporan Hasil Stokopname & Nominal Selisih Stokopname (otomatis mengecualikan opname yang dihapus/dibatalkan)
   const allOpnameRecords = useMemo<StockOpnameRecord[]>(() => {
-    const list: StockOpnameRecord[] = [...opnameRecords];
-    const existingRefNos = new Set(list.map((r) => r.refNo));
-
-    const opnameMuts = stockMutations.filter((m) => m.type === 'STOK_OPNAME' && !existingRefNos.has(m.refNo));
-    if (opnameMuts.length > 0) {
-      const grouped = new Map<string, StockMutation[]>();
-      opnameMuts.forEach((m) => {
-        const key = `${m.date}__${m.refNo}`;
-        if (!grouped.has(key)) grouped.set(key, []);
-        grouped.get(key)!.push(m);
-      });
-
-      grouped.forEach((muts, key) => {
-        const first = muts[0];
-        const items: StockOpnameItemRecord[] = muts.map((m) => {
-          const med = medicines.find((item) => item.id === m.medicineId);
-          const hpp = m.hpp ?? med?.hpp ?? 0;
-          const sellPrice = med?.sellPrice ?? 0;
-          const diff = m.inQty > 0 ? m.inQty : -m.outQty;
-          const sysStock = m.balance - diff;
-          return {
-            medicineId: m.medicineId,
-            medicineName: m.medicineName,
-            unit: med?.unit || 'Unit',
-            hpp,
-            sellPrice,
-            systemStock: sysStock,
-            physicalStock: m.balance,
-            difference: diff,
-            nominalDiffHpp: diff * hpp,
-            nominalDiffSell: diff * sellPrice,
-            reason: m.ket
-          };
-        });
-
-        const surplusItems = items.filter((i) => i.difference > 0);
-        const deficitItems = items.filter((i) => i.difference < 0);
-        const totalSurplusNominal = surplusItems.reduce((acc, i) => acc + i.nominalDiffHpp, 0);
-        const totalDeficitNominal = deficitItems.reduce((acc, i) => acc + Math.abs(i.nominalDiffHpp), 0);
-
-        list.push({
-          id: `OPN-HIST-${key}`,
-          refNo: first.refNo,
-          date: normalizeDateToYMD(first.date),
-          time: first.time,
-          petugas: first.petugas,
-          branchId: first.branchId,
-          branchName: 'Apotek Latisha Farma',
-          totalItemsCounted: items.length,
-          matchCount: items.filter((i) => i.difference === 0).length,
-          surplusCount: surplusItems.length,
-          deficitCount: deficitItems.length,
-          totalSurplusNominal,
-          totalDeficitNominal,
-          netNominalDiff: totalSurplusNominal - totalDeficitNominal,
-          notes: 'Rekonsiliasi Kartu Stok Opname',
-          items
-        });
-      });
-    }
-
-    return list.sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
-  }, [opnameRecords, stockMutations, medicines]);
+    return buildUnifiedActiveOpnameRecords({
+      opnameRecords,
+      stockMutations,
+      medicines,
+      defaultBranchName: pharmacyProfile.name || 'Apotek Latisha Farma'
+    });
+  }, [opnameRecords, stockMutations, medicines, pharmacyProfile.name]);
 
   const filteredOpnameRecords = useMemo(() => {
     return allOpnameRecords.filter((rec) => {
@@ -913,8 +862,14 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     0
   );
 
-  // Consignment Sales Breakdown for active period (Komisi Apotek vs Kewajiban Setor Penitip)
+  // Consignment Sales Breakdown for active period (Komisi Apotek vs Kewajiban Setor Penitip, exclude cancelled/deleted)
   const consignmentPeriodSummary = useMemo(() => {
+    const deletedTrxIds = getDeletedIdsSet('transactions');
+    const cancelledOrReturnedTrxIds = new Set(
+      transactions
+        .filter((t) => t?.id && (t.status === 'Dibatalkan' || t.status === 'Diretur'))
+        .map((t) => String(t.id).trim())
+    );
     let count = 0;
     let grossSale = 0;
     let setorTotal = 0;
@@ -922,6 +877,10 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     let remainingPayable = 0;
     (consignmentSalesLedger || []).forEach((entry) => {
       if (entry.transactionStatus === 'DIBATALKAN') return;
+      const cleanTrxId = String(entry.transactionId || '').trim();
+      if (cleanTrxId && (deletedTrxIds.has(cleanTrxId) || cancelledOrReturnedTrxIds.has(cleanTrxId))) {
+        return;
+      }
       const d = normalizeDateToYMD(entry.transactionDate);
       if ((startDate && d < startDate) || (endDate && d > endDate)) return;
       count += 1;
@@ -931,10 +890,19 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
       remainingPayable += Math.max(0, Number(entry.remainingAmount) || 0);
     });
     return { count, grossSale, setorTotal, commissionTotal, remainingPayable };
-  }, [consignmentSalesLedger, startDate, endDate]);
+  }, [consignmentSalesLedger, transactions, startDate, endDate]);
 
-  // Accounts Payable to PBF (termasuk faktur pembelian yang sudah diproses & saldo hutang awal yang belum/sebagian lunas)
-  const unpaidInvoices = purchaseInvoices.filter((i) => i.processingStatus !== 'DRAFT' && i.status !== 'Lunas');
+  // Accounts Payable to PBF (termasuk faktur pembelian yang sudah diproses & saldo hutang awal yang belum/sebagian lunas, exclude deleted)
+  const unpaidInvoices = useMemo(() => {
+    const deletedInvIds = getDeletedIdsSet('purchase_invoices');
+    return purchaseInvoices.filter(
+      (i) =>
+        i?.id &&
+        !deletedInvIds.has(String(i.id).trim()) &&
+        i.processingStatus !== 'DRAFT' &&
+        i.status !== 'Lunas'
+    );
+  }, [purchaseInvoices]);
   const totalHutangPbf = unpaidInvoices.reduce((acc, i) => {
     const paid = i.paidAmount !== undefined ? i.paidAmount : 0;
     const rem = i.remainingAmount !== undefined ? i.remainingAmount : Math.max(0, i.totalTagihan - paid);
@@ -1354,52 +1322,20 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 </span>
               </div>
 
-              {filteredOpnameRecords.length > 0 && (
-                <div className="pt-2 border-t border-indigo-200/80 font-sans">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[10px] font-bold uppercase text-indigo-900">
-                      Rincian Dokumen Hasil Stokopname Terimpan ({startDate} s.d. {endDate}):
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('hasil-stokopname')}
-                      className="text-[10px] font-bold text-indigo-700 hover:underline no-print cursor-pointer"
-                    >
-                      Lihat Tabel Lengkap Hasil Stokopname →
-                    </button>
-                  </div>
-                  <div className="overflow-x-auto bg-white rounded-xl border border-indigo-100">
-                    <table className="w-full text-left text-[11px] border-collapse">
-                      <thead className="bg-indigo-100/60 text-indigo-950 font-bold text-[10px] uppercase">
-                        <tr>
-                          <th className="p-2 border">No. Ref Opname</th>
-                          <th className="p-2 border">Tanggal & Waktu</th>
-                          <th className="p-2 border">Petugas</th>
-                          <th className="p-2 border text-center">Jml Obat</th>
-                          <th className="p-2 border text-right">Surplus (+)</th>
-                          <th className="p-2 border text-right">Defisit (-)</th>
-                          <th className="p-2 border text-right">Nominal Selisih</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 font-mono">
-                        {filteredOpnameRecords.map((rec) => (
-                          <tr key={rec.id} className="hover:bg-slate-50">
-                            <td className="p-2 border font-bold text-indigo-700">{rec.refNo}</td>
-                            <td className="p-2 border">{rec.date} {rec.time}</td>
-                            <td className="p-2 border font-sans">{rec.petugas}</td>
-                            <td className="p-2 border text-center">{rec.totalItemsCounted}</td>
-                            <td className="p-2 border text-right text-blue-700">+Rp {rec.totalSurplusNominal.toLocaleString('id-ID')}</td>
-                            <td className="p-2 border text-right text-rose-700">-Rp {rec.totalDeficitNominal.toLocaleString('id-ID')}</td>
-                            <td className={`p-2 border text-right font-bold ${rec.netNominalDiff >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                              {rec.netNominalDiff >= 0 ? '+' : '-'}Rp {Math.abs(rec.netNominalDiff).toLocaleString('id-ID')}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
+              <div className="pt-2 border-t border-indigo-200/80 font-sans flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-indigo-900/90">
+                  {filteredOpnameRecords.length > 0
+                    ? `Terdapat ${filteredOpnameRecords.length} dokumen hasil stokopname pada periode ${startDate} s.d. ${endDate}.`
+                    : `Belum ada dokumen hasil stokopname pada periode ${startDate} s.d. ${endDate}.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hasil-stokopname')}
+                  className="text-[10px] font-bold text-indigo-700 hover:underline no-print cursor-pointer"
+                >
+                  Lihat Tabel Lengkap Hasil Stokopname →
+                </button>
+              </div>
             </div>
 
             {/* 5. Beban Kerugian Pemusnahan Obat ED / Rusak (HPP) — Terintegrasi Kelola Produk */}
@@ -1427,60 +1363,20 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 </span>
               </div>
 
-              {filteredDisposalRecords.length > 0 ? (
-                <div className="pt-2 border-t border-rose-200/80 font-sans">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[10px] font-bold uppercase text-rose-900">
-                      Rincian Berita Acara Pemusnahan Obat ({startDate} s.d. {endDate}):
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('kerugian-pemusnahan')}
-                      className="text-[10px] font-bold text-rose-700 hover:underline no-print cursor-pointer"
-                    >
-                      Lihat Tabel Lengkap Beban Pemusnahan →
-                    </button>
-                  </div>
-                  <div className="overflow-x-auto bg-white rounded-xl border border-rose-100">
-                    <table className="w-full text-left text-[11px] border-collapse">
-                      <thead className="bg-rose-100/60 text-rose-950 font-bold text-[10px] uppercase">
-                        <tr>
-                          <th className="p-2 border">No. Berita Acara</th>
-                          <th className="p-2 border">Tanggal &amp; Waktu</th>
-                          <th className="p-2 border">Metode &amp; Petugas</th>
-                          <th className="p-2 border text-center">Item / Unit</th>
-                          <th className="p-2 border text-right">Beban Kerugian (HPP)</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 font-mono">
-                        {filteredDisposalRecords.map((rec) => {
-                          const recLoss = computeDisposalRecordTotalLoss(rec);
-                          return (
-                            <tr key={rec.id} className="hover:bg-slate-50">
-                              <td className="p-2 border font-bold text-rose-700">{rec.baNumber}</td>
-                              <td className="p-2 border">{rec.date}{rec.time ? ` ${rec.time}` : ''}</td>
-                              <td className="p-2 border font-sans">
-                                <span className="font-semibold text-slate-800">{rec.method}</span>
-                                <span className="block text-[10px] text-slate-500">Petugas: {rec.petugas}</span>
-                              </td>
-                              <td className="p-2 border text-center">
-                                {rec.totalItems} / {rec.totalQty.toLocaleString('id-ID')}
-                              </td>
-                              <td className="p-2 border text-right font-bold text-rose-700">
-                                -Rp {recLoss.toLocaleString('id-ID')}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ) : (
-                <p className="text-[10px] font-sans text-rose-800/80 pl-4">
-                  Setiap proses pemusnahan obat pada menu Inventaris &rarr; Kelola Produk otomatis tercatat di sini sebagai beban kerugian (HPP) yang mengurangi Laba Bersih Apotek.
-                </p>
-              )}
+              <div className="pt-2 border-t border-rose-200/80 font-sans flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-rose-900/90">
+                  {filteredDisposalRecords.length > 0
+                    ? `Terdapat ${filteredDisposalRecords.length} Berita Acara pemusnahan obat pada periode ${startDate} s.d. ${endDate}.`
+                    : 'Setiap proses pemusnahan obat pada menu Inventaris → Kelola Produk otomatis tercatat di sini sebagai beban kerugian (HPP).'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('kerugian-pemusnahan')}
+                  className="text-[10px] font-bold text-rose-700 hover:underline no-print cursor-pointer"
+                >
+                  Lihat Tabel Lengkap Beban Pemusnahan →
+                </button>
+              </div>
             </div>
 
             <div
@@ -1557,6 +1453,15 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                     <div className="p-3.5 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="font-mono font-black text-indigo-700 mr-2">{rec.refNo}</span>
+                        {rec.opnameKind === 'STOK_AWAL' ? (
+                          <span className="inline-block mr-2 px-2 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold">
+                            Stok Awal
+                          </span>
+                        ) : rec.opnameKind === 'PENYESUAIAN_STOK' ? (
+                          <span className="inline-block mr-2 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                            Penyesuaian Stok
+                          </span>
+                        ) : null}
                         <span className="font-bold text-slate-800">{rec.date} · {rec.time}</span>
                         <span className="ml-2 text-[11px] text-slate-600">Petugas: <strong>{rec.petugas}</strong></span>
                       </div>
