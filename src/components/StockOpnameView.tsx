@@ -96,6 +96,13 @@ import {
   getCancelledOrDeletedOpnameRefsSet,
   normalizeOpnameRefKey
 } from '../utils/opnameReportHelper';
+import {
+  detectHppAnomalies,
+  isOpnameRecordApproved,
+  isOpnameRecordPending,
+  isOpnameRecordRejected
+} from '../utils/opnameVerificationHelper';
+import { OpnameVerificationModal } from './OpnameVerificationModal';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 
 interface StockOpnameViewProps {
@@ -135,6 +142,23 @@ interface StockOpnameViewProps {
   ) => void;
   opnameRecords?: StockOpnameRecord[];
   stockMutations?: StockMutation[];
+  onApprovePendingOpname?: (
+    recordId: string,
+    editedItems: StockOpnameItemRecord[],
+    options?: {
+      opnameKind?: StockOpnameKind;
+      verificationNotes?: string;
+    }
+  ) => Promise<{
+    success: boolean;
+    refNo?: string;
+    appliedCount?: number;
+    error?: string;
+  }>;
+  onRejectPendingOpname?: (
+    recordId: string,
+    rejectionReason: string
+  ) => Promise<{ success: boolean; error?: string }>;
   onDeleteOpnameRecord?: (
     id: string,
     refNo?: string,
@@ -191,6 +215,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   userName,
   staffList = [],
   onApplyStockOpname,
+  onApprovePendingOpname,
+  onRejectPendingOpname,
   opnameRecords = [],
   stockMutations = [],
   onDeleteOpnameRecord,
@@ -219,8 +245,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     return `${year}-${month}-${day}`;
   };
 
-  // View Mode: 'live' (Form Stokopname) or 'history' (Halaman Riwayat Opname)
-  const [viewMode, setViewMode] = useState<'live' | 'history'>('live');
+  // View Mode: 'live' (Form Stokopname), 'verification' (Antrean Verifikasi APJ/Owner), or 'history' (Halaman Riwayat Opname Disetujui)
+  const [viewMode, setViewMode] = useState<'live' | 'verification' | 'history'>('live');
+  const [verifyingRecord, setVerifyingRecord] = useState<StockOpnameRecord | null>(null);
 
   // Date Range Filter & Pagination for Riwayat Opname
   const [historyPreset, setHistoryPreset] = useState<'all' | 'today' | '7days' | 'month' | 'custom'>('all');
@@ -263,16 +290,39 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     }
   };
 
-  // Combine opnameRecords and any non-deleted legacy STOK_OPNAME mutations into unified history records
+  // Combine opnameRecords and any non-deleted legacy STOK_OPNAME mutations into unified APPROVED history records
   const allOpnameHistory = useMemo<StockOpnameRecord[]>(() => {
     void historyRefreshTick;
     return buildUnifiedActiveOpnameRecords({
       opnameRecords,
       stockMutations,
       medicines,
-      defaultBranchName: currentBranch.name
+      defaultBranchName: currentBranch.name,
+      includeUnapproved: false
     });
   }, [opnameRecords, stockMutations, medicines, currentBranch.name, historyRefreshTick]);
+
+  // Separate queues for PENDING_VERIFICATION and REJECTED submissions (excluded from reports & stock)
+  const allUnapprovedOpnameRecords = useMemo<StockOpnameRecord[]>(() => {
+    void historyRefreshTick;
+    return buildUnifiedActiveOpnameRecords({
+      opnameRecords,
+      stockMutations,
+      medicines,
+      defaultBranchName: currentBranch.name,
+      includeUnapproved: true
+    }).filter((r) => !isOpnameRecordApproved(r));
+  }, [opnameRecords, stockMutations, medicines, currentBranch.name, historyRefreshTick]);
+
+  const pendingOpnameQueue = useMemo(
+    () => allUnapprovedOpnameRecords.filter(isOpnameRecordPending),
+    [allUnapprovedOpnameRecords]
+  );
+
+  const rejectedOpnameQueue = useMemo(
+    () => allUnapprovedOpnameRecords.filter(isOpnameRecordRejected),
+    [allUnapprovedOpnameRecords]
+  );
 
   // Filtered History by Date Range and Search (used in local/demo/offline fallback)
   const filteredOpnameHistory = useMemo(() => {
@@ -382,6 +432,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
           const cleanPage = res.data.filter((r) => {
             if (!r?.id || deletedSet.has(String(r.id).trim())) return false;
+            if (!isOpnameRecordApproved(r)) return false;
             const refKey = normalizeOpnameRefKey(r.refNo);
             if (refKey && cancelledRefsSet.has(refKey)) return false;
             return true;
@@ -2290,7 +2341,11 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           </div>
           <h2 className="text-xl font-black tracking-tight text-white">
             {viewMode === 'history'
-              ? 'Riwayat Kegiatan & Rekonsiliasi Stok Opname'
+              ? 'Riwayat Kegiatan & Rekonsiliasi Stok Opname (Disetujui)'
+              : viewMode === 'verification'
+              ? isOwnerAdmin
+                ? 'Antrean Verifikasi & Persetujuan Stok Opname (APJ / Owner)'
+                : 'Status Ajuan Verifikasi Stok Opname ke APJ / Owner'
               : 'Rekonsiliasi Stok Opname Live (Real-Time POS Sync)'}
           </h2>
           <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
@@ -2403,6 +2458,44 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             </button>
           )}
 
+          {/* Button Antrean Verifikasi APJ/Owner / Status Ajuan */}
+          <button
+            type="button"
+            onClick={() => setViewMode(viewMode === 'verification' ? 'live' : 'verification')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-2 cursor-pointer border shadow-sm ${
+              viewMode === 'verification'
+                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-300'
+                : pendingOpnameQueue.length > 0
+                ? 'bg-amber-500/90 hover:bg-amber-400 text-slate-950 border-amber-300'
+                : 'bg-white/10 hover:bg-white/20 text-white border-white/20'
+            }`}
+            title={
+              isOwnerAdmin
+                ? 'Periksa, koreksi HPP/stok, dan setujui ajuan stok opname petugas'
+                : 'Pantau status verifikasi ajuan stok opname Anda oleh APJ/Owner'
+            }
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>
+              {viewMode === 'verification'
+                ? 'Kembali ke Form Opname'
+                : isOwnerAdmin
+                ? 'Verifikasi APJ/Owner'
+                : 'Status Ajuan'}
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-black ${
+                pendingOpnameQueue.length > 0
+                  ? 'bg-slate-950 text-amber-300'
+                  : viewMode === 'verification'
+                  ? 'bg-slate-950 text-amber-300'
+                  : 'bg-white/20 text-white'
+              }`}
+            >
+              {pendingOpnameQueue.length}
+            </span>
+          </button>
+
           {/* Button Riwayat Opname */}
           <button
             type="button"
@@ -2412,7 +2505,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                 ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400'
                 : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-500'
             }`}
-            title="Lihat halaman riwayat kegiatan stok opname"
+            title="Lihat halaman riwayat kegiatan stok opname yang telah disetujui"
           >
             <History className="w-4 h-4" />
             <span>{viewMode === 'history' ? 'Kembali ke Form Opname' : 'Riwayat Opname'}</span>
@@ -2454,10 +2547,18 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                 type="button"
                 onClick={() => setShowConfirmModal(true)}
                 disabled={stats.readyToApplyCount === 0}
-                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-xl text-xs font-black transition flex items-center gap-2 shadow-lg shadow-emerald-900/30 cursor-pointer active:scale-95"
+                className={`px-5 py-2 disabled:opacity-40 text-white rounded-xl text-xs font-black transition flex items-center gap-2 shadow-lg cursor-pointer active:scale-95 ${
+                  isOwnerAdmin
+                    ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-900/30'
+                    : 'bg-amber-600 hover:bg-amber-500 shadow-amber-900/30'
+                }`}
               >
-                <Save className="w-4 h-4" />
-                <span>Terapkan Hasil Opname ({stats.readyToApplyCount})</span>
+                {isOwnerAdmin ? <Save className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+                <span>
+                  {isOwnerAdmin
+                    ? `Terapkan Hasil Opname (${stats.readyToApplyCount})`
+                    : `Ajukan Verifikasi APJ/Owner (${stats.readyToApplyCount})`}
+                </span>
               </button>
             </>
           )}
@@ -2566,22 +2667,70 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
       {/* Success Notification */}
       {showSuccessToast && (
-        <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-2xl flex items-center justify-between gap-3 animate-in fade-in">
+        <div
+          className={`p-4 border rounded-2xl flex items-center justify-between gap-3 animate-in fade-in ${
+            isOwnerAdmin
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+              : 'bg-amber-50 border-amber-300 text-amber-950'
+          }`}
+        >
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            {isOwnerAdmin ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            ) : (
+              <ShieldCheck className="w-5 h-5 text-amber-600 shrink-0" />
+            )}
             <div>
-              <strong className="block text-xs font-bold">Rekonsiliasi Stok Opname Berhasil Diterapkan!</strong>
-              <span className="text-[11px] text-emerald-700">
-                Sebanyak {lastAppliedCount} item obat telah diperbarui stoknya di master obat, tercatat resmi di Kartu Stok Digital,{' '}
-                {isDemoSandbox ? 'dan disimpan di sandbox Mode Demo.' : 'serta disinkronkan ke Riwayat Opname Supabase.'}
+              <strong className="block text-xs font-bold">
+                {isOwnerAdmin
+                  ? 'Rekonsiliasi Stok Opname Berhasil Disetujui & Diterapkan!'
+                  : 'Ajuan Stok Opname Berhasil Dikirim ke Antrean Verifikasi APJ / Owner!'}
+              </strong>
+              <span className={`text-[11px] ${isOwnerAdmin ? 'text-emerald-700' : 'text-amber-800'}`}>
+                {isOwnerAdmin
+                  ? `Sebanyak ${lastAppliedCount} item obat telah diperbarui stoknya di master obat, tercatat resmi di Kartu Stok Digital, ${
+                      isDemoSandbox ? 'dan disimpan di sandbox Mode Demo.' : 'serta disinkronkan ke Riwayat Opname Supabase.'
+                    }`
+                  : `Sebanyak ${lastAppliedCount} item obat menunggu pengecekan HPP & stok oleh APJ/Owner. Stok Master & Laporan Keuangan belum berubah; transaksi penjualan/pembelian tetap berjalan aman dengan auto-sinkronisasi.`}
               </span>
             </div>
           </div>
           <button
             onClick={() => setShowSuccessToast(false)}
-            className="text-emerald-700 hover:text-emerald-900 p-1 cursor-pointer"
+            className="text-slate-700 hover:text-slate-900 p-1 cursor-pointer"
           >
             <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Pending Verification Alert Banner for APJ/Owner */}
+      {pendingOpnameQueue.length > 0 && viewMode !== 'verification' && (
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border-2 border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-amber-500 text-white shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="font-black text-xs sm:text-sm text-amber-950">
+                {isOwnerAdmin
+                  ? `Ada ${pendingOpnameQueue.length} Ajuan Stok Opname Petugas Menunggu Verifikasi Anda`
+                  : `Ada ${pendingOpnameQueue.length} Ajuan Stok Opname Menunggu Persetujuan APJ / Owner`}
+              </p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                {isOwnerAdmin
+                  ? 'Periksa hitungan fisik & usulan perubahan HPP sebelum diterapkan ke Master Obat dan Laporan Keuangan. Penjualan & pembelian terbaru akan disinkronkan otomatis.'
+                  : 'Stok Master, HPP, dan Laporan Keuangan akan diperbarui secara otomatis (termasuk auto-sinkron penjualan/pembelian) setelah APJ/Owner menyetujui ajuan.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setViewMode('verification')}
+            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-extrabold shrink-0 shadow-sm cursor-pointer transition flex items-center gap-1.5"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>{isOwnerAdmin ? 'Buka Antrean Verifikasi' : 'Lihat Status Ajuan'}</span>
           </button>
         </div>
       )}
@@ -2660,7 +2809,197 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         </div>
       )}
 
-      {viewMode === 'history' ? (
+      {viewMode === 'verification' ? (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-4 bg-amber-50/80 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-amber-600" />
+                  <span>
+                    {isOwnerAdmin
+                      ? `Antrean Verifikasi Stok Opname Petugas (${pendingOpnameQueue.length})`
+                      : `Ajuan Stok Opname Menunggu Persetujuan APJ / Owner (${pendingOpnameQueue.length})`}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Ajuan di bawah belum mengubah Stok Master Obat, HPP, Kartu Stok, maupun Laporan Keuangan. Transaksi penjualan &amp; pembelian baru tetap berjalan normal dan akan disinkronkan otomatis saat APJ/Owner menyetujui.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewMode('live')}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Kembali ke Form Opname
+              </button>
+            </div>
+
+            {pendingOpnameQueue.length === 0 ? (
+              <div className="p-10 text-center text-slate-400 space-y-2">
+                <CheckCircle2 className="w-10 h-10 mx-auto text-emerald-400" />
+                <p className="font-bold text-slate-700 text-xs">
+                  Tidak ada ajuan stok opname yang menunggu verifikasi saat ini.
+                </p>
+                <p className="text-[11px]">
+                  Seluruh ajuan petugas yang belum disetujui akan muncul otomatis di daftar ini secara real-time.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200">
+                {pendingOpnameQueue.map((rec) => {
+                  const hppChangedItems = (rec.items || []).filter((it) => it.hppUpdated);
+                  const anomalyCount = (rec.items || []).reduce((acc, it) => {
+                    const med = medicines.find((m) => m.id === it.medicineId);
+                    const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
+                    const currHppBesar = med
+                      ? Math.round((med.hnaBesar || ((med.hpp || 0) * ratio) / 1.11) * 1.11)
+                      : it.submittedHppBesar || it.hppBesar || Math.round((it.hpp || 0) * ratio);
+                    const currHppKecil = med ? Math.round(med.hpp || 0) : it.submittedHpp || it.hpp || 0;
+                    const propB = it.hppBesar ?? Math.round((it.hpp || 0) * ratio);
+                    return (
+                      acc +
+                      detectHppAnomalies({
+                        currentHppBesar: currHppBesar,
+                        currentHppKecil: currHppKecil,
+                        proposedHppBesar: propB,
+                        proposedHppKecil: it.hpp || 0,
+                        currentSellPrice: med?.sellPrice || it.sellPrice || 0,
+                        ratio
+                      }).length
+                    );
+                  }, 0);
+
+                  return (
+                    <div
+                      key={rec.id}
+                      className="p-4 hover:bg-amber-50/30 transition flex flex-wrap items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-black text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-lg border border-amber-300 text-xs">
+                            {rec.refNo}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-amber-500 text-white uppercase">
+                            Menunggu Verifikasi APJ/Owner
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${
+                              rec.opnameKind === 'STOK_AWAL'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-sky-50 text-sky-800 border-sky-200'
+                            }`}
+                          >
+                            {rec.opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok'}
+                          </span>
+                          {hppChangedItems.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-orange-100 text-orange-800 border border-orange-300">
+                              {hppChangedItems.length} Usulan Ubah HPP
+                            </span>
+                          )}
+                          {anomalyCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3" />
+                              {anomalyCount} Anomali HPP
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-700 flex flex-wrap items-center gap-3">
+                          <span>
+                            Petugas: <strong>{rec.petugas}</strong>
+                          </span>
+                          <span>
+                            Diajukan: <strong>{rec.date} · {rec.time}</strong>
+                          </span>
+                          <span>
+                            Jumlah Item: <strong>{rec.totalItemsCounted} Obat</strong>
+                          </span>
+                          <span className="font-mono font-bold text-slate-900">
+                            Estimasi Selisih: {rec.netNominalDiff >= 0 ? '+' : '-'}Rp{' '}
+                            {Math.abs(rec.netNominalDiff).toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setVerifyingRecord(rec)}
+                          className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition shadow-sm ${
+                            isOwnerAdmin
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                          }`}
+                        >
+                          {isOwnerAdmin ? <ShieldCheck className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          <span>{isOwnerAdmin ? 'Periksa & Verifikasi' : 'Lihat Rincian Ajuan'}</span>
+                        </button>
+                        {onDeleteOpnameRecord && isOwnerAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteRecord(rec)}
+                            className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                            title="Hapus ajuan ini tanpa mengubah stok"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Rejected Submissions Log */}
+          {rejectedOpnameQueue.length > 0 && (
+            <div className="bg-white rounded-2xl border border-rose-200 shadow-xs overflow-hidden">
+              <div className="p-3.5 bg-rose-50 border-b border-rose-200">
+                <h4 className="font-extrabold text-rose-900 text-xs flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-rose-600" />
+                  <span>Ajuan Ditolak / Perlu Hitung Ulang ({rejectedOpnameQueue.length})</span>
+                </h4>
+              </div>
+              <div className="divide-y divide-rose-100">
+                {rejectedOpnameQueue.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="p-4 flex flex-wrap items-start justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-rose-800 bg-rose-100 px-2 py-0.5 rounded-lg">
+                          {rec.refNo}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-rose-600 text-white uppercase">
+                          Ditolak APJ/Owner
+                        </span>
+                        <span className="text-slate-600 font-semibold">
+                          Petugas: {rec.petugas} · {rec.date} {rec.time}
+                        </span>
+                      </div>
+                      <p className="text-rose-800 font-bold bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                        Catatan Perbaikan ({rec.verifiedBy || 'APJ/Owner'}): {rec.rejectionReason || '-'}
+                      </p>
+                    </div>
+                    {onDeleteOpnameRecord && (
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteRecord(rec)}
+                        className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus Catatan</span>
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : viewMode === 'history' ? (
         <div className="space-y-4">
           {/* Filter Range Tanggal & Pencarian Riwayat Opname */}
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
@@ -2879,6 +3218,12 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                             <span className="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md font-semibold">
                               Petugas: {rec.petugas}
                             </span>
+                            {rec.verifiedBy && (
+                              <span className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-md font-bold inline-flex items-center gap-1">
+                                <ShieldCheck className="w-3 h-3" />
+                                Disetujui: {rec.verifiedBy}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-3">
                             <span>Total Diperiksa: <strong>{rec.totalItemsCounted} Obat</strong></span>
@@ -2992,7 +3337,12 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                       </span>
                                     </td>
                                     <td className="p-2 border text-right font-mono">
-                                      Rp {it.hpp.toLocaleString('id-ID')}
+                                      <div>Rp {it.hpp.toLocaleString('id-ID')}</div>
+                                      {it.hppUpdated && (
+                                        <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-sans text-[9px] font-extrabold">
+                                          HPP Diperbarui
+                                        </span>
+                                      )}
                                     </td>
                                     <td
                                       className={`p-2 border text-right font-mono font-bold ${
@@ -3146,7 +3496,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                       : ` · Timer 10 menit telah berakhir (00:00). Seluruh kolom input hitung fisik untuk petugas ini dikunci otomatis.`}
                     {' '}
                     {stats.readyToApplyCount > 0
-                      ? `Silakan klik "Terapkan Hasil Opname (${stats.readyToApplyCount})" untuk menyimpan hasil hitungan, atau "Reset Sesi" untuk membatalkan.`
+                      ? isOwnerAdmin
+                        ? `Silakan klik "Terapkan Hasil Opname (${stats.readyToApplyCount})" untuk menyimpan hasil hitungan, atau "Reset Sesi" untuk membatalkan.`
+                        : `Silakan klik "Ajukan Verifikasi APJ/Owner (${stats.readyToApplyCount})" untuk mengirim ke antrean verifikasi APJ/Owner, atau "Reset Sesi" untuk membatalkan.`
                       : 'Belum ada item yang dihitung pada sesi ini. Klik "Reset Sesi" lalu klik "Mulai Opname" untuk memulai sesi baru.'}
                   </p>
                 </div>
@@ -3156,10 +3508,18 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowConfirmModal(true)}
-                    className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-md cursor-pointer active:scale-95"
+                    className={`px-4 py-2.5 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-md cursor-pointer active:scale-95 ${
+                      isOwnerAdmin
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-amber-600 hover:bg-amber-700'
+                    }`}
                   >
-                    <Save className="w-4 h-4" />
-                    <span>Terapkan Hasil Opname ({stats.readyToApplyCount})</span>
+                    {isOwnerAdmin ? <Save className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+                    <span>
+                      {isOwnerAdmin
+                        ? `Terapkan Hasil Opname (${stats.readyToApplyCount})`
+                        : `Ajukan Verifikasi APJ/Owner (${stats.readyToApplyCount})`}
+                    </span>
                   </button>
                 )}
                 <button
@@ -4102,11 +4462,38 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                     </div>
                                   )}
 
-                                  {item.hasHppModified ? (
-                                    <div className="px-1.5 py-1 rounded-md bg-amber-100/90 border border-amber-300 text-[9px] font-bold text-amber-900 leading-tight">
-                                      Master HPP &amp; Harga Jual (+%Markup) akan diperbarui
-                                    </div>
-                                  ) : (
+                                  {item.hasHppModified ? (() => {
+                                    const hppAnomalies = detectHppAnomalies({
+                                      currentHppBesar: item.currentHppBesar,
+                                      currentHppKecil: item.currentHppKecil,
+                                      proposedHppBesar: item.effectiveHppBesar,
+                                      proposedHppKecil: item.effectiveHppKecil,
+                                      currentSellPrice: item.sellPrice,
+                                      ratio: item.ratio
+                                    });
+                                    return (
+                                      <div className="space-y-1">
+                                        <div className="px-1.5 py-1 rounded-md bg-amber-100/90 border border-amber-300 text-[9px] font-bold text-amber-900 leading-tight">
+                                          {isOwnerAdmin
+                                            ? 'Master HPP & Harga Jual (+%Markup) akan diperbarui'
+                                            : 'Usulan ubah HPP — perlu verifikasi APJ/Owner'}
+                                        </div>
+                                        {hppAnomalies.map((an, aIdx) => (
+                                          <div
+                                            key={aIdx}
+                                            className={`px-1.5 py-1 rounded-md text-[9px] font-bold leading-tight flex items-start gap-1 ${
+                                              an.severity === 'error'
+                                                ? 'bg-rose-100 border border-rose-300 text-rose-800'
+                                                : 'bg-orange-100 border border-orange-300 text-orange-900'
+                                            }`}
+                                          >
+                                            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                                            <span>{an.message}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    );
+                                  })() : (
                                     <div className="text-[9px] text-slate-400 font-mono text-right">
                                       Awal: Rp {item.currentHppBesar.toLocaleString('id-ID')}/{item.satuanBesar}
                                     </div>
@@ -4259,9 +4646,15 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           <div className="bg-white rounded-3xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] shadow-2xl overflow-hidden border border-slate-200 my-auto animate-in fade-in">
             <div className="px-6 py-4 bg-slate-900 text-white flex justify-between items-center">
               <div className="flex items-center gap-2">
-                <ClipboardCheck className="w-5 h-5 text-emerald-400" />
+                {isOwnerAdmin ? (
+                  <ClipboardCheck className="w-5 h-5 text-emerald-400" />
+                ) : (
+                  <ShieldCheck className="w-5 h-5 text-amber-400" />
+                )}
                 <h3 className="font-extrabold text-sm uppercase tracking-wide">
-                  Konfirmasi Posting Rekonsiliasi Stok Opname
+                  {isOwnerAdmin
+                    ? 'Konfirmasi Posting Rekonsiliasi Stok Opname'
+                    : 'Konfirmasi Pengajuan Verifikasi Stok Opname ke APJ / Owner'}
                 </h3>
               </div>
               <button
@@ -4375,13 +4768,28 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                 )}
               </div>
 
-              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-indigo-950 text-[11px] leading-relaxed">
-                <strong>Ketentuan Posting ({opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok'}):</strong>{' '}
-                {opnameKind === 'STOK_AWAL'
-                  ? 'Sistem akan memperbarui kolom Stok Awal (rekap opname stok awal + keterangan update terakhir) DAN Stok Saat Ini (stok sistem real-time), daftar Batch & ED (FEFO), serta HPP & Harga Jual pada Master Obat.'
-                  : 'Sistem akan memperbarui Stok Saat Ini (stok sistem real-time), daftar Batch & ED (FEFO), serta HPP & Harga Jual pada Master Obat TANPA mengubah kolom Stok Awal.'}{' '}
-                Catatan mutasi otomatis terintegrasi ke <em>Kartu Stok Digital FEFO</em> dengan tipe{' '}
-                <strong>{opnameKind === 'STOK_AWAL' ? 'STOK_AWAL' : 'STOK_OPNAME (Penyesuaian Stok)'}</strong> oleh petugas <strong>{selectedOpnameStaff || userName}</strong>.
+              <div
+                className={`p-3 border rounded-xl text-[11px] leading-relaxed ${
+                  isOwnerAdmin
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-950'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}
+              >
+                {isOwnerAdmin ? (
+                  <>
+                    <strong>Ketentuan Posting ({opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok'}):</strong>{' '}
+                    {opnameKind === 'STOK_AWAL'
+                      ? 'Sistem akan memperbarui kolom Stok Awal (rekap opname stok awal + keterangan update terakhir) DAN Stok Saat Ini (stok sistem real-time), daftar Batch & ED (FEFO), serta HPP & Harga Jual pada Master Obat.'
+                      : 'Sistem akan memperbarui Stok Saat Ini (stok sistem real-time), daftar Batch & ED (FEFO), serta HPP & Harga Jual pada Master Obat TANPA mengubah kolom Stok Awal.'}{' '}
+                    Catatan mutasi otomatis terintegrasi ke <em>Kartu Stok Digital FEFO</em> dengan tipe{' '}
+                    <strong>{opnameKind === 'STOK_AWAL' ? 'STOK_AWAL' : 'STOK_OPNAME (Penyesuaian Stok)'}</strong> oleh petugas <strong>{selectedOpnameStaff || userName}</strong>.
+                  </>
+                ) : (
+                  <>
+                    <strong>Alur Verifikasi 2-Tahap (Maker–Checker APJ / Owner):</strong>{' '}
+                    Hasil hitung fisik &amp; usulan perubahan HPP Anda akan masuk ke <em>Antrean Verifikasi APJ/Owner</em> terlebih dahulu. Stok Master Obat, HPP/Harga Jual, Kartu Stok, dan Laporan Keuangan <strong>belum berubah</strong> sebelum APJ/Owner memeriksa &amp; menyetujui. Jika terjadi transaksi penjualan atau pembelian sambil menunggu verifikasi, sistem akan otomatis menyinkronkannya saat disetujui.
+                  </>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
@@ -4395,10 +4803,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                 <button
                   type="button"
                   onClick={handleExecuteApplyOpname}
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black rounded-xl text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition"
+                  className={`px-5 py-2.5 active:scale-95 text-white font-black rounded-xl text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition ${
+                    isOwnerAdmin
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
                 >
-                  <Save className="w-4 h-4" />
-                  <span>Ya, Terapkan Sekarang</span>
+                  {isOwnerAdmin ? <Save className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+                  <span>{isOwnerAdmin ? 'Ya, Terapkan Sekarang' : 'Ya, Ajukan ke APJ / Owner'}</span>
                 </button>
               </div>
             </div>
@@ -4483,33 +4895,46 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                 <strong className="text-rose-700">#{pendingDeleteRecord.refNo}</strong> tanggal{' '}
                 <strong>{pendingDeleteRecord.date}</strong>?
               </p>
-              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1.5 leading-relaxed">
-                <strong className="block text-amber-900">
-                  Penyesuaian Stok &amp; Kartu Stok Otomatis (Real-Time):
-                </strong>
-                {affectedItems.length > 0 ? (
-                  <ul className="list-disc pl-4 space-y-0.5">
-                    <li>
-                      Sebanyak <strong>{affectedItems.length} obat</strong> akan otomatis dibatalkan penyesuaian stoknya
-                      {totalSurplusToCancel > 0 ? ` (kurangi kembali -${totalSurplusToCancel} unit surplus)` : ''}
-                      {totalSurplusToCancel > 0 && totalDeficitToRestore > 0 ? ' dan' : ''}
-                      {totalDeficitToRestore > 0 ? ` (kembalikan +${totalDeficitToRestore} unit minus)` : ''}.
-                    </li>
-                    <li>
-                      Mutasi pembalikan (<strong>BATAL_OPNAME</strong>) otomatis dicatat di <em>Mutasi &amp; Kartu Stok Digital</em> beserta rincian Batch FEFO.
-                    </li>
-                  </ul>
-                ) : (
-                  <p>
-                    Seluruh item pada dokumen ini berselisih 0 (Cocok), sehingga tidak ada penambahan/pengurangan stok yang perlu dibalik.
+              {!isOpnameRecordApproved(pendingDeleteRecord) ? (
+                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-[11px] text-slate-700 leading-relaxed">
+                  Dokumen ini berstatus <strong>Belum Disetujui / Ditolak</strong>, sehingga penghapusan hanya menghapus catatan ajuan dan <strong>tidak mengubah Stok Master maupun HPP</strong>.
+                </div>
+              ) : (
+                <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1.5 leading-relaxed">
+                  <strong className="block text-amber-900">
+                    Penyesuaian Stok, HPP &amp; Kartu Stok Otomatis (Real-Time):
+                  </strong>
+                  {affectedItems.length > 0 ? (
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      <li>
+                        Sebanyak <strong>{affectedItems.length} obat</strong> akan otomatis dibatalkan penyesuaian stoknya
+                        {totalSurplusToCancel > 0 ? ` (kurangi kembali -${totalSurplusToCancel} unit surplus)` : ''}
+                        {totalSurplusToCancel > 0 && totalDeficitToRestore > 0 ? ' dan' : ''}
+                        {totalDeficitToRestore > 0 ? ` (kembalikan +${totalDeficitToRestore} unit minus)` : ''}.
+                      </li>
+                      <li>
+                        Mutasi pembalikan (<strong>BATAL_OPNAME</strong>) otomatis dicatat di <em>Mutasi &amp; Kartu Stok Digital</em> beserta rincian Batch FEFO.
+                      </li>
+                    </ul>
+                  ) : (
+                    <p>
+                      Seluruh item pada dokumen ini berselisih 0 (Cocok), sehingga tidak ada penambahan/pengurangan stok yang perlu dibalik.
+                    </p>
+                  )}
+                  {(pendingDeleteRecord.items || []).some((it) => it.hppUpdated && it.previousHpp !== undefined) && (
+                    <p className="font-bold text-rose-800">
+                      Rollback HPP &amp; Harga Jual: HPP pada{' '}
+                      {(pendingDeleteRecord.items || []).filter((it) => it.hppUpdated && it.previousHpp !== undefined).length}{' '}
+                      obat yang diubah pada opname ini juga akan otomatis dipulihkan ke nilai sebelum opname.
+                    </p>
+                  )}
+                  <p className="text-[10px] text-amber-800 pt-0.5">
+                    {isDemoSandbox
+                      ? 'Perubahan berlaku di penyimpanan lokal Mode Demo Sandbox.'
+                      : 'Stok Master Obat, Kartu Stok Digital, dan Riwayat Opname akan langsung tersinkron real-time ke Supabase.'}
                   </p>
-                )}
-                <p className="text-[10px] text-amber-800 pt-0.5">
-                  {isDemoSandbox
-                    ? 'Perubahan berlaku di penyimpanan lokal Mode Demo Sandbox.'
-                    : 'Stok Master Obat, Kartu Stok Digital, dan Riwayat Opname akan langsung tersinkron real-time ke Supabase.'}
-                </p>
-              </div>
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
@@ -4606,6 +5031,38 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {verifyingRecord && onApprovePendingOpname && onRejectPendingOpname && (
+        <OpnameVerificationModal
+          record={verifyingRecord}
+          medicines={medicines}
+          isOwnerAdmin={isOwnerAdmin}
+          onClose={() => setVerifyingRecord(null)}
+          onApprove={async (recordId, editedItems, options) => {
+            const res = await onApprovePendingOpname(recordId, editedItems, options);
+            if (res.success) {
+              setSyncToast({
+                type: 'success',
+                message: `Stok Opname #${res.refNo || recordId} (${res.appliedCount || 0} obat) berhasil diverifikasi & diterapkan ke Master Obat (termasuk auto-sinkron penjualan/pembelian).`
+              });
+              setServerRefreshTick((t) => t + 1);
+              setHistoryRefreshTick((t) => t + 1);
+            }
+            return res;
+          }}
+          onReject={async (recordId, reason) => {
+            const res = await onRejectPendingOpname(recordId, reason);
+            if (res.success) {
+              setSyncToast({
+                type: 'warning',
+                message: `Ajuan Stok Opname #${verifyingRecord.refNo} telah ditolak dan dikembalikan dengan catatan perbaikan ke petugas.`
+              });
+              setHistoryRefreshTick((t) => t + 1);
+            }
+            return res;
+          }}
+        />
       )}
 
       {showCameraScanner && (

@@ -90,12 +90,14 @@ export function buildUnifiedActiveOpnameRecords(params: {
   stockMutations?: StockMutation[];
   medicines?: Medicine[];
   defaultBranchName?: string;
+  includeUnapproved?: boolean;
 }): StockOpnameRecord[] {
   const {
     opnameRecords = [],
     stockMutations = [],
     medicines = [],
-    defaultBranchName = 'Apotek Latisha Farma'
+    defaultBranchName = 'Apotek Latisha Farma',
+    includeUnapproved = false
   } = params;
 
   const deletedIdsSet = getDeletedIdsSet('opname_records');
@@ -108,6 +110,7 @@ export function buildUnifiedActiveOpnameRecords(params: {
 
   (opnameRecords || []).forEach((rec) => {
     if (isOpnameRecordDeletedOrCancelled(rec, stockMutations, precomputed)) return;
+    if (!includeUnapproved && rec.approvalStatus && rec.approvalStatus !== 'APPROVED') return;
     const cleanId = String(rec.id).trim();
     if (seenIds.has(cleanId)) return;
     seenIds.add(cleanId);

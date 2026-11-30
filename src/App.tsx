@@ -66,6 +66,11 @@ import {
   isStokAwalOpnameRecord,
   saveLocalMedicineInitialStockMeta
 } from './utils/initialStockMeta';
+import {
+  getMedicineMasterHppBesar,
+  isOpnameRecordApproved,
+  reconcilePendingItemAgainstLiveMedicine
+} from './utils/opnameVerificationHelper';
 
 import {
   Branch,
@@ -11643,6 +11648,150 @@ export default function App() {
     const opnameItems: StockOpnameItemRecord[] = [];
     const baseMedicines = medicinesRef.current.length > 0 ? medicinesRef.current : medicines;
 
+    const isApjOwner = isOwnerAdminRole(activeRole);
+    const nowIso = now.toISOString();
+    const verifiedAtLabel = `${today} ${time} WIB`;
+
+    // =========================================================================
+    // TAHAP 1 (MAKER-CHECKER): Jika diinput oleh petugas NON-APJ/Owner,
+    // simpan sebagai ajuan 'PENDING_VERIFICATION' (TIDAK mengubah stok/HPP/laporan
+    // sampai diverifikasi & disetujui oleh APJ/Owner).
+    // =========================================================================
+    if (!isApjOwner) {
+      const pendingItems: StockOpnameItemRecord[] = adjustments.map((adj) => {
+        const med = baseMedicines.find((m) => m.id === adj.medicineId);
+        const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
+        const liveSystemStock = med
+          ? Math.max(0, Math.round(Number(med.stock) || 0))
+          : Math.max(0, Math.round(Number(adj.systemStock ?? adj.finalStock - adj.difference)));
+        const masterHppKecil = med ? Math.max(0, Math.round(Number(med.hpp) || 0)) : Math.max(0, Math.round(Number(adj.hpp) || 0));
+        const masterHppBesar = med ? getMedicineMasterHppBesar(med) : Math.max(0, Math.round(masterHppKecil * ratio));
+        const masterSellPrice = med ? Math.max(0, Math.round(Number(med.sellPrice) || 0)) : Math.max(0, Math.round(Number(adj.sellPrice) || 0));
+
+        const proposedHppBesar =
+          adj.hppBesar !== undefined
+            ? Math.max(0, Math.round(adj.hppBesar))
+            : adj.hpp !== undefined
+            ? Math.max(0, Math.round(adj.hpp * ratio))
+            : masterHppBesar;
+        const proposedHppKecil =
+          adj.hpp !== undefined
+            ? Math.max(0, Math.round(adj.hpp))
+            : Math.round(proposedHppBesar / ratio);
+        const hppChangedByOfficer = Boolean(adj.hppUpdated) || Math.abs(proposedHppBesar - masterHppBesar) >= 1;
+
+        let pendingBatches: StockOpnameBatchRecord[] | undefined;
+        let physicalStockValue = Math.max(0, Math.round(Number(adj.finalStock) || 0));
+        let primaryBatchNo = adj.batchNo ?? med?.batchNo ?? '-';
+        let primaryExpDate = adj.expDate ?? med?.expDate ?? '';
+
+        if (adj.batches && adj.batches.length > 0) {
+          pendingBatches = adj.batches.map((b) => {
+            const pStock = Math.max(0, Math.round(Number(b.physicalStock ?? b.stock ?? 0)));
+            const sStock = Math.max(0, Math.round(Number(b.systemStock ?? 0)));
+            return {
+              id: b.id,
+              batchNo: (b.batchNo || '').trim() || '-',
+              expDate: (b.expDate || '').trim(),
+              systemStock: sStock,
+              submittedSystemStock: sStock,
+              physicalStock: pStock,
+              difference: pStock - sStock
+            };
+          });
+          physicalStockValue = pendingBatches.reduce((sum, b) => sum + b.physicalStock, 0);
+          primaryBatchNo = pendingBatches[0]?.batchNo || primaryBatchNo;
+          primaryExpDate = pendingBatches[0]?.expDate || primaryExpDate;
+        }
+
+        const pureDiff = physicalStockValue - liveSystemStock;
+        const unit = adj.unit ?? med?.satuanKecil ?? med?.unit ?? 'Unit';
+
+        return {
+          medicineId: adj.medicineId,
+          medicineName: adj.medicineName || med?.name || 'Obat',
+          unit,
+          hpp: proposedHppKecil,
+          hppBesar: proposedHppBesar,
+          hppUpdated: hppChangedByOfficer,
+          sellPrice: masterSellPrice,
+          systemStock: liveSystemStock,
+          submittedSystemStock: liveSystemStock,
+          submittedHpp: masterHppKecil,
+          submittedHppBesar: masterHppBesar,
+          submittedSellPrice: masterSellPrice,
+          physicalStock: physicalStockValue,
+          difference: pureDiff,
+          nominalDiffHpp: pureDiff * proposedHppKecil,
+          nominalDiffSell: pureDiff * masterSellPrice,
+          reason: adj.reason || 'Menunggu verifikasi APJ/Owner',
+          batchNo: primaryBatchNo,
+          expDate: primaryExpDate,
+          batches: pendingBatches
+        };
+      });
+
+      const matchCount = pendingItems.filter((i) => i.difference === 0).length;
+      const surplusItems = pendingItems.filter((i) => i.difference > 0);
+      const deficitItems = pendingItems.filter((i) => i.difference < 0);
+      const totalSurplusNominal = surplusItems.reduce((acc, i) => acc + i.nominalDiffHpp, 0);
+      const totalDeficitNominal = deficitItems.reduce((acc, i) => acc + Math.abs(i.nominalDiffHpp), 0);
+      const netNominalDiff = totalSurplusNominal - totalDeficitNominal;
+
+      const baseNotes = notes || `Ajuan Stok Opname (${opnameKindLabel}) — Menunggu Verifikasi APJ/Owner`;
+      const formattedNotes = baseNotes.includes('[Jenis:')
+        ? baseNotes
+        : `[Jenis: ${opnameKindLabel}] ${baseNotes}`;
+
+      const pendingRecord: StockOpnameRecord = {
+        id: `OPN-${Date.now().toString().slice(-6)}`,
+        refNo,
+        date: today,
+        time: `${time} WIB`,
+        petugas: opnameOfficer,
+        branchId: currentBranch.id,
+        branchName: currentBranch.name,
+        opnameKind,
+        approvalStatus: 'PENDING_VERIFICATION',
+        submittedAtIso: nowIso,
+        submittedBy: opnameOfficer,
+        totalItemsCounted: pendingItems.length,
+        matchCount,
+        surplusCount: surplusItems.length,
+        deficitCount: deficitItems.length,
+        totalSurplusNominal,
+        totalDeficitNominal,
+        netNominalDiff,
+        notes: formattedNotes,
+        items: pendingItems
+      };
+
+      setOpnameRecords((prev) => {
+        const next = [pendingRecord, ...prev.filter((r) => r.id !== pendingRecord.id)];
+        persistOpnameNow(next);
+        return next;
+      });
+
+      if (!isDemoActive && !isDemoMode()) {
+        markIdsPendingSync('opname_records', [pendingRecord.id]);
+        syncOpnameRecordToSupabase(pendingRecord)
+          .then((res) => {
+            if (res.needsTableSetup) setOpnameRecordsNeedsTableSetup(true);
+            if (res.success) confirmCloudSync('opname_records', [pendingRecord.id]);
+          })
+          .catch((err) => console.warn('Supabase pending opname record sync error:', err));
+      }
+
+      const hppChangedCount = pendingItems.filter((i) => i.hppUpdated).length;
+      addAuditLog(
+        'Stok Opname (Ajuan Verifikasi)',
+        `Petugas ${opnameOfficer} mengajukan Stok Opname #${refNo} [${opnameKindLabel}] (${pendingItems.length} item${
+          hppChangedCount > 0 ? `, ${hppChangedCount} usulan ubah HPP` : ''
+        }) ke antrean verifikasi APJ/Owner. Stok & laporan belum berubah.`
+      );
+      return;
+    }
+
     // Atomic Case-B Commit Guard: if live stock in medicinesRef changed at the exact instant
     // between modal preview and commit (e.g. concurrent POS sale / Supabase realtime update),
     // automatically apply the last-instant delta via FEFO so POS sales are NEVER overwritten.
@@ -11695,16 +11844,14 @@ export default function App() {
       const med = baseMedicines.find((m) => m.id === adj.medicineId);
       if (!med) return;
       const ratio = Math.max(1, Number(med.rasioKonversi) || 1);
-      const currentHppBesar = Math.round(
-        (med.hnaBesar || ((med.hpp || 0) * ratio) / 1.11) * 1.11
-      );
+      const currentHppBesar = getMedicineMasterHppBesar(med);
       const targetHppBesar =
         adj.hppBesar !== undefined
           ? Math.max(0, Math.round(adj.hppBesar))
           : adj.hpp !== undefined
           ? Math.max(0, Math.round(adj.hpp * ratio))
           : currentHppBesar;
-      if (adj.hppUpdated || targetHppBesar !== currentHppBesar) {
+      if (adj.hppUpdated || Math.abs(targetHppBesar - currentHppBesar) >= 1) {
         const computed = computeTierPricesFromHppBesar(med, targetHppBesar);
         pricingUpdatesByMedId.set(med.id, {
           ...computed,
@@ -11753,9 +11900,11 @@ export default function App() {
           const pStock = Math.max(0, Math.round(Number(b.physicalStock ?? b.stock ?? 0)));
           const sStock = Math.max(0, Math.round(Number(b.systemStock ?? 0)));
           return {
+            id: b.id,
             batchNo: (b.batchNo || '').trim() || '-',
             expDate: (b.expDate || '').trim(),
             systemStock: sStock,
+            submittedSystemStock: sStock,
             physicalStock: pStock,
             difference: b.difference !== undefined ? b.difference : pStock - sStock
           };
@@ -11791,8 +11940,10 @@ export default function App() {
         unit,
         hpp,
         hppBesar,
+        hppUpdated: Boolean(updatedPricing),
         sellPrice,
         systemStock: sysStock,
+        submittedSystemStock: sysStock,
         physicalStock: finalStockValue,
         difference: adj.difference,
         nominalDiffHpp,
@@ -11800,7 +11951,20 @@ export default function App() {
         reason: adj.reason,
         batchNo: finalBatchNo,
         expDate: finalExpDate,
-        batches: itemBatchRecords
+        batches: itemBatchRecords,
+        ...(updatedPricing && med
+          ? {
+              previousHpp: med.hpp,
+              previousHppBesar: getMedicineMasterHppBesar(med),
+              previousHnaBesar: med.hnaBesar,
+              previousSellPrice: med.sellPrice,
+              previousSellPriceKlinik: med.sellPriceKlinik,
+              previousSellPriceMitra: med.sellPriceMitra,
+              previousMarkupReguler: med.markupReguler,
+              previousMarkupKlinik: med.markupKlinik,
+              previousMarkupMitra: med.markupMitra
+            }
+          : {})
       });
 
       const batchChanged =
@@ -12056,6 +12220,11 @@ export default function App() {
       branchId: currentBranch.id,
       branchName: currentBranch.name,
       opnameKind,
+      approvalStatus: 'APPROVED',
+      submittedAtIso: nowIso,
+      submittedBy: opnameOfficer,
+      verifiedBy: userName,
+      verifiedAt: verifiedAtLabel,
       totalItemsCounted: opnameItems.length,
       matchCount,
       surplusCount: surplusItems.length,
@@ -12085,8 +12254,510 @@ export default function App() {
 
     addAuditLog(
       'Stok Opname',
-      `Stok Opname #${refNo} [${opnameKindLabel}] disimpan (${adjustments.length} item, Stok Master Obat & Kartu Stok Digital diperbarui, Selisih Bersih: ${netNominalDiff >= 0 ? '+' : '-'}Rp ${Math.abs(netNominalDiff).toLocaleString('id-ID')}) oleh ${opnameOfficer}`
+      `Stok Opname #${refNo} [${opnameKindLabel}] disetujui & disimpan (${adjustments.length} item, Stok Master Obat & Kartu Stok Digital diperbarui, Selisih Bersih: ${netNominalDiff >= 0 ? '+' : '-'}Rp ${Math.abs(netNominalDiff).toLocaleString('id-ID')}) oleh ${opnameOfficer}`
     );
+  };
+
+  // =========================================================================
+  // TAHAP 2 (MAKER-CHECKER): Persetujuan & Rekonsiliasi APJ/Owner
+  // Menangani penjualan (-qty) & pembelian (+qty / batch baru) antara T1 & T2
+  // =========================================================================
+  const handleApprovePendingOpname = async (
+    recordId: string,
+    editedItems: StockOpnameItemRecord[],
+    options?: {
+      opnameKind?: StockOpnameKind;
+      verificationNotes?: string;
+    }
+  ): Promise<{
+    success: boolean;
+    refNo?: string;
+    appliedCount?: number;
+    error?: string;
+  }> => {
+    if (!isOwnerAdminRole(activeRole)) {
+      return {
+        success: false,
+        error: 'Hanya akun APJ / Owner yang berwenang memverifikasi dan menyetujui stok opname.'
+      };
+    }
+
+    const cleanId = String(recordId || '').trim();
+    const targetRec = opnameRecordsRef.current.find((r) => String(r.id).trim() === cleanId);
+    if (!targetRec) {
+      return { success: false, error: 'Dokumen ajuan stok opname tidak ditemukan.' };
+    }
+    if (targetRec.approvalStatus !== 'PENDING_VERIFICATION') {
+      return { success: false, error: 'Dokumen ini sudah diverifikasi sebelumnya.' };
+    }
+
+    const effectiveOpnameKind: StockOpnameKind = options?.opnameKind || targetRec.opnameKind || 'PENYESUAIAN_STOK';
+    const isStokAwalKind = effectiveOpnameKind === 'STOK_AWAL';
+    const opnameKindLabel = isStokAwalKind ? 'Stok Awal' : 'Penyesuaian Stok';
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const time = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const verifiedAtLabel = `${today} ${time} WIB`;
+    const refNo = targetRec.refNo || targetRec.id;
+    const baseMedicines = medicinesRef.current.length > 0 ? medicinesRef.current : medicines;
+
+    const updatedMedsById = new Map<string, Medicine>();
+    const newMutations: StockMutation[] = [];
+    const finalApprovedItems: StockOpnameItemRecord[] = [];
+    const sourceItems = editedItems.length > 0 ? editedItems : targetRec.items;
+
+    sourceItems.forEach((editedItem, idx) => {
+      const origItem =
+        targetRec.items.find((it) => it.medicineId === editedItem.medicineId) || editedItem;
+      const liveMed = baseMedicines.find((m) => m.id === editedItem.medicineId);
+
+      const reconciled = reconcilePendingItemAgainstLiveMedicine(origItem, liveMed, {
+        physicalStock: editedItem.physicalStock,
+        hppBesar: editedItem.hppBesar,
+        hppKecil: editedItem.hpp,
+        batches: editedItem.batches
+      });
+
+      const updatedPricing =
+        liveMed && reconciled.hppWillChangeMaster
+          ? computeTierPricesFromHppBesar(liveMed, reconciled.proposedHppBesar)
+          : null;
+
+      const finalHpp = updatedPricing ? updatedPricing.hpp : reconciled.liveHppKecilNow;
+      const finalHppBesar = updatedPricing ? reconciled.proposedHppBesar : reconciled.liveHppBesarNow;
+      const finalSellPrice = updatedPricing
+        ? updatedPricing.sellPrice
+        : Math.max(0, Math.round(Number(liveMed?.sellPrice ?? editedItem.sellPrice ?? 0)));
+      const unit = editedItem.unit || liveMed?.satuanKecil || liveMed?.unit || 'Unit';
+
+      // Build reconciled FEFO batches preserving all post-submit sales AND new purchase batches
+      let resolvedBatchResult: {
+        batches: MedicineBatch[];
+        stock: number;
+        batchNo: string;
+        expDate: string;
+      } | null = null;
+      let itemBatchRecords: StockOpnameBatchRecord[] | undefined;
+
+      if (reconciled.effectiveBatches.length > 0) {
+        const rawBatches: MedicineBatch[] = reconciled.effectiveBatches.map((b, bIdx) => ({
+          id: b.id || `${editedItem.medicineId}-B${Date.now()}-${bIdx + 1}`,
+          batchNo: (b.batchNo || '').trim() || '-',
+          expDate: (b.expDate || '').trim(),
+          stock: Math.max(0, Math.round(b.effectiveFinalStock))
+        }));
+        resolvedBatchResult = resolvePrimaryBatchAndStock(
+          rawBatches,
+          editedItem.batchNo || liveMed?.batchNo || '-',
+          editedItem.expDate || liveMed?.expDate || '',
+          true
+        );
+        itemBatchRecords = reconciled.effectiveBatches.map((b) => ({
+          id: b.id,
+          batchNo: b.batchNo,
+          expDate: b.expDate,
+          systemStock: b.liveSystemStockNow,
+          submittedSystemStock: b.submittedSystemStock,
+          physicalStock: b.effectiveFinalStock,
+          difference: b.pureDifference
+        }));
+      } else if (liveMed) {
+        const singleBatch: MedicineBatch[] = [
+          {
+            id: liveMed.batches?.[0]?.id || `${liveMed.id}-B1`,
+            batchNo: (editedItem.batchNo || liveMed.batchNo || '-').trim() || '-',
+            expDate: (editedItem.expDate || liveMed.expDate || '').trim(),
+            stock: Math.max(0, Math.round(reconciled.effectiveFinalStock))
+          }
+        ];
+        resolvedBatchResult = resolvePrimaryBatchAndStock(
+          singleBatch,
+          editedItem.batchNo || liveMed.batchNo || '-',
+          editedItem.expDate || liveMed.expDate || '',
+          true
+        );
+      }
+
+      const finalStockValue = resolvedBatchResult
+        ? resolvedBatchResult.stock
+        : reconciled.effectiveFinalStock;
+      const finalBatchNo = resolvedBatchResult?.batchNo ?? editedItem.batchNo ?? liveMed?.batchNo ?? '-';
+      const finalExpDate = resolvedBatchResult?.expDate ?? editedItem.expDate ?? liveMed?.expDate ?? '';
+      const pureDiff = reconciled.pureDifference;
+      const nominalDiffHpp = pureDiff * finalHpp;
+      const nominalDiffSell = pureDiff * finalSellPrice;
+
+      const syncTag =
+        reconciled.postSubmitDelta !== 0
+          ? ` · Auto-Sinkron Pasca Ajuan (${reconciled.postSubmitDelta > 0 ? '+' : ''}${reconciled.postSubmitDelta}${
+              reconciled.newPostSubmitBatchesCount > 0
+                ? `, +${reconciled.newPostSubmitBatchesCount} batch pembelian baru dipertahankan`
+                : ''
+            })`
+          : '';
+      const reasonFinal = `${editedItem.reason || 'Terverifikasi APJ/Owner'}${syncTag} · Diverifikasi oleh ${userName}`;
+
+      finalApprovedItems.push({
+        medicineId: editedItem.medicineId,
+        medicineName: editedItem.medicineName || liveMed?.name || 'Obat',
+        unit,
+        hpp: finalHpp,
+        hppBesar: finalHppBesar,
+        hppUpdated: Boolean(updatedPricing),
+        sellPrice: finalSellPrice,
+        systemStock: reconciled.liveSystemStockNow,
+        submittedSystemStock: reconciled.submittedSystemStock,
+        submittedHpp: reconciled.submittedHppKecil,
+        submittedHppBesar: reconciled.submittedHppBesar,
+        submittedSellPrice: origItem.submittedSellPrice ?? liveMed?.sellPrice ?? 0,
+        postSubmitDelta: reconciled.postSubmitDelta,
+        physicalStock: finalStockValue,
+        difference: pureDiff,
+        nominalDiffHpp,
+        nominalDiffSell,
+        reason: reasonFinal,
+        batchNo: finalBatchNo,
+        expDate: finalExpDate,
+        batches: itemBatchRecords,
+        ...(updatedPricing && liveMed
+          ? {
+              previousHpp: liveMed.hpp,
+              previousHppBesar: getMedicineMasterHppBesar(liveMed),
+              previousHnaBesar: liveMed.hnaBesar,
+              previousSellPrice: liveMed.sellPrice,
+              previousSellPriceKlinik: liveMed.sellPriceKlinik,
+              previousSellPriceMitra: liveMed.sellPriceMitra,
+              previousMarkupReguler: liveMed.markupReguler,
+              previousMarkupKlinik: liveMed.markupKlinik,
+              previousMarkupMitra: liveMed.markupMitra
+            }
+          : {})
+      });
+
+      if (liveMed) {
+        const nextBatches = resolvedBatchResult?.batches || liveMed.batches || [];
+        // Untuk STOK_AWAL: kolom rekap Stok Awal mencatat hasil hitung fisik opname (bukan stok setelah penjualan/pembelian),
+        // sedangkan Stok Saat Ini (med.stock & b.stock) sudah memperhitungkan auto-sinkron penjualan/pembelian!
+        const stokAwalQty = reconciled.verifiedPhysicalStock;
+        const stokAwalBatchesPayload = isStokAwalKind
+          ? (reconciled.effectiveBatches.filter((b) => !b.isNewPostSubmitBatch).length > 0
+              ? reconciled.effectiveBatches
+                  .filter((b) => !b.isNewPostSubmitBatch)
+                  .map((b) => ({
+                    batchNo: b.batchNo,
+                    expDate: b.expDate,
+                    qty: b.verifiedPhysicalStock
+                  }))
+              : [
+                  {
+                    batchNo: finalBatchNo,
+                    expDate: finalExpDate,
+                    qty: stokAwalQty
+                  }
+                ])
+          : undefined;
+
+        const finalBatchesForMed: MedicineBatch[] = isStokAwalKind
+          ? nextBatches.map((b) => {
+              const matchedInit = stokAwalBatchesPayload?.find(
+                (sb) =>
+                  sb.batchNo.trim().toLowerCase() === (b.batchNo || '').trim().toLowerCase() &&
+                  sb.expDate.trim() === (b.expDate || '').trim()
+              );
+              return matchedInit ? { ...b, initialStock: matchedInit.qty } : b;
+            })
+          : nextBatches.map((b) => {
+              const matchedPrevBatch = (liveMed.batches || []).find(
+                (pb) =>
+                  (pb.batchNo || '').trim().toLowerCase() === (b.batchNo || '').trim().toLowerCase() &&
+                  (pb.expDate || '').trim() === (b.expDate || '').trim()
+              );
+              return matchedPrevBatch?.initialStock !== undefined
+                ? { ...b, initialStock: matchedPrevBatch.initialStock }
+                : b;
+            });
+
+        if (isStokAwalKind) {
+          saveLocalMedicineInitialStockMeta(liveMed.id, {
+            initialStock: stokAwalQty,
+            updatedAt: verifiedAtLabel,
+            updatedBy: `${targetRec.petugas} (Verif: ${userName})`,
+            refNo,
+            batches: stokAwalBatchesPayload
+          });
+        }
+
+        const updatedMed: Medicine = {
+          ...liveMed,
+          stock: finalStockValue,
+          batchNo: finalBatchNo,
+          expDate: finalExpDate,
+          batches: finalBatchesForMed,
+          ...(isStokAwalKind
+            ? {
+                initialStock: stokAwalQty,
+                initialStockUpdatedAt: verifiedAtLabel,
+                initialStockUpdatedBy: `${targetRec.petugas} (Verif: ${userName})`,
+                initialStockRefNo: refNo,
+                initialStockBatches: stokAwalBatchesPayload
+              }
+            : {}),
+          ...(updatedPricing
+            ? {
+                hnaBesar: updatedPricing.hnaBesar,
+                hpp: updatedPricing.hpp,
+                sellPrice: updatedPricing.sellPrice,
+                sellPriceKlinik: updatedPricing.sellPriceKlinik,
+                sellPriceMitra: updatedPricing.sellPriceMitra,
+                markupReguler: updatedPricing.markupReguler,
+                markupKlinik: updatedPricing.markupKlinik,
+                markupMitra: updatedPricing.markupMitra
+              }
+            : {})
+        };
+        updatedMedsById.set(liveMed.id, updatedMed);
+
+        const batchChanged =
+          finalBatchNo !== (liveMed.batchNo || '') ||
+          finalExpDate !== (liveMed.expDate || '') ||
+          (resolvedBatchResult && resolvedBatchResult.batches.length !== (liveMed.batches?.length || 1));
+
+        const batchSummaryNote =
+          itemBatchRecords && itemBatchRecords.length > 1
+            ? `Multi-Batch (${itemBatchRecords.map((b) => `${b.batchNo} ED:${b.expDate || '-'} [${b.physicalStock}]`).join(', ')})`
+            : `Batch: ${finalBatchNo} ED: ${finalExpDate || '-'}`;
+
+        const opnameBatchDetails =
+          itemBatchRecords && itemBatchRecords.length > 0
+            ? itemBatchRecords.map((b) => ({
+                batchNo: (b.batchNo || '-').trim() || '-',
+                expDate: (b.expDate || '').trim(),
+                qty: isStokAwalKind
+                  ? Number(b.physicalStock) || 0
+                  : Math.abs(Number(b.difference) || 0) || Number(b.physicalStock) || 0
+              }))
+            : [
+                {
+                  batchNo: (finalBatchNo || '-').trim() || '-',
+                  expDate: (finalExpDate || '').trim(),
+                  qty: isStokAwalKind ? finalStockValue : Math.abs(pureDiff)
+                }
+              ];
+
+        if (isStokAwalKind) {
+          if (finalStockValue > 0 || pureDiff !== 0 || batchChanged) {
+            const inQty =
+              reconciled.submittedSystemStock === 0 || pureDiff === 0
+                ? Math.max(0, reconciled.verifiedPhysicalStock)
+                : pureDiff > 0
+                ? pureDiff
+                : 0;
+            const outQty = pureDiff < 0 ? Math.abs(pureDiff) : 0;
+            newMutations.push({
+              id: `MUT-OPN-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+              date: today,
+              time: `${time} WIB`,
+              medicineId: liveMed.id,
+              medicineName: liveMed.name,
+              refNo,
+              type: 'STOK_AWAL',
+              inQty,
+              outQty,
+              balance: finalStockValue,
+              ket: `Stok Awal (Stok Opname Terverifikasi APJ/Owner) · ${reasonFinal} · ${batchSummaryNote}`,
+              petugas: `${targetRec.petugas} (Verif: ${userName})`,
+              branchId: targetRec.branchId || currentBranch.id,
+              hpp: finalHpp,
+              nominalDiff: nominalDiffHpp,
+              batchNo: finalBatchNo || '-',
+              expDate: finalExpDate || '',
+              batchDetails: opnameBatchDetails
+            });
+          }
+        } else if (pureDiff !== 0 || batchChanged) {
+          newMutations.push({
+            id: `MUT-OPN-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+            date: today,
+            time: `${time} WIB`,
+            medicineId: liveMed.id,
+            medicineName: liveMed.name,
+            refNo,
+            type: 'STOK_OPNAME',
+            inQty: pureDiff > 0 ? pureDiff : 0,
+            outQty: pureDiff < 0 ? Math.abs(pureDiff) : 0,
+            balance: finalStockValue,
+            ket: `Penyesuaian Stok (Terverifikasi APJ/Owner) · ${reasonFinal} · ${batchSummaryNote} (Nominal Selisih HPP: ${nominalDiffHpp >= 0 ? '+' : '-'}Rp ${Math.abs(nominalDiffHpp).toLocaleString('id-ID')})`,
+            petugas: `${targetRec.petugas} (Verif: ${userName})`,
+            branchId: targetRec.branchId || currentBranch.id,
+            hpp: finalHpp,
+            nominalDiff: nominalDiffHpp,
+            batchNo: finalBatchNo || '-',
+            expDate: finalExpDate || '',
+            batchDetails: opnameBatchDetails
+          });
+        }
+      }
+    });
+
+    const updatedMedsToSync = Array.from(updatedMedsById.values());
+    if (updatedMedsToSync.length > 0) {
+      const prevMedsMap = new Map(baseMedicines.map((m) => [m.id, m]));
+      const nextMedicines = baseMedicines.map((m) => updatedMedsById.get(m.id) || m);
+      medicinesRef.current = nextMedicines;
+      setMedicines(nextMedicines);
+      demoSetItem('latisha_medicines', JSON.stringify(nextMedicines));
+
+      const changedPriceMeds = updatedMedsToSync.filter((m) =>
+        hasMedicinePricingChanged(prevMedsMap.get(m.id), m)
+      );
+      if (changedPriceMeds.length > 0) {
+        syncPendingMitraOrdersRef.current?.(
+          changedPriceMeds,
+          new Set(changedPriceMeds.map((m) => m.id)),
+          'Verifikasi Stok Opname APJ/Owner'
+        );
+      }
+
+      updatedMedsToSync.forEach((m) => {
+        syncMedicineWithTracking(m).catch((err) =>
+          console.warn('Supabase approved opname medicine sync error:', err)
+        );
+      });
+    }
+
+    if (newMutations.length > 0) {
+      setStockMutations((prev) => {
+        const nextMuts = [...newMutations, ...prev];
+        stockMutationsRef.current = nextMuts;
+        try {
+          demoSetItem('latisha_stock_mutations', JSON.stringify(nextMuts));
+        } catch {}
+        return nextMuts;
+      });
+      if (!isDemoActive && !isDemoMode()) {
+        seedStockMutationsToSupabase(newMutations)
+          .then((res) => {
+            if (res.needsTableSetup) setStockMutationsNeedsTableSetup(true);
+          })
+          .catch((err) => console.warn('Supabase approved opname mutation sync error:', err));
+      }
+    }
+
+    const matchCount = finalApprovedItems.filter((i) => i.difference === 0).length;
+    const surplusItems = finalApprovedItems.filter((i) => i.difference > 0);
+    const deficitItems = finalApprovedItems.filter((i) => i.difference < 0);
+    const totalSurplusNominal = surplusItems.reduce((acc, i) => acc + i.nominalDiffHpp, 0);
+    const totalDeficitNominal = deficitItems.reduce((acc, i) => acc + Math.abs(i.nominalDiffHpp), 0);
+    const netNominalDiff = totalSurplusNominal - totalDeficitNominal;
+
+    const baseCleanNotes = options?.verificationNotes?.trim()
+      ? `${targetRec.notes || ''} · Catatan APJ/Owner: ${options.verificationNotes.trim()}`.trim()
+      : targetRec.notes || `Terverifikasi APJ/Owner (${opnameKindLabel})`;
+    const normalizedNotes = baseCleanNotes.replace(/\[Jenis:\s*[^\]]+\]/i, `[Jenis: ${opnameKindLabel}]`);
+
+    const approvedRecord: StockOpnameRecord = {
+      ...targetRec,
+      opnameKind: effectiveOpnameKind,
+      approvalStatus: 'APPROVED',
+      verifiedBy: userName,
+      verifiedAt: verifiedAtLabel,
+      rejectionReason: undefined,
+      totalItemsCounted: finalApprovedItems.length,
+      matchCount,
+      surplusCount: surplusItems.length,
+      deficitCount: deficitItems.length,
+      totalSurplusNominal,
+      totalDeficitNominal,
+      netNominalDiff,
+      notes: normalizedNotes.includes('[Jenis:') ? normalizedNotes : `[Jenis: ${opnameKindLabel}] ${normalizedNotes}`,
+      items: finalApprovedItems
+    };
+
+    setOpnameRecords((prev) => {
+      const next = prev.map((r) => (String(r.id).trim() === cleanId ? approvedRecord : r));
+      persistOpnameNow(next);
+      return next;
+    });
+
+    if (!isDemoActive && !isDemoMode()) {
+      markIdsPendingSync('opname_records', [approvedRecord.id]);
+      syncOpnameRecordToSupabase(approvedRecord)
+        .then((res) => {
+          if (res.needsTableSetup) setOpnameRecordsNeedsTableSetup(true);
+          if (res.success) confirmCloudSync('opname_records', [approvedRecord.id]);
+        })
+        .catch((err) => console.warn('Supabase approved opname record sync error:', err));
+    }
+
+    const hppUpdatedCount = finalApprovedItems.filter((i) => i.hppUpdated).length;
+    addAuditLog(
+      'Verifikasi Stok Opname',
+      `APJ/Owner (${userName}) menyetujui & menerapkan Stok Opname #${refNo} dari ${targetRec.petugas} [${opnameKindLabel}] (${finalApprovedItems.length} item${
+        hppUpdatedCount > 0 ? `, ${hppUpdatedCount} HPP diperbarui` : ''
+      }, Selisih Bersih: ${netNominalDiff >= 0 ? '+' : '-'}Rp ${Math.abs(netNominalDiff).toLocaleString('id-ID')})`
+    );
+
+    return {
+      success: true,
+      refNo,
+      appliedCount: finalApprovedItems.length
+    };
+  };
+
+  const handleRejectPendingOpname = async (
+    recordId: string,
+    rejectionReason: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!isOwnerAdminRole(activeRole)) {
+      return {
+        success: false,
+        error: 'Hanya akun APJ / Owner yang berwenang menolak ajuan stok opname.'
+      };
+    }
+
+    const cleanId = String(recordId || '').trim();
+    const cleanReason = String(rejectionReason || '').trim() || 'Perlu penghitungan ulang / pengecekan HPP oleh petugas';
+    const targetRec = opnameRecordsRef.current.find((r) => String(r.id).trim() === cleanId);
+    if (!targetRec) {
+      return { success: false, error: 'Dokumen ajuan stok opname tidak ditemukan.' };
+    }
+    if (targetRec.approvalStatus !== 'PENDING_VERIFICATION') {
+      return { success: false, error: 'Dokumen ini tidak lagi berstatus menunggu verifikasi.' };
+    }
+
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const time = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const rejectedRecord: StockOpnameRecord = {
+      ...targetRec,
+      approvalStatus: 'REJECTED',
+      verifiedBy: userName,
+      verifiedAt: `${today} ${time} WIB`,
+      rejectionReason: cleanReason
+    };
+
+    setOpnameRecords((prev) => {
+      const next = prev.map((r) => (String(r.id).trim() === cleanId ? rejectedRecord : r));
+      persistOpnameNow(next);
+      return next;
+    });
+
+    if (!isDemoActive && !isDemoMode()) {
+      markIdsPendingSync('opname_records', [rejectedRecord.id]);
+      syncOpnameRecordToSupabase(rejectedRecord)
+        .then((res) => {
+          if (res.needsTableSetup) setOpnameRecordsNeedsTableSetup(true);
+          if (res.success) confirmCloudSync('opname_records', [rejectedRecord.id]);
+        })
+        .catch((err) => console.warn('Supabase rejected opname record sync error:', err));
+    }
+
+    addAuditLog(
+      'Verifikasi Stok Opname',
+      `APJ/Owner (${userName}) menolak ajuan Stok Opname #${targetRec.refNo} dari ${targetRec.petugas}. Alasan: ${cleanReason}`
+    );
+
+    return { success: true };
   };
 
   const handleDeleteOpnameRecord = async (
@@ -12116,11 +12787,21 @@ export default function App() {
       : '';
     const cleanRefNo = String(targetRec?.refNo || refNoHint || derivedLegacyRef || '').trim();
 
-    // Resolve opname items to reverse (prefer full record items; fallback to matching stock mutations)
-    let itemsToReverse: StockOpnameItemRecord[] =
-      Array.isArray(targetRec?.items) && targetRec.items.length > 0 ? targetRec.items : [];
+    // Record persistent tombstone for ID and refNo BEFORE updating state/cloud
+    markIdsDeleted('opname_records', [cleanId]);
+    if (cleanRefNo) {
+      markOpnameRefsDeleted([cleanRefNo]);
+    }
 
-    if (itemsToReverse.length === 0 && cleanRefNo) {
+    const wasAppliedToStock = !targetRec || isOpnameRecordApproved(targetRec);
+
+    // Resolve opname items to reverse ONLY if record was actually APPROVED/applied to stock
+    let itemsToReverse: StockOpnameItemRecord[] =
+      wasAppliedToStock && Array.isArray(targetRec?.items) && targetRec.items.length > 0
+        ? targetRec.items
+        : [];
+
+    if (wasAppliedToStock && itemsToReverse.length === 0 && cleanRefNo) {
       const matchedMuts = stockMutationsRef.current.filter(
         (m) =>
           String(m.refNo || '').trim() === cleanRefNo &&
@@ -12147,13 +12828,7 @@ export default function App() {
       });
     }
 
-    // Record persistent tombstone for ID and refNo BEFORE updating state/cloud
-    markIdsDeleted('opname_records', [cleanId]);
-    if (cleanRefNo) {
-      markOpnameRefsDeleted([cleanRefNo]);
-    }
-
-    // Reverse stock & FEFO batches on live Master Obat and prepare real-time Kartu Stok BATAL_OPNAME mutations
+    // Reverse stock, FEFO batches, Stok Awal & HPP/Harga Jual on live Master Obat (ONLY for APPROVED opnames)
     const now = new Date();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const timeLabel = `${now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`;
@@ -12162,8 +12837,9 @@ export default function App() {
     const workingMedMap = new Map<string, Medicine>(baseMedicines.map((m) => [m.id, m]));
     const updatedMedsById = new Map<string, Medicine>();
     const reversalMutations: StockMutation[] = [];
+    let hppRevertedCount = 0;
 
-    const wasStokAwalOpname = isStokAwalOpnameRecord(targetRec);
+    const wasStokAwalOpname = wasAppliedToStock && isStokAwalOpnameRecord(targetRec);
 
     itemsToReverse.forEach((item, idx) => {
       const currentMed = workingMedMap.get(item.medicineId);
@@ -12172,6 +12848,39 @@ export default function App() {
       const rev = reverseOpnameItemOnMedicine(currentMed, item);
       let nextMed: Medicine = rev.changed ? rev.updatedMed : currentMed;
       let medModified = rev.changed;
+      let itemHppReverted = false;
+
+      // Rollback HPP & Harga Jual jika opname ini sebelumnya mengubah HPP
+      if (
+        item.hppUpdated &&
+        typeof item.previousHpp === 'number' &&
+        Number.isFinite(item.previousHpp)
+      ) {
+        nextMed = {
+          ...nextMed,
+          hpp: item.previousHpp,
+          ...(item.previousHnaBesar !== undefined ? { hnaBesar: item.previousHnaBesar } : {}),
+          ...(item.previousSellPrice !== undefined ? { sellPrice: item.previousSellPrice } : {}),
+          ...(item.previousSellPriceKlinik !== undefined
+            ? { sellPriceKlinik: item.previousSellPriceKlinik }
+            : {}),
+          ...(item.previousSellPriceMitra !== undefined
+            ? { sellPriceMitra: item.previousSellPriceMitra }
+            : {}),
+          ...(item.previousMarkupReguler !== undefined
+            ? { markupReguler: item.previousMarkupReguler }
+            : {}),
+          ...(item.previousMarkupKlinik !== undefined
+            ? { markupKlinik: item.previousMarkupKlinik }
+            : {}),
+          ...(item.previousMarkupMitra !== undefined
+            ? { markupMitra: item.previousMarkupMitra }
+            : {})
+        };
+        medModified = true;
+        itemHppReverted = true;
+        hppRevertedCount += 1;
+      }
 
       // Jika riwayat yang dihapus/dibatalkan adalah opname jenis STOK_AWAL,
       // kembalikan kolom rekap Stok Awal obat ini ke transaksi STOK_AWAL sebelumnya (atau kosongkan jika belum ada)
@@ -12244,7 +12953,9 @@ export default function App() {
           balance: rev.nextStock,
           ket: `Pembatalan / Penghapusan Riwayat Opname #${cleanRefNo || cleanId} (Stok disesuaikan ${
             rev.actualDelta > 0 ? '+' : ''
-          }${rev.actualDelta} ${unit}: ${rev.prevStock} → ${rev.nextStock}) · ${batchSummary}`,
+          }${rev.actualDelta} ${unit}: ${rev.prevStock} → ${rev.nextStock}${
+            itemHppReverted ? ' · HPP & Harga Jual dikembalikan ke sebelum opname' : ''
+          }) · ${batchSummary}`,
           petugas: userName,
           branchId: targetRec?.branchId || currentBranch.id,
           hpp,
@@ -12286,11 +12997,15 @@ export default function App() {
     const reversedCount = updatedMedsToSync.length;
     addAuditLog(
       'Stok Opname',
-      `Batalkan & hapus riwayat stok opname ${cleanRefNo ? `#${cleanRefNo}` : `#${cleanId}`}${
-        reversedCount > 0
-          ? ` (Stok ${reversedCount} obat dikembalikan & ${reversalMutations.length} mutasi BATAL_OPNAME dicatat)`
-          : ' (Tanpa perubahan selisih stok)'
-      }`
+      !wasAppliedToStock
+        ? `Hapus ajuan stok opname belum disetujui ${cleanRefNo ? `#${cleanRefNo}` : `#${cleanId}`} (tanpa perubahan stok)`
+        : `Batalkan & hapus riwayat stok opname ${cleanRefNo ? `#${cleanRefNo}` : `#${cleanId}`}${
+            reversedCount > 0
+              ? ` (Stok ${reversedCount} obat dikembalikan${
+                  hppRevertedCount > 0 ? `, HPP ${hppRevertedCount} obat dipulihkan` : ''
+                } & ${reversalMutations.length} mutasi BATAL_OPNAME dicatat)`
+              : ' (Tanpa perubahan selisih stok)'
+          }`
     );
 
     if (isDemoActive || isDemoMode()) {
@@ -17314,6 +18029,8 @@ export default function App() {
                   userName={userName}
                   staffList={effectiveStaffList}
                   onApplyStockOpname={handleApplyStockOpname}
+                  onApprovePendingOpname={handleApprovePendingOpname}
+                  onRejectPendingOpname={handleRejectPendingOpname}
                   opnameRecords={opnameRecords}
                   stockMutations={stockMutations}
                   onDeleteOpnameRecord={handleDeleteOpnameRecord}

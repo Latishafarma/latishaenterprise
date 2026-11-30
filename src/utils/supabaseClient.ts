@@ -7,6 +7,11 @@ import { getDeletedIdsSet, getPendingSyncIdsSet } from './deletionRegistry';
 import { normalizeServiceFeeRole, normalizeServiceFeeType } from './serviceFeeHelper';
 import { getSavedRolePermissions, normalizeRolePermissionsMap, generateNextStaffId } from './staffRegistrationHelper';
 import { getLocalMedicineInitialStockMeta, saveLocalMedicineInitialStockMeta } from './initialStockMeta';
+import {
+  decodeOpnameVerificationMetaFromNotes,
+  encodeOpnameVerificationMetaIntoNotes,
+  stripOpnameInternalMeta
+} from './opnameVerificationHelper';
 
 import { CashierShiftSession, CashDenominationItem, CASH_DENOMINATIONS_LIST } from '../types';
 
@@ -10234,12 +10239,13 @@ export function isDemoOpnameRecordId(id?: string): boolean {
 
 export function opnameRecordToSupabaseRow(rec: StockOpnameRecord): Record<string, any> {
   const kindLabel = rec.opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok';
-  const rawNotes = String(rec.notes || '').trim();
-  const normalizedNotes = rawNotes.includes('[Jenis:')
+  const rawNotes = stripOpnameInternalMeta(rec.notes || '');
+  const normalizedBaseNotes = rawNotes.includes('[Jenis:')
     ? rawNotes
     : rawNotes
     ? `[Jenis: ${kindLabel}] ${rawNotes}`
     : `[Jenis: ${kindLabel}]`;
+  const encodedNotes = encodeOpnameVerificationMetaIntoNotes(normalizedBaseNotes, rec);
 
   return {
     id: rec.id,
@@ -10256,7 +10262,7 @@ export function opnameRecordToSupabaseRow(rec: StockOpnameRecord): Record<string
     total_surplus_nominal: Number(rec.totalSurplusNominal) || 0,
     total_deficit_nominal: Number(rec.totalDeficitNominal) || 0,
     net_nominal_diff: Number(rec.netNominalDiff) || 0,
-    notes: normalizedNotes,
+    notes: encodedNotes,
     items: Array.isArray(rec.items) ? rec.items : [],
     updated_at: new Date().toISOString()
   };
@@ -10274,12 +10280,21 @@ export function supabaseRowToOpnameRecord(row: Record<string, any>): StockOpname
     } catch {}
   }
 
-  const rawNotes = row.notes ? String(row.notes) : '';
+  const decodedMeta = decodeOpnameVerificationMetaFromNotes(row.notes ? String(row.notes) : '');
+  const rawNotes = decodedMeta.cleanNotes;
   const explicitKind = row.opname_kind ?? row.opnameKind;
   const resolvedOpnameKind: StockOpnameKind =
     explicitKind === 'STOK_AWAL' || /\[Jenis:\s*Stok Awal\]/i.test(rawNotes)
       ? 'STOK_AWAL'
       : 'PENYESUAIAN_STOK';
+
+  const explicitStatus = row.approval_status ?? row.approvalStatus;
+  const resolvedApprovalStatus =
+    explicitStatus === 'PENDING_VERIFICATION' ||
+    explicitStatus === 'REJECTED' ||
+    explicitStatus === 'APPROVED'
+      ? explicitStatus
+      : decodedMeta.approvalStatus || 'APPROVED';
 
   return {
     id: String(row.id || `OPN-${Date.now()}`),
@@ -10290,6 +10305,12 @@ export function supabaseRowToOpnameRecord(row: Record<string, any>): StockOpname
     branchId: String(row.branch_id ?? row.branchId ?? 'BR-01'),
     branchName: String(row.branch_name ?? row.branchName ?? 'Apotek Latisha Pusat'),
     opnameKind: resolvedOpnameKind,
+    approvalStatus: resolvedApprovalStatus,
+    submittedAtIso: row.submitted_at_iso ?? row.submittedAtIso ?? decodedMeta.submittedAtIso,
+    submittedBy: row.submitted_by ?? row.submittedBy ?? decodedMeta.submittedBy,
+    verifiedBy: row.verified_by ?? row.verifiedBy ?? decodedMeta.verifiedBy,
+    verifiedAt: row.verified_at ?? row.verifiedAt ?? decodedMeta.verifiedAt,
+    rejectionReason: row.rejection_reason ?? row.rejectionReason ?? decodedMeta.rejectionReason,
     totalItemsCounted: Number(row.total_items_counted ?? row.totalItemsCounted ?? parsedItems.length ?? 0),
     matchCount: Number(row.match_count ?? row.matchCount ?? 0),
     surplusCount: Number(row.surplus_count ?? row.surplusCount ?? 0),

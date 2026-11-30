@@ -70,6 +70,10 @@ import {
   normalizeOpnameRefKey
 } from '../utils/opnameReportHelper';
 import {
+  detectHppAnomalies,
+  isOpnameRecordApproved
+} from '../utils/opnameVerificationHelper';
+import {
   OPNAME_SESSION_DURATION_MS,
   OPNAME_MAX_ITEMS_PER_SESSION,
   OPNAME_COUNTS_STORAGE_KEY,
@@ -1156,6 +1160,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
     opnameRecords.forEach((rec) => {
       if (!rec?.id || deletedIdsSet.has(String(rec.id).trim())) return;
+      if (!isOpnameRecordApproved(rec)) return;
       const refKey = normalizeOpnameRefKey(rec.refNo);
       if (refKey && cancelledRefsSet.has(refKey)) return;
       const recDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
@@ -1227,6 +1232,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
     opnameRecords.forEach((rec) => {
       if (!rec?.id || deletedIdsSet.has(String(rec.id).trim())) return;
+      if (!isOpnameRecordApproved(rec)) return;
       const refKey = normalizeOpnameRefKey(rec.refNo);
       if (refKey && cancelledRefsSet.has(refKey)) return;
       if (!isSameUser(rec.petugas)) return;
@@ -1603,11 +1609,13 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     activityControllerRef.current?.clearMyActivities();
     setShowPostingConfirmModal(false);
     setPostingSuccessMessage(
-      `Berhasil memposting ${adjustments.length} item (${isStokAwal ? 'Stok Awal' : 'Penyesuaian Stok'} — stok & Batch/ED FEFO diperbarui). Sesi ${activeOfficerName} selesai.`
+      isOwnerAdmin
+        ? `Berhasil memposting ${adjustments.length} item (${isStokAwal ? 'Stok Awal' : 'Penyesuaian Stok'} — stok & Batch/ED FEFO diperbarui). Sesi ${activeOfficerName} selesai.`
+        : `Berhasil mengajukan ${adjustments.length} item (${isStokAwal ? 'Stok Awal' : 'Penyesuaian Stok'}) ke antrean Verifikasi APJ/Owner. Stok & HPP akan diperbarui setelah disetujui (penjualan/pembelian tetap tersinkron otomatis).`
     );
     setTimeout(() => {
       setPostingSuccessMessage(null);
-    }, 5000);
+    }, 6000);
   };
 
   // Barcode scan handler for Mobile Opname & Cek Stok (Camera & HID Physical Scanner)
@@ -2648,11 +2656,38 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                           )}
                         </div>
 
-                        {med.hasHppModified && (
-                          <div className="px-2 py-1 rounded-md bg-amber-100/90 border border-amber-300 text-[9px] font-bold text-amber-900 leading-tight">
-                            Master HPP &amp; Harga Jual (+%Markup) akan diperbarui saat posting
-                          </div>
-                        )}
+                        {med.hasHppModified && (() => {
+                          const mobileAnomalies = detectHppAnomalies({
+                            currentHppBesar: med.currentHppBesar,
+                            currentHppKecil: med.currentHppKecil,
+                            proposedHppBesar: med.effectiveHppBesar,
+                            proposedHppKecil: med.effectiveHppKecil,
+                            currentSellPrice: med.sellPrice,
+                            ratio: med.ratio
+                          });
+                          return (
+                            <div className="space-y-1">
+                              <div className="px-2 py-1 rounded-md bg-amber-100/90 border border-amber-300 text-[9px] font-bold text-amber-900 leading-tight">
+                                {isOwnerAdmin
+                                  ? 'Master HPP & Harga Jual (+%Markup) akan diperbarui saat posting'
+                                  : 'Usulan ubah HPP — perlu verifikasi APJ/Owner'}
+                              </div>
+                              {mobileAnomalies.map((an, aIdx) => (
+                                <div
+                                  key={aIdx}
+                                  className={`px-2 py-1 rounded-md text-[9px] font-bold leading-tight flex items-start gap-1 ${
+                                    an.severity === 'error'
+                                      ? 'bg-rose-100 border border-rose-300 text-rose-800'
+                                      : 'bg-orange-100 border border-orange-300 text-orange-900'
+                                  }`}
+                                >
+                                  <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                                  <span>{an.message}</span>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {/* Multi-Batch & ED Per-Batch Cards */}
@@ -2977,12 +3012,14 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                   disabled={opnameMetrics.readyToApplyCount === 0}
                   className={`py-2.5 px-4 rounded-xl font-extrabold text-xs flex items-center gap-2 shadow-md transition ${
                     opnameMetrics.readyToApplyCount > 0
-                      ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white hover:from-emerald-700 hover:to-teal-800'
+                      ? isOwnerAdmin
+                        ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white hover:from-emerald-700 hover:to-teal-800'
+                        : 'bg-gradient-to-r from-amber-600 to-orange-600 text-white hover:from-amber-700 hover:to-orange-700'
                       : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   }`}
                 >
                   <Save className="w-4 h-4" />
-                  <span>Posting Hasil Opname</span>
+                  <span>{isOwnerAdmin ? 'Posting Hasil Opname' : 'Ajukan Verifikasi APJ'}</span>
                 </button>
               )}
             </div>
@@ -3518,9 +3555,13 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       {showPostingConfirmModal && (
         <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-3xl max-w-sm w-full p-4.5 space-y-3.5 shadow-2xl animate-fade-in border border-slate-200">
-            <div className="flex items-center gap-2.5 text-emerald-800 font-extrabold text-sm border-b pb-2">
-              <ClipboardCheck className="w-5 h-5 text-emerald-600" />
-              <span>Konfirmasi Posting Stok Opname</span>
+            <div className={`flex items-center gap-2.5 font-extrabold text-sm border-b pb-2 ${isOwnerAdmin ? 'text-emerald-800' : 'text-amber-800'}`}>
+              <ClipboardCheck className={`w-5 h-5 ${isOwnerAdmin ? 'text-emerald-600' : 'text-amber-600'}`} />
+              <span>
+                {isOwnerAdmin
+                  ? 'Konfirmasi Posting Stok Opname'
+                  : 'Konfirmasi Ajuan Verifikasi APJ/Owner'}
+              </span>
             </div>
 
             <div className="p-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-1">
@@ -3542,16 +3583,29 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
             </div>
 
             <p className="text-slate-600 text-[11px] leading-relaxed">
-              Anda akan memposting{' '}
-              <strong className="text-indigo-800">
-                {opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok'}
-              </strong>{' '}
-              untuk <strong className="text-slate-900">{opnameMetrics.readyToApplyCount} item obat</strong> atas nama{' '}
-              <strong className="text-slate-900">{activeOfficerName}</strong> (mulai{' '}
-              <span className="font-mono font-bold">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</span>).
-              {opnameKind === 'STOK_AWAL'
-                ? ' Sistem akan memperbarui Stok Awal (beserta waktu update terakhir) & Stok Saat Ini (real-time) pada Master Obat.'
-                : ' Sistem akan memperbarui Stok Saat Ini (real-time) pada Master Obat tanpa mengubah kolom Stok Awal.'}
+              {isOwnerAdmin ? (
+                <>
+                  Anda akan memposting{' '}
+                  <strong className="text-indigo-800">
+                    {opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok'}
+                  </strong>{' '}
+                  untuk <strong className="text-slate-900">{opnameMetrics.readyToApplyCount} item obat</strong> atas nama{' '}
+                  <strong className="text-slate-900">{activeOfficerName}</strong> (mulai{' '}
+                  <span className="font-mono font-bold">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</span>).
+                  {opnameKind === 'STOK_AWAL'
+                    ? ' Sistem akan memperbarui Stok Awal (beserta waktu update terakhir) & Stok Saat Ini (real-time) pada Master Obat.'
+                    : ' Sistem akan memperbarui Stok Saat Ini (real-time) pada Master Obat tanpa mengubah kolom Stok Awal.'}
+                </>
+              ) : (
+                <>
+                  Anda akan mengajukan{' '}
+                  <strong className="text-indigo-800">
+                    {opnameKind === 'STOK_AWAL' ? 'Stok Awal' : 'Penyesuaian Stok'}
+                  </strong>{' '}
+                  untuk <strong className="text-slate-900">{opnameMetrics.readyToApplyCount} item obat</strong> ke{' '}
+                  <strong className="text-amber-800">Antrean Verifikasi APJ / Owner</strong>. Stok Master, HPP &amp; Laporan Keuangan belum berubah sampai APJ/Owner menyetujui (penjualan &amp; pembelian tetap tersinkron otomatis).
+                </>
+              )}
             </p>
 
             {opnameMetrics.postCountAdjustedCount > 0 && (
@@ -3606,10 +3660,14 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               </button>
               <button
                 onClick={handleExecutePostingOpname}
-                className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs shadow-md flex items-center justify-center gap-1.5"
+                className={`flex-1 py-2.5 text-white font-extrabold rounded-xl text-xs shadow-md flex items-center justify-center gap-1.5 ${
+                  isOwnerAdmin
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
               >
                 <Check className="w-4 h-4" />
-                <span>Posting Sekarang</span>
+                <span>{isOwnerAdmin ? 'Posting Sekarang' : 'Ajukan ke APJ/Owner'}</span>
               </button>
             </div>
           </div>

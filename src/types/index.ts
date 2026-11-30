@@ -98,9 +98,11 @@ export interface StockMutation {
 }
 
 export interface StockOpnameBatchRecord {
+  id?: string;
   batchNo: string;
   expDate: string;
   systemStock: number;
+  submittedSystemStock?: number;
   physicalStock: number;
   difference: number;
 }
@@ -111,6 +113,7 @@ export interface StockOpnameItemRecord {
   unit: string;
   hpp: number;
   hppBesar?: number;
+  hppUpdated?: boolean;
   sellPrice: number;
   systemStock: number;
   physicalStock: number;
@@ -121,9 +124,27 @@ export interface StockOpnameItemRecord {
   batchNo?: string;
   expDate?: string;
   batches?: StockOpnameBatchRecord[];
+  // T1 snapshot (captured when petugas submits for APJ/Owner verification)
+  submittedSystemStock?: number;
+  submittedHpp?: number;
+  submittedHppBesar?: number;
+  submittedSellPrice?: number;
+  postSubmitDelta?: number; // Net sales (-)/purchases (+) between T1 submission and T2 approval
+  // Pre-opname pricing snapshot for HPP & sell price rollback if approved opname is deleted/cancelled
+  previousHpp?: number;
+  previousHppBesar?: number;
+  previousHnaBesar?: number;
+  previousSellPrice?: number;
+  previousSellPriceKlinik?: number;
+  previousSellPriceMitra?: number;
+  previousMarkupReguler?: number;
+  previousMarkupKlinik?: number;
+  previousMarkupMitra?: number;
 }
 
 export type StockOpnameKind = 'PENYESUAIAN_STOK' | 'STOK_AWAL';
+
+export type StockOpnameApprovalStatus = 'APPROVED' | 'PENDING_VERIFICATION' | 'REJECTED';
 
 export interface StockOpnameRecord {
   id: string;
@@ -134,6 +155,12 @@ export interface StockOpnameRecord {
   branchId: string;
   branchName: string;
   opnameKind?: StockOpnameKind;
+  approvalStatus?: StockOpnameApprovalStatus;
+  submittedAtIso?: string;
+  submittedBy?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  rejectionReason?: string;
   totalItemsCounted: number;
   matchCount: number;
   surplusCount: number;

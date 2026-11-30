@@ -177,6 +177,7 @@ export function findLatestStokAwalMetaFromOpnameRecords(
     const recRefKey = normalizeOpnameRefKey(recRef);
     if (!recId || deletedIds.has(recId) || (cleanExcludeId && recId === cleanExcludeId)) return;
     if (recRefKey && (deletedRefs.has(recRefKey) || (cleanExcludeRefKey && recRefKey === cleanExcludeRefKey))) return;
+    if (rec.approvalStatus && rec.approvalStatus !== 'APPROVED') return;
     if (!isStokAwalOpnameRecord(rec)) return;
     if (!Array.isArray(rec.items)) return;
 
