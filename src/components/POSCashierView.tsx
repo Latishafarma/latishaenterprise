@@ -1134,7 +1134,14 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         role !== 'non_petugas' ? filterEligibleStaffForService(staffList, role) : [];
       const preMatched =
         role !== 'non_petugas'
-          ? eligibleStaff.find((st) => assignedStaff.some((a) => a.staffId === st.id))
+          ? eligibleStaff.find((st) => assignedStaff.some((a) => a.staffId === st.id)) ||
+            (role === 'Dokter' && doctor && doctor !== 'Internal'
+              ? eligibleStaff.find(
+                  (st) =>
+                    st.name.toLowerCase().trim() === doctor.toLowerCase().trim() ||
+                    st.name.toLowerCase().includes(doctor.toLowerCase().trim())
+                )
+              : undefined)
           : undefined;
 
       return {
@@ -1434,28 +1441,19 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     lastLoadedPrescriptionIdRef.current = activePrescription.id;
 
     const medsPool = latestMedicinesRef.current;
-    const staffPool = latestStaffListRef.current;
-    const feesSnapshot = latestCurrentFeesRef.current;
 
     setPosJalur(activePrescription.isExternalRx ? 'REGULER' : 'KLINIK');
     setCustomer(activePrescription.patientName || 'Pasien Klinik');
     setDoctor(activePrescription.doctorName || 'dr. Anis Prima Dewi');
     setDescription(`E-Resep #${activePrescription.id}`);
 
+    // Fee Dokter tidak lagi otomatis dimasukkan dari E-Resep/Klinik; hanya tercatat bila item Jasa Layanan dipilih eksplisit di POS
     if (activePrescription.assignedStaff && activePrescription.assignedStaff.length > 0) {
-      setAssignedStaff(activePrescription.assignedStaff);
-    } else if (!activePrescription.isExternalRx) {
-      const foundDoc = staffPool.find(
-        (s) => s.role === 'Dokter' || s.name.toLowerCase().includes('dr.')
+      setAssignedStaff(
+        activePrescription.assignedStaff.filter(
+          (st) => normalizeServiceFeeRole(st.role) !== 'Dokter'
+        )
       );
-      setAssignedStaff([
-        {
-          staffId: foundDoc?.id || 'STF-02',
-          staffName: activePrescription.doctorName || foundDoc?.name || 'dr. Anis Prima Dewi',
-          role: 'Dokter',
-          fee: feesSnapshot.doctorFee || 20000
-        }
-      ]);
     } else {
       setAssignedStaff([]);
     }
@@ -1905,25 +1903,16 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       );
     });
 
-    // Combine cart-level service fees with any non-overlapping header assignedStaff
+    // Combine cart-level service fees with non-Dokter header assignedStaff
+    // Aturan: Fee Dokter HANYA tercatat saat item Jasa Layanan dipilih secara eksplisit di POS (tidak otomatis di jalur Klinik)
     const combinedAssignedStaff: StaffFeeItem[] = Array.from(serviceFeeAggMap.values());
     if (posJalur === 'KLINIK') {
       assignedStaff.forEach((st) => {
+        if (normalizeServiceFeeRole(st.role) === 'Dokter') return;
         if (!serviceFeeAggMap.has(st.staffId)) {
           combinedAssignedStaff.push(st);
         }
       });
-      if (combinedAssignedStaff.length === 0) {
-        const fallbackDoc = staffList.find(
-          (s) => s.status === 'Aktif' && (s.role === 'Dokter' || s.name === doctor)
-        );
-        combinedAssignedStaff.push({
-          staffId: fallbackDoc?.id || 'STF-02',
-          staffName: doctor || fallbackDoc?.name || 'dr. Anis Prima Dewi',
-          role: 'Dokter',
-          fee: currentFees.doctorFee || 20000
-        });
-      }
     }
 
     const enrichedCartItems: CartItem[] = cart.map((item) => {
@@ -2098,11 +2087,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     onSaveTransaction(newTrx, newMutations);
     setLastFinishedTrx(newTrx);
 
-    // Reset Form
+    // Reset Form & kembalikan jenis transaksi ke REGULER agar transaksi berikutnya tidak salah jalur
     lastLoadedPrescriptionSigRef.current = null;
     lastLoadedPrescriptionIdRef.current = null;
+    setPosJalur('REGULER');
     setCart([]);
     setCustomer('');
+    setDoctor('Internal');
     setAssignedStaff([]);
     onClearActivePrescription();
     setInvoiceNo(`INV-${Date.now().toString().slice(-6)}`);
@@ -2389,31 +2380,34 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               JENIS TRANSAKSI:
             </span>
             <button
+              type="button"
               onClick={() => setPosJalur('REGULER')}
               className={`px-3 py-1.5 rounded-xl font-bold transition text-xs cursor-pointer ${
                 posJalur === 'REGULER'
-                  ? 'bg-green-600 text-white border border-green-700 shadow-xs ring-2 ring-green-300'
-                  : 'bg-green-100 text-green-800 border border-green-300 hover:bg-green-200'
+                  ? 'bg-green-600 text-white border border-green-700 shadow-sm ring-2 ring-green-300'
+                  : 'bg-white text-slate-500 border border-slate-300 hover:bg-slate-100 hover:text-slate-700'
               }`}
             >
               REGULER
             </button>
             <button
+              type="button"
               onClick={() => setPosJalur('KLINIK')}
               className={`px-3 py-1.5 rounded-xl font-bold transition text-xs cursor-pointer ${
                 posJalur === 'KLINIK'
-                  ? 'bg-red-600 text-white border border-red-700 shadow-xs ring-2 ring-red-300'
-                  : 'bg-red-100 text-red-800 border border-red-300 hover:bg-red-200'
+                  ? 'bg-red-600 text-white border border-red-700 shadow-sm ring-2 ring-red-300'
+                  : 'bg-white text-slate-500 border border-slate-300 hover:bg-slate-100 hover:text-slate-700'
               }`}
             >
               DPM INTERNAL
             </button>
             <button
+              type="button"
               onClick={() => setPosJalur('MITRA')}
               className={`px-3 py-1.5 rounded-xl font-bold transition text-xs cursor-pointer ${
                 posJalur === 'MITRA'
-                  ? 'bg-blue-600 text-white border border-blue-700 shadow-xs ring-2 ring-blue-300'
-                  : 'bg-blue-100 text-blue-800 border border-blue-300 hover:bg-blue-200'
+                  ? 'bg-blue-600 text-white border border-blue-700 shadow-sm ring-2 ring-blue-300'
+                  : 'bg-white text-slate-500 border border-slate-300 hover:bg-slate-100 hover:text-slate-700'
               }`}
             >
               MITRA
@@ -2486,6 +2480,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   lastLoadedPrescriptionSigRef.current = null;
                   lastLoadedPrescriptionIdRef.current = null;
                   onClearActivePrescription();
+                  setPosJalur('REGULER');
                   setCart([]);
                   setCustomer('');
                   setDoctor('Internal');

@@ -828,7 +828,8 @@ export const buildFeeLedgerEntriesForTransaction = (
       const normRole = rawRole ? normalizeServiceFeeRole(rawRole) : 'Kasir & Front Office';
       const penerimaRole: ServiceFeeRole =
         normRole === 'non_petugas' && rawRole ? rawRole : normRole;
-      if (penerimaRole === 'non_petugas') return;
+      // Aturan: Fee Dokter hanya dicatat saat item Jasa Layanan dipilih secara eksplisit di POS (bukan otomatis dari assignedStaff/jalur Klinik)
+      if (penerimaRole === 'non_petugas' || penerimaRole === 'Dokter') return;
 
       const roleMeta = getServiceFeeRoleMeta(penerimaRole);
       const safeStaffKey = String(pid || st.staffName).replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -875,46 +876,6 @@ export const buildFeeLedgerEntriesForTransaction = (
         updated_at: nowIso
       });
     });
-  }
-
-  // Fallback konsisten untuk transaksi KLINIK lama yang belum punya item JASA-* maupun assignedStaff
-  if (entries.length === 0 && trx.type === 'KLINIK') {
-    const docName = trx.doctorName || 'dr. Anis Prima Dewi';
-    const matchedDoc = (staffList || []).find(
-      (s) => s.role === 'Dokter' || s.name.toLowerCase() === docName.toLowerCase()
-    );
-    const feeAmt = Math.max(0, Number(feeConfig?.doctorFee) || 20000);
-    if (feeAmt > 0) {
-      entries.push({
-        id: `FEE-${trx.id}-AS-KLINIK-DOC`,
-        transaction_id: trx.id,
-        transaction_date: ymd,
-        transaction_datetime: trx.date,
-        customer_name: trx.customerName || 'Pasien Klinik',
-        trx_type: 'KLINIK',
-        service_id: 'JASA-DOKTER-UMUM',
-        service_name: 'Jasa Dokter Umum / Klinik',
-        penerima_role: 'Dokter',
-        qty: 1,
-        tarif_biaya: feeAmt,
-        subtotal_layanan: feeAmt,
-        tipe_fee: 'nominal',
-        nilai_fee: feeAmt,
-        nominal_fee_satuan: feeAmt,
-        total_fee_item: feeAmt,
-        fee_fasilitas: 0,
-        petugas_id: matchedDoc?.id || 'STF-02',
-        nama_petugas: matchedDoc?.name || docName,
-        role_petugas: 'Dokter',
-        status_pembayaran: isCancelled ? 'dibatalkan' : 'belum_dibayar',
-        cancelled_reason: isCancelled
-          ? trx.cancelReason || trx.returnReason || trx.status
-          : undefined,
-        branch_id: trx.branchId || 'BR-01',
-        created_at: nowIso,
-        updated_at: nowIso
-      });
-    }
   }
 
   return entries;
@@ -1031,6 +992,14 @@ export const reconcileFeeLedgerWithTransactions = (
     const trxCancelled =
       matchedTrx && (matchedTrx.status === 'Dibatalkan' || matchedTrx.status === 'Diretur');
     const effectiveRole = resolveEffectiveEntryRole(entry, staffList);
+    // Abaikan entri otomatis jalur Klinik / assignedStaff (-AS-) untuk Dokter yang belum dibayar agar fee Dokter hanya berasal dari item Jasa Layanan eksplisit di POS
+    if (
+      /-AS-/.test(cleanEntryId) &&
+      effectiveRole === 'Dokter' &&
+      entry.status_pembayaran !== 'dibayar'
+    ) {
+      return;
+    }
     const matchedStaff = resolveStaffMatch(entry.petugas_id, entry.nama_petugas, staffList);
 
     const normalizedEntry: StaffFeeLedgerEntry = {
@@ -1118,12 +1087,20 @@ export const resolveTransactionStaffFees = (
     return [];
   }
 
-  const activeLedgerRows = (feeLedgerEntries || []).filter(
-    (e) =>
-      e.transaction_id === trx.id &&
-      e.status_pembayaran !== 'dibatalkan' &&
-      (Number(e.total_fee_item) || 0) > 0
-  );
+  const activeLedgerRows = (feeLedgerEntries || []).filter((e) => {
+    if (
+      e.transaction_id !== trx.id ||
+      e.status_pembayaran === 'dibatalkan' ||
+      (Number(e.total_fee_item) || 0) <= 0
+    ) {
+      return false;
+    }
+    const isAutoDocEntry =
+      /-AS-/.test(String(e.id || '')) &&
+      resolveEffectiveEntryRole(e, staffList) === 'Dokter' &&
+      e.status_pembayaran !== 'dibayar';
+    return !isAutoDocEntry;
+  });
 
   const byStaffId = new Map<string, StaffFeeItem>();
 
@@ -1185,32 +1162,17 @@ export const resolveTransactionStaffFees = (
     });
   }
 
-  // Merge assignedStaff dari transaksi yang belum terwakili oleh item jasa (misal pembagian header KLINIK)
+  // Merge assignedStaff non-Dokter dari transaksi yang belum terwakili oleh item jasa
+  // (Fee Dokter hanya berasal dari item Jasa Layanan yang dipilih eksplisit di POS)
   if (Array.isArray(trx.assignedStaff) && trx.assignedStaff.length > 0) {
     trx.assignedStaff.forEach((st) => {
       if (!st || !st.staffId) return;
+      if (normalizeServiceFeeRole(st.role) === 'Dokter') return;
       if (!byStaffId.has(st.staffId)) {
         byStaffId.set(st.staffId, { ...st });
       }
     });
   }
 
-  if (byStaffId.size > 0) {
-    return Array.from(byStaffId.values());
-  }
-
-  if (trx.type === 'KLINIK') {
-    const docName = trx.doctorName || 'dr. Anis Prima Dewi';
-    const matchedDoc = staffList.find((s) => s.role === 'Dokter' || s.name === docName);
-    return [
-      {
-        staffId: matchedDoc?.id || 'STF-02',
-        staffName: docName,
-        role: 'Dokter',
-        fee: 20000
-      }
-    ];
-  }
-
-  return [];
+  return Array.from(byStaffId.values());
 };

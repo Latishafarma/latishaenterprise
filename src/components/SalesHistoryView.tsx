@@ -249,7 +249,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [startDate, setStartDate] = useState(() => toLocalYMD(new Date()));
   const [endDate, setEndDate] = useState(() => toLocalYMD(new Date()));
   const [statusFilter, setStatusFilter] = useState<'all' | 'Selesai' | 'Dibatalkan' | 'Diretur'>('all');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'POS' | 'FAKTUR'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR'>('all');
 
   const handleSelectDatePreset = (preset: 'all' | 'today' | '7days' | 'month' | 'custom') => {
     setDateFilterPreset(preset);
@@ -420,9 +420,31 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         return false;
       }
 
-      // Type
-      if (typeFilter === 'POS' && t.type === 'FAKTUR_PENJUALAN') return false;
-      if (typeFilter === 'FAKTUR' && t.type !== 'FAKTUR_PENJUALAN') return false;
+      // Type / Jalur
+      const normalizedType = String(t.type || 'REGULER').trim().toUpperCase();
+      if (typeFilter === 'REGULER') {
+        if (
+          normalizedType === 'KLINIK' ||
+          normalizedType === 'DPM INTERNAL' ||
+          normalizedType === 'DPM_INTERNAL' ||
+          normalizedType === 'MITRA' ||
+          normalizedType === 'FAKTUR_PENJUALAN'
+        ) {
+          return false;
+        }
+      } else if (typeFilter === 'KLINIK') {
+        if (
+          normalizedType !== 'KLINIK' &&
+          normalizedType !== 'DPM INTERNAL' &&
+          normalizedType !== 'DPM_INTERNAL'
+        ) {
+          return false;
+        }
+      } else if (typeFilter === 'MITRA') {
+        if (normalizedType !== 'MITRA') return false;
+      } else if (typeFilter === 'FAKTUR') {
+        if (normalizedType !== 'FAKTUR_PENJUALAN') return false;
+      }
 
       // Date filtering (normalized to YYYY-MM-DD)
       const trxDate = normalizeDateToYMD(t.date);
@@ -1229,11 +1251,15 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             <span className="text-slate-500 font-bold">Jalur:</span>
             <select
               value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as any)}
+              onChange={(e) =>
+                setTypeFilter(e.target.value as 'all' | 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR')
+              }
               className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium bg-slate-50 focus:outline-none"
             >
               <option value="all">Semua Jenis Transaksi</option>
-              <option value="POS">Kasir POS (Reguler/Klinik/Resep)</option>
+              <option value="REGULER">Reguler</option>
+              <option value="KLINIK">Klinik / Resep</option>
+              <option value="MITRA">Mitra</option>
               <option value="FAKTUR">Faktur Penjualan</option>
             </select>
           </div>

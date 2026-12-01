@@ -2177,7 +2177,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   <span>Akumulasi Otomatis Fee per Petugas &amp; Role ({ledgerPerStaffSummary.length})</span>
                 </h4>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Merekap seluruh petugas &amp; role yang tercatat di transaksi POS Kasir (item jasa maupun petugas layanan klinik/e-resep) dan ledger <code>{ledgerTableName}</code>.
+                  Merekap hak fee petugas dari item Jasa Layanan yang dipilih di POS Kasir (fee Dokter hanya tercatat saat item Jasa Layanan dipilih secara eksplisit di POS) dan ledger <code>{ledgerTableName}</code>.
                 </p>
               </div>
               <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer select-none">
