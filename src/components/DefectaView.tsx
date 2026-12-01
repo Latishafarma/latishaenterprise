@@ -311,6 +311,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     'factual-usage' | 'active-low-stock' | 'all-low-stock'
   >('factual-usage');
   const [selectedSupplierFilter, setSelectedSupplierFilter] = useState<string>('SEMUA');
+  const [supplierRecMode, setSupplierRecMode] = useState<'cheapest' | 'last_purchased'>('cheapest');
   const [includeConsignmentInDefecta, setIncludeConsignmentInDefecta] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [checkedMedicineIds, setCheckedMedicineIds] = useState<Set<string>>(new Set());
@@ -636,48 +637,134 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     return { byId, byName };
   }, [transactions, stockMutations, selectedPeriod]);
 
-  // Factual supplier lookup from recent Purchase Invoices (faktur_pembelian) & Purchase Orders (surat_pesanan)
-  const factualSupplierLookup = useMemo(() => {
-    const byId = new Map<string, string>();
-    const byName = new Map<string, string>();
+  // Factual supplier price & recency history from Purchase Invoices (faktur_pembelian) & Purchase Orders (surat_pesanan)
+  interface SupplierPurchaseOffer {
+    supplierName: string;
+    date: string;
+    dateMs: number;
+    refNo: string;
+    hnaBesar: number;
+    landedCostBesar: number;
+    source: 'INVOICE' | 'PO';
+  }
 
-    const sortedInvoices = [...(purchaseInvoices || [])].sort((a, b) =>
-      String(b.date || '').localeCompare(String(a.date || ''))
-    );
-    sortedInvoices.forEach((inv) => {
-      if (!isMeaningfulSupplierName(inv?.pbfName)) return;
+  const supplierHistoryByMedicine = useMemo(() => {
+    const medMetaById = new Map<string, Medicine>();
+    const medMetaByName = new Map<string, Medicine>();
+    medicines.forEach((m) => {
+      if (m.id) medMetaById.set(String(m.id).trim(), m);
+      const norm = normalizeEntityKey(m.name);
+      if (norm && !medMetaByName.has(norm)) medMetaByName.set(norm, m);
+    });
+
+    const byId = new Map<string, SupplierPurchaseOffer[]>();
+    const byName = new Map<string, SupplierPurchaseOffer[]>();
+
+    const pushOffer = (medId: string, normName: string, offer: SupplierPurchaseOffer) => {
+      if (medId) {
+        const list = byId.get(medId) || [];
+        list.push(offer);
+        byId.set(medId, list);
+      }
+      if (normName) {
+        const list = byName.get(normName) || [];
+        list.push(offer);
+        byName.set(normName, list);
+      }
+    };
+
+    (purchaseInvoices || []).forEach((inv) => {
+      if (!inv) return;
+      if (inv.recordType === 'OPENING_DEBT' || inv.processingStatus === 'DRAFT') return;
+      if (!isMeaningfulSupplierName(inv.pbfName)) return;
       const cleanPbf = String(inv.pbfName).trim();
+      const dateStr = String(inv.date || '').trim();
+      const dateMs = parseRecordDateMs(dateStr);
+      const refNo = String(inv.invoiceNo || inv.id || '').trim();
+
       (Array.isArray(inv.items) ? inv.items : []).forEach((it) => {
-        const cleanId = String(it?.medicineId || '').trim();
-        const normName = normalizeEntityKey(it?.name);
-        if (cleanId && !byId.has(cleanId)) byId.set(cleanId, cleanPbf);
-        if (normName && !byName.has(normName)) byName.set(normName, cleanPbf);
+        if (!it) return;
+        const cleanId = String(it.medicineId || '').trim();
+        const normName = normalizeEntityKey(it.name);
+        if (!cleanId && !normName) return;
+
+        const med = (cleanId ? medMetaById.get(cleanId) : undefined) || (normName ? medMetaByName.get(normName) : undefined);
+        const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
+        const itemUnitLower = String(it.unit || '').trim().toLowerCase();
+        const smallUnitLower = String(med?.satuanKecil || med?.unit || '').trim().toLowerCase();
+        const bigUnitLower = String(med?.satuanBesar || '').trim().toLowerCase();
+        const isSmallUnit =
+          ratio > 1 &&
+          Boolean(itemUnitLower) &&
+          Boolean(smallUnitLower) &&
+          itemUnitLower === smallUnitLower &&
+          itemUnitLower !== bigUnitLower;
+
+        const rawPrice = Math.max(0, Number(it.price) || 0);
+        const discPct = Math.max(0, Math.min(100, Number(it.disc) || 0));
+        const netUnitPrice =
+          rawPrice > 0
+            ? rawPrice * (1 - discPct / 100)
+            : Number(it.subtotal) > 0 && Number(it.qty) > 0
+            ? Number(it.subtotal) / Number(it.qty)
+            : 0;
+
+        const netPriceBesar = netUnitPrice > 0 ? Math.round(netUnitPrice * (isSmallUnit ? ratio : 1)) : 0;
+        const landedCostBesar =
+          netPriceBesar > 0 ? (inv.usePpn ? Math.round(netPriceBesar * 1.11) : netPriceBesar) : 0;
+        const hnaBesar =
+          netPriceBesar > 0 ? (inv.usePpn ? netPriceBesar : Math.round(netPriceBesar / 1.11)) : 0;
+
+        pushOffer(cleanId, normName, {
+          supplierName: cleanPbf,
+          date: dateStr,
+          dateMs: Number.isFinite(dateMs) ? dateMs : 0,
+          refNo,
+          hnaBesar,
+          landedCostBesar,
+          source: 'INVOICE'
+        });
       });
     });
 
-    const sortedPOs = [...(purchaseOrders || [])].sort((a, b) =>
-      String(b.date || '').localeCompare(String(a.date || ''))
-    );
-    sortedPOs.forEach((po) => {
-      if (!isMeaningfulSupplierName(po?.supplierName)) return;
+    (purchaseOrders || []).forEach((po) => {
+      if (!po || po.status === 'Dibatalkan') return;
+      if (!isMeaningfulSupplierName(po.supplierName)) return;
       const cleanSup = String(po.supplierName).trim();
+      const dateStr = String(po.date || '').trim();
+      const dateMs = parseRecordDateMs(dateStr);
+      const refNo = String(po.poNumber || po.id || '').trim();
+
       (Array.isArray(po.items) ? po.items : []).forEach((it) => {
-        const cleanId = String(it?.medicineId || '').trim();
-        const normName = normalizeEntityKey(it?.name);
-        if (cleanId && !byId.has(cleanId)) byId.set(cleanId, cleanSup);
-        if (normName && !byName.has(normName)) byName.set(normName, cleanSup);
+        if (!it) return;
+        const cleanId = String(it.medicineId || '').trim();
+        const normName = normalizeEntityKey(it.name);
+        if (!cleanId && !normName) return;
+
+        const estHna = Math.max(0, Math.round(Number(it.estimatedHna) || 0));
+        const landedCostBesar = estHna > 0 ? Math.round(estHna * 1.11) : 0;
+
+        pushOffer(cleanId, normName, {
+          supplierName: cleanSup,
+          date: dateStr,
+          dateMs: Number.isFinite(dateMs) ? dateMs : 0,
+          refNo,
+          hnaBesar: estHna,
+          landedCostBesar,
+          source: 'PO'
+        });
       });
     });
 
     return { byId, byName };
-  }, [purchaseInvoices, purchaseOrders]);
+  }, [medicines, purchaseInvoices, purchaseOrders]);
 
   const consignmentExcludedCount = useMemo(
     () => medicines.filter((m) => isConsignmentMedicine(m)).length,
     [medicines]
   );
 
-  // Factual Formula Order / Defecta calculation (zero hardcoded/synthetic defaults)
+  // Factual Rencana Pengadaan / Defecta calculation (zero hardcoded/synthetic defaults)
   // Secara default produk KONSINYASI dipisahkan agar tidak bercampur dengan Surat Pesanan PBF reguler
   const defectaList = useMemo(() => {
     const eligibleMedicines = includeConsignmentInDefecta
@@ -700,19 +787,79 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
       const ratio = Math.max(1, Number(m.rasioKonversi) || 1);
       const rekomendasiBesar = rekomendasiKecil > 0 ? Math.ceil(rekomendasiKecil / ratio) : 0;
 
-      const hna =
+      const baseMasterHna =
         Number(m.hnaBesar) > 0
           ? Number(m.hnaBesar)
           : Number(m.hpp) > 0
           ? Math.round((Number(m.hpp) * ratio) / 1.11)
           : 0;
-      const totalEstimasi = rekomendasiBesar * hna;
 
-      const resolvedSupplier = isMeaningfulSupplierName(m.supplier)
+      // Resolve recommended supplier PBF based on `supplierRecMode` ('cheapest' | 'last_purchased')
+      const rawOffers = [
+        ...(supplierHistoryByMedicine.byId.get(m.id) || []),
+        ...(normName ? supplierHistoryByMedicine.byName.get(normName) || [] : [])
+      ];
+      // Deduplicate offers by source + refNo + supplier + date
+      const uniqueOffersMap = new Map<string, SupplierPurchaseOffer>();
+      rawOffers.forEach((off) => {
+        const key = `${off.source}::${off.refNo}::${off.supplierName.toLowerCase()}::${off.date}::${off.landedCostBesar}`;
+        if (!uniqueOffersMap.has(key)) uniqueOffersMap.set(key, off);
+      });
+      const allOffers = Array.from(uniqueOffersMap.values());
+      const invoiceOffers = allOffers.filter((o) => o.source === 'INVOICE');
+      const effectiveOffers = invoiceOffers.length > 0 ? invoiceOffers : allOffers;
+
+      // Sort newest first for "Terakhir Dibeli"
+      const sortedByLatest = [...effectiveOffers].sort((a, b) => {
+        if (b.dateMs !== a.dateMs) return b.dateMs - a.dateMs;
+        return b.refNo.localeCompare(a.refNo);
+      });
+      const latestOffer = sortedByLatest[0] || null;
+
+      // Latest price per distinct PBF for fair "Termurah" comparison
+      const latestPerSupplier = new Map<string, SupplierPurchaseOffer>();
+      sortedByLatest.forEach((off) => {
+        const supKey = off.supplierName.toLowerCase();
+        if (!latestPerSupplier.has(supKey)) {
+          latestPerSupplier.set(supKey, off);
+        }
+      });
+      const distinctSupplierOffers = Array.from(latestPerSupplier.values());
+      const pricedSupplierOffers = distinctSupplierOffers
+        .filter((o) => o.landedCostBesar > 0)
+        .sort((a, b) => {
+          if (a.landedCostBesar !== b.landedCostBesar) return a.landedCostBesar - b.landedCostBesar;
+          return b.dateMs - a.dateMs;
+        });
+      const cheapestOffer = pricedSupplierOffers[0] || latestOffer;
+
+      const selectedOffer =
+        supplierRecMode === 'cheapest' ? cheapestOffer : latestOffer;
+
+      const fallbackMasterSupplier = isMeaningfulSupplierName(m.supplier)
         ? String(m.supplier).trim()
-        : factualSupplierLookup.byId.get(m.id) ||
-          (normName ? factualSupplierLookup.byName.get(normName) : undefined) ||
-          '';
+        : '';
+
+      const resolvedSupplier = selectedOffer?.supplierName || fallbackMasterSupplier;
+      const effectiveHnaBesar =
+        selectedOffer && selectedOffer.hnaBesar > 0 ? selectedOffer.hnaBesar : baseMasterHna;
+      const totalEstimasi = rekomendasiBesar * effectiveHnaBesar;
+
+      const supplierComparisonTooltip =
+        distinctSupplierOffers.length > 0
+          ? distinctSupplierOffers
+              .map(
+                (o) =>
+                  `${o.supplierName}: ${
+                    o.landedCostBesar > 0
+                      ? `Rp ${o.landedCostBesar.toLocaleString('id-ID')}/${m.satuanBesar || 'Box'}`
+                      : 'Harga belum tercatat'
+                  } (${o.date || '-'}${o.refNo ? ` · ${o.refNo}` : ''})`
+              )
+              .join('\n')
+          : fallbackMasterSupplier
+          ? `Supplier default Master Obat: ${fallbackMasterSupplier}`
+          : 'Belum ada riwayat pembelian PBF';
 
       const isFormulaOrderNeeded = pemakaianPeriode > 0 && rekomendasiKecil > 0;
       const isActiveLowStock = stock > 0 && minStock > 0 && stock <= minStock;
@@ -727,16 +874,26 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
         isActiveLowStock,
         isAnyLowStock,
         resolvedSupplier,
+        recommendedOffer: selectedOffer,
+        comparedPbfCount: distinctSupplierOffers.length,
+        supplierComparisonTooltip,
+        recommendedHnaBesar: effectiveHnaBesar,
         spType,
         pemakaianPeriode,
         buffer10,
         rekomendasiKecil,
         rekomendasiBesar,
-        hnaBesarEstimate: hna,
+        hnaBesarEstimate: effectiveHnaBesar,
         totalEstimasi
       };
     });
-  }, [medicines, includeConsignmentInDefecta, factualUsageMap, factualSupplierLookup]);
+  }, [
+    medicines,
+    includeConsignmentInDefecta,
+    factualUsageMap,
+    supplierHistoryByMedicine,
+    supplierRecMode
+  ]);
 
   // Mode-matched factual defecta items (sorted by actual usage & reorder need first)
   const modeMatchedDefecta = useMemo(() => {
@@ -798,7 +955,17 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
   useEffect(() => {
     setDefectaPage(1);
-  }, [searchTerm, selectedSupplierFilter, selectedPeriod, defectaFilterMode]);
+  }, [searchTerm, selectedSupplierFilter, selectedPeriod, defectaFilterMode, supplierRecMode]);
+
+  useEffect(() => {
+    if (
+      selectedSupplierFilter !== 'SEMUA' &&
+      selectedSupplierFilter !== UNASSIGNED_SUPPLIER_FILTER &&
+      !defectaSuppliers.names.includes(selectedSupplierFilter)
+    ) {
+      setSelectedSupplierFilter('SEMUA');
+    }
+  }, [defectaSuppliers.names, selectedSupplierFilter]);
 
   useEffect(() => {
     setCheckedMedicineIds((prev) => {
@@ -1016,7 +1183,9 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
       const ratio = Math.max(1, Number(m.rasioKonversi) || 1);
       const qtyBesar = Math.max(1, Number(m.rekomendasiBesar) || 1);
       const estHna =
-        Number(m.hnaBesar) > 0
+        Number(m.recommendedHnaBesar) > 0
+          ? Number(m.recommendedHnaBesar)
+          : Number(m.hnaBesar) > 0
           ? Number(m.hnaBesar)
           : Number(m.hnaBesarEstimate) > 0
           ? Number(m.hnaBesarEstimate)
@@ -1942,9 +2111,14 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2 text-xs">
-              <span className="font-bold text-slate-700">
-                Formula Order = Pemakaian Aktual ({selectedPeriod.replace('bulan', ' Bulan').replace('tahun', ' Tahun')}) + Buffer Stok 10% - Sisa Stok
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-extrabold text-slate-800 text-sm">
+                  Rencana Pengadaan
+                </span>
+                <span className="text-[11px] font-medium text-slate-500">
+                  (Periode {selectedPeriod.replace('bulan', ' Bulan').replace('tahun', ' Tahun')} · Buffer 10% - Sisa Stok)
+                </span>
+              </div>
               <span className="text-[10px] text-slate-500 font-mono">
                 Menampilkan {filteredDefecta.length} item fakta {isDemoSandbox ? '(Mode Demo)' : '(Sinkron Supabase)'}
               </span>
@@ -1974,7 +2148,22 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                       Rekomendasi Order
                     </th>
                     <th className="p-3 text-right">Estimasi Biaya</th>
-                    <th className="p-3">Supplier PBF</th>
+                    <th className="p-3 min-w-[185px]">
+                      <div className="flex flex-col gap-1">
+                        <span>Supplier PBF</span>
+                        <select
+                          value={supplierRecMode}
+                          onChange={(e) =>
+                            setSupplierRecMode(e.target.value as 'cheapest' | 'last_purchased')
+                          }
+                          className="px-2 py-1 border border-indigo-200 rounded-lg text-[10px] font-bold normal-case bg-white text-indigo-800 outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer"
+                          title="Rekomendasi otomatis Supplier PBF berdasarkan harga termurah atau terakhir dibeli"
+                        >
+                          <option value="cheapest">Termurah</option>
+                          <option value="last_purchased">Terakhir Dibeli</option>
+                        </select>
+                      </div>
+                    </th>
                     <th className="p-3 text-center w-24">Aksi</th>
                   </tr>
                 </thead>
@@ -2070,9 +2259,36 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                             Rp {item.totalEstimasi.toLocaleString('id-ID')}
                           </td>
 
-                          <td className="p-3 text-slate-600 text-[11px] whitespace-nowrap">
+                          <td
+                            className="p-3 text-slate-700 text-[11px] whitespace-nowrap"
+                            title={item.supplierComparisonTooltip}
+                          >
                             {item.resolvedSupplier ? (
-                              item.resolvedSupplier
+                              <div className="flex flex-col gap-0.5">
+                                <span className="font-bold text-slate-800">{item.resolvedSupplier}</span>
+                                {item.recommendedOffer ? (
+                                  <span
+                                    className={`text-[10px] font-mono ${
+                                      supplierRecMode === 'cheapest'
+                                        ? 'text-emerald-700 font-semibold'
+                                        : 'text-indigo-700 font-semibold'
+                                    }`}
+                                  >
+                                    {supplierRecMode === 'cheapest' ? 'Termurah' : 'Terakhir'}
+                                    {item.recommendedOffer.landedCostBesar > 0
+                                      ? ` · Rp ${item.recommendedOffer.landedCostBesar.toLocaleString('id-ID')}/${item.satuanBesar || 'Box'}`
+                                      : ''}
+                                    {supplierRecMode === 'last_purchased' && item.recommendedOffer.date
+                                      ? ` · ${item.recommendedOffer.date}`
+                                      : ''}
+                                    {supplierRecMode === 'cheapest' && item.comparedPbfCount > 1
+                                      ? ` (${item.comparedPbfCount} PBF)`
+                                      : ''}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400">Default Master Obat</span>
+                                )}
+                              </div>
                             ) : (
                               <span className="text-slate-400 italic">Belum Ditentukan</span>
                             )}
