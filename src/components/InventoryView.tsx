@@ -195,7 +195,14 @@ interface InventoryViewProps {
   stockMutations?: StockMutation[];
   activeRole?: string;
   onAddMedicine: (med: Medicine, options?: { recordInitialStock?: boolean }) => void | Promise<any>;
-  onUpdateMedicine: (med: Medicine, options?: { recordInitialStock?: boolean }) => void | Promise<any>;
+  onUpdateMedicine: (
+    med: Medicine,
+    options?: {
+      recordInitialStock?: boolean;
+      preserveLiveStock?: boolean;
+      preserveLiveBatches?: boolean;
+    }
+  ) => void | Promise<any>;
   onDeleteMedicine: (id: string) => void | Promise<any>;
   onClearMedicines?: () => void;
   onSyncSupabase?: () => Promise<{
@@ -1042,6 +1049,40 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     serverRefreshTick
   ]);
 
+  // Keep server-paginated rows in sync immediately whenever live `medicines` changes externally
+  // (e.g., APJ approves Stok Opname from header modal, POS sales, purchases, or Realtime sync)
+  const prevLiveMedicinesRef = useRef<Medicine[]>(medicines);
+  const batchesModifiedInFormRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (prevLiveMedicinesRef.current === medicines) return;
+    const prevById = new Map(prevLiveMedicinesRef.current.map((item) => [item.id, item]));
+    prevLiveMedicinesRef.current = medicines;
+    if (!useServerPagination) return;
+
+    const changedLiveMap = new Map<string, Medicine>();
+    for (const nextItem of medicines) {
+      const prevItem = prevById.get(nextItem.id);
+      if (prevItem !== nextItem) {
+        changedLiveMap.set(nextItem.id, nextItem);
+      }
+    }
+    if (changedLiveMap.size === 0) return;
+
+    setServerMedicines((prevRows) => {
+      let anyUpdated = false;
+      const nextRows = prevRows.map((row) => {
+        const updated = changedLiveMap.get(row.id);
+        if (updated) {
+          anyUpdated = true;
+          return updated;
+        }
+        return row;
+      });
+      return anyUpdated ? nextRows : prevRows;
+    });
+  }, [medicines, useServerPagination]);
+
   // Local fallback filter & pagination (Demo Sandbox / Supabase Offline)
   const localFilteredMedicines = useMemo(() => {
     if (useServerPagination) return [];
@@ -1148,6 +1189,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setIsStatusResepModalOpen(false);
     setStatusResepFormError('');
     statusResepManuallyEditedRef.current = false;
+    batchesModifiedInFormRef.current = false;
     setForm({
       name: '',
       barcode: '',
@@ -1190,9 +1232,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setIsModalOpen(true);
   };
 
-  const handleOpenEdit = (m: Medicine) => {
+  const handleOpenEdit = (rawMed: Medicine) => {
+    // Always prefer the freshest live medicine record from `medicines` so stale server-paginated snapshots
+    // (e.g. right after Opname verification or POS sale) can never populate the edit modal with old stock/batches.
+    const m = medicines.find((item) => item.id === rawMed.id) || rawMed;
     setEditId(m.id);
     setEditTargetMed(m);
+    batchesModifiedInFormRef.current = false;
     setIsCategoryDropdownOpen(false);
     setCategorySearchQuery('');
     setCategoryValidationError('');
@@ -1304,11 +1350,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
     const isEditMode = Boolean(editTargetMed) || editId !== null;
     const resolvedEditId = editTargetMed?.id ?? editId;
+    // CRITICAL: Always prefer live `medicines` state FIRST over `editTargetMed` snapshot!
+    // Otherwise approving a Stok Opname or completing a sale while InventoryView was open would overwrite
+    // the new live stock & batches with stale pre-opname values when saving price/metadata edits.
     const existingMedForEdit = isEditMode
-      ? editTargetMed ||
+      ? medicines.find((m) => m.id === resolvedEditId) ||
         serverMedicines.find((m) => m.id === resolvedEditId) ||
-        medicines.find((m) => m.id === resolvedEditId)
+        editTargetMed ||
+        undefined
       : undefined;
+
+    const batchesWereEdited = isEditMode && batchesModifiedInFormRef.current;
 
     const rawBatches =
       form.batches && form.batches.length > 0
@@ -1323,28 +1375,39 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ];
 
     // Stok Saat Ini (sistem real-time) TIDAK diubah lewat form Master Data Obat:
-    // - Mode Edit: pertahankan stok sistem real-time per batch dari data live obat (batch baru mulai dari 0).
+    // - Mode Edit (tanpa edit batch): pertahankan 100% stok & batch live dari `existingMedForEdit`.
+    // - Mode Edit (dengan edit batch): pertahankan stok sistem real-time per batch dari data live obat (batch baru mulai dari 0).
     // - Mode Tambah Baru: stok sistem awal = 0 (bertambah otomatis via Pembelian / Stok Opname).
     const existingBatches = existingMedForEdit ? getNormalizedBatches(existingMedForEdit) : [];
     const existingBatchById = new Map(existingBatches.map((eb) => [eb.id, eb]));
-    const activeBatches = rawBatches.map((b, idx) => {
-      if (!existingMedForEdit) {
-        return { ...b, stock: 0 };
-      }
-      const matched = existingBatchById.get(b.id) || existingBatches[idx];
-      return {
-        ...b,
-        stock: matched ? matched.stock : 0,
-        ...(matched?.initialStock !== undefined ? { initialStock: matched.initialStock } : {})
-      };
-    });
+    const activeBatches =
+      existingMedForEdit && !batchesWereEdited
+        ? existingBatches
+        : rawBatches.map((b, idx) => {
+            if (!existingMedForEdit) {
+              return { ...b, stock: 0 };
+            }
+            const matched = existingBatchById.get(b.id) || existingBatches[idx];
+            return {
+              ...b,
+              stock: matched ? matched.stock : 0,
+              ...(matched?.initialStock !== undefined ? { initialStock: matched.initialStock } : {})
+            };
+          });
 
-    const resolvedFEFO = resolvePrimaryBatchAndStock(
-      activeBatches,
-      form.batchNo || '-',
-      form.expDate || '',
-      true
-    );
+    const resolvedFEFO =
+      existingMedForEdit && !batchesWereEdited
+        ? {
+            batchNo: existingMedForEdit.batchNo || existingBatches[0]?.batchNo || '-',
+            expDate: existingMedForEdit.expDate || existingBatches[0]?.expDate || '',
+            batches: existingBatches
+          }
+        : resolvePrimaryBatchAndStock(
+            activeBatches,
+            form.batchNo || '-',
+            form.expDate || '',
+            true
+          );
 
     const getNextUniqueIdentity = (extraUsedIds?: Set<string>) => {
       const combined = [...serverMedicines, ...medicines];
@@ -1458,7 +1521,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setIsSaving(true);
     try {
       if (isEditMode) {
-        const res = await Promise.resolve(onUpdateMedicine(payload));
+        const res = await Promise.resolve(
+          onUpdateMedicine(payload, {
+            preserveLiveStock: true,
+            preserveLiveBatches: !batchesWereEdited
+          })
+        );
         if (res && typeof res === 'object' && res.success === false && res.error) {
           showBanner('error', `Gagal memperbarui obat ke Supabase: ${res.error}`);
           return;
@@ -4164,7 +4232,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         </span>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            batchesModifiedInFormRef.current = true;
                             setForm((prev) => ({
                               ...prev,
                               batches: [
@@ -4176,8 +4245,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                   stock: 0
                                 }
                               ]
-                            }))
-                          }
+                            }));
+                          }}
                           className="px-3 py-1.5 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition"
                         >
                           <Plus className="w-3.5 h-3.5" />
@@ -4206,6 +4275,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               value={b.batchNo}
                               onChange={(e) => {
                                 const val = e.target.value;
+                                batchesModifiedInFormRef.current = true;
                                 setForm((prev) => {
                                   const nextBatches = prev.batches.map((item, idx) =>
                                     idx === bIdx ? { ...item, batchNo: val } : item
@@ -4237,6 +4307,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               value={b.expDate}
                               onChange={(e) => {
                                 const val = e.target.value;
+                                batchesModifiedInFormRef.current = true;
                                 setForm((prev) => {
                                   const nextBatches = prev.batches.map((item, idx) =>
                                     idx === bIdx ? { ...item, expDate: val } : item
@@ -4312,6 +4383,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                 disabled={b.stock > 0}
                                 onClick={() => {
                                   if (b.stock > 0) return;
+                                  batchesModifiedInFormRef.current = true;
                                   setForm((prev) => {
                                     const nextBatches = prev.batches.filter((_, idx) => idx !== bIdx);
                                     const resolved = resolvePrimaryBatchAndStock(

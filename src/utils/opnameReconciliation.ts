@@ -272,7 +272,8 @@ export function reconcileOpnameBatchesWithLiveDelta(params: {
     ratio
   } = params;
 
-  const liveBatches: MedicineBatch[] = getNormalizedBatches(med);
+  // Pertahankan nilai negatif (preserveNegative = true) agar penjualan live saat stok sistem 0 / minus tetap terdeteksi
+  const liveBatches: MedicineBatch[] = getNormalizedBatches(med, true);
   const liveById = new Map<string, MedicineBatch>();
   const liveByKey = new Map<string, MedicineBatch>();
   for (const lb of liveBatches) {
@@ -356,20 +357,17 @@ export function reconcileOpnameBatchesWithLiveDelta(params: {
       matchedLiveIds.add(matchedLive.id);
     }
 
-    const liveSystemStock = matchedLive ? Math.max(0, Math.round(Number(matchedLive.stock) || 0)) : 0;
+    const liveSystemStock = matchedLive ? Math.round(Number(matchedLive.stock) || 0) : 0;
     const isCounted = be.physicalStock !== '';
     const baselineSystemAtCount = isCounted
-      ? Math.max(
-          0,
-          Math.round(
-            Number(be.systemStockAtCount !== undefined ? be.systemStockAtCount : be.systemStock) || 0
-          )
+      ? Math.round(
+          Number(be.systemStockAtCount !== undefined ? be.systemStockAtCount : be.systemStock) || 0
         )
       : liveSystemStock;
 
     const rawPhysical = isCounted
       ? Math.max(0, Math.round(parseFloat(be.physicalStock) || 0))
-      : liveSystemStock;
+      : Math.max(0, liveSystemStock);
 
     const postCountDelta = isCounted ? liveSystemStock - baselineSystemAtCount : 0;
 
@@ -380,11 +378,14 @@ export function reconcileOpnameBatchesWithLiveDelta(params: {
       isCounted,
       rawPhysical,
       postCountDelta,
-      effectivePhysical: isCounted ? rawPhysical + postCountDelta : liveSystemStock
+      effectivePhysical: isCounted ? rawPhysical + postCountDelta : Math.max(0, liveSystemStock)
     };
   });
 
   // Preserve any brand-new live batch that arrived AFTER the officer started counting (e.g. Penerimaan Barang)
+  // dan kumpulkan delta negatif dari batch live yang tidak cocok (mis. batch '-' menjadi minus karena POS live
+  // sementara petugas mengisi nomor batch baru saat Stok Awal).
+  let unmatchedNegativeLiveDelta = 0;
   if (savedEntries && savedEntries.length > 0) {
     for (const lb of liveBatches) {
       if (lb.id && matchedLiveIds.has(lb.id)) continue;
@@ -392,7 +393,11 @@ export function reconcileOpnameBatchesWithLiveDelta(params: {
         (w) => normalizeBatchKey(w.stored.batchNo, w.stored.expDate) === normalizeBatchKey(lb.batchNo, lb.expDate)
       );
       if (alreadyByKey) continue;
-      const liveQty = Math.max(0, Math.round(Number(lb.stock) || 0));
+      const liveQty = Math.round(Number(lb.stock) || 0);
+      if (liveQty < 0) {
+        unmatchedNegativeLiveDelta += liveQty;
+        continue;
+      }
       working.push({
         stored: {
           id: lb.id,
@@ -415,8 +420,8 @@ export function reconcileOpnameBatchesWithLiveDelta(params: {
   }
 
   // FEFO spillover pass: if any counted batch went negative after postCountDelta, clamp to 0
-  // and spill the remaining deduction to the next earliest-ED batch with positive stock.
-  let negativeSpillover = 0;
+  // and spill the remaining deduction (plus any unmatched negative live batch delta) to earliest-ED batches.
+  let negativeSpillover = Math.abs(unmatchedNegativeLiveDelta);
   for (const w of working) {
     if (w.effectivePhysical < 0) {
       negativeSpillover += Math.abs(w.effectivePhysical);
@@ -456,7 +461,7 @@ export function reconcileOpnameBatchesWithLiveDelta(params: {
     };
   });
 
-  const liveSystemTotal = entries.reduce((sum, e) => sum + e.systemStock, 0);
+  const liveSystemTotal = entries.reduce((sum, e) => sum + e.systemStock, 0) + unmatchedNegativeLiveDelta;
   const rawPhysicalTotal = entries.reduce((sum, e) => sum + e.rawPhysical, 0);
   const effectivePhysicalTotal = entries.reduce((sum, e) => sum + e.effectivePhysical, 0);
   const postCountTotalDelta = entries.reduce((sum, e) => sum + e.postCountDelta, 0);

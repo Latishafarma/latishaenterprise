@@ -4702,7 +4702,8 @@ export async function syncMedicineToSupabase(
 
 // Strict in-place UPDATE for editing existing medicine row in `master_obat` (prevents accidental new row creation)
 export async function updateMedicineInSupabase(
-  medicine: Medicine
+  medicine: Medicine,
+  options?: { preserveLiveStock?: boolean; preserveLiveBatches?: boolean }
 ): Promise<{ success: boolean; needsTableSetup?: boolean; error?: string }> {
   if (isDemoMode()) return { success: false, error: 'Mode Demo aktif (isolasi sandbox)' };
   const client = getSupabaseClient();
@@ -4712,6 +4713,14 @@ export async function updateMedicineInSupabase(
   const row = medicineToSupabaseRow(medicine);
   const targetId = row.id;
   const { id: _omitId, ...rawUpdateFields } = row;
+  if (options?.preserveLiveStock) {
+    delete (rawUpdateFields as Record<string, any>).stock;
+  }
+  if (options?.preserveLiveBatches) {
+    delete (rawUpdateFields as Record<string, any>).batch_no;
+    delete (rawUpdateFields as Record<string, any>).exp_date;
+    delete (rawUpdateFields as Record<string, any>).batches;
+  }
   let activeUpdateFields = adaptMedicineRowToKnownSchema(tableName, rawUpdateFields);
 
   try {
@@ -12382,15 +12391,22 @@ export function supabaseRowToCashierShift(row: Record<string, any>): CashierShif
       ? rawDiffStatus
       : 'Sesuai';
 
-  const rawStatus = String(row.status ?? 'Aktif');
+  const rawStatus = String(row.status ?? 'Aktif').trim();
+  const hasApprovedMeta =
+    Boolean(String(row.approved_by ?? row.approvedBy ?? '').trim()) ||
+    Boolean(String(row.approval_time ?? row.approvalTime ?? '').trim());
   const validStatus: CashierShiftSession['status'] =
-    rawStatus === 'Ditutup (Approved Super Admin)'
+    rawStatus === 'Ditutup (Approved Super Admin)' ||
+    rawStatus === 'Ditutup (Approved APJ / Owner)'
       ? 'Ditutup (Approved APJ / Owner)'
-      : rawStatus === 'Menunggu Approval Tutup Kasir' ||
-        rawStatus === 'Ditutup (Sesuai)' ||
-        rawStatus === 'Ditutup (Approved APJ / Owner)' ||
-        rawStatus === 'Ditolak (Hitung Ulang)'
-      ? rawStatus
+      : rawStatus === 'Ditutup (Sesuai)'
+      ? 'Ditutup (Sesuai)'
+      : rawStatus === 'Ditolak (Hitung Ulang)'
+      ? 'Ditolak (Hitung Ulang)'
+      : rawStatus === 'Menunggu Approval Tutup Kasir'
+      ? hasApprovedMeta
+        ? 'Ditutup (Approved APJ / Owner)'
+        : 'Menunggu Approval Tutup Kasir'
       : 'Aktif';
 
   return {
@@ -12545,18 +12561,51 @@ export async function syncCashierShiftToSupabase(
     const upsertPromise = client
       .from(tableName)
       .upsert(row, { onConflict: 'id' })
-      .select('id')
+      .select('id, status')
       .limit(1);
 
     const result = await Promise.race([upsertPromise, timeoutPromise]);
     if (timeoutHandle) clearTimeout(timeoutHandle);
 
-    const { error } = result as { error: { message: string; code?: string } | null };
+    const { data, error } = result as {
+      data?: Array<{ id?: string; status?: string }> | null;
+      error: { message: string; code?: string } | null;
+    };
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
       console.warn(`[Supabase Riwayat Shift] Upsert error (${tableName}):`, error.message);
       return { success: false, needsTableSetup, error: error.message };
+    }
+
+    // Jika PostgREST mengembalikan 0 baris (atau status tidak berubah karena kebijakan RLS UPDATE),
+    // coba fallback UPDATE eksplisit dan laporkan gagal bila masih tertolak agar pendingSync tidak terhapus.
+    const confirmedRow = Array.isArray(data) ? data[0] : null;
+    if (!confirmedRow || (row.status && confirmedRow.status && confirmedRow.status !== row.status)) {
+      const { data: updateData, error: updateErr } = await client
+        .from(tableName)
+        .update(row)
+        .eq('id', shift.id)
+        .select('id, status')
+        .limit(1);
+
+      if (updateErr) {
+        const needsTableSetup = isMissingTableOrRlsError(updateErr.message, updateErr.code);
+        if (needsTableSetup) missingTablesInSession.add(tableName);
+        return { success: false, needsTableSetup, error: updateErr.message };
+      }
+
+      const confirmedAfterUpdate = Array.isArray(updateData) ? updateData[0] : null;
+      if (
+        !confirmedAfterUpdate ||
+        (row.status && confirmedAfterUpdate.status && confirmedAfterUpdate.status !== row.status)
+      ) {
+        return {
+          success: false,
+          needsTableSetup: true,
+          error: `Perubahan status shift #${shift.id} belum tersimpan di Supabase (periksa kebijakan RLS UPDATE pada tabel "${tableName}").`
+        };
+      }
     }
 
     return { success: true };

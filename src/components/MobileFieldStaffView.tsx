@@ -889,7 +889,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     prevCounts: Record<string, MobileCountState>
   ): MobileBatchEntry[] => {
     const med = combinedMobileMedicines.find((m) => m.id === medId);
-    const liveBatches = med ? getNormalizedBatches(med) : [];
+    const liveBatches = med ? getNormalizedBatches(med, true) : [];
     const liveById = new Map(liveBatches.map((b) => [b.id, b]));
     const existing = prevCounts[medId]?.batchEntries;
     if (existing && existing.length > 0) {
@@ -897,7 +897,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       const synced = existing.map((b) => {
         const live = liveById.get(b.id);
         if (live) matchedIds.add(live.id);
-        const liveStock = live ? Math.max(0, Math.round(Number(live.stock) || 0)) : b.systemStock;
+        const liveStock = live ? Math.round(Number(live.stock) || 0) : b.systemStock;
         return {
           ...b,
           systemStock: liveStock,

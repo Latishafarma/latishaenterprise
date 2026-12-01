@@ -451,6 +451,15 @@ import {
   confirmFeeLedgerTrxDeletes,
   clearNonPendingDeletedTombstones
 } from './utils/deletionRegistry';
+import {
+  applyApprovedShiftLock,
+  clearApprovedCashierShiftRecords,
+  isCashierShiftFinalApproved,
+  isCashierShiftPendingApproval,
+  mergeCashierShiftPreservingApproval,
+  recordApprovedCashierShift,
+  removeApprovedCashierShiftRecord
+} from './utils/cashierShiftApprovalHelper';
 const PatientServiceChatWidget = lazy(() =>
   import('./components/PatientServiceChatWidget').then((m) => ({ default: m.PatientServiceChatWidget }))
 );
@@ -961,13 +970,14 @@ export default function App() {
   };
 
   const updateMedicineWithTracking = async (
-    med: Medicine
+    med: Medicine,
+    options?: { preserveLiveStock?: boolean; preserveLiveBatches?: boolean }
   ): Promise<{ success: boolean; needsTableSetup?: boolean; isDemo?: boolean; error?: string }> => {
     if (isDemoActive || isDemoMode()) {
       return { success: true, isDemo: true };
     }
     enqueueMedicineUpsert(med.id);
-    const res = await updateMedicineInSupabase(med);
+    const res = await updateMedicineInSupabase(med, options);
     if (res.success) {
       dequeueMedicineUpsert(med.id);
       setMedicinesNeedsTableSetup(false);
@@ -1595,8 +1605,10 @@ export default function App() {
       if (saved) {
         const parsed: CashierShiftSession[] = JSON.parse(saved);
         const deletedSet = getDeletedIdsSet('cashier_shifts');
-        if (isDemoMode()) return parsed.filter((s) => s?.id && !deletedSet.has(s.id));
-        return parsed.filter((s) => s?.id && !isDemoCashierShiftId(s.id) && !deletedSet.has(s.id));
+        const filtered = isDemoMode()
+          ? parsed.filter((s) => s?.id && !deletedSet.has(s.id))
+          : parsed.filter((s) => s?.id && !isDemoCashierShiftId(s.id) && !deletedSet.has(s.id));
+        return filtered.map((s) => applyApprovedShiftLock(s).shift);
       }
     } catch (e) {
       return [];
@@ -5067,32 +5079,63 @@ export default function App() {
         const remoteIds = new Set(remoteClean.map((s) => s.id));
         const syncedOnceBefore = hasCompletedInitialCloudSync('cashier_shifts');
 
-        const currentLocalShifts = cashierShiftsRef.current.filter(
-          (s) => s.id && !isDemoCashierShiftId(s.id) && !deletedSet.has(s.id)
-        );
-        const localToUpload = currentLocalShifts.filter((s) => {
-          if (pendingSyncSet.has(s.id)) return true;
-          if (!syncedOnceBefore && res.isEmpty && !remoteIds.has(s.id)) return true;
-          return false;
+        const currentLocalShifts = cashierShiftsRef.current
+          .filter((s) => s.id && !isDemoCashierShiftId(s.id) && !deletedSet.has(s.id))
+          .map((s) => applyApprovedShiftLock(s).shift);
+        const localById = new Map<string, CashierShiftSession>();
+        currentLocalShifts.forEach((s) => localById.set(s.id, s));
+
+        const map = new Map<string, CashierShiftSession>();
+        const reconciledToUpload: CashierShiftSession[] = [];
+
+        remoteClean.forEach((remoteShift) => {
+          const existingLocal = localById.get(remoteShift.id);
+          const { shift: mergedShift, needsCloudReconcile } = mergeCashierShiftPreservingApproval(
+            remoteShift,
+            existingLocal
+          );
+          map.set(mergedShift.id, mergedShift);
+          if (needsCloudReconcile) {
+            reconciledToUpload.push(mergedShift);
+          }
         });
 
+        const localToUploadMap = new Map<string, CashierShiftSession>();
+        currentLocalShifts.forEach((s) => {
+          if (pendingSyncSet.has(s.id)) {
+            const currentMerged = map.get(s.id);
+            const preserved = currentMerged
+              ? mergeCashierShiftPreservingApproval(s, currentMerged).shift
+              : s;
+            localToUploadMap.set(s.id, preserved);
+            map.set(s.id, preserved);
+          } else if (!syncedOnceBefore && res.isEmpty && !remoteIds.has(s.id)) {
+            localToUploadMap.set(s.id, s);
+            if (!map.has(s.id)) map.set(s.id, s);
+          }
+        });
+        reconciledToUpload.forEach((s) => {
+          localToUploadMap.set(s.id, s);
+        });
+
+        const localToUpload = Array.from(localToUploadMap.values());
         if (localToUpload.length > 0) {
+          markIdsPendingSync(
+            'cashier_shifts',
+            localToUpload.map((s) => s.id)
+          );
           seedCashierShiftsToSupabase(localToUpload)
             .then((seedRes) => {
               if (seedRes.success) {
-                confirmCloudSync('cashier_shifts', localToUpload.map((s) => s.id));
+                confirmCloudSync(
+                  'cashier_shifts',
+                  localToUpload.map((s) => s.id)
+                );
               }
             })
             .catch(() => {});
         }
 
-        const map = new Map<string, CashierShiftSession>();
-        remoteClean.forEach((s) => map.set(s.id, s));
-        localToUpload.forEach((s) => {
-          if (!map.has(s.id) || pendingSyncSet.has(s.id)) {
-            map.set(s.id, s);
-          }
-        });
         const authoritative = Array.from(map.values()).sort(
           (a, b) => (Number(b.openTimestamp) || 0) - (Number(a.openTimestamp) || 0)
         );
@@ -5106,26 +5149,61 @@ export default function App() {
           (newShift) => {
             if (isDemoMode() || isDemoCashierShiftId(newShift.id)) return;
             if (getDeletedIdsSet('cashier_shifts').has(newShift.id)) return;
+            let shiftToReconcile: CashierShiftSession | null = null;
             setCashierShifts((prev) => {
-              const next = prev.some((s) => s.id === newShift.id)
-                ? prev.map((s) => (s.id === newShift.id ? newShift : s))
-                : [newShift, ...prev];
+              const existing = prev.find((s) => s.id === newShift.id);
+              const { shift: merged, needsCloudReconcile } = mergeCashierShiftPreservingApproval(
+                newShift,
+                existing
+              );
+              if (needsCloudReconcile) shiftToReconcile = merged;
+              const next = existing
+                ? prev.map((s) => (s.id === merged.id ? merged : s))
+                : [merged, ...prev];
               persistCashierShiftsNow(next);
               return next;
             });
+            if (shiftToReconcile) {
+              const reconcileTarget = shiftToReconcile as CashierShiftSession;
+              markIdsPendingSync('cashier_shifts', [reconcileTarget.id]);
+              syncCashierShiftToSupabase(reconcileTarget)
+                .then((syncRes) => {
+                  if (syncRes.success) confirmCloudSync('cashier_shifts', [reconcileTarget.id]);
+                })
+                .catch(() => {});
+            }
           },
           (updatedShift) => {
             if (isDemoMode() || isDemoCashierShiftId(updatedShift.id)) return;
             if (getDeletedIdsSet('cashier_shifts').has(updatedShift.id)) return;
+            let shiftToReconcile: CashierShiftSession | null = null;
             setCashierShifts((prev) => {
-              const next = prev.map((s) => (s.id === updatedShift.id ? updatedShift : s));
+              const existing = prev.find((s) => s.id === updatedShift.id);
+              const { shift: merged, needsCloudReconcile } = mergeCashierShiftPreservingApproval(
+                updatedShift,
+                existing
+              );
+              if (needsCloudReconcile) shiftToReconcile = merged;
+              const next = existing
+                ? prev.map((s) => (s.id === merged.id ? merged : s))
+                : [merged, ...prev];
               persistCashierShiftsNow(next);
               return next;
             });
+            if (shiftToReconcile) {
+              const reconcileTarget = shiftToReconcile as CashierShiftSession;
+              markIdsPendingSync('cashier_shifts', [reconcileTarget.id]);
+              syncCashierShiftToSupabase(reconcileTarget)
+                .then((syncRes) => {
+                  if (syncRes.success) confirmCloudSync('cashier_shifts', [reconcileTarget.id]);
+                })
+                .catch(() => {});
+            }
           },
           (delId) => {
             if (isDemoMode()) return;
             recordRemoteDeletedId('cashier_shifts', delId);
+            removeApprovedCashierShiftRecord(delId);
             setCashierShifts((prev) => {
               const next = prev.filter((s) => s.id !== delId);
               persistCashierShiftsNow(next);
@@ -7152,39 +7230,50 @@ export default function App() {
   };
 
   const handleCloseCashierShift = (closedShift: CashierShiftSession) => {
+    const existingTarget = cashierShiftsRef.current.find((s) => s.id === closedShift.id);
+    if (existingTarget && isCashierShiftFinalApproved(existingTarget)) {
+      // Shift ini sudah pernah final/approved; jangan pernah mengembalikannya ke Menunggu Approval
+      return;
+    }
+
+    const safeClosedShift = applyApprovedShiftLock(closedShift).shift;
+    if (safeClosedShift.status === 'Ditutup (Sesuai)') {
+      recordApprovedCashierShift(safeClosedShift);
+    }
+
     setCashierShifts((prev) => {
-      const exists = prev.some((s) => s.id === closedShift.id);
+      const exists = prev.some((s) => s.id === safeClosedShift.id);
       const next = exists
-        ? prev.map((s) => (s.id === closedShift.id ? closedShift : s))
-        : [closedShift, ...prev];
+        ? prev.map((s) => (s.id === safeClosedShift.id ? safeClosedShift : s))
+        : [safeClosedShift, ...prev];
       persistCashierShiftsNow(next);
       return next;
     });
 
     if (!isDemoActive && !isDemoMode()) {
       setClearAllPending('cashier_shifts', false);
-      markIdsPendingSync('cashier_shifts', [closedShift.id]);
-      syncCashierShiftToSupabase(closedShift)
+      markIdsPendingSync('cashier_shifts', [safeClosedShift.id]);
+      syncCashierShiftToSupabase(safeClosedShift)
         .then((res) => {
           if (res.needsTableSetup) setCashierShiftsNeedsTableSetup(true);
-          if (res.success) confirmCloudSync('cashier_shifts', [closedShift.id]);
+          if (res.success) confirmCloudSync('cashier_shifts', [safeClosedShift.id]);
         })
         .catch((err) => console.warn('Supabase close cashier shift sync error:', err));
     }
 
-    const denomSummary = closedShift.denominations
+    const denomSummary = safeClosedShift.denominations
       .map((d) => `${d.label} x ${d.sheets} lbr = Rp ${d.subtotal.toLocaleString('id-ID')}`)
       .join(' | ');
 
-    if (closedShift.difference !== 0) {
+    if (safeClosedShift.difference !== 0 && isCashierShiftPendingApproval(safeClosedShift)) {
       addAuditLog(
         'ALERT SELISIH KASIR (Menunggu Approval APJ / Owner)',
-        `[PERINGATAN REAL-TIME KE APJ / OWNER] Tutup Kasir #${closedShift.id} (${closedShift.shiftName} - ${closedShift.cashierName}) mengalami SELISIH ${closedShift.differenceStatus.toUpperCase()} sebesar ${closedShift.difference > 0 ? '+' : '-'}Rp ${Math.abs(closedShift.difference).toLocaleString('id-ID')}. Kas Fisik Laci: Rp ${closedShift.physicalCashInDrawer.toLocaleString('id-ID')} vs Kas Sistem Seharusnya: Rp ${closedShift.expectedCashInDrawer.toLocaleString('id-ID')} (Modal: Rp ${closedShift.openingFloat.toLocaleString('id-ID')} + Omset Tunai: Rp ${closedShift.systemCashSales.toLocaleString('id-ID')}). Rincian Fisik: [${denomSummary}]. Status: Menunggu Approval Tutup Kasir.`
+        `[PERINGATAN REAL-TIME KE APJ / OWNER] Tutup Kasir #${safeClosedShift.id} (${safeClosedShift.shiftName} - ${safeClosedShift.cashierName}) mengalami SELISIH ${safeClosedShift.differenceStatus.toUpperCase()} sebesar ${safeClosedShift.difference > 0 ? '+' : '-'}Rp ${Math.abs(safeClosedShift.difference).toLocaleString('id-ID')}. Kas Fisik Laci: Rp ${safeClosedShift.physicalCashInDrawer.toLocaleString('id-ID')} vs Kas Sistem Seharusnya: Rp ${safeClosedShift.expectedCashInDrawer.toLocaleString('id-ID')} (Modal: Rp ${safeClosedShift.openingFloat.toLocaleString('id-ID')} + Omset Tunai: Rp ${safeClosedShift.systemCashSales.toLocaleString('id-ID')}). Rincian Fisik: [${denomSummary}]. Status: Menunggu Approval Tutup Kasir.`
       );
     } else {
       addAuditLog(
         'Tutup Shift Kasir (Sesuai)',
-        `Tutup Kasir #${closedShift.id} (${closedShift.shiftName} - ${closedShift.cashierName}) SELESAI & SESUAI (Balance Rp 0). Total Kas Fisik Laci: Rp ${closedShift.physicalCashInDrawer.toLocaleString('id-ID')} | Omset Tunai Sistem: Rp ${closedShift.systemCashSales.toLocaleString('id-ID')} | Modal Awal: Rp ${closedShift.openingFloat.toLocaleString('id-ID')}. Rincian Fisik: [${denomSummary}].`
+        `Tutup Kasir #${safeClosedShift.id} (${safeClosedShift.shiftName} - ${safeClosedShift.cashierName}) SELESAI & SESUAI (Balance Rp 0). Total Kas Fisik Laci: Rp ${safeClosedShift.physicalCashInDrawer.toLocaleString('id-ID')} | Omset Tunai Sistem: Rp ${safeClosedShift.systemCashSales.toLocaleString('id-ID')} | Modal Awal: Rp ${safeClosedShift.openingFloat.toLocaleString('id-ID')}. Rincian Fisik: [${denomSummary}].`
       );
     }
   };
@@ -7198,8 +7287,13 @@ export default function App() {
       return;
     }
 
-    const targetShift = cashierShifts.find((s) => s.id === shiftId);
+    const targetShift = cashierShiftsRef.current.find((s) => s.id === shiftId);
     if (!targetShift) return;
+
+    // Cegah approval / reject berulang pada transaksi tutup kasir yang sudah pernah di-approve
+    if (isCashierShiftFinalApproved(targetShift)) {
+      return;
+    }
 
     const nowTime =
       new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
@@ -7213,6 +7307,11 @@ export default function App() {
       approvalTime: nowTime,
       approvalNotes: notes
     };
+
+    if (action === 'APPROVE') {
+      // Kunci approval secara permanen di penyimpanan lokal agar tidak pernah muncul ulang saat sync/refresh
+      recordApprovedCashierShift(updatedShift);
+    }
 
     setCashierShifts((prev) => {
       const next = prev.map((s) => (s.id === shiftId ? updatedShift : s));
@@ -7250,6 +7349,7 @@ export default function App() {
 
   const handleDeleteCashierShift = async (shiftId: string) => {
     markIdsDeleted('cashier_shifts', [shiftId]);
+    removeApprovedCashierShiftRecord(shiftId);
     setCashierShifts((prev) => {
       const next = prev.filter((s) => s.id !== shiftId);
       persistCashierShiftsNow(next);
@@ -7271,6 +7371,7 @@ export default function App() {
   const handleClearCashierShiftHistory = async () => {
     const idsToDelete = cashierShiftsRef.current.map((s) => s.id).filter(Boolean);
     markIdsDeleted('cashier_shifts', idsToDelete);
+    clearApprovedCashierShiftRecords();
     setClearAllPending('cashier_shifts', true);
     setCashierShifts([]);
     persistCashierShiftsNow([]);
@@ -7351,24 +7452,52 @@ export default function App() {
     const remoteClean = remoteAll.filter(
       (s) => s.id && !isDemoCashierShiftId(s.id) && !deletedSet.has(s.id)
     );
-    const localPendingUploads = cashierShiftsRef.current.filter(
-      (s) =>
-        s.id &&
-        !isDemoCashierShiftId(s.id) &&
-        !deletedSet.has(s.id) &&
-        pendingSyncSet.has(s.id)
-    );
-
-    if (localPendingUploads.length > 0) {
-      const seedRes = await seedCashierShiftsToSupabase(localPendingUploads);
-      if (seedRes.success) {
-        confirmCloudSync('cashier_shifts', localPendingUploads.map((s) => s.id));
-      }
-    }
+    const localValid = cashierShiftsRef.current
+      .filter((s) => s.id && !isDemoCashierShiftId(s.id) && !deletedSet.has(s.id))
+      .map((s) => applyApprovedShiftLock(s).shift);
+    const localById = new Map<string, CashierShiftSession>();
+    localValid.forEach((s) => localById.set(s.id, s));
 
     const map = new Map<string, CashierShiftSession>();
-    remoteClean.forEach((s) => map.set(s.id, s));
-    localPendingUploads.forEach((s) => map.set(s.id, s));
+    const uploadMap = new Map<string, CashierShiftSession>();
+
+    remoteClean.forEach((remoteShift) => {
+      const existingLocal = localById.get(remoteShift.id);
+      const { shift: mergedShift, needsCloudReconcile } = mergeCashierShiftPreservingApproval(
+        remoteShift,
+        existingLocal
+      );
+      map.set(mergedShift.id, mergedShift);
+      if (needsCloudReconcile) {
+        uploadMap.set(mergedShift.id, mergedShift);
+      }
+    });
+
+    localValid.forEach((localShift) => {
+      if (pendingSyncSet.has(localShift.id)) {
+        const currentMerged = map.get(localShift.id);
+        const preserved = currentMerged
+          ? mergeCashierShiftPreservingApproval(localShift, currentMerged).shift
+          : localShift;
+        map.set(preserved.id, preserved);
+        uploadMap.set(preserved.id, preserved);
+      }
+    });
+
+    const localPendingUploads = Array.from(uploadMap.values());
+    if (localPendingUploads.length > 0) {
+      markIdsPendingSync(
+        'cashier_shifts',
+        localPendingUploads.map((s) => s.id)
+      );
+      const seedRes = await seedCashierShiftsToSupabase(localPendingUploads);
+      if (seedRes.success) {
+        confirmCloudSync(
+          'cashier_shifts',
+          localPendingUploads.map((s) => s.id)
+        );
+      }
+    }
 
     const merged = Array.from(map.values()).sort(
       (a, b) => (Number(b.openTimestamp) || 0) - (Number(a.openTimestamp) || 0)
@@ -11735,8 +11864,8 @@ export default function App() {
         const med = baseMedicines.find((m) => m.id === adj.medicineId);
         const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
         const liveSystemStock = med
-          ? Math.max(0, Math.round(Number(med.stock) || 0))
-          : Math.max(0, Math.round(Number(adj.systemStock ?? adj.finalStock - adj.difference)));
+          ? Math.round(Number(med.stock) || 0)
+          : Math.round(Number(adj.systemStock ?? adj.finalStock - adj.difference));
         const masterHppKecil = med ? Math.max(0, Math.round(Number(med.hpp) || 0)) : Math.max(0, Math.round(Number(adj.hpp) || 0));
         const masterHppBesar = med ? getMedicineMasterHppBesar(med) : Math.max(0, Math.round(masterHppKecil * ratio));
         const masterSellPrice = med ? Math.max(0, Math.round(Number(med.sellPrice) || 0)) : Math.max(0, Math.round(Number(adj.sellPrice) || 0));
@@ -11761,7 +11890,7 @@ export default function App() {
         if (adj.batches && adj.batches.length > 0) {
           pendingBatches = adj.batches.map((b) => {
             const pStock = Math.max(0, Math.round(Number(b.physicalStock ?? b.stock ?? 0)));
-            const sStock = Math.max(0, Math.round(Number(b.systemStock ?? 0)));
+            const sStock = Math.round(Number(b.systemStock ?? 0));
             return {
               id: b.id,
               batchNo: (b.batchNo || '').trim() || '-',
@@ -11871,7 +12000,7 @@ export default function App() {
     const effectiveAdjustments = adjustments.map((adj) => {
       const liveMed = baseMedicines.find((m) => m.id === adj.medicineId);
       if (!liveMed || adj.systemStock === undefined) return adj;
-      const liveNowStock = Math.max(0, Math.round(Number(liveMed.stock) || 0));
+      const liveNowStock = Math.round(Number(liveMed.stock) || 0);
       const commitDelta = liveNowStock - Math.round(Number(adj.systemStock) || 0);
       if (commitDelta === 0) return adj;
 
@@ -11885,7 +12014,7 @@ export default function App() {
         ).map((b) => ({
           ...b,
           physicalStock: b.stock,
-          difference: b.stock - Math.max(0, Math.round(Number(b.systemStock ?? 0)))
+          difference: b.stock - Math.round(Number(b.systemStock ?? 0))
         }));
         const nextFinal = adjustedBatches.reduce((sum, b) => sum + b.stock, 0);
         return {
@@ -11971,7 +12100,7 @@ export default function App() {
 
         itemBatchRecords = adj.batches.map((b) => {
           const pStock = Math.max(0, Math.round(Number(b.physicalStock ?? b.stock ?? 0)));
-          const sStock = Math.max(0, Math.round(Number(b.systemStock ?? 0)));
+          const sStock = Math.round(Number(b.systemStock ?? 0));
           return {
             id: b.id,
             batchNo: (b.batchNo || '').trim() || '-',
@@ -16150,7 +16279,7 @@ export default function App() {
   }, [overdueCurrentUserSchedules]);
 
   const pendingShiftApprovalCount = useMemo(
-    () => cashierShifts.filter((s) => s.status === 'Menunggu Approval Tutup Kasir').length,
+    () => cashierShifts.filter((s) => isCashierShiftPendingApproval(s)).length,
     [cashierShifts]
   );
   const pendingResepCount = useMemo(
@@ -18152,13 +18281,23 @@ export default function App() {
                     return res;
                   }}
                   onUpdateMedicine={async (m, options) => {
-                    void options;
                     const prevMed = medicinesRef.current.find((item) => item.id === m.id);
                     const priceChanged = hasMedicinePricingChanged(prevMed, m);
+                    const preserveLiveStock = options?.preserveLiveStock !== false;
+                    const preserveLiveBatches = Boolean(options?.preserveLiveBatches);
 
-                    // Pastikan edit Master Obat tidak pernah merusak rekap Stok Awal (hasil opname STOK_AWAL)
+                    // Pastikan edit Master Obat tidak pernah merusak Stok Saat Ini, batch live (jika batch tidak diubah),
+                    // maupun rekap Stok Awal (hasil opname STOK_AWAL)
                     const mergedMed: Medicine = {
                       ...m,
+                      ...(prevMed && preserveLiveStock ? { stock: prevMed.stock } : {}),
+                      ...(prevMed && preserveLiveBatches
+                        ? {
+                            batchNo: prevMed.batchNo,
+                            expDate: prevMed.expDate,
+                            batches: prevMed.batches
+                          }
+                        : {}),
                       initialStock: prevMed?.initialStock ?? m.initialStock,
                       initialStockUpdatedAt: prevMed?.initialStockUpdatedAt ?? m.initialStockUpdatedAt,
                       initialStockUpdatedBy: prevMed?.initialStockUpdatedBy ?? m.initialStockUpdatedBy,
@@ -18190,7 +18329,10 @@ export default function App() {
                       consignmentCostPerUnit: mergedMed.consignmentCostPerUnit,
                       consignmentCommissionPercent: mergedMed.consignmentCommissionPercent
                     });
-                    const res = await updateMedicineWithTracking(mergedMed).catch((err) => {
+                    const res = await updateMedicineWithTracking(mergedMed, {
+                      preserveLiveStock,
+                      preserveLiveBatches
+                    }).catch((err) => {
                       console.warn('Supabase medicine update error:', err);
                       return { success: false, error: err?.message || String(err) };
                     });

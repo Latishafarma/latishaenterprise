@@ -100,6 +100,10 @@ import {
 } from '../utils/serviceFeeHelper';
 import { isJasaCartItem } from '../utils/transactionPrintHelper';
 import { isPrescriptionInPosQueue } from '../utils/prescriptionQueueHelper';
+import {
+  isCashierShiftFinalApproved,
+  isCashierShiftPendingApproval
+} from '../utils/cashierShiftApprovalHelper';
 
 const normalizeTrxDateToYMD = (dateStr: string): string => {
   if (!dateStr) return '';
@@ -280,17 +284,41 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
   const isSuperAdmin = isOwnerAdminRole(activeRole);
 
-  // Active Shift (Status: 'Aktif' or 'Ditolak (Hitung Ulang)')
+  // Active Shift (Status: 'Aktif' or 'Ditolak (Hitung Ulang)', tidak pernah shift yang sudah approved)
   const activeShift = useMemo(() => {
     return cashierShifts.find(
-      (s) => s.status === 'Aktif' || s.status === 'Ditolak (Hitung Ulang)'
+      (s) =>
+        !isCashierShiftFinalApproved(s) &&
+        (s.status === 'Aktif' || s.status === 'Ditolak (Hitung Ulang)')
     );
   }, [cashierShifts]);
 
-  // Shifts waiting for Super Admin Approval
+  // Shifts waiting for Super Admin Approval (hanya yang benar-benar belum pernah di-approve)
   const pendingApprovalShifts = useMemo(() => {
-    return cashierShifts.filter((s) => s.status === 'Menunggu Approval Tutup Kasir');
+    return cashierShifts.filter((s) => isCashierShiftPendingApproval(s));
   }, [cashierShifts]);
+
+  const generateUniqueShiftId = (todayYMD: string): string => {
+    const prefix = `SHIFT-${todayYMD.replace(/-/g, '')}-`;
+    const existingIds = new Set(cashierShifts.map((s) => String(s.id || '').trim()));
+    let maxSeq = 0;
+    cashierShifts.forEach((s) => {
+      const idStr = String(s.id || '').trim();
+      if (idStr.startsWith(prefix)) {
+        const seqPart = Number.parseInt(idStr.slice(prefix.length), 10);
+        if (Number.isFinite(seqPart) && seqPart > maxSeq) {
+          maxSeq = seqPart;
+        }
+      }
+    });
+    let seq = maxSeq + 1;
+    let candidate = `${prefix}${String(seq).padStart(2, '0')}`;
+    while (existingIds.has(candidate)) {
+      seq += 1;
+      candidate = `${prefix}${String(seq).padStart(2, '0')}`;
+    }
+    return candidate;
+  };
 
   // Calculate Today's / Active Shift's Cash & Non-Cash Sales from System Transactions
   const shiftSalesSummary = useMemo(() => {
@@ -380,7 +408,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     const timeStr = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
 
     const newShift: CashierShiftSession = {
-      id: `SHIFT-${todayYMD.replace(/-/g, '')}-${String(cashierShifts.length + 1).padStart(2, '0')}`,
+      id: generateUniqueShiftId(todayYMD),
       branchId,
       cashierName: selectedShiftCashier || currentCashierName,
       shiftName: openShiftName,
@@ -448,7 +476,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     const timeStr = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
 
     const baseShift: CashierShiftSession = activeShift || {
-      id: `SHIFT-${todayYMD.replace(/-/g, '')}-${String(cashierShifts.length + 1).padStart(2, '0')}`,
+      id: generateUniqueShiftId(todayYMD),
       branchId,
       cashierName: currentCashierName,
       shiftName: openShiftName,
@@ -2333,13 +2361,18 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
                           onApproveRejectShift?.(
                             pShift.id,
                             'APPROVE',
                             approvalNotesInput[pShift.id] || 'Selisih telah diverifikasi & disetujui APJ / Owner'
-                          )
-                        }
+                          );
+                          setApprovalNotesInput((prev) => {
+                            const next = { ...prev };
+                            delete next[pShift.id];
+                            return next;
+                          });
+                        }}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] flex items-center gap-1 cursor-pointer transition shadow-xs"
                       >
                         <Check className="w-3.5 h-3.5" />
@@ -2347,13 +2380,18 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
                           onApproveRejectShift?.(
                             pShift.id,
                             'REJECT',
                             approvalNotesInput[pShift.id] || 'Ditolak APJ / Owner — mohon hitung ulang uang fisik di laci'
-                          )
-                        }
+                          );
+                          setApprovalNotesInput((prev) => {
+                            const next = { ...prev };
+                            delete next[pShift.id];
+                            return next;
+                          });
+                        }}
                         className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black text-[11px] flex items-center gap-1 cursor-pointer transition shadow-xs"
                       >
                         <Ban className="w-3.5 h-3.5" />
@@ -4354,7 +4392,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   <div
                     key={sh.id}
                     className={`p-4 rounded-2xl border space-y-3 ${
-                      sh.status === 'Menunggu Approval Tutup Kasir'
+                      isCashierShiftPendingApproval(sh)
                         ? 'bg-amber-50/70 border-amber-300'
                         : sh.status === 'Ditolak (Hitung Ulang)'
                         ? 'bg-rose-50/60 border-rose-300'
@@ -4374,18 +4412,17 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       <div className="flex items-center gap-2">
                         <span
                           className={`px-2.5 py-1 rounded-full font-extrabold text-[10px] uppercase ${
-                            sh.status === 'Menunggu Approval Tutup Kasir'
+                            isCashierShiftPendingApproval(sh)
                               ? 'bg-amber-500 text-slate-950'
-                              : sh.status === 'Ditutup (Sesuai)' ||
-                                sh.status === 'Ditutup (Approved APJ / Owner)' ||
-                                sh.status === 'Ditutup (Approved Super Admin)'
+                              : isCashierShiftFinalApproved(sh)
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                               : sh.status === 'Ditolak (Hitung Ulang)'
                               ? 'bg-rose-100 text-rose-800 border border-rose-300'
                               : 'bg-sky-100 text-sky-800 border border-sky-300'
                           }`}
                         >
-                          {sh.status === 'Ditutup (Approved Super Admin)'
+                          {sh.status === 'Ditutup (Approved Super Admin)' ||
+                          (isCashierShiftFinalApproved(sh) && sh.status !== 'Ditutup (Sesuai)')
                             ? 'Ditutup (Approved APJ / Owner)'
                             : sh.status}
                         </span>
@@ -4494,8 +4531,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       </div>
                     )}
 
-                    {/* Tombol Approve / Reject untuk Super Admin jika status Menunggu Approval */}
-                    {sh.status === 'Menunggu Approval Tutup Kasir' && isSuperAdmin && (
+                    {/* Tombol Approve / Reject untuk Super Admin HANYA jika belum pernah di-approve */}
+                    {isCashierShiftPendingApproval(sh) && isSuperAdmin && (
                       <div className="pt-2 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2">
                         <input
                           type="text"
@@ -4512,13 +4549,18 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
                               onApproveRejectShift?.(
                                 sh.id,
                                 'APPROVE',
                                 approvalNotesInput[sh.id] || 'Disetujui APJ / Owner'
-                              )
-                            }
+                              );
+                              setApprovalNotesInput((prev) => {
+                                const next = { ...prev };
+                                delete next[sh.id];
+                                return next;
+                              });
+                            }}
                             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-1 cursor-pointer"
                           >
                             <Check className="w-4 h-4" />
@@ -4526,13 +4568,18 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
                               onApproveRejectShift?.(
                                 sh.id,
                                 'REJECT',
                                 approvalNotesInput[sh.id] || 'Ditolak — hitung ulang fisik uang di laci'
-                              )
-                            }
+                              );
+                              setApprovalNotesInput((prev) => {
+                                const next = { ...prev };
+                                delete next[sh.id];
+                                return next;
+                              });
+                            }}
                             className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs flex items-center gap-1 cursor-pointer"
                           >
                             <Ban className="w-4 h-4" />

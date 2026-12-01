@@ -242,7 +242,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
       if (!curr || !Array.isArray(curr.batches)) return prev;
       const nextBatches = curr.batches.map((b, i) => {
         if (i !== batchIdx) return b;
-        const sys = Math.max(0, Math.round(Number(b.submittedSystemStock ?? b.systemStock ?? 0)));
+        const sys = Math.round(Number(b.submittedSystemStock ?? b.systemStock ?? 0));
         return {
           ...b,
           physicalStock: num,

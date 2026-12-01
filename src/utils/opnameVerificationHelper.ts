@@ -6,6 +6,8 @@ import {
   StockOpnameItemRecord,
   StockOpnameRecord
 } from '../types';
+import { getNormalizedBatches } from './batchHelper';
+import { applyDeltaAcrossBatchesFEFO } from './opnameReconciliation';
 
 export interface HppAnomaly {
   severity: 'error' | 'warning';
@@ -185,12 +187,11 @@ export function reconcilePendingItemAgainstLiveMedicine(
   }
 ): ReconciledPendingItemResult {
   const ratio = Math.max(1, Number(liveMed?.rasioKonversi) || 1);
-  const submittedSystemStock = Math.max(
-    0,
-    Math.round(Number(item.submittedSystemStock ?? item.systemStock ?? 0))
-  );
+  // PENTING: Pertahankan nilai negatif (signed) pada stok sistem T1 & T2 agar penjualan live
+  // saat stok sistem 0 / minus (mis. 0 → -20) tidak terpotong menjadi 0 oleh Math.max(0, ...).
+  const submittedSystemStock = Math.round(Number(item.submittedSystemStock ?? item.systemStock ?? 0));
   const liveSystemStockNow = liveMed
-    ? Math.max(0, Math.round(Number(liveMed.stock) || 0))
+    ? Math.round(Number(liveMed.stock) || 0)
     : submittedSystemStock;
   const postSubmitDelta = liveSystemStockNow - submittedSystemStock;
 
@@ -226,24 +227,14 @@ export function reconcilePendingItemAgainstLiveMedicine(
   let newPostSubmitBatchesQty = 0;
 
   if (Array.isArray(sourceBatches) && sourceBatches.length > 0) {
-    const liveBatches: MedicineBatch[] =
-      liveMed && Array.isArray(liveMed.batches) && liveMed.batches.length > 0
-        ? liveMed.batches
-        : liveMed
-        ? [
-            {
-              id: `${liveMed.id}-B1`,
-              batchNo: (liveMed.batchNo || '-').trim() || '-',
-              expDate: (liveMed.expDate || '').trim(),
-              stock: liveSystemStockNow
-            }
-          ]
-        : [];
+    const liveBatches: MedicineBatch[] = liveMed ? getNormalizedBatches(liveMed, true) : [];
 
     const matchedLiveIndices = new Set<number>();
+    let totalAppliedBatchPostDelta = 0;
+    let negativeSpillover = 0;
 
     sourceBatches.forEach((sb) => {
-      const subSys = Math.max(0, Math.round(Number(sb.submittedSystemStock ?? sb.systemStock ?? 0)));
+      const subSys = Math.round(Number(sb.submittedSystemStock ?? sb.systemStock ?? 0));
       const verPhys = Math.max(0, Math.round(Number(sb.physicalStock ?? 0)));
       const sbNoLow = String(sb.batchNo || '').trim().toLowerCase();
       const sbExp = String(sb.expDate || '').trim();
@@ -277,9 +268,9 @@ export function reconcilePendingItemAgainstLiveMedicine(
         matchedLiveIndices.add(matchIdx);
         const lb = liveBatches[matchIdx];
         matchedId = lb.id || sb.id;
-        liveBStock = Math.max(0, Math.round(Number(lb.stock) || 0));
+        liveBStock = Math.round(Number(lb.stock) || 0);
         batchPostDelta = liveBStock - subSys;
-      } else if (subSys > 0 && liveMed) {
+      } else if (subSys !== 0 && liveMed) {
         // Existed at T1, now sold out & pruned from liveBatches between T1 and T2
         liveBStock = 0;
         batchPostDelta = 0 - subSys;
@@ -289,9 +280,15 @@ export function reconcilePendingItemAgainstLiveMedicine(
         batchPostDelta = 0;
       }
 
-      const effFinal = Math.max(0, verPhys + batchPostDelta);
+      totalAppliedBatchPostDelta += batchPostDelta;
+
+      const rawEff = verPhys + batchPostDelta;
+      let effFinal = rawEff;
+      if (rawEff < 0) {
+        negativeSpillover += Math.abs(rawEff);
+        effFinal = 0;
+      }
       verifiedPhysicalStock += verPhys;
-      effectiveFinalStock += effFinal;
 
       effectiveBatches.push({
         id: matchedId,
@@ -309,11 +306,11 @@ export function reconcilePendingItemAgainstLiveMedicine(
     // Preserve any NEW batches added by Purchase Invoices (Pembelian) AFTER T1!
     liveBatches.forEach((lb, idx) => {
       if (matchedLiveIndices.has(idx)) return;
-      const lbStock = Math.max(0, Math.round(Number(lb.stock) || 0));
+      const lbStock = Math.round(Number(lb.stock) || 0);
       if (lbStock <= 0) return;
       newPostSubmitBatchesCount += 1;
       newPostSubmitBatchesQty += lbStock;
-      effectiveFinalStock += lbStock;
+      totalAppliedBatchPostDelta += lbStock;
       effectiveBatches.push({
         id: lb.id,
         batchNo: (lb.batchNo || '').trim() || '-',
@@ -327,6 +324,28 @@ export function reconcilePendingItemAgainstLiveMedicine(
         isNewPostSubmitBatch: true
       });
     });
+
+    // Rekonsiliasi sisa delta item-level (termasuk spillover batch habis & penjualan live pada batch minus/berbeda) secara FEFO:
+    // Current sum = verifiedPhysicalStock + totalAppliedBatchPostDelta + negativeSpillover
+    // Target sum  = verifiedPhysicalStock + postSubmitDelta
+    const residualItemDelta = postSubmitDelta - totalAppliedBatchPostDelta - negativeSpillover;
+    if (residualItemDelta !== 0 && effectiveBatches.length > 0) {
+      const fefoAdjusted = applyDeltaAcrossBatchesFEFO(
+        effectiveBatches.map((b) => ({
+          expDate: b.expDate,
+          stock: b.effectiveFinalStock
+        })),
+        residualItemDelta
+      );
+      effectiveBatches.forEach((b, idx) => {
+        b.effectiveFinalStock = fefoAdjusted[idx].stock;
+        b.postSubmitDelta = b.isNewPostSubmitBatch
+          ? b.effectiveFinalStock
+          : b.effectiveFinalStock - b.verifiedPhysicalStock;
+      });
+    }
+
+    effectiveFinalStock = effectiveBatches.reduce((sum, b) => sum + b.effectiveFinalStock, 0);
   } else {
     verifiedPhysicalStock = Math.max(
       0,
