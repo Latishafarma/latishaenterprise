@@ -695,8 +695,26 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
   const [returnGlobalReason, setReturnGlobalReason] = useState('Mendekati Expired Date (ED)');
   const [returnRows, setReturnRows] = useState<DraftReturnRow[]>([]);
   const [selectedReturnMedId, setSelectedReturnMedId] = useState('');
+  const [returnMedSearchQuery, setReturnMedSearchQuery] = useState('');
+  const [isReturnMedDropdownOpen, setIsReturnMedDropdownOpen] = useState(false);
+  const [returnMedActiveIdx, setReturnMedActiveIdx] = useState(0);
+  const returnMedSearchBoxRef = useRef<HTMLDivElement>(null);
   const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
   const [expandedReturnId, setExpandedReturnId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isReturnMedDropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        returnMedSearchBoxRef.current &&
+        !returnMedSearchBoxRef.current.contains(e.target as Node)
+      ) {
+        setIsReturnMedDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isReturnMedDropdownOpen]);
 
   const consignmentPartiesWithStock = useMemo(() => {
     const map = new Map<string, { id: string; name: string }>();
@@ -718,8 +736,48 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
     });
   }, [consignmentMedicines, returnConsignorName]);
 
-  const handleAddReturnMedicine = () => {
-    const med = consignmentMedicines.find((m) => m.id === selectedReturnMedId);
+  const filteredReturnCandidateMedicines = useMemo(() => {
+    const selectedMed = selectedReturnMedId
+      ? returnCandidateMedicines.find((m) => m.id === selectedReturnMedId)
+      : undefined;
+    const q = returnMedSearchQuery.trim().toLowerCase();
+    // If input matches currently selected item name exactly, show all candidates so user can switch easily
+    if (!q || (selectedMed && selectedMed.name.toLowerCase() === q)) {
+      return returnCandidateMedicines;
+    }
+    return returnCandidateMedicines.filter((m) => {
+      const nameMatch = (m.name || '').toLowerCase().includes(q);
+      const barcodeMatch = (m.barcode || '').toLowerCase().includes(q);
+      const idMatch = (m.id || '').toLowerCase().includes(q);
+      const partyMatch = (m.consignorName || m.supplier || '').toLowerCase().includes(q);
+      const rackMatch = (m.rack || '').toLowerCase().includes(q);
+      const batchMatch =
+        (m.batchNo || '').toLowerCase().includes(q) ||
+        getNormalizedBatches(m, false).some((b) => (b.batchNo || '').toLowerCase().includes(q));
+      return nameMatch || barcodeMatch || idMatch || partyMatch || rackMatch || batchMatch;
+    });
+  }, [returnCandidateMedicines, returnMedSearchQuery, selectedReturnMedId]);
+
+  useEffect(() => {
+    if (selectedReturnMedId && !returnCandidateMedicines.some((m) => m.id === selectedReturnMedId)) {
+      setSelectedReturnMedId('');
+      setReturnMedSearchQuery('');
+    }
+  }, [returnCandidateMedicines, selectedReturnMedId]);
+
+  useEffect(() => {
+    setReturnMedActiveIdx(0);
+  }, [returnMedSearchQuery, returnConsignorName]);
+
+  const handleSelectReturnCandidate = (med: Medicine) => {
+    setSelectedReturnMedId(med.id);
+    setReturnMedSearchQuery(med.name);
+    setIsReturnMedDropdownOpen(false);
+  };
+
+  const handleAddReturnMedicine = (overrideMedId?: string) => {
+    const targetId = overrideMedId || selectedReturnMedId;
+    const med = consignmentMedicines.find((m) => m.id === targetId);
     if (!med) return;
     const batches = getNormalizedBatches(med, false).filter((b) => b.stock > 0);
     const firstBatch = batches[0] || {
@@ -749,6 +807,8 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
       }
     ]);
     setSelectedReturnMedId('');
+    setReturnMedSearchQuery('');
+    setIsReturnMedDropdownOpen(false);
   };
 
   const handleSubmitReturn = async (e: React.FormEvent) => {
@@ -2356,26 +2416,151 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
               </div>
             </div>
 
-            {/* Picker produk retur */}
+            {/* Picker produk retur dengan pencarian otomatis */}
             <div className="flex flex-col sm:flex-row gap-2 text-xs">
-              <select
-                value={selectedReturnMedId}
-                onChange={(e) => setSelectedReturnMedId(e.target.value)}
-                className="flex-1 p-2.5 border border-slate-200 rounded-xl font-bold bg-slate-50"
-              >
-                <option value="">-- Pilih Produk Konsinyasi yang Akan Diretur --</option>
-                {returnCandidateMedicines.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} — Stok: {m.stock} {m.satuanKecil || m.unit} (Penitip:{' '}
-                    {m.consignorName || m.supplier || 'Umum'})
-                  </option>
-                ))}
-              </select>
+              <div ref={returnMedSearchBoxRef} className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={returnMedSearchQuery}
+                  onFocus={() => setIsReturnMedDropdownOpen(true)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setReturnMedSearchQuery(val);
+                    setIsReturnMedDropdownOpen(true);
+                    if (selectedReturnMedId) {
+                      const sel = returnCandidateMedicines.find((m) => m.id === selectedReturnMedId);
+                      if (!sel || sel.name !== val) {
+                        setSelectedReturnMedId('');
+                      }
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setIsReturnMedDropdownOpen(true);
+                      setReturnMedActiveIdx((prev) =>
+                        filteredReturnCandidateMedicines.length === 0
+                          ? 0
+                          : Math.min(prev + 1, filteredReturnCandidateMedicines.length - 1)
+                      );
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setReturnMedActiveIdx((prev) => Math.max(0, prev - 1));
+                    } else if (e.key === 'Enter') {
+                      if (isReturnMedDropdownOpen && filteredReturnCandidateMedicines.length > 0) {
+                        e.preventDefault();
+                        const chosen =
+                          filteredReturnCandidateMedicines[returnMedActiveIdx] ||
+                          filteredReturnCandidateMedicines[0];
+                        if (chosen) {
+                          handleSelectReturnCandidate(chosen);
+                        }
+                      } else if (selectedReturnMedId) {
+                        e.preventDefault();
+                        handleAddReturnMedicine();
+                      }
+                    } else if (e.key === 'Escape') {
+                      setIsReturnMedDropdownOpen(false);
+                    }
+                  }}
+                  placeholder="-- Cari & Pilih Produk Konsinyasi yang Akan Diretur (nama, batch, barcode, penitip) --"
+                  className="w-full pl-9 pr-14 py-2.5 border border-slate-200 rounded-xl font-bold bg-slate-50 focus:bg-white focus:ring-2 focus:ring-rose-500 outline-none"
+                />
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                  {(returnMedSearchQuery || selectedReturnMedId) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedReturnMedId('');
+                        setReturnMedSearchQuery('');
+                        setIsReturnMedDropdownOpen(true);
+                      }}
+                      title="Hapus pencarian"
+                      className="p-1 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsReturnMedDropdownOpen((prev) => !prev)}
+                    title="Tampilkan daftar produk konsinyasi"
+                    className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-4 h-4 transition-transform ${
+                        isReturnMedDropdownOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {isReturnMedDropdownOpen && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white border border-slate-200 rounded-2xl shadow-xl max-h-64 overflow-y-auto custom-scrollbar divide-y divide-slate-100">
+                    {filteredReturnCandidateMedicines.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-400">
+                        {returnCandidateMedicines.length === 0
+                          ? 'Tidak ada produk konsinyasi dengan stok > 0 untuk penitip yang dipilih.'
+                          : `Produk konsinyasi "${returnMedSearchQuery}" tidak ditemukan.`}
+                      </div>
+                    ) : (
+                      filteredReturnCandidateMedicines.map((m, idx) => {
+                        const isSelected = selectedReturnMedId === m.id;
+                        const isHighlighted = idx === returnMedActiveIdx;
+                        const activeBatches = getNormalizedBatches(m, false).filter((b) => b.stock > 0);
+                        const nearestBatch = activeBatches[0];
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onMouseEnter={() => setReturnMedActiveIdx(idx)}
+                            onClick={() => handleSelectReturnCandidate(m)}
+                            onDoubleClick={() => handleAddReturnMedicine(m.id)}
+                            className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 cursor-pointer transition ${
+                              isSelected
+                                ? 'bg-rose-50'
+                                : isHighlighted
+                                ? 'bg-slate-50'
+                                : 'hover:bg-rose-50/50'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-extrabold text-slate-800 truncate">
+                                  {m.name}
+                                </span>
+                                {isSelected && (
+                                  <Check className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                                Stok: <strong className="text-slate-700">{m.stock}</strong>{' '}
+                                {m.satuanKecil || m.unit}
+                                {' • '}Penitip:{' '}
+                                <span className="font-semibold text-slate-700">
+                                  {m.consignorName || m.supplier || 'Umum'}
+                                </span>
+                                {nearestBatch?.expDate ? ` • ED terdekat: ${nearestBatch.expDate}` : ''}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span className="inline-block px-2 py-0.5 rounded-lg bg-rose-50 text-rose-700 text-[10px] font-bold">
+                                Setor: {formatRp(resolveConsignmentSetorPerUnit(m))}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={handleAddReturnMedicine}
+                onClick={() => handleAddReturnMedicine()}
                 disabled={!selectedReturnMedId}
-                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
               >
                 <Plus className="w-4 h-4" /> Tambah ke Daftar Retur
               </button>

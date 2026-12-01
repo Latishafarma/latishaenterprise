@@ -9,6 +9,8 @@ import { hasLocalServerBackend, safeBackendFetch } from './serverBridgeHelper';
 
 const PRINT_PAYLOAD_KEY_MAP: Record<string, string> = {
   rme: 'latisha_active_print_rme',
+  'rme-manual': 'latisha_active_print_rme_manual',
+  'informed-consent': 'latisha_active_print_informed_consent',
   'copy-resep': 'latisha_active_print_rme',
   'surat-sakit': 'latisha_active_print_rme',
   'laporan-morbiditas': 'latisha_active_print_morbiditas',

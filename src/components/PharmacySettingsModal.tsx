@@ -3212,42 +3212,58 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                                  {SYSTEM_PERMISSIONS.map((perm) => {
-                                    const checked = activePerms.includes(perm.id);
-                                    const isLockedSuperAdminOnly =
-                                      perm.superAdminOnly && !hasSuperAdminRole;
+                                <div className="space-y-3">
+                                  {Array.from(new Set(SYSTEM_PERMISSIONS.map((p) => p.category))).map(
+                                    (categoryName) => {
+                                      const catPerms = SYSTEM_PERMISSIONS.filter(
+                                        (p) => p.category === categoryName
+                                      );
+                                      return (
+                                        <div key={categoryName} className="space-y-1.5">
+                                          <div className="text-[10px] font-black uppercase tracking-wide text-slate-500 border-b border-slate-200/80 pb-1">
+                                            {categoryName}
+                                          </div>
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                                            {catPerms.map((perm) => {
+                                              const checked = activePerms.includes(perm.id);
+                                              const isLockedSuperAdminOnly =
+                                                perm.superAdminOnly && !hasSuperAdminRole;
 
-                                    return (
-                                      <label
-                                        key={perm.id}
-                                        className={`flex items-start gap-2 p-2 rounded-xl border text-[11px] transition select-none ${
-                                          isLockedSuperAdminOnly
-                                            ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                                            : checked
-                                            ? 'bg-white border-emerald-300 text-slate-900 font-bold shadow-2xs cursor-pointer'
-                                            : 'bg-white/70 border-slate-200 text-slate-600 cursor-pointer hover:bg-white'
-                                        }`}
-                                      >
-                                        <input
-                                          type="checkbox"
-                                          checked={checked}
-                                          disabled={isLockedSuperAdminOnly || hasSuperAdminRole}
-                                          onChange={() =>
-                                            handleToggleStaffPermissionCheckbox(st, perm.id)
-                                          }
-                                          className="w-3.5 h-3.5 mt-0.5 accent-emerald-600 rounded cursor-pointer disabled:cursor-not-allowed"
-                                        />
-                                        <div className="leading-tight">
-                                          <span className="block">{perm.label}</span>
-                                          <span className="text-[9px] text-slate-400 block">
-                                            {perm.category}
-                                            {perm.superAdminOnly ? ' · Khusus APJ / Owner' : ''}
-                                          </span>
+                                              return (
+                                                <label
+                                                  key={perm.id}
+                                                  className={`flex items-start gap-2 p-2 rounded-xl border text-[11px] transition select-none ${
+                                                    isLockedSuperAdminOnly
+                                                      ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                                                      : checked
+                                                      ? 'bg-white border-emerald-300 text-slate-900 font-bold shadow-2xs cursor-pointer'
+                                                      : 'bg-white/70 border-slate-200 text-slate-600 cursor-pointer hover:bg-white'
+                                                  }`}
+                                                >
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={checked}
+                                                    disabled={isLockedSuperAdminOnly || hasSuperAdminRole}
+                                                    onChange={() =>
+                                                      handleToggleStaffPermissionCheckbox(st, perm.id)
+                                                    }
+                                                    className="w-3.5 h-3.5 mt-0.5 accent-emerald-600 rounded cursor-pointer disabled:cursor-not-allowed"
+                                                  />
+                                                  <div className="leading-tight">
+                                                    <span className="block">{perm.label}</span>
+                                                    <span className="text-[9px] text-slate-400 block">
+                                                      {perm.category}
+                                                      {perm.superAdminOnly ? ' · Khusus APJ / Owner' : ''}
+                                                    </span>
+                                                  </div>
+                                                </label>
+                                              );
+                                            })}
+                                          </div>
                                         </div>
-                                      </label>
-                                    );
-                                  })}
+                                      );
+                                    }
+                                  )}
                                 </div>
                               </div>
                             )}
@@ -3299,52 +3315,73 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
                         )}
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                        {SYSTEM_PERMISSIONS.map((perm) => {
-                          const rolePerms =
-                            rolePermissions[selectedRoleForMatrix] ||
-                            DEFAULT_ROLE_PERMISSIONS[selectedRoleForMatrix] ||
-                            [];
-                          const isChecked =
-                            isOwnerAdminRole(selectedRoleForMatrix)
-                              ? true
-                              : perm.superAdminOnly
-                              ? false
-                              : rolePerms.includes(perm.id);
-                          const isDisabled =
-                            isOwnerAdminRole(selectedRoleForMatrix) ||
-                            Boolean(perm.superAdminOnly);
+                      <div className="space-y-3.5">
+                        {Array.from(new Set(SYSTEM_PERMISSIONS.map((p) => p.category))).map(
+                          (categoryName) => {
+                            const catPerms = SYSTEM_PERMISSIONS.filter(
+                              (p) => p.category === categoryName
+                            );
+                            const rolePerms =
+                              rolePermissions[selectedRoleForMatrix] ||
+                              DEFAULT_ROLE_PERMISSIONS[selectedRoleForMatrix] ||
+                              [];
+                            return (
+                              <div key={categoryName} className="space-y-1.5">
+                                <div className="text-[10px] font-black uppercase tracking-wide text-slate-500 border-b border-slate-200 pb-1">
+                                  {categoryName}
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                                  {catPerms.map((perm) => {
+                                    const isChecked =
+                                      isOwnerAdminRole(selectedRoleForMatrix)
+                                        ? true
+                                        : perm.superAdminOnly
+                                        ? false
+                                        : rolePerms.includes(perm.id);
+                                    const isDisabled =
+                                      isOwnerAdminRole(selectedRoleForMatrix) ||
+                                      Boolean(perm.superAdminOnly);
 
-                          return (
-                            <label
-                              key={perm.id}
-                              className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-[11px] select-none transition ${
-                                isDisabled && perm.superAdminOnly && !isOwnerAdminRole(selectedRoleForMatrix)
-                                  ? 'bg-rose-50/50 border-rose-200 text-rose-800/70 cursor-not-allowed'
-                                  : isChecked
-                                  ? 'bg-emerald-50/60 border-emerald-300 text-slate-900 font-bold shadow-2xs cursor-pointer'
-                                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                disabled={isDisabled}
-                                onChange={() =>
-                                  handleToggleRoleMatrixPermission(selectedRoleForMatrix, perm.id)
-                                }
-                                className="w-4 h-4 mt-0.5 accent-emerald-600 rounded cursor-pointer disabled:cursor-not-allowed"
-                              />
-                              <div className="leading-tight">
-                                <span className="block">{perm.label}</span>
-                                <span className="text-[9px] text-slate-400 block mt-0.5">
-                                  {perm.category}
-                                  {perm.superAdminOnly ? ' · [Hanya APJ / Owner]' : ''}
-                                </span>
+                                    return (
+                                      <label
+                                        key={perm.id}
+                                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-[11px] select-none transition ${
+                                          isDisabled &&
+                                          perm.superAdminOnly &&
+                                          !isOwnerAdminRole(selectedRoleForMatrix)
+                                            ? 'bg-rose-50/50 border-rose-200 text-rose-800/70 cursor-not-allowed'
+                                            : isChecked
+                                            ? 'bg-emerald-50/60 border-emerald-300 text-slate-900 font-bold shadow-2xs cursor-pointer'
+                                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={isChecked}
+                                          disabled={isDisabled}
+                                          onChange={() =>
+                                            handleToggleRoleMatrixPermission(
+                                              selectedRoleForMatrix,
+                                              perm.id
+                                            )
+                                          }
+                                          className="w-4 h-4 mt-0.5 accent-emerald-600 rounded cursor-pointer disabled:cursor-not-allowed"
+                                        />
+                                        <div className="leading-tight">
+                                          <span className="block">{perm.label}</span>
+                                          <span className="text-[9px] text-slate-400 block mt-0.5">
+                                            {perm.category}
+                                            {perm.superAdminOnly ? ' · [Hanya APJ / Owner]' : ''}
+                                          </span>
+                                        </div>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
                               </div>
-                            </label>
-                          );
-                        })}
+                            );
+                          }
+                        )}
                       </div>
                     </div>
                   </div>

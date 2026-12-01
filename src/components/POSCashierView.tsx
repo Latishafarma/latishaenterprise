@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import {
   Medicine,
+  Supplier,
   Patient,
   Doctor,
   Transaction,
@@ -72,6 +73,9 @@ import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityPro
 import { playBarcodeBeep } from '../utils/barcodeBeep';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
+);
+const MasterMedicineFormModal = lazy(() =>
+  import('./MasterMedicineFormModal').then((m) => ({ default: m.MasterMedicineFormModal }))
 );
 import {
   SUPABASE_CASHIER_SHIFT_SQL_SCHEMA,
@@ -111,12 +115,14 @@ const normalizeTrxDateToYMD = (dateStr: string): string => {
 
 interface POSCashierViewProps {
   medicines: Medicine[];
+  suppliers?: Supplier[];
   patients: Patient[];
   doctors: Doctor[];
   mitraList: Mitra[];
   staffList?: Staff[];
   transactions: Transaction[];
   onSaveTransaction: (trx: Transaction, mutations: StockMutation[]) => void;
+  onAddMedicine?: (med: Medicine, options?: { recordInitialStock?: boolean }) => Promise<any> | void;
   activePrescription: EPrescription | null;
   onClearActivePrescription: () => void;
   currentCashierName?: string;
@@ -165,12 +171,14 @@ interface POSCashierViewProps {
 
 export const POSCashierView: React.FC<POSCashierViewProps> = ({
   medicines,
+  suppliers = [],
   patients,
   doctors,
   mitraList,
   staffList = [],
   transactions,
   onSaveTransaction,
+  onAddMedicine,
   activePrescription,
   onClearActivePrescription,
   currentCashierName = 'apt. Mardin, S.Farm',
@@ -609,6 +617,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   const [showMedDropdown, setShowMedDropdown] = useState(false);
   const medDropdownRef = useRef<HTMLDivElement>(null);
   const [showPosBarcodeScanner, setShowPosBarcodeScanner] = useState(false);
+  const [showNewMasterMedModal, setShowNewMasterMedModal] = useState(false);
   const [posScanNotice, setPosScanNotice] = useState<{
     type: 'success' | 'warning';
     text: string;
@@ -2797,6 +2806,20 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               <Camera className="w-3.5 h-3.5" />
               <span className="hidden xl:inline text-[10px]">Scan</span>
             </button>
+            {onAddMedicine && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMedDropdown(false);
+                  setShowNewMasterMedModal(true);
+                }}
+                title="Tambah Obat Baru ke Master Data Obat"
+                aria-label="Tambah Obat Baru ke Master Data Obat"
+                className="px-2.5 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold flex items-center justify-center shrink-0 cursor-pointer transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {showMedDropdown && (() => {
@@ -4732,6 +4755,38 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             allowContinuous={true}
             onScanSuccess={(code) => {
               processPosBarcodeScan(code, true);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {showNewMasterMedModal && onAddMedicine && (
+        <Suspense fallback={null}>
+          <MasterMedicineFormModal
+            isOpen={showNewMasterMedModal}
+            onClose={() => setShowNewMasterMedModal(false)}
+            medicines={medicines}
+            suppliers={suppliers}
+            mitraList={mitraList}
+            activeRole={activeRole}
+            branchId={branchId}
+            initialName={/^\d{6,}$/.test(pluInput.trim()) ? '' : pluInput.trim()}
+            isDemoSandbox={isDemoSandbox}
+            onAddMedicine={onAddMedicine}
+            onSaved={(savedMedicine, notice) => {
+              setShowNewMasterMedModal(false);
+              if ((Number(savedMedicine.stock) || 0) > 0 || allowZeroOrNegativeStock) {
+                handleMedSelect(savedMedicine);
+              } else {
+                setPluInput(savedMedicine.name);
+              }
+              setPosScanNotice({
+                type: notice?.type === 'warning' ? 'warning' : 'success',
+                text:
+                  notice?.message ||
+                  `Obat "${savedMedicine.name}" berhasil ditambahkan ke Master Data Obat.`
+              });
+              setTimeout(() => setPosScanNotice(null), 4500);
             }}
           />
         </Suspense>

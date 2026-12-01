@@ -20,10 +20,28 @@ import {
   Check,
   X,
   TrendingUp,
-  Archive
+  Archive,
+  FlaskConical,
+  BarChart3
 } from 'lucide-react';
 import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  BarChart,
+  Bar,
+  PieChart,
+  Pie,
+  Cell,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend
+} from 'recharts';
+import {
   RMERecord,
+  LabTestRecord,
   MedicalMorbidityReportRecord,
   MorbidityTopDiagnosis
 } from '../types';
@@ -41,6 +59,7 @@ import { getDeletedIdsSet } from '../utils/deletionRegistry';
 
 interface RMEReportsViewProps {
   rmeRecords: RMERecord[];
+  labRecords?: LabTestRecord[];
   morbidityReports?: MedicalMorbidityReportRecord[];
   onSaveMorbidityReport?: (report: MedicalMorbidityReportRecord) => Promise<{
     success: boolean;
@@ -72,6 +91,7 @@ interface RMEReportsViewProps {
 
 export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
   rmeRecords,
+  labRecords = [],
   morbidityReports = [],
   onSaveMorbidityReport,
   onDeleteMorbidityReport,
@@ -86,7 +106,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
   const isOwnerAdmin = useIsOwnerAdmin();
   const pharmacyFullAddress = formatPharmacyAddress(pharmacyProfile);
 
-  const [reportType, setReportType] = useState<'KUNJUNGAN' | 'KASUS'>('KUNJUNGAN');
+  const [reportType, setReportType] = useState<'KUNJUNGAN' | 'KASUS' | 'KUNJUNGAN_LAB'>('KUNJUNGAN');
   const [searchQuery, setSearchQuery] = useState('');
   const [startDate, setStartDate] = useState('2026-10-01');
   const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
@@ -173,6 +193,36 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
     });
   }, [rmeRecords, startDate, endDate, searchQuery]);
 
+  // Filter Kunjungan Lab (terintegrasi dengan Cek Lab & Diagnostik, kecualikan data terhapus)
+  const filteredLabKunjungan = useMemo(() => {
+    const deletedLabIds = getDeletedIdsSet('lab_records');
+    const min = minAge !== '' ? parseInt(minAge, 10) : null;
+    const max = maxAge !== '' ? parseInt(maxAge, 10) : null;
+    const q = searchQuery.trim().toLowerCase();
+
+    return (labRecords || [])
+      .filter((rec) => {
+        if (!rec?.id || deletedLabIds.has(String(rec.id).trim())) return false;
+        const recDate = String(rec.date || '').split('T')[0];
+        const matchDate = (!startDate || recDate >= startDate) && (!endDate || recDate <= endDate);
+        const hasAge = typeof rec.age === 'number' && !Number.isNaN(rec.age);
+        const matchAge =
+          (min === null || (hasAge && rec.age! >= min)) &&
+          (max === null || (hasAge && rec.age! <= max));
+        const matchSearch =
+          !q ||
+          (rec.patientName || '').toLowerCase().includes(q) ||
+          (rec.rmId || '').toLowerCase().includes(q) ||
+          (rec.analystName || '').toLowerCase().includes(q) ||
+          (rec.doctorName || '').toLowerCase().includes(q) ||
+          (rec.clinicalDiagnosis || '').toLowerCase().includes(q) ||
+          (rec.conclusion || '').toLowerCase().includes(q) ||
+          (rec.items || []).some((it) => (it.parameter || '').toLowerCase().includes(q));
+        return matchDate && matchAge && matchSearch;
+      })
+      .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.time || '').localeCompare(a.time || ''));
+  }, [labRecords, startDate, endDate, minAge, maxAge, searchQuery]);
+
   // Morbidity Top Diagnoses aggregation (berdasarkan data kasus terfilter)
   const topDiagnoses: MorbidityTopDiagnosis[] = useMemo(() => {
     const counts = new Map<string, MorbidityTopDiagnosis>();
@@ -195,6 +245,179 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
       .sort((a, b) => b.count - a.count)
       .slice(0, 10);
   }, [filteredKasus]);
+
+  // Ringkasan & Statistik Kunjungan Lab
+  const labSummary = useMemo(() => {
+    let totalParameters = 0;
+    let totalCost = 0;
+    let normalCount = 0;
+    let abnormalCount = 0;
+    const statusMap = new Map<string, number>();
+    const paramMap = new Map<string, number>();
+
+    filteredLabKunjungan.forEach((rec) => {
+      totalCost += Number(rec.cost) || 0;
+      (rec.items || []).forEach((it) => {
+        totalParameters += 1;
+        const st = it.status || 'Normal';
+        statusMap.set(st, (statusMap.get(st) || 0) + 1);
+        if (st === 'Normal') normalCount += 1;
+        else abnormalCount += 1;
+
+        const paramName = (it.parameter || 'Parameter Lain').trim();
+        paramMap.set(paramName, (paramMap.get(paramName) || 0) + 1);
+      });
+    });
+
+    const topParameters = Array.from(paramMap.entries())
+      .map(([name, count]) => ({
+        name: name.length > 26 ? `${name.slice(0, 24)}…` : name,
+        fullName: name,
+        count
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10);
+
+    const statusPalette: Record<string, string> = {
+      Normal: '#10b981',
+      Tinggi: '#f59e0b',
+      Rendah: '#3b82f6',
+      Abnormal: '#8b5cf6',
+      Kritis: '#ef4444'
+    };
+    const statusDistribution = Array.from(statusMap.entries())
+      .map(([name, value]) => ({
+        name,
+        value,
+        color: statusPalette[name] || '#64748b'
+      }))
+      .sort((a, b) => b.value - a.value);
+
+    return {
+      totalParameters,
+      totalCost,
+      normalCount,
+      abnormalCount,
+      topParameters,
+      statusDistribution
+    };
+  }, [filteredLabKunjungan]);
+
+  // =========================================================================
+  // CHART DATASETS (Computed lazily per active tab for optimal performance)
+  // =========================================================================
+  const formatShortDate = (ymd: string) => {
+    const parts = String(ymd || '').split('T')[0].split('-');
+    if (parts.length === 3) return `${parts[2]}/${parts[1]}`;
+    return ymd;
+  };
+
+  const kunjunganChartsData = useMemo(() => {
+    if (reportType !== 'KUNJUNGAN') {
+      return { dailyTrend: [], ageGroups: [], doctorBreakdown: [] };
+    }
+    const dailyMap = new Map<string, number>();
+    const ageBuckets = [
+      { label: 'Balita (0-5)', count: 0, color: '#06b6d4' },
+      { label: 'Anak (6-18)', count: 0, color: '#10b981' },
+      { label: 'Dewasa (19-59)', count: 0, color: '#0284c7' },
+      { label: 'Lansia (60+)', count: 0, color: '#6366f1' }
+    ];
+    const doctorMap = new Map<string, number>();
+
+    filteredKunjungan.forEach((ex) => {
+      const d = String(ex.date || '').split('T')[0];
+      if (d) dailyMap.set(d, (dailyMap.get(d) || 0) + 1);
+
+      const age = Number(ex.age) || 0;
+      if (age <= 5) ageBuckets[0].count += 1;
+      else if (age <= 18) ageBuckets[1].count += 1;
+      else if (age <= 59) ageBuckets[2].count += 1;
+      else ageBuckets[3].count += 1;
+
+      const doc = (ex.doctorName || dpjProfile.name || 'Dokter Klinik').trim();
+      doctorMap.set(doc, (doctorMap.get(doc) || 0) + 1);
+    });
+
+    const dailyTrend = Array.from(dailyMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, total]) => ({ date, label: formatShortDate(date), kunjungan: total }));
+
+    const doctorBreakdown = Array.from(doctorMap.entries())
+      .map(([name, kunjungan]) => ({
+        name: name.length > 24 ? `${name.slice(0, 22)}…` : name,
+        fullName: name,
+        kunjungan
+      }))
+      .sort((a, b) => b.kunjungan - a.kunjungan)
+      .slice(0, 6);
+
+    return { dailyTrend, ageGroups: ageBuckets, doctorBreakdown };
+  }, [reportType, filteredKunjungan, dpjProfile.name]);
+
+  const kasusChartsData = useMemo(() => {
+    if (reportType !== 'KASUS') {
+      return { topDiagChart: [], dailyTrend: [], ageDistribution: [] };
+    }
+    const topDiagChart = topDiagnoses.map((td) => {
+      const shortDiag =
+        td.diagnosis.length > 24 ? `${td.diagnosis.slice(0, 22)}…` : td.diagnosis;
+      return {
+        label: td.icdCode && td.icdCode !== '-' ? `${td.icdCode} · ${shortDiag}` : shortDiag,
+        fullLabel: `${td.icdCode} - ${td.diagnosis}`,
+        kasus: td.count
+      };
+    });
+
+    const dailyMap = new Map<string, number>();
+    const ageBuckets = [
+      { name: 'Balita (0-5 th)', value: 0, color: '#06b6d4' },
+      { name: 'Anak/Remaja (6-18 th)', value: 0, color: '#10b981' },
+      { name: 'Dewasa (19-59 th)', value: 0, color: '#6366f1' },
+      { name: 'Lansia (60+ th)', value: 0, color: '#f59e0b' }
+    ];
+
+    filteredKasus.forEach((ex) => {
+      const d = String(ex.date || '').split('T')[0];
+      if (d) dailyMap.set(d, (dailyMap.get(d) || 0) + 1);
+      const age = Number(ex.age) || 0;
+      if (age <= 5) ageBuckets[0].value += 1;
+      else if (age <= 18) ageBuckets[1].value += 1;
+      else if (age <= 59) ageBuckets[2].value += 1;
+      else ageBuckets[3].value += 1;
+    });
+
+    const dailyTrend = Array.from(dailyMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, kasus]) => ({ date, label: formatShortDate(date), kasus }));
+
+    const ageDistribution = ageBuckets.filter((b) => b.value > 0);
+    return { topDiagChart, dailyTrend, ageDistribution };
+  }, [reportType, topDiagnoses, filteredKasus]);
+
+  const labChartsData = useMemo(() => {
+    if (reportType !== 'KUNJUNGAN_LAB') {
+      return { dailyTrend: [] };
+    }
+    const dailyMap = new Map<string, { kunjungan: number; parameter: number }>();
+    filteredLabKunjungan.forEach((rec) => {
+      const d = String(rec.date || '').split('T')[0];
+      if (!d) return;
+      const prev = dailyMap.get(d) || { kunjungan: 0, parameter: 0 };
+      prev.kunjungan += 1;
+      prev.parameter += Array.isArray(rec.items) ? rec.items.length : 0;
+      dailyMap.set(d, prev);
+    });
+    const dailyTrend = Array.from(dailyMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, v]) => ({
+        date,
+        label: formatShortDate(date),
+        kunjungan: v.kunjungan,
+        parameter: v.parameter
+      }));
+    return { dailyTrend };
+  }, [reportType, filteredLabKunjungan]);
 
   const handleRunSupabaseSync = async () => {
     if (!onSyncSupabase) return;
@@ -230,7 +453,12 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
   };
 
   const handleOpenSaveArchive = () => {
-    const labelType = reportType === 'KUNJUNGAN' ? 'Rekap Kunjungan' : 'Distribusi Morbiditas ICD-10';
+    const labelType =
+      reportType === 'KUNJUNGAN'
+        ? 'Rekap Kunjungan'
+        : reportType === 'KASUS'
+        ? 'Distribusi Morbiditas ICD-10'
+        : 'Kunjungan Lab & Diagnostik';
     setArchiveTitle(`Laporan ${labelType} (${startDate || 'Awal'} s.d. ${endDate || 'Sekarang'})`);
     setArchiveNotes('');
     setShowSaveArchiveModal(true);
@@ -249,17 +477,31 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
       id: `LPM-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
       title:
         archiveTitle.trim() ||
-        `Laporan ${reportType === 'KUNJUNGAN' ? 'Kunjungan' : 'Morbiditas'} (${startDate} s.d. ${endDate})`,
+        `Laporan ${
+          reportType === 'KUNJUNGAN'
+            ? 'Kunjungan'
+            : reportType === 'KASUS'
+            ? 'Morbiditas'
+            : 'Kunjungan Lab'
+        } (${startDate} s.d. ${endDate})`,
       reportType,
       startDate,
       endDate,
       minAge: minAge !== '' ? parseInt(minAge, 10) : null,
       maxAge: maxAge !== '' ? parseInt(maxAge, 10) : null,
       searchQuery: searchQuery.trim(),
-      totalVisits: filteredKunjungan.length,
-      totalCases: filteredKasus.length,
+      totalVisits: reportType === 'KUNJUNGAN_LAB' ? filteredLabKunjungan.length : filteredKunjungan.length,
+      totalCases: reportType === 'KUNJUNGAN_LAB' ? labSummary.totalParameters : filteredKasus.length,
+      totalLabVisits: filteredLabKunjungan.length,
       pediatricCount: filteredAnak.length,
-      topDiagnoses,
+      topDiagnoses:
+        reportType === 'KUNJUNGAN_LAB'
+          ? labSummary.topParameters.slice(0, 5).map((p) => ({
+              icdCode: 'LAB',
+              diagnosis: p.fullName,
+              count: p.count
+            }))
+          : topDiagnoses,
       notes: archiveNotes.trim(),
       createdBy: currentUserName,
       dpjName: dpjProfile.name,
@@ -267,7 +509,12 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
       branchId: currentBranchId,
       createdAt: nowIso,
       updatedAt: nowIso,
-      recordsSnapshot: activeRecords.slice(0, 250)
+      recordsSnapshot:
+        reportType === 'KUNJUNGAN_LAB'
+          ? (filteredLabKunjungan.slice(0, 250) as unknown as RMERecord[])
+          : activeRecords.slice(0, 250),
+      labRecordsSnapshot:
+        reportType === 'KUNJUNGAN_LAB' ? filteredLabKunjungan.slice(0, 250) : undefined
     };
 
     try {
@@ -331,12 +578,20 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
   };
 
   const handlePrintArchive = (rep: MedicalMorbidityReportRecord) => {
+    const isLab = rep.reportType === 'KUNJUNGAN_LAB';
     const records =
-      rep.recordsSnapshot && rep.recordsSnapshot.length > 0
+      !isLab && rep.recordsSnapshot && rep.recordsSnapshot.length > 0
         ? rep.recordsSnapshot
         : rmeRecords.filter(
             (ex) => (!rep.startDate || ex.date >= rep.startDate) && (!rep.endDate || ex.date <= rep.endDate)
           );
+    const labSnap =
+      isLab && rep.labRecordsSnapshot && rep.labRecordsSnapshot.length > 0
+        ? rep.labRecordsSnapshot
+        : (labRecords || []).filter((rec) => {
+            const d = String(rec.date || '').split('T')[0];
+            return (!rep.startDate || d >= rep.startDate) && (!rep.endDate || d <= rep.endDate);
+          });
     try {
       demoSetItem(
         'latisha_active_print_morbiditas',
@@ -346,6 +601,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
           endDate: rep.endDate,
           kunjungan: records,
           kasus: records,
+          kunjunganLab: labSnap,
           anak: records.filter((ex) => ex.age >= 0 && ex.age <= 18)
         })
       );
@@ -389,7 +645,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-extrabold text-sm sm:text-base text-slate-900 flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-amber-500 shrink-0" />
-                Laporan Rekam Medis &amp; Epidemiologi Morbiditas
+                Laporan Medis
               </h3>
               {isDemoSandbox ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
@@ -409,7 +665,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Rekapitulasi kunjungan, distribusi diagnosa ICD-10, dan arsip laporan morbiditas tersinkronisasi 2-arah ke Supabase.
+              Rekapitulasi kunjungan pasien, distribusi kasus &amp; morbiditas ICD-10, kunjungan lab &amp; diagnostik, serta grafik analitik terintegrasi Supabase.
             </p>
           </div>
 
@@ -478,10 +734,33 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
               <Activity className="w-3.5 h-3.5" />
               <span>2. Kasus &amp; Morbiditas ICD-10</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setReportType('KUNJUNGAN_LAB')}
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                reportType === 'KUNJUNGAN_LAB'
+                  ? 'bg-purple-600 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <FlaskConical className="w-3.5 h-3.5" />
+              <span>3. Kunjungan Lab</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono ${
+                  reportType === 'KUNJUNGAN_LAB'
+                    ? 'bg-purple-700 text-white'
+                    : 'bg-white text-purple-700'
+                }`}
+              >
+                {filteredLabKunjungan.length}
+              </span>
+            </button>
           </div>
 
           <div className="text-[11px] font-semibold text-slate-500">
-            Total Data e-RME Terhubung: <strong className="text-slate-900">{rmeRecords.length}</strong> catatan
+            e-RME: <strong className="text-slate-900">{rmeRecords.length}</strong> · Cek Lab:{' '}
+            <strong className="text-purple-700">{labRecords.length}</strong> catatan
           </div>
         </div>
       </div>
@@ -551,6 +830,8 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
               placeholder={
                 reportType === 'KASUS'
                   ? 'Ketik nama penyakit atau kode ICD-10...'
+                  : reportType === 'KUNJUNGAN_LAB'
+                  ? 'Ketik nama pasien, no RM, parameter lab, analis...'
                   : 'Ketik nama pasien atau no RM...'
               }
               value={searchQuery}
@@ -615,6 +896,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                     endDate,
                     kunjungan: filteredKunjungan,
                     kasus: filteredKasus,
+                    kunjunganLab: filteredLabKunjungan,
                     anak: filteredAnak
                   })
                 );
@@ -633,11 +915,11 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
         </div>
       </div>
 
-      {/* Ringkasan KPI Morbiditas */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* Ringkasan KPI Laporan Medis */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-            <span>Kunjungan Periode Ini</span>
+            <span>Kunjungan Pasien</span>
             <Users className="w-4 h-4 text-sky-600" />
           </div>
           <p className="text-xl font-black text-slate-900 mt-1">
@@ -647,11 +929,24 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
 
         <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-            <span>Kasus ICD-10 Tercatat</span>
+            <span>Kasus ICD-10</span>
             <Activity className="w-4 h-4 text-indigo-600" />
           </div>
           <p className="text-xl font-black text-slate-900 mt-1">
             {filteredKasus.length} <span className="text-xs font-semibold text-slate-500">Kasus</span>
+          </p>
+        </div>
+
+        <div className="bg-white p-3.5 rounded-2xl border border-purple-200 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-bold text-purple-700">
+            <span>Kunjungan Lab</span>
+            <FlaskConical className="w-4 h-4 text-purple-600" />
+          </div>
+          <p className="text-xl font-black text-purple-900 mt-1">
+            {filteredLabKunjungan.length} <span className="text-xs font-semibold text-purple-600">Pasien</span>
+          </p>
+          <p className="text-[10px] font-semibold text-slate-500 mt-0.5">
+            {labSummary.totalParameters} Parameter Tes
           </p>
         </div>
 
@@ -665,16 +960,34 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
           </p>
         </div>
 
-        <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs col-span-2 lg:col-span-1">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-            <span>Diagnosa Terbanyak</span>
+            <span>{reportType === 'KUNJUNGAN_LAB' ? 'Tes Lab Terbanyak' : 'Diagnosa Terbanyak'}</span>
             <TrendingUp className="w-4 h-4 text-amber-600" />
           </div>
-          <p className="text-xs font-black text-slate-900 mt-1.5 truncate" title={topDiagnoses[0]?.diagnosis}>
-            {topDiagnoses[0] ? `${topDiagnoses[0].icdCode} · ${topDiagnoses[0].diagnosis}` : 'Belum ada data'}
-          </p>
-          {topDiagnoses[0] && (
-            <p className="text-[10px] font-bold text-amber-700 mt-0.5">{topDiagnoses[0].count} kasus</p>
+          {reportType === 'KUNJUNGAN_LAB' ? (
+            <>
+              <p
+                className="text-xs font-black text-slate-900 mt-1.5 truncate"
+                title={labSummary.topParameters[0]?.fullName}
+              >
+                {labSummary.topParameters[0]?.fullName || 'Belum ada data'}
+              </p>
+              {labSummary.topParameters[0] && (
+                <p className="text-[10px] font-bold text-purple-700 mt-0.5">
+                  {labSummary.topParameters[0].count}x diperiksa
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="text-xs font-black text-slate-900 mt-1.5 truncate" title={topDiagnoses[0]?.diagnosis}>
+                {topDiagnoses[0] ? `${topDiagnoses[0].icdCode} · ${topDiagnoses[0].diagnosis}` : 'Belum ada data'}
+              </p>
+              {topDiagnoses[0] && (
+                <p className="text-[10px] font-bold text-amber-700 mt-0.5">{topDiagnoses[0].count} kasus</p>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -715,8 +1028,9 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
           </div>
           <div className="text-center">
             <div className="mt-3 inline-block px-4 py-1 bg-sky-100 text-sky-900 rounded-md font-black text-xs uppercase">
-              {reportType === 'KUNJUNGAN' && 'LAPORAN REKAPITULASI KUNJUNGAN PASIEN'}
-              {reportType === 'KASUS' && 'LAPORAN DISTRIBUSI KASUS & MORBIDITAS PENYAKIT (ICD-10)'}
+              {reportType === 'KUNJUNGAN' && 'LAPORAN MEDIS — REKAPITULASI KUNJUNGAN PASIEN'}
+              {reportType === 'KASUS' && 'LAPORAN MEDIS — DISTRIBUSI KASUS & MORBIDITAS PENYAKIT (ICD-10)'}
+              {reportType === 'KUNJUNGAN_LAB' && 'LAPORAN MEDIS — REKAPITULASI KUNJUNGAN LAB & DIAGNOSTIK'}
             </div>
             <p className="text-[10px] text-slate-500 font-bold mt-1">
               Periode: {startDate || '-'} s.d. {endDate || '-'}
@@ -775,7 +1089,110 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
 
         {/* Tab 1: Kunjungan */}
         {reportType === 'KUNJUNGAN' && (
-          <div className="space-y-3">
+          <div className="space-y-5">
+            {/* Grafik Analitik Kunjungan Pasien */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
+                <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                  <BarChart3 className="w-3.5 h-3.5 text-sky-600" />
+                  Tren Kunjungan Pasien Harian
+                </h4>
+                {kunjunganChartsData.dailyTrend.length === 0 ? (
+                  <div className="h-[220px] flex items-center justify-center text-xs text-slate-400 italic">
+                    Belum ada data kunjungan untuk ditampilkan pada grafik.
+                  </div>
+                ) : (
+                  <div className="w-full h-[220px]">
+                    <ResponsiveContainer width="100%" height={220}>
+                      <AreaChart data={kunjunganChartsData.dailyTrend} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                        <defs>
+                          <linearGradient id="kunjunganAreaFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#0284c7" stopOpacity={0.35} />
+                            <stop offset="95%" stopColor="#0284c7" stopOpacity={0.03} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
+                        <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                        <Tooltip
+                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
+                          formatter={(value: any) => [`${value} Pasien`, 'Kunjungan']}
+                          labelFormatter={(l, payload) => payload?.[0]?.payload?.date || l}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="kunjungan"
+                          stroke="#0284c7"
+                          strokeWidth={2.5}
+                          fill="url(#kunjunganAreaFill)"
+                          isAnimationActive={false}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
+                <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                  <Users className="w-3.5 h-3.5 text-emerald-600" />
+                  Distribusi Kelompok Usia Pasien
+                </h4>
+                {filteredKunjungan.length === 0 ? (
+                  <div className="h-[220px] flex items-center justify-center text-xs text-slate-400 italic">
+                    Belum ada data kelompok usia pasien.
+                  </div>
+                ) : (
+                  <div className="w-full h-[220px]">
+                    <ResponsiveContainer width="100%" height={220}>
+                      <BarChart data={kunjunganChartsData.ageGroups} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
+                        <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                        <Tooltip
+                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
+                          formatter={(value: any) => [`${value} Pasien`, 'Jumlah']}
+                        />
+                        <Bar dataKey="count" radius={[8, 8, 0, 0]} isAnimationActive={false}>
+                          {kunjunganChartsData.ageGroups.map((entry, idx) => (
+                            <Cell key={`age-cell-${idx}`} fill={entry.color} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {kunjunganChartsData.doctorBreakdown.length > 0 && (
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
+                <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                  <Stethoscope className="w-3.5 h-3.5 text-indigo-600" />
+                  Sebaran Kunjungan per Dokter Pemeriksa
+                </h4>
+                <div className="w-full" style={{ height: Math.max(150, kunjunganChartsData.doctorBreakdown.length * 36 + 32) }}>
+                  <ResponsiveContainer width="100%" height={Math.max(150, kunjunganChartsData.doctorBreakdown.length * 36 + 32)}>
+                    <BarChart
+                      layout="vertical"
+                      data={kunjunganChartsData.doctorBreakdown}
+                      margin={{ top: 4, right: 24, left: 10, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                      <YAxis type="category" dataKey="name" width={150} tick={{ fontSize: 10, fill: '#334155', fontWeight: 600 }} />
+                      <Tooltip
+                        contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
+                        formatter={(value: any) => [`${value} Pasien`, 'Dilayani']}
+                        labelFormatter={(l, payload) => payload?.[0]?.payload?.fullName || l}
+                      />
+                      <Bar dataKey="kunjungan" fill="#4f46e5" radius={[0, 8, 8, 0]} barSize={20} isAnimationActive={false} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+
             <div className="overflow-x-auto w-full custom-scrollbar">
               <table className="w-full min-w-[680px] text-left text-xs border border-collapse">
                 <thead>
@@ -819,9 +1236,126 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
           </div>
         )}
 
-        {/* Tab 2: Kasus */}
+        {/* Tab 2: Kasus & Morbiditas ICD-10 */}
         {reportType === 'KASUS' && (
-          <div className="space-y-3">
+          <div className="space-y-5">
+            {/* Grafik Analitik Morbiditas ICD-10 */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-7 p-4 rounded-2xl border border-indigo-200/80 bg-indigo-50/30 space-y-2">
+                <h4 className="text-xs font-black text-indigo-950 flex items-center gap-1.5 uppercase tracking-wide">
+                  <BarChart3 className="w-3.5 h-3.5 text-indigo-600" />
+                  Grafik Top 10 Penyakit / Diagnosa ICD-10
+                </h4>
+                {kasusChartsData.topDiagChart.length === 0 ? (
+                  <div className="h-[260px] flex items-center justify-center text-xs text-slate-400 italic">
+                    Belum ada data diagnosa ICD-10 pada periode ini.
+                  </div>
+                ) : (
+                  <div className="w-full" style={{ height: Math.max(240, kasusChartsData.topDiagChart.length * 32 + 30) }}>
+                    <ResponsiveContainer width="100%" height={Math.max(240, kasusChartsData.topDiagChart.length * 32 + 30)}>
+                      <BarChart
+                        layout="vertical"
+                        data={kasusChartsData.topDiagChart}
+                        margin={{ top: 4, right: 20, left: 8, bottom: 4 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                        <YAxis type="category" dataKey="label" width={165} tick={{ fontSize: 10, fill: '#1e293b', fontWeight: 600 }} />
+                        <Tooltip
+                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#c7d2fe' }}
+                          formatter={(value: any) => [`${value} Kasus`, 'Frekuensi']}
+                          labelFormatter={(l, payload) => payload?.[0]?.payload?.fullLabel || l}
+                        />
+                        <Bar dataKey="kasus" fill="#4f46e5" radius={[0, 8, 8, 0]} barSize={18} isAnimationActive={false} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-5 space-y-4">
+                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
+                  <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                    <Activity className="w-3.5 h-3.5 text-sky-600" />
+                    Tren Kasus Morbiditas Harian
+                  </h4>
+                  {kasusChartsData.dailyTrend.length === 0 ? (
+                    <div className="h-[150px] flex items-center justify-center text-xs text-slate-400 italic">
+                      Belum ada data tren harian.
+                    </div>
+                  ) : (
+                    <div className="w-full h-[150px]">
+                      <ResponsiveContainer width="100%" height={150}>
+                        <AreaChart data={kasusChartsData.dailyTrend} margin={{ top: 6, right: 10, left: -18, bottom: 0 }}>
+                          <defs>
+                            <linearGradient id="kasusAreaFill" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#6366f1" stopOpacity={0.35} />
+                              <stop offset="95%" stopColor="#6366f1" stopOpacity={0.03} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                          <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
+                          <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                          <Tooltip
+                            contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
+                            formatter={(value: any) => [`${value} Kasus`, 'Kasus']}
+                            labelFormatter={(l, payload) => payload?.[0]?.payload?.date || l}
+                          />
+                          <Area
+                            type="monotone"
+                            dataKey="kasus"
+                            stroke="#4f46e5"
+                            strokeWidth={2}
+                            fill="url(#kasusAreaFill)"
+                            isAnimationActive={false}
+                          />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
+                  <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                    <Baby className="w-3.5 h-3.5 text-emerald-600" />
+                    Proporsi Usia Kasus Penyakit
+                  </h4>
+                  {kasusChartsData.ageDistribution.length === 0 ? (
+                    <div className="h-[165px] flex items-center justify-center text-xs text-slate-400 italic">
+                      Belum ada data proporsi usia.
+                    </div>
+                  ) : (
+                    <div className="w-full h-[165px]">
+                      <ResponsiveContainer width="100%" height={165}>
+                        <PieChart>
+                          <Pie
+                            data={kasusChartsData.ageDistribution}
+                            dataKey="value"
+                            nameKey="name"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={36}
+                            outerRadius={58}
+                            paddingAngle={3}
+                            isAnimationActive={false}
+                          >
+                            {kasusChartsData.ageDistribution.map((entry, idx) => (
+                              <Cell key={`kasus-age-${idx}`} fill={entry.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
+                            formatter={(value: any) => [`${value} Kasus`, 'Jumlah']}
+                          />
+                          <Legend wrapperStyle={{ fontSize: 10 }} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="overflow-x-auto w-full custom-scrollbar">
               <table className="w-full min-w-[700px] text-left text-xs border border-collapse">
                 <thead>
@@ -864,6 +1398,247 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
             </div>
             <div className="text-right text-xs font-bold text-slate-700 pt-2">
               Total Kasus: <span className="text-sky-700 font-black">{filteredKasus.length} Kasus</span>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 3: Kunjungan Lab (Terintegrasi Cek Lab & Diagnostik) */}
+        {reportType === 'KUNJUNGAN_LAB' && (
+          <div className="space-y-5">
+            {/* Ringkasan Cepat Kunjungan Lab */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-2xl bg-purple-50/70 border border-purple-200">
+                <span className="text-[10px] font-bold uppercase text-purple-700 block">
+                  Total Kunjungan Lab
+                </span>
+                <span className="text-base font-black font-mono text-purple-950 mt-0.5 block">
+                  {filteredLabKunjungan.length} Pasien
+                </span>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                  Total Parameter Diperiksa
+                </span>
+                <span className="text-base font-black font-mono text-slate-900 mt-0.5 block">
+                  {labSummary.totalParameters} Tes
+                </span>
+              </div>
+              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200">
+                <span className="text-[10px] font-bold uppercase text-emerald-700 block">
+                  Hasil Normal vs Perlu Perhatian
+                </span>
+                <span className="text-sm font-black font-mono text-emerald-800 mt-0.5 block">
+                  {labSummary.normalCount} Normal{' '}
+                  <span className="text-rose-600">/ {labSummary.abnormalCount} Non-Normal</span>
+                </span>
+              </div>
+              <div className="p-3 rounded-2xl bg-sky-50/70 border border-sky-200">
+                <span className="text-[10px] font-bold uppercase text-sky-700 block">
+                  Total Nilai Layanan Lab
+                </span>
+                <span className="text-base font-black font-mono text-sky-900 mt-0.5 block">
+                  Rp {labSummary.totalCost.toLocaleString('id-ID')}
+                </span>
+              </div>
+            </div>
+
+            {/* Grafik Analitik Kunjungan Lab */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-6 p-4 rounded-2xl border border-purple-200/80 bg-purple-50/30 space-y-2">
+                <h4 className="text-xs font-black text-purple-950 flex items-center gap-1.5 uppercase tracking-wide">
+                  <BarChart3 className="w-3.5 h-3.5 text-purple-600" />
+                  Tren Kunjungan Lab &amp; Parameter Harian
+                </h4>
+                {labChartsData.dailyTrend.length === 0 ? (
+                  <div className="h-[220px] flex items-center justify-center text-xs text-slate-400 italic">
+                    Belum ada data kunjungan lab pada periode ini.
+                  </div>
+                ) : (
+                  <div className="w-full h-[220px]">
+                    <ResponsiveContainer width="100%" height={220}>
+                      <BarChart data={labChartsData.dailyTrend} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
+                        <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                        <Tooltip
+                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#d8b4fe' }}
+                          labelFormatter={(l, payload) => payload?.[0]?.payload?.date || l}
+                        />
+                        <Legend wrapperStyle={{ fontSize: 10 }} />
+                        <Bar dataKey="kunjungan" name="Kunjungan Lab" fill="#7c3aed" radius={[6, 6, 0, 0]} isAnimationActive={false} />
+                        <Bar dataKey="parameter" name="Parameter Tes" fill="#0ea5e9" radius={[6, 6, 0, 0]} isAnimationActive={false} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-6 p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
+                <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                  <FlaskConical className="w-3.5 h-3.5 text-emerald-600" />
+                  Distribusi Status Hasil Pemeriksaan Lab
+                </h4>
+                {labSummary.statusDistribution.length === 0 ? (
+                  <div className="h-[220px] flex items-center justify-center text-xs text-slate-400 italic">
+                    Belum ada parameter hasil lab pada periode ini.
+                  </div>
+                ) : (
+                  <div className="w-full h-[220px]">
+                    <ResponsiveContainer width="100%" height={220}>
+                      <PieChart>
+                        <Pie
+                          data={labSummary.statusDistribution}
+                          dataKey="value"
+                          nameKey="name"
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={45}
+                          outerRadius={76}
+                          paddingAngle={3}
+                          isAnimationActive={false}
+                        >
+                          {labSummary.statusDistribution.map((entry, idx) => (
+                            <Cell key={`lab-status-${idx}`} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
+                          formatter={(value: any) => [`${value} Tes`, 'Jumlah']}
+                        />
+                        <Legend wrapperStyle={{ fontSize: 10 }} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {labSummary.topParameters.length > 0 && (
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
+                <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                  <TrendingUp className="w-3.5 h-3.5 text-purple-600" />
+                  Top Parameter Lab Paling Sering Diperiksa
+                </h4>
+                <div className="w-full" style={{ height: Math.max(180, labSummary.topParameters.length * 32 + 30) }}>
+                  <ResponsiveContainer width="100%" height={Math.max(180, labSummary.topParameters.length * 32 + 30)}>
+                    <BarChart
+                      layout="vertical"
+                      data={labSummary.topParameters}
+                      margin={{ top: 4, right: 20, left: 8, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                      <YAxis type="category" dataKey="name" width={160} tick={{ fontSize: 10, fill: '#1e293b', fontWeight: 600 }} />
+                      <Tooltip
+                        contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#d8b4fe' }}
+                        formatter={(value: any) => [`${value}x diperiksa`, 'Frekuensi']}
+                        labelFormatter={(l, payload) => payload?.[0]?.payload?.fullName || l}
+                      />
+                      <Bar dataKey="count" fill="#9333ea" radius={[0, 8, 8, 0]} barSize={18} isAnimationActive={false} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+
+            {/* Tabel Rekap Kunjungan Lab */}
+            <div className="overflow-x-auto w-full custom-scrollbar">
+              <table className="w-full min-w-[780px] text-left text-xs border border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 font-bold border">
+                    <th className="p-2 border text-center w-10">No</th>
+                    <th className="p-2 border w-24">Tanggal</th>
+                    <th className="p-2 border w-24">No. RM</th>
+                    <th className="p-2 border">Nama Pasien</th>
+                    <th className="p-2 border">Parameter &amp; Hasil Pemeriksaan</th>
+                    <th className="p-2 border">Kesimpulan / Diagnosa</th>
+                    <th className="p-2 border w-28">Pemeriksa</th>
+                    <th className="p-2 border text-right w-24">Biaya</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y font-medium text-slate-700">
+                  {filteredLabKunjungan.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-6 text-center text-slate-400 italic">
+                        Tidak ada data kunjungan laboratorium (Cek Lab &amp; Diagnostik) pada periode ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredLabKunjungan.map((rec, idx) => (
+                      <tr key={rec.id} className="border-b align-top">
+                        <td className="p-2 border text-center font-mono">{idx + 1}</td>
+                        <td className="p-2 border font-mono">
+                          <div>{rec.date}</div>
+                          {rec.time && <div className="text-[10px] text-slate-400">{rec.time}</div>}
+                        </td>
+                        <td className="p-2 border font-mono font-bold text-purple-700">{rec.rmId || '-'}</td>
+                        <td className="p-2 border">
+                          <div className="font-bold text-slate-900">{rec.patientName}</div>
+                          {(rec.age !== undefined || rec.gender) && (
+                            <div className="text-[10px] text-slate-500">
+                              {rec.age !== undefined ? `${rec.age} thn` : ''}
+                              {rec.age !== undefined && rec.gender ? ' · ' : ''}
+                              {rec.gender || ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2 border">
+                          <div className="flex flex-wrap gap-1">
+                            {(rec.items || []).length === 0 ? (
+                              <span className="text-slate-400 italic">-</span>
+                            ) : (
+                              rec.items.map((it) => {
+                                const badgeClass =
+                                  it.status === 'Normal'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : it.status === 'Kritis'
+                                    ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                    : it.status === 'Tinggi'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : it.status === 'Rendah'
+                                    ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                    : 'bg-purple-50 text-purple-800 border-purple-200';
+                                return (
+                                  <span
+                                    key={it.id}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badgeClass}`}
+                                  >
+                                    <span>{it.parameter}:</span>
+                                    <strong className="font-mono">
+                                      {it.result}
+                                      {it.unit ? ` ${it.unit}` : ''}
+                                    </strong>
+                                    <span className="opacity-75">({it.status})</span>
+                                  </span>
+                                );
+                              })
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-2 border text-[11px]">
+                          {rec.conclusion || rec.clinicalDiagnosis || '-'}
+                        </td>
+                        <td className="p-2 border text-[11px]">{rec.analystName || rec.doctorName || '-'}</td>
+                        <td className="p-2 border text-right font-mono font-bold text-slate-900">
+                          Rp {(Number(rec.cost) || 0).toLocaleString('id-ID')}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex flex-wrap justify-between items-center text-xs font-bold text-slate-700 pt-2 gap-2">
+              <span>
+                Total Kunjungan Lab:{' '}
+                <span className="text-purple-700 font-black">{filteredLabKunjungan.length} Pasien</span> ({labSummary.totalParameters} Parameter)
+              </span>
+              <span>
+                Total Biaya Layanan Lab:{' '}
+                <span className="font-mono text-emerald-700 font-black">
+                  Rp {labSummary.totalCost.toLocaleString('id-ID')}
+                </span>
+              </span>
             </div>
           </div>
         )}
@@ -1032,7 +1807,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2 p-3 rounded-2xl bg-slate-50 border border-slate-200 text-center">
+              <div className="grid grid-cols-4 gap-2 p-3 rounded-2xl bg-slate-50 border border-slate-200 text-center">
                 <div>
                   <span className="text-[10px] text-slate-500 font-bold block">Kunjungan</span>
                   <strong className="text-sm font-black text-sky-700">{filteredKunjungan.length}</strong>
@@ -1040,6 +1815,10 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                 <div>
                   <span className="text-[10px] text-slate-500 font-bold block">Kasus ICD-10</span>
                   <strong className="text-sm font-black text-indigo-700">{filteredKasus.length}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 font-bold block">Kunjungan Lab</span>
+                  <strong className="text-sm font-black text-purple-700">{filteredLabKunjungan.length}</strong>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500 font-bold block">Pediatrik</span>

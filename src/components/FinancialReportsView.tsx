@@ -39,6 +39,7 @@ import {
   StaffAttendanceRecord,
   StaffFeeLedgerEntry,
   ConsignmentSaleLedgerEntry,
+  AccountingEntry,
   isConsignmentMedicine,
   isOwnerAdminRole
 } from '../types';
@@ -75,6 +76,12 @@ import {
   summarizeLedgerRevenueSplit
 } from '../utils/serviceFeeHelper';
 import { getDeletedIdsSet } from '../utils/deletionRegistry';
+import {
+  ACCOUNTING_ENTRIES_UPDATED_EVENT,
+  computeAutoNonModalRevenues,
+  loadLocalAccountingEntries,
+  syncAllAccountingEntriesWithSupabase
+} from '../utils/accountingEntryService';
 
 interface FinancialReportsViewProps {
   transactions: Transaction[];
@@ -91,6 +98,7 @@ interface FinancialReportsViewProps {
   feeLedger?: StaffFeeLedgerEntry[];
   consignmentSalesLedger?: ConsignmentSaleLedgerEntry[];
   initialTab?: 'laba-rugi' | 'valuasi-aset' | 'fee-medis' | 'hutang-pbf' | 'hasil-stokopname' | 'kerugian-pemusnahan';
+  onNavigateToPencatatan?: () => void;
 }
 
 interface ClinicalServiceEvent {
@@ -121,7 +129,8 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   schedules = [],
   feeLedger: propFeeLedger,
   consignmentSalesLedger = [],
-  initialTab
+  initialTab,
+  onNavigateToPencatatan
 }) => {
   const effectiveFeeLedger = useMemo(
     () => (propFeeLedger !== undefined ? propFeeLedger : loadLocalFeeLedger()),
@@ -176,17 +185,39 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   const [payrollRoleFilter, setPayrollRoleFilter] = useState<string>('SEMUA');
   const [salaryModeOverride, setSalaryModeOverride] = useState<'config' | 'full-month' | 'prorata-days'>('config');
 
+  // Lazy-loaded Pencatatan Keuangan (Biaya Lain-Lain & Pendapatan Non Modal)
+  const [accountingEntries, setAccountingEntries] = useState<AccountingEntry[]>(() =>
+    loadLocalAccountingEntries()
+  );
+  const [accountingSyncedOnce, setAccountingSyncedOnce] = useState(false);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onAttendanceUpdate = () => setAttendanceRecords(loadLocalAttendanceRecords());
     const onPayrollUpdate = () => setPayrollRefreshTick((t) => t + 1);
+    const onAccountingUpdate = () => setAccountingEntries(loadLocalAccountingEntries());
     window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceUpdate);
     window.addEventListener(PAYROLL_CONFIG_UPDATED_EVENT, onPayrollUpdate);
+    window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, onAccountingUpdate);
     return () => {
       window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceUpdate);
       window.removeEventListener(PAYROLL_CONFIG_UPDATED_EVENT, onPayrollUpdate);
+      window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, onAccountingUpdate);
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'laba-rugi' || accountingSyncedOnce) return;
+    setAccountingSyncedOnce(true);
+    setAccountingEntries(loadLocalAccountingEntries());
+    if (!isDemoMode()) {
+      syncAllAccountingEntriesWithSupabase(false)
+        .then((res) => {
+          if (res.entries) setAccountingEntries(res.entries);
+        })
+        .catch(() => {});
+    }
+  }, [activeTab, accountingSyncedOnce]);
 
   useEffect(() => {
     if (activeTab !== 'fee-medis' || attendanceSyncedOnce) return;
@@ -255,6 +286,49 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   const totalOmzet = filteredTransactions.reduce((acc, t) => acc + t.total, 0);
   const totalHpp = filteredTransactions.reduce((acc, t) => acc + t.hppTotal, 0);
   const grossProfit = totalOmzet - totalHpp;
+
+  // Rincian Pendapatan Operasional per Jalur / Jenis Transaksi (Reguler, DPM Internal, Mitra)
+  const revenueByChannel = useMemo(() => {
+    const summary = {
+      reguler: { total: 0, count: 0 },
+      dpmInternal: { total: 0, count: 0 },
+      mitra: { total: 0, count: 0 }
+    };
+    filteredTransactions.forEach((t) => {
+      const amount = Number(t.total) || 0;
+      const trxType = String(t.type || 'REGULER').trim().toUpperCase();
+      if (trxType === 'KLINIK' || trxType === 'DPM INTERNAL' || trxType === 'DPM_INTERNAL') {
+        summary.dpmInternal.total += amount;
+        summary.dpmInternal.count += 1;
+      } else if (trxType === 'MITRA' || trxType === 'FAKTUR_PENJUALAN') {
+        summary.mitra.total += amount;
+        summary.mitra.count += 1;
+      } else {
+        summary.reguler.total += amount;
+        summary.reguler.count += 1;
+      }
+    });
+    return summary;
+  }, [filteredTransactions]);
+
+  // Total Potongan Diskon (POS: diskon item + diskon global/promo; Faktur Penjualan: diskon total faktur)
+  const totalOperationalDiscount = useMemo(() => {
+    return filteredTransactions.reduce((acc, t) => {
+      const trxType = String(t.type || 'REGULER').trim().toUpperCase();
+      const headerDiscount = Math.max(0, Number(t.discount) || 0);
+      if (trxType === 'FAKTUR_PENJUALAN') {
+        return acc + headerDiscount;
+      }
+      const itemDiscounts = (t.items || []).reduce(
+        (sum, item) => sum + Math.max(0, Number(item.discount) || 0),
+        0
+      );
+      return acc + headerDiscount + itemDiscounts;
+    }, 0);
+  }, [filteredTransactions]);
+
+  const totalOperationalDiscountPct =
+    totalOmzet > 0 ? (totalOperationalDiscount / totalOmzet) * 100 : 0;
 
   // 2. Filtered RME Records from Ruang Periksa Dokter (exclude deleted RME records)
   const filteredRmeRecords = useMemo(() => {
@@ -833,8 +907,93 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   const totalDisposalQty = disposalLossSummary.totalQty;
   const totalDisposalItems = disposalLossSummary.totalItems;
 
+  // 6c. Pencatatan Biaya Lain-Lain (Beban Operasional Apotek) & Pendapatan Non Modal
+  const accountingPeriodSummary = useMemo(() => {
+    const deletedEntryIds = getDeletedIdsSet('accounting_entries');
+    const periodEntries = accountingEntries.filter((entry) => {
+      if (!entry?.id || deletedEntryIds.has(String(entry.id).trim())) return false;
+      const d = normalizeDateToYMD(entry.date);
+      return (!startDate || d >= startDate) && (!endDate || d <= endDate);
+    });
+
+    const otherExpenses = periodEntries.filter((e) => e.entryType === 'BIAYA_LAIN');
+    const manualNonModal = periodEntries.filter((e) => e.entryType === 'PENDAPATAN_NON_MODAL');
+
+    const expenseByCatMap = new Map<string, { category: string; count: number; total: number }>();
+    let totalOtherExpensesVal = 0;
+    otherExpenses.forEach((e) => {
+      const amt = Math.max(0, Number(e.amount) || 0);
+      totalOtherExpensesVal += amt;
+      const cat = (e.category || 'Lain-Lain').trim();
+      const existing = expenseByCatMap.get(cat);
+      if (existing) {
+        existing.count += 1;
+        existing.total += amt;
+      } else {
+        expenseByCatMap.set(cat, { category: cat, count: 1, total: amt });
+      }
+    });
+
+    const manualIncomeByCatMap = new Map<string, { category: string; count: number; total: number }>();
+    let totalManualNonModalVal = 0;
+    manualNonModal.forEach((e) => {
+      const amt = Math.max(0, Number(e.amount) || 0);
+      totalManualNonModalVal += amt;
+      const cat = (e.category || 'Pendapatan Lain-Lain').trim();
+      const existing = manualIncomeByCatMap.get(cat);
+      if (existing) {
+        existing.count += 1;
+        existing.total += amt;
+      } else {
+        manualIncomeByCatMap.set(cat, { category: cat, count: 1, total: amt });
+      }
+    });
+
+    return {
+      otherExpenses,
+      totalOtherExpenses: totalOtherExpensesVal,
+      otherExpensesByCategory: Array.from(expenseByCatMap.values()).sort((a, b) => b.total - a.total),
+      manualNonModal,
+      totalManualNonModal: totalManualNonModalVal,
+      manualNonModalByCategory: Array.from(manualIncomeByCatMap.values()).sort((a, b) => b.total - a.total)
+    };
+  }, [accountingEntries, startDate, endDate]);
+
+  const totalOtherExpenses = accountingPeriodSummary.totalOtherExpenses;
+  const totalManualNonModalIncome = accountingPeriodSummary.totalManualNonModal;
+
+  // Auto Pendapatan Non Modal dari POS (Bagi Hasil Fasilitas, Biaya Fasilitas, Service Charge)
+  // Dihitung hanya saat tab Laba Rugi aktif agar tidak membebani tab lain.
+  // CATATAN AKUNTANSI: Komponen ini SUDAH tercakup dalam 1. PENDAPATAN OPERASIONAL (totalOmzet),
+  // sehingga ditampilkan sebagai rincian informasional (tidak dihitung ganda pada Laba Bersih).
+  const autoNonModalSummary = useMemo(() => {
+    if (activeTab !== 'laba-rugi') {
+      return {
+        rows: [],
+        totalBagiHasilFasilitas: 0,
+        countBagiHasilFasilitas: 0,
+        totalBiayaFasilitas: 0,
+        countBiayaFasilitas: 0,
+        totalServiceCharge: 0,
+        countServiceCharge: 0,
+        totalAutoNonModal: 0
+      };
+    }
+    return computeAutoNonModalRevenues({
+      transactions,
+      feeLedger: effectiveFeeLedger,
+      startDate,
+      endDate
+    });
+  }, [activeTab, transactions, effectiveFeeLedger, startDate, endDate]);
+
   const estimatedNetProfit =
-    grossProfit - totalMedicalExpenses + netOpnameNominal - totalDisposalLoss;
+    grossProfit +
+    totalManualNonModalIncome -
+    totalMedicalExpenses -
+    totalOtherExpenses +
+    netOpnameNominal -
+    totalDisposalLoss;
 
   // Central Inventory Valuation (Dipisahkan antara Milik Sendiri vs Konsinyasi/Titipan)
   const ownedMedicines = useMemo(
@@ -994,7 +1153,9 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 tab: activeTab,
                 startDate,
                 endDate,
-                salaryMode: salaryModeOverride
+                salaryMode: salaryModeOverride,
+                ownershipFilter: valuationOwnershipFilter,
+                roleFilter: payrollRoleFilter
               })
             }
             className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 active:scale-95 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
@@ -1079,7 +1240,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
             {estimatedNetProfit < 0 ? '-' : ''}Rp {Math.abs(estimatedNetProfit).toLocaleString('id-ID')}
           </div>
           <span className="text-[10px] text-slate-500 font-semibold mt-1 block">
-            Jasa Medis: Rp {totalMedicalExpenses.toLocaleString('id-ID')} · Musnah: Rp {totalDisposalLoss.toLocaleString('id-ID')}
+            Jasa Medis: Rp {totalMedicalExpenses.toLocaleString('id-ID')} · Biaya Lain: Rp {totalOtherExpenses.toLocaleString('id-ID')}
           </span>
         </div>
 
@@ -1210,8 +1371,90 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 <span>Rp {totalOmzet.toLocaleString('id-ID')}</span>
               </div>
               <div className="flex justify-between text-slate-600 pl-4">
-                <span>- Penjualan Kasir Farmasi (OTC / Resep)</span>
-                <span>Rp {totalOmzet.toLocaleString('id-ID')}</span>
+                <span>- Reguler ({revenueByChannel.reguler.count} Transaksi)</span>
+                <span>Rp {revenueByChannel.reguler.total.toLocaleString('id-ID')}</span>
+              </div>
+              <div className="flex justify-between text-slate-600 pl-4">
+                <span>- DPM Internal ({revenueByChannel.dpmInternal.count} Transaksi)</span>
+                <span>Rp {revenueByChannel.dpmInternal.total.toLocaleString('id-ID')}</span>
+              </div>
+              <div className="flex justify-between text-slate-600 pl-4">
+                <span>- Mitra ({revenueByChannel.mitra.count} Transaksi)</span>
+                <span>Rp {revenueByChannel.mitra.total.toLocaleString('id-ID')}</span>
+              </div>
+              <div className="flex justify-between text-amber-700 font-semibold pl-4 pt-1.5 border-t border-dashed border-slate-200">
+                <span>
+                  Info Total Diskon ({totalOperationalDiscountPct.toFixed(2)}% dari Pendapatan Operasional)
+                </span>
+                <span>Rp {totalOperationalDiscount.toLocaleString('id-ID')}</span>
+              </div>
+            </div>
+
+            {/* Rincian Pendapatan Non Modal (Otomatis POS & Input Manual) */}
+            <div className="p-4 bg-teal-50/60 rounded-2xl border border-teal-200 space-y-2">
+              <div className="flex justify-between items-center font-bold text-teal-950 text-sm border-b border-teal-200 pb-2">
+                <span>PENDAPATAN NON MODAL (NON-STOK / JASA &amp; LAINNYA)</span>
+                <span className="text-teal-700">
+                  {totalManualNonModalIncome > 0
+                    ? `+Rp ${totalManualNonModalIncome.toLocaleString('id-ID')}`
+                    : 'Rp 0 (Manual)'}
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[10px] font-sans font-bold uppercase tracking-wide text-teal-800/80 pl-2">
+                  A. Otomatis dari POS (Sudah Termasuk di 1. Pendapatan Operasional — Tidak Dihitung Ganda)
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Bagi Hasil Fasilitas pada Jasa ({autoNonModalSummary.countBagiHasilFasilitas} Item)</span>
+                  <span>Rp {autoNonModalSummary.totalBagiHasilFasilitas.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Biaya Fasilitas pada Jasa ({autoNonModalSummary.countBiayaFasilitas} Item)</span>
+                  <span>Rp {autoNonModalSummary.totalBiayaFasilitas.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Service Charge POS ({autoNonModalSummary.countServiceCharge} Transaksi)</span>
+                  <span>Rp {autoNonModalSummary.totalServiceCharge.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between font-bold text-teal-900 pl-4 pt-1 border-t border-dashed border-teal-200/80">
+                  <span>Subtotal Pendapatan Non Modal Otomatis POS (Info)</span>
+                  <span>Rp {autoNonModalSummary.totalAutoNonModal.toLocaleString('id-ID')}</span>
+                </div>
+              </div>
+
+              <div className="space-y-1 pt-1.5 border-t border-teal-200">
+                <div className="text-[10px] font-sans font-bold uppercase tracking-wide text-emerald-800 pl-2">
+                  B. Pendapatan Non Modal Manual (Di Luar POS — Menambah Laba Bersih)
+                </div>
+                {accountingPeriodSummary.manualNonModalByCategory.length === 0 ? (
+                  <div className="flex justify-between text-slate-500 pl-4 italic">
+                    <span>- Belum ada pencatatan pendapatan non modal manual pada periode ini</span>
+                    <span>Rp 0</span>
+                  </div>
+                ) : (
+                  accountingPeriodSummary.manualNonModalByCategory.map((cat) => (
+                    <div key={cat.category} className="flex justify-between text-emerald-800 pl-4">
+                      <span>- {cat.category} ({cat.count} Catatan)</span>
+                      <span className="font-bold">+Rp {cat.total.toLocaleString('id-ID')}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-teal-200/80 font-sans flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-teal-900/90">
+                  Total Gabungan Non Modal Periode Ini: Rp {(autoNonModalSummary.totalAutoNonModal + totalManualNonModalIncome).toLocaleString('id-ID')}
+                </span>
+                {onNavigateToPencatatan && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToPencatatan}
+                    className="text-[10px] font-bold text-teal-700 hover:underline no-print cursor-pointer"
+                  >
+                    Kelola di Submenu Pencatatan →
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1379,6 +1622,54 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
               </div>
             </div>
 
+            {/* 6. Biaya Lain-Lain / Beban Operasional Apotek (Terintegrasi Submenu Pencatatan & Supabase) */}
+            <div className="p-4 bg-orange-50/70 rounded-2xl border border-orange-200 space-y-2.5">
+              <div className="flex justify-between items-center font-bold text-orange-950 text-sm border-b border-orange-200 pb-2">
+                <span>6. BIAYA LAIN-LAIN / BEBAN OPERASIONAL APOTEK</span>
+                <span className={totalOtherExpenses > 0 ? 'text-rose-700' : 'text-slate-700'}>
+                  {totalOtherExpenses > 0 ? `(Rp ${totalOtherExpenses.toLocaleString('id-ID')})` : 'Rp 0'}
+                </span>
+              </div>
+
+              {accountingPeriodSummary.otherExpensesByCategory.length === 0 ? (
+                <div className="flex justify-between text-slate-500 pl-4 italic">
+                  <span>- Belum ada catatan biaya operasional apotek pada periode ini</span>
+                  <span>Rp 0</span>
+                </div>
+              ) : (
+                accountingPeriodSummary.otherExpensesByCategory.map((cat) => (
+                  <div key={cat.category} className="flex justify-between text-slate-700 pl-4">
+                    <span>- {cat.category} ({cat.count} Transaksi)</span>
+                    <span className="text-rose-700 font-bold">(Rp {cat.total.toLocaleString('id-ID')})</span>
+                  </div>
+                ))
+              )}
+
+              <div className="flex justify-between font-black text-orange-950 pt-2 border-t border-orange-200 pl-4">
+                <span>TOTAL BEBAN OPERASIONAL APOTEK ({accountingPeriodSummary.otherExpenses.length} Catatan)</span>
+                <span>
+                  {totalOtherExpenses > 0 ? `-Rp ${totalOtherExpenses.toLocaleString('id-ID')}` : 'Rp 0'}
+                </span>
+              </div>
+
+              <div className="pt-2 border-t border-orange-200/80 font-sans flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-orange-900/90">
+                  {accountingPeriodSummary.otherExpenses.length > 0
+                    ? `Terdapat ${accountingPeriodSummary.otherExpenses.length} catatan pengeluaran apotek (Listrik, Makanan, ATK, dll.) pada periode ${startDate} s.d. ${endDate}.`
+                    : 'Pengeluaran apotek (Listrik, Makanan, ATK, dll.) yang diinput di menu Keuangan → Pencatatan otomatis mengurangi Laba Bersih di sini.'}
+                </span>
+                {onNavigateToPencatatan && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToPencatatan}
+                    className="text-[10px] font-bold text-orange-700 hover:underline no-print cursor-pointer"
+                  >
+                    Input / Kelola di Submenu Pencatatan →
+                  </button>
+                )}
+              </div>
+            </div>
+
             <div
               className={`p-5 rounded-2xl border-2 flex flex-wrap justify-between items-center gap-2 font-black text-base ${
                 estimatedNetProfit < 0
@@ -1389,7 +1680,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
               <div>
                 <span className="block">ESTIMASI LABA BERSIH (NET PROFIT):</span>
                 <span className="block text-[10px] font-sans font-semibold opacity-75 mt-0.5">
-                  Laba Kotor − Biaya Jasa Medis ± Selisih Stokopname − Beban Kerugian Pemusnahan (HPP)
+                  Laba Kotor + Pendapatan Non Modal (Manual) − Biaya Jasa Medis − Biaya Lain-Lain Apotek ± Selisih Stokopname − Beban Pemusnahan (HPP)
                 </span>
               </div>
               <span>

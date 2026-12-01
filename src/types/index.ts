@@ -420,6 +420,9 @@ export const SYSTEM_PERMISSIONS: PermissionItem[] = [
   { id: 'inv-konsinyasi', label: 'Produk Konsinyasi (Barang Titipan)', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-defecta', label: 'Defecta & Re-Order Otomatis', category: '4. Inventaris & Logistik Pusat' },
   { id: 'keuangan-labarugi', label: 'Laba Rugi & Valuasi Aset', category: '5. Keuangan & Akuntansi' },
+  { id: 'keuangan-pencatatan', label: 'Pencatatan (Semua Tab: Biaya Lain & Pendapatan Non Modal)', category: '5. Keuangan & Akuntansi' },
+  { id: 'keuangan-pencatatan-biaya', label: 'Pencatatan — Khusus Tab Biaya Lain-Lain', category: '5. Keuangan & Akuntansi' },
+  { id: 'keuangan-pencatatan-nonmodal', label: 'Pencatatan — Khusus Tab Pendapatan Non Modal', category: '5. Keuangan & Akuntansi' },
   { id: 'keuangan-hutang-piutang', label: 'Hutang & Piutang', category: '5. Keuangan & Akuntansi' },
   { id: 'keuangan-setting', label: 'Gaji, Jasa, Fee & Lembur', category: '5. Keuangan & Akuntansi' },
   { id: 'keuangan-pph', label: 'Estimasi PPh (WP OP)', category: '5. Keuangan & Akuntansi' },
@@ -637,6 +640,26 @@ export const resolveStaffEffectivePermissions = (
   });
 
   return Array.from(merged);
+};
+
+export const hasTabPermission = (perms: string[], tabId: string): boolean => {
+  if (perms.includes(tabId)) return true;
+  if (tabId === 'keuangan-pencatatan') {
+    return (
+      perms.includes('keuangan-pencatatan-biaya') ||
+      perms.includes('keuangan-pencatatan-nonmodal')
+    );
+  }
+  return false;
+};
+
+export const resolveFirstAccessibleTab = (perms: string[]): string => {
+  const first = perms[0];
+  if (!first) return 'dashboard';
+  if (first === 'keuangan-pencatatan-biaya' || first === 'keuangan-pencatatan-nonmodal') {
+    return 'keuangan-pencatatan';
+  }
+  return first;
 };
 
 export interface CompoundIngredientItem {
@@ -1590,7 +1613,7 @@ export interface MorbidityTopDiagnosis {
 export interface MedicalMorbidityReportRecord {
   id: string;
   title: string;
-  reportType: 'KUNJUNGAN' | 'KASUS';
+  reportType: 'KUNJUNGAN' | 'KASUS' | 'KUNJUNGAN_LAB';
   startDate: string;
   endDate: string;
   minAge?: number | null;
@@ -1598,6 +1621,7 @@ export interface MedicalMorbidityReportRecord {
   searchQuery?: string;
   totalVisits: number;
   totalCases: number;
+  totalLabVisits?: number;
   pediatricCount: number;
   topDiagnoses: MorbidityTopDiagnosis[];
   notes?: string;
@@ -1608,6 +1632,7 @@ export interface MedicalMorbidityReportRecord {
   createdAt: string;
   updatedAt?: string;
   recordsSnapshot?: RMERecord[];
+  labRecordsSnapshot?: LabTestRecord[];
 }
 
 export type DiscountBasis =
@@ -2043,4 +2068,20 @@ export interface ConsignmentReturnRecord {
   updatedAt?: string;
 }
 
+export type AccountingEntryType = 'BIAYA_LAIN' | 'PENDAPATAN_NON_MODAL';
 
+export interface AccountingEntry {
+  id: string;
+  entryType: AccountingEntryType;
+  date: string; // YYYY-MM-DD
+  category: string;
+  description: string;
+  amount: number;
+  paymentMethod?: string;
+  referenceNo?: string;
+  notes?: string;
+  petugas: string;
+  branchId: string;
+  createdAt: string;
+  updatedAt?: string;
+}

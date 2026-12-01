@@ -113,6 +113,8 @@ import {
   ensurePrimaryOwnerStaffRole,
   getStaffActiveRoles,
   resolveStaffEffectivePermissions,
+  hasTabPermission,
+  resolveFirstAccessibleTab,
   MitraOrder,
   MitraOrderStatus,
   MedicalMorbidityReportRecord,
@@ -211,6 +213,7 @@ const PurchaseInvoiceView = lazy(() => import('./components/PurchaseInvoiceView'
 const SalesHistoryView = lazy(() => import('./components/SalesHistoryView').then((m) => ({ default: m.SalesHistoryView })));
 const BranchSyncView = lazy(() => import('./components/BranchSyncView').then((m) => ({ default: m.BranchSyncView })));
 const FinancialReportsView = lazy(() => import('./components/FinancialReportsView').then((m) => ({ default: m.FinancialReportsView })));
+const AccountingRecordingView = lazy(() => import('./components/AccountingRecordingView').then((m) => ({ default: m.AccountingRecordingView })));
 const FeeSettingsView = lazy(() => import('./components/FeeSettingsView').then((m) => ({ default: m.FeeSettingsView })));
 const SetupMitraView = lazy(() => import('./components/SetupMitraView').then((m) => ({ default: m.SetupMitraView })));
 const SetupSupplierView = lazy(() => import('./components/SetupSupplierView').then((m) => ({ default: m.SetupSupplierView })));
@@ -6163,8 +6166,8 @@ export default function App() {
       validRoles.includes(activeRole) ? activeRole : validRoles[0],
       rolePermissions
     );
-    if (!effectivePerms.includes(activeTab)) {
-      const fallbackTab = effectivePerms[0] || 'dashboard';
+    if (!hasTabPermission(effectivePerms, activeTab)) {
+      const fallbackTab = resolveFirstAccessibleTab(effectivePerms);
       if (fallbackTab !== activeTab) {
         setActiveTab(fallbackTab);
       }
@@ -17488,7 +17491,7 @@ export default function App() {
               }}
               onAuditLog={addAuditLog}
             />
-          ) : !allowedPermissions.includes(activeTab) ? (
+          ) : !hasTabPermission(allowedPermissions, activeTab) ? (
             <div className="max-w-lg mx-auto mt-12 p-8 bg-white rounded-3xl border border-rose-200 shadow-lg text-center space-y-4">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-100 border border-rose-200 text-rose-600 flex items-center justify-center">
                 <Lock className="w-7 h-7" />
@@ -17504,7 +17507,7 @@ export default function App() {
               </p>
               <button
                 type="button"
-                onClick={() => handleNavigateTab(allowedPermissions[0] || 'dashboard')}
+                onClick={() => handleNavigateTab(resolveFirstAccessibleTab(allowedPermissions))}
                 className="px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-extrabold cursor-pointer transition"
               >
                 Kembali ke Beranda Akses
@@ -17751,6 +17754,7 @@ export default function App() {
               {activeTab === 'rme-pemeriksaan' && (
                 <DoctorSOAPView
                   queue={queue}
+                  patients={patients}
                   medicines={medicines}
                   activeDoctor={currentDoctor}
                   icd10List={icd10List}
@@ -17833,6 +17837,7 @@ export default function App() {
               {activeTab === 'rme-laporan' && (
                 <RMEReportsView
                   rmeRecords={rmeRecords}
+                  labRecords={labRecords}
                   morbidityReports={morbidityReports}
                   onSaveMorbidityReport={handleSaveMorbidityReport}
                   onDeleteMorbidityReport={handleDeleteMorbidityReport}
@@ -17866,12 +17871,14 @@ export default function App() {
               {activeTab === 'pos-kasir' && (
                 <POSCashierView
                   medicines={medicines}
+                  suppliers={suppliers}
                   patients={patients}
                   doctors={effectiveDoctors}
                   mitraList={mitraList}
                   staffList={effectiveStaffList}
                   transactions={transactions}
                   onSaveTransaction={handleSaveTransaction}
+                  onAddMedicine={handleAddMasterMedicine}
                   activePrescription={activePrescriptionForPOS}
                   onClearActivePrescription={() => setActivePrescriptionForPOS(null)}
                   currentCashierName={userName}
@@ -18325,6 +18332,36 @@ export default function App() {
                   feeLedger={feeLedger}
                   consignmentSalesLedger={consignmentSalesLedger}
                   initialTab="laba-rugi"
+                  onNavigateToPencatatan={
+                    isOwnerAdminRole(activeRole) ||
+                    hasTabPermission(allowedPermissions, 'keuangan-pencatatan')
+                      ? () => setActiveTab('keuangan-pencatatan')
+                      : undefined
+                  }
+                />
+              )}
+
+              {activeTab === 'keuangan-pencatatan' && (
+                <AccountingRecordingView
+                  transactions={transactions}
+                  feeLedger={feeLedger}
+                  activeStaffName={userName}
+                  branchId={currentBranch.id}
+                  canAccessBiayaLain={
+                    isOwnerAdminRole(activeRole) ||
+                    allowedPermissions.includes('keuangan-pencatatan') ||
+                    allowedPermissions.includes('keuangan-pencatatan-biaya')
+                  }
+                  canAccessPendapatanNonModal={
+                    isOwnerAdminRole(activeRole) ||
+                    allowedPermissions.includes('keuangan-pencatatan') ||
+                    allowedPermissions.includes('keuangan-pencatatan-nonmodal')
+                  }
+                  onNavigateToLabaRugi={
+                    isOwnerAdminRole(activeRole) || allowedPermissions.includes('keuangan-labarugi')
+                      ? () => setActiveTab('keuangan-labarugi')
+                      : undefined
+                  }
                 />
               )}
 

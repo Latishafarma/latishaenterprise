@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Stethoscope,
   Send,
@@ -24,10 +24,14 @@ import {
   AlertCircle,
   Database,
   RefreshCw,
-  Code
+  Code,
+  Printer,
+  ChevronDown,
+  ClipboardCheck
 } from 'lucide-react';
 import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
 import {
+  Patient,
   PatientQueue,
   Medicine,
   Doctor,
@@ -50,6 +54,7 @@ import {
 } from '../utils/supabaseClient';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
+import { openPrintWindow } from '../utils/printHelper';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { RacikanBuilderModal } from './RacikanBuilderModal';
 
@@ -99,6 +104,7 @@ function saveDoctorRmeDrafts(map: Record<string, DoctorRMEDraft>): void {
 
 interface DoctorSOAPViewProps {
   queue: PatientQueue[];
+  patients?: Patient[];
   medicines: Medicine[];
   activeDoctor: Doctor;
   icd10List: ICD10Item[];
@@ -115,6 +121,7 @@ interface DoctorSOAPViewProps {
 
 export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   queue,
+  patients = [],
   medicines,
   activeDoctor,
   icd10List,
@@ -239,6 +246,19 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
 
   const isOwnerAdmin = useIsOwnerAdmin();
   const [showIcdSqlModal, setShowIcdSqlModal] = useState(false);
+  const [showMorePrintMenu, setShowMorePrintMenu] = useState(false);
+  const morePrintMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showMorePrintMenu) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (morePrintMenuRef.current && !morePrintMenuRef.current.contains(event.target as Node)) {
+        setShowMorePrintMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [showMorePrintMenu]);
   const [isIcdSyncing, setIsIcdSyncing] = useState(false);
   const [icdSyncMsg, setIcdSyncMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [copiedIcdSchema, setCopiedIcdSchema] = useState(false);
@@ -420,11 +440,27 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     setIsEditingVital(false);
   }, [currentPatient?.nomor]);
 
-  // Active Allergy Warning
+  // Resolve full master Patient record for current queue patient
+  const matchedPatient = useMemo(() => {
+    if (!currentPatient || patients.length === 0) return null;
+    const patRm = (currentPatient.rmId || '').trim().toLowerCase();
+    const patName = (currentPatient.name || '').trim().toLowerCase();
+    return (
+      patients.find((p) => {
+        const idMatch = patRm && ((p.id || '').trim().toLowerCase() === patRm || (p.noRm || '').trim().toLowerCase() === patRm);
+        if (idMatch) return true;
+        return Boolean(patName && (p.name || '').trim().toLowerCase() === patName);
+      }) || null
+    );
+  }, [patients, currentPatient]);
+
+  // Active Allergy Warning (prioritize real patient master record so screen & printed manual RM form match identically)
   const patientAllergy = currentPatient?.rmId
-    ? currentPatient.complaint.includes('Alergi')
-      ? currentPatient.complaint
-      : 'Amoxicillin' // Fallback / mock
+    ? matchedPatient?.allergy?.trim()
+      ? matchedPatient.allergy.trim()
+      : (editedComplaint || currentPatient.complaint || '').includes('Alergi')
+      ? editedComplaint || currentPatient.complaint
+      : 'Tidak Ada Riwayat Alergi'
     : '';
 
   // Lab Records integration for current patient (Strict Matching on RM, NIK, or Name)
@@ -828,6 +864,131 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     );
   };
 
+  // Helper payload lengkap pasien & Ruang Periksa Dokter untuk dokumen cetak (Form RM & Form Informed Consent)
+  const buildActiveRoomPrintPayload = () => {
+    if (!currentPatient) return null;
+    const now = new Date();
+    const todayIso = now.toISOString().split('T')[0];
+    const timeNow = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+
+    return {
+      printedDate: todayIso,
+      printedTime: timeNow,
+      queueNomor: currentPatient.nomor,
+      queueStatus: currentPatient.status,
+      checkinTime: currentPatient.checkinTime || timeNow,
+      source: currentPatient.source || 'Pendaftaran Langsung (Walk-in)',
+      serviceType: currentPatient.serviceType || 'Poli Umum',
+      patient: {
+        rmId: currentPatient.rmId,
+        name: currentPatient.name,
+        husbandName: matchedPatient?.husbandName || '',
+        nik: matchedPatient?.nik || (currentPatient as any).nik || '',
+        age: currentPatient.age,
+        gender: currentPatient.gender,
+        birthDate: matchedPatient?.birthDate || '',
+        phone: matchedPatient?.phone || '',
+        address: matchedPatient?.address || '',
+        category: matchedPatient?.category || 'Pasien Praktik',
+        bpjsNo: matchedPatient?.bpjsNo || '',
+        ihsNumber: matchedPatient?.ihsNumber || '',
+        allergy: patientAllergy || 'Tidak Ada Riwayat Alergi'
+      },
+      vital: {
+        td: editedVital.td || currentPatient.vital?.td || '',
+        suhu: editedVital.suhu ?? currentPatient.vital?.suhu,
+        nadi: editedVital.nadi ?? currentPatient.vital?.nadi,
+        spo2: editedVital.spo2 ?? currentPatient.vital?.spo2,
+        bb: editedVital.bb ?? currentPatient.vital?.bb,
+        tb: editedVital.tb ?? currentPatient.vital?.tb,
+        respirasi: editedVital.respirasi ?? currentPatient.vital?.respirasi
+      },
+      initialComplaint: editedComplaint || currentPatient.complaint || '',
+      doctor: {
+        id: activeDoctor.id,
+        name: activeDoctor.name,
+        sip: activeDoctor.sip,
+        specialization: activeDoctor.specialization
+      },
+      assignedStaff: assignedStaffItems.map((st) => ({
+        staffId: st.staffId,
+        staffName: st.staffName,
+        role: st.role
+      })),
+      soap: {
+        s: soapS,
+        o: soapO,
+        a: soapA,
+        p: soapP,
+        selectedIcds
+      },
+      prescription: presItems,
+      labRecords: patientLabRecords.slice(0, 2).map((lab) => ({
+        id: lab.id,
+        date: lab.date,
+        time: lab.time,
+        conclusion: lab.conclusion || '',
+        items: lab.items.map((it) => ({
+          parameter: it.parameter,
+          result: it.result,
+          unit: it.unit,
+          referenceRange: it.referenceRange,
+          status: it.status
+        }))
+      }))
+    };
+  };
+
+  // Cetak Form RM Manual (Lembar Pemeriksaan RME - SOAP tulis tangan lengkap dengan data pasien & kolom resep)
+  const handlePrintManualRMForm = () => {
+    setShowMorePrintMenu(false);
+    const manualPayload = buildActiveRoomPrintPayload();
+    if (!manualPayload || !currentPatient) {
+      showRmeToast('warning', 'Pilih pasien dari antrean terlebih dahulu untuk mencetak Form RM.');
+      return;
+    }
+
+    try {
+      const serialized = JSON.stringify(manualPayload);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('latisha_active_print_rme_manual', serialized);
+      }
+      demoSetItem('latisha_active_print_rme_manual', serialized);
+    } catch {
+      // ignore storage errors
+    }
+
+    openPrintWindow('rme-manual', {
+      nomor: currentPatient.nomor,
+      rmId: currentPatient.rmId
+    });
+  };
+
+  // Cetak Form Informed Consent (Formulir Persetujuan / Penolakan Tindakan Medis)
+  const handlePrintInformedConsent = () => {
+    setShowMorePrintMenu(false);
+    const consentPayload = buildActiveRoomPrintPayload();
+    if (!consentPayload || !currentPatient) {
+      showRmeToast('warning', 'Pilih pasien dari antrean terlebih dahulu untuk mencetak Form Informed Consent.');
+      return;
+    }
+
+    try {
+      const serialized = JSON.stringify(consentPayload);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('latisha_active_print_informed_consent', serialized);
+      }
+      demoSetItem('latisha_active_print_informed_consent', serialized);
+    } catch {
+      // ignore storage errors
+    }
+
+    openPrintWindow('informed-consent', {
+      nomor: currentPatient.nomor,
+      rmId: currentPatient.rmId
+    });
+  };
+
   return (
     <div className="space-y-4">
       {/* Top Banner: Active Doctor & Patient Queue Info */}
@@ -1178,7 +1339,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
 
           {/* Clinical SOAP & E-Prescribing Workspace (8 cols) */}
           <div className="lg:col-span-8 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-            <div className="border-b border-slate-200 pb-3 flex items-center justify-between">
+            <div className="border-b border-slate-200 pb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="font-extrabold text-sm text-slate-900 uppercase tracking-wide">
                   Lembar Pemeriksaan Rekam Medis Elektronik (RME - SOAP)
@@ -1188,14 +1349,68 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                 </p>
               </div>
 
-              {/* Edit Icon Button & Draft Status Badge for SOAP workspace */}
-              <div className="flex items-center gap-2 flex-wrap">
+              {/* Edit Icon Button, More Print Dropdown & Draft Status Badge for SOAP workspace */}
+              <div className="flex items-center gap-2 flex-wrap justify-end">
                 {currentPatientDraft && (
                   <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold flex items-center gap-1">
                     <Clock className="w-3 h-3 text-amber-600" />
                     <span>Draft RME ({currentPatientDraft.savedAtLabel})</span>
                   </span>
                 )}
+                <div className="relative" ref={morePrintMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setShowMorePrintMenu((prev) => !prev)}
+                    className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white border border-slate-800 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer active:scale-95"
+                    title="Pilihan dokumen cetak medis (Form RM & Form Informed Consent)"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-sky-300" />
+                    <span>More</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-slate-300 transition-transform ${
+                        showMorePrintMenu ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {showMorePrintMenu && (
+                    <div className="absolute right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-xl shadow-xl z-40 overflow-hidden py-1 animate-fade-in">
+                      <div className="px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 border-b border-slate-100">
+                        Pilihan Dokumen Cetak
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handlePrintManualRMForm}
+                        className="w-full text-left px-3 py-2.5 hover:bg-sky-50 transition flex items-start gap-2.5 cursor-pointer"
+                      >
+                        <div className="p-1.5 rounded-lg bg-sky-100 text-sky-700 shrink-0 mt-0.5">
+                          <FileText className="w-3.5 h-3.5" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-extrabold text-slate-900">Form RM</div>
+                          <div className="text-[10px] text-slate-500 leading-tight">
+                            Lembar Pemeriksaan RME - SOAP Manual &amp; Kolom Resep
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handlePrintInformedConsent}
+                        className="w-full text-left px-3 py-2.5 hover:bg-emerald-50 transition flex items-start gap-2.5 border-t border-slate-100 cursor-pointer"
+                      >
+                        <div className="p-1.5 rounded-lg bg-emerald-100 text-emerald-700 shrink-0 mt-0.5">
+                          <ClipboardCheck className="w-3.5 h-3.5" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-extrabold text-slate-900">Form Informed Consent</div>
+                          <div className="text-[10px] text-slate-500 leading-tight">
+                            Formulir Pemberian Informasi &amp; Persetujuan Tindakan Medis
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowTemplateModal(true)}

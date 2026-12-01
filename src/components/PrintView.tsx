@@ -1,14 +1,34 @@
 import React, { useEffect, useState } from 'react';
 import { Printer, X, CheckCircle, FileText } from 'lucide-react';
-import { INITIAL_MEDICINES, INITIAL_STOCK_MUTATIONS, INITIAL_TRANSACTIONS, INITIAL_RME_RECORDS, INITIAL_PATIENTS, INITIAL_STAFF } from '../data/initialData';
-import { Medicine, PurchaseInvoice, StockMutation, StockOpnameRecord, ProductDisposalRecord, Transaction, RMERecord, Patient, Staff, DutySchedule, StaffFeeItem } from '../types';
+import { INITIAL_MEDICINES, INITIAL_STOCK_MUTATIONS, INITIAL_TRANSACTIONS, INITIAL_RME_RECORDS, INITIAL_PATIENTS, INITIAL_STAFF, INITIAL_PURCHASE_INVOICES } from '../data/initialData';
+import {
+  Medicine,
+  PurchaseInvoice,
+  StockMutation,
+  StockOpnameRecord,
+  ProductDisposalRecord,
+  Transaction,
+  RMERecord,
+  Patient,
+  PatientQueue,
+  PrescriptionItem,
+  ICD10Item,
+  Staff,
+  DutySchedule,
+  StaffFeeItem,
+  FeeConfig,
+  ConsignmentSaleLedgerEntry,
+  isConsignmentMedicine,
+  isOwnerAdminRole
+} from '../types';
+import { resolveConsignmentSetorPerUnit } from '../utils/consignmentService';
 import {
   buildUnifiedDisposalLossRecords,
   computeDisposalRecordTotalLoss,
   summarizeDisposalLosses
 } from '../utils/disposalLossHelper';
 import { buildUnifiedActiveOpnameRecords } from '../utils/opnameReportHelper';
-import { isOpeningReceivableTransaction } from '../utils/supabaseClient';
+import { isOpeningDebtInvoice, isOpeningReceivableTransaction } from '../utils/supabaseClient';
 import {
   getSavedPharmacyProfile,
   getSavedAPJProfile,
@@ -26,9 +46,14 @@ import {
 import {
   loadLocalFeeLedger,
   normalizeTransactionDateToYMD,
-  resolveTransactionStaffFees
+  resolveTransactionStaffFees,
+  summarizeLedgerRevenueSplit
 } from '../utils/serviceFeeHelper';
 import { getDeletedIdsSet } from '../utils/deletionRegistry';
+import {
+  computeAutoNonModalRevenues,
+  loadLocalAccountingEntries
+} from '../utils/accountingEntryService';
 import { loadLocalAttendanceRecords, formatMinutesDuration } from '../utils/attendanceService';
 import { buildStaffPayrollSummary, loadLocalPayrollConfig } from '../utils/payrollService';
 import {
@@ -58,6 +83,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     if (rawPayload) {
       const payloadKeyMap: Record<string, string> = {
         rme: 'latisha_active_print_rme',
+        'rme-manual': 'latisha_active_print_rme_manual',
+        'informed-consent': 'latisha_active_print_informed_consent',
         'copy-resep': 'latisha_active_print_rme',
         'surat-sakit': 'latisha_active_print_rme',
         'laporan-morbiditas': 'latisha_active_print_morbiditas',
@@ -120,6 +147,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
     const payloadKeyMap: Record<string, string> = {
       rme: 'latisha_active_print_rme',
+      'rme-manual': 'latisha_active_print_rme_manual',
+      'informed-consent': 'latisha_active_print_informed_consent',
       'copy-resep': 'latisha_active_print_rme',
       'surat-sakit': 'latisha_active_print_rme',
       'laporan-morbiditas': 'latisha_active_print_morbiditas',
@@ -2310,6 +2339,1209 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     );
   }
 
+  // 5B. FORM RM MANUAL (LEMBAR PEMERIKSAAN RME - SOAP TULIS TANGAN + KOLOM RESEP)
+  if (mode === 'rme-manual') {
+    interface ManualRMEPrintPayload {
+      printedDate: string;
+      printedTime: string;
+      queueNomor: string;
+      queueStatus: string;
+      checkinTime: string;
+      source: string;
+      serviceType: string;
+      patient: {
+        rmId: string;
+        name: string;
+        husbandName?: string;
+        nik?: string;
+        age: number;
+        gender: string;
+        birthDate?: string;
+        phone?: string;
+        address?: string;
+        category?: string;
+        bpjsNo?: string;
+        ihsNumber?: string;
+        allergy?: string;
+      };
+      vital: {
+        td?: string;
+        suhu?: number;
+        nadi?: number;
+        spo2?: number;
+        bb?: number;
+        tb?: number;
+        respirasi?: number;
+      };
+      initialComplaint?: string;
+      doctor: {
+        id?: string;
+        name: string;
+        sip?: string;
+        specialization?: string;
+      };
+      assignedStaff?: Array<{ staffId?: string; staffName: string; role: string }>;
+      soap?: {
+        s?: string;
+        o?: string;
+        a?: string;
+        p?: string;
+        selectedIcds?: ICD10Item[];
+      };
+      prescription?: PrescriptionItem[];
+      labRecords?: Array<{
+        id: string;
+        date: string;
+        time?: string;
+        conclusion?: string;
+        items: Array<{
+          parameter: string;
+          result: string;
+          unit?: string;
+          referenceRange?: string;
+          status?: string;
+        }>;
+      }>;
+    }
+
+    const nomorParam = searchParams.get('nomor') || '';
+    const rmIdParam = searchParams.get('rmId') || '';
+    let payload: ManualRMEPrintPayload | null = null;
+
+    try {
+      const raw =
+        (typeof sessionStorage !== 'undefined'
+          ? sessionStorage.getItem('latisha_active_print_rme_manual')
+          : null) || demoGetItem('latisha_active_print_rme_manual');
+      if (raw) {
+        const parsed = JSON.parse(raw) as ManualRMEPrintPayload;
+        if (
+          parsed &&
+          parsed.patient &&
+          (!nomorParam || parsed.queueNomor === nomorParam || !rmIdParam || parsed.patient.rmId === rmIdParam)
+        ) {
+          payload = parsed;
+        }
+      }
+    } catch {
+      payload = null;
+    }
+
+    // Fallback: build directly from queue + patients master if direct URL reload occurred
+    if (!payload) {
+      try {
+        const savedQueueRaw = demoGetItem('latisha_queue');
+        const queueList: PatientQueue[] = savedQueueRaw ? JSON.parse(savedQueueRaw) : [];
+        const matchedQ =
+          queueList.find((q) => (nomorParam && q.nomor === nomorParam) || (rmIdParam && q.rmId === rmIdParam)) ||
+          queueList[0] ||
+          null;
+
+        const savedPatientsRaw = demoGetItem('latisha_patients');
+        const patList: Patient[] = savedPatientsRaw ? JSON.parse(savedPatientsRaw) : INITIAL_PATIENTS;
+        const matchedP = matchedQ
+          ? patList.find(
+              (p) =>
+                p.id === matchedQ.rmId ||
+                p.noRm === matchedQ.rmId ||
+                p.name.toLowerCase() === matchedQ.name.toLowerCase()
+            ) || null
+          : patList.find((p) => rmIdParam && (p.id === rmIdParam || p.noRm === rmIdParam)) || null;
+
+        if (matchedQ || matchedP) {
+          const now = new Date();
+          payload = {
+            printedDate: now.toISOString().split('T')[0],
+            printedTime: now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+            queueNomor: matchedQ?.nomor || '-',
+            queueStatus: matchedQ?.status || 'Diperiksa',
+            checkinTime: matchedQ?.checkinTime || '-',
+            source: matchedQ?.source || 'Pendaftaran Langsung (Walk-in)',
+            serviceType: matchedQ?.serviceType || 'Poli Umum',
+            patient: {
+              rmId: matchedQ?.rmId || matchedP?.id || '-',
+              name: matchedQ?.name || matchedP?.name || '-',
+              husbandName: matchedP?.husbandName || '',
+              nik: matchedP?.nik || '',
+              age: matchedQ?.age ?? matchedP?.age ?? 0,
+              gender: matchedQ?.gender || matchedP?.gender || '-',
+              birthDate: matchedP?.birthDate || '',
+              phone: matchedP?.phone || '',
+              address: matchedP?.address || '',
+              category: matchedP?.category || 'Pasien Praktik',
+              bpjsNo: matchedP?.bpjsNo || '',
+              ihsNumber: matchedP?.ihsNumber || '',
+              allergy: matchedP?.allergy || 'Tidak Ada Riwayat Alergi'
+            },
+            vital: matchedQ?.vital || { td: '', suhu: undefined, nadi: undefined, spo2: undefined },
+            initialComplaint: matchedQ?.complaint || '',
+            doctor: {
+              name: matchedQ?.doctorName || dpjProfile.name,
+              sip: dpjProfile.sip,
+              specialization: dpjProfile.specialization || 'Dokter Umum'
+            },
+            assignedStaff: [],
+            soap: { s: '', o: '', a: '', p: '', selectedIcds: [] },
+            prescription: [],
+            labRecords: []
+          };
+        }
+      } catch {
+        payload = null;
+      }
+    }
+
+    if (!payload) {
+      return (
+        <div className="bg-slate-100 min-h-screen text-slate-900 p-8 font-sans flex flex-col items-center justify-center">
+          <div className="bg-white p-6 rounded-2xl shadow-md border border-slate-200 text-center max-w-sm">
+            <h2 className="text-sm font-bold text-slate-800 mb-2">Data Pasien Ruang Periksa Tidak Ditemukan</h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Silakan pilih pasien di Ruang Periksa Dokter terlebih dahulu lalu klik Cetak Form RM Manual.
+            </p>
+            <button
+              onClick={() => window.close()}
+              className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer"
+            >
+              Tutup Halaman
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const pInfo = payload.patient;
+    const vit = payload.vital || {};
+    const soap = payload.soap || {};
+    const selectedIcds = Array.isArray(soap.selectedIcds) ? soap.selectedIcds : [];
+    const presList = Array.isArray(payload.prescription) ? payload.prescription : [];
+    const assignedStaff = Array.isArray(payload.assignedStaff) ? payload.assignedStaff : [];
+    const labList = Array.isArray(payload.labRecords) ? payload.labRecords : [];
+    const blankPrescriptionRowsCount = Math.max(4, 7 - presList.length);
+    const companionStaff = assignedStaff.find(
+      (s) => s.role !== 'Dokter' && s.staffName !== payload?.doctor?.name
+    );
+
+    const formattedVisitDate = payload.printedDate
+      ? formatDateDDMMYYYY(payload.printedDate)
+      : formatDateDDMMYYYY(new Date().toISOString().split('T')[0]);
+    const formattedBirthDate = pInfo.birthDate ? formatDateDDMMYYYY(pInfo.birthDate) : '-';
+
+    const hasAllergyRisk =
+      Boolean(pInfo.allergy) &&
+      !['tidak ada', 'tidak ada riwayat alergi', 'tidak ada alergi', 'nihil', '-'].includes(
+        pInfo.allergy!.trim().toLowerCase()
+      );
+
+    const renderWritingLines = (count: number) =>
+      Array.from({ length: count }).map((_, idx) => (
+        <div
+          key={idx}
+          className="h-5 border-b border-dotted border-slate-400 print:border-slate-500"
+        />
+      ));
+
+    return (
+      <div className="bg-white min-h-screen text-slate-900 p-4 sm:p-6 max-w-4xl mx-auto font-sans text-xs">
+        {printStyles}
+        <style>{`
+          @page { size: A4 portrait; margin: 9mm 10mm; }
+          @media print {
+            .manual-rm-box { border-color: #1e293b !important; }
+            .manual-rm-subtle { background-color: #f8fafc !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .manual-rm-alert { background-color: #fff1f2 !important; border-color: #9f1239 !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .manual-rm-section { break-inside: avoid; page-break-inside: avoid; }
+          }
+        `}</style>
+        {renderFloatingTopBar('Form RM Manual — Lembar Pemeriksaan RME (SOAP)')}
+
+        <div
+          id="printable-section"
+          className="space-y-3 border border-slate-300 p-5 sm:p-6 rounded-2xl bg-white shadow-xs text-[11px] leading-snug"
+        >
+          {/* KOP RESMI FASKES */}
+          <div className="border-b-2 border-slate-900 pb-2.5">
+            <div className="flex items-center justify-between gap-3">
+              {pharmacyProfile.logoUrl ? (
+                <div className="w-14 h-14 shrink-0 flex items-center justify-center">
+                  <img
+                    src={
+                      pharmacyProfile.logoUrl ||
+                      (hasLocalServerBackend()
+                        ? '/api/facility-logo'
+                        : `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`)
+                    }
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = hasLocalServerBackend()
+                        ? '/api/facility-logo'
+                        : `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`;
+                    }}
+                    alt="Logo Faskes"
+                    className="w-14 h-14 object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="w-14 shrink-0" />
+              )}
+              <div className="flex-1 text-center">
+                <h2 className="text-sm sm:text-base font-black tracking-wider text-slate-900 uppercase">
+                  {pharmacyProfile.name}
+                </h2>
+                <p className="text-[10px] text-slate-700 mt-0.5">
+                  {pharmacyFullAddress} · Telp: {pharmacyProfile.phone} · Email: {pharmacyProfile.email}
+                </p>
+                <p className="text-[9.5px] text-slate-600 font-mono">
+                  {formatPharmacyLegalInfo(pharmacyProfile)}
+                </p>
+              </div>
+              <div className="w-24 shrink-0 text-right border border-slate-800 rounded-lg px-2 py-1 manual-rm-box">
+                <div className="text-[8.5px] uppercase font-bold text-slate-500">No. Antrean</div>
+                <div className="font-mono font-black text-sm text-slate-900 leading-tight">
+                  {payload.queueNomor}
+                </div>
+                <div className="text-[8.5px] font-bold text-slate-600">
+                  {payload.queueStatus}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-300">
+              <div className="font-black text-xs uppercase tracking-wide text-slate-900">
+                LEMBAR PEMERIKSAAN REKAM MEDIS (RME - SOAP) · FORM MANUAL
+              </div>
+              <div className="text-[10px] font-mono text-slate-700">
+                Tanggal: <strong>{formattedVisitDate}</strong> · Jam Masuk: <strong>{payload.checkinTime || payload.printedTime} WIB</strong>
+              </div>
+            </div>
+          </div>
+
+          {/* BAGIAN I: IDENTITAS LENGKAP PASIEN & DATA RUANG PERIKSA DOKTER */}
+          <div className="grid grid-cols-2 gap-3 border border-slate-800 rounded-xl p-3 manual-rm-box manual-rm-subtle">
+            <div className="space-y-1 border-r border-slate-300 pr-3">
+              <div className="text-[9.5px] font-black uppercase tracking-wider text-slate-800 border-b border-slate-300 pb-0.5 mb-1">
+                I. Identitas Lengkap Pasien
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Nama Pasien</span>
+                <span className="col-span-8 font-black text-slate-900">
+                  : {pInfo.name}
+                  {pInfo.husbandName ? ` (Suami/Wali: ${pInfo.husbandName})` : ''}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">No. Rekam Medis</span>
+                <span className="col-span-8 font-mono font-black text-slate-900">: {pInfo.rmId}</span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">NIK</span>
+                <span className="col-span-8 font-mono text-slate-800">: {pInfo.nik || '-'}</span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">JK / Usia / Tgl Lahir</span>
+                <span className="col-span-8 font-bold text-slate-800">
+                  : {pInfo.gender}, {pInfo.age} thn ({formattedBirthDate})
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Alamat</span>
+                <span className="col-span-8 text-slate-800">
+                  : {pInfo.address || '-'}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">No. HP / Telepon</span>
+                <span className="col-span-8 font-mono text-slate-800">: {pInfo.phone || '-'}</span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Kategori / Penjamin</span>
+                <span className="col-span-8 text-slate-800">
+                  : {pInfo.category || 'Pasien Praktik'}
+                  {pInfo.bpjsNo ? ` · BPJS: ${pInfo.bpjsNo}` : ''}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1 pl-1">
+              <div className="text-[9.5px] font-black uppercase tracking-wider text-slate-800 border-b border-slate-300 pb-0.5 mb-1">
+                II. Informasi Ruang Periksa &amp; Tim Medis
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Dokter Pemeriksa</span>
+                <span className="col-span-8 font-black text-slate-900">
+                  : {payload.doctor?.name || dpjProfile.name}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">SIP / Poli</span>
+                <span className="col-span-8 font-mono text-slate-800">
+                  : {payload.doctor?.sip || dpjProfile.sip} ({payload.doctor?.specialization || 'Umum'})
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Jenis Layanan</span>
+                <span className="col-span-8 font-bold text-slate-800">
+                  : {payload.serviceType || 'Poli Umum'}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Sumber Kunjungan</span>
+                <span className="col-span-8 text-slate-800">: {payload.source}</span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Petugas Bertugas</span>
+                <span className="col-span-8 text-slate-800">
+                  :{' '}
+                  {assignedStaff.length > 0
+                    ? assignedStaff.map((s) => `${s.staffName} (${s.role})`).join(', ')
+                    : '.......................................................'}
+                </span>
+              </div>
+              <div className="mt-1.5 pt-1 border-t border-slate-300">
+                <div
+                  className={`px-2 py-1 rounded border text-[10px] font-extrabold ${
+                    hasAllergyRisk
+                      ? 'bg-rose-50 border-rose-700 text-rose-900 manual-rm-alert'
+                      : 'bg-white border-slate-400 text-slate-800'
+                  }`}
+                >
+                  PERINGATAN ALERGI PASIEN: {pInfo.allergy || 'Tidak Ada Riwayat Alergi'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* TANDA-TANDA VITAL (TTV) & KELUHAN AWAL PASIEN */}
+          <div className="border border-slate-800 rounded-xl p-2.5 space-y-2 manual-rm-box">
+            <div className="flex items-center justify-between border-b border-slate-300 pb-1">
+              <span className="text-[9.5px] font-black uppercase tracking-wider text-slate-900">
+                III. Hasil Tanda-Tanda Vital (TTV) &amp; Keluhan Awal Masuk Ruang Periksa
+              </span>
+              <span className="text-[9px] text-slate-500 italic">
+                (Dapat dikoreksi / dilengkapi tulis tangan)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-7 gap-1.5 text-center font-mono text-[10px]">
+              <div className="border border-slate-300 rounded-lg py-1 px-1 bg-slate-50 manual-rm-subtle">
+                <div className="text-[8.5px] text-slate-500 font-sans font-bold uppercase">TD</div>
+                <div className="font-black text-slate-900">
+                  {vit.td ? `${vit.td} mmHg` : '...../.....'}
+                </div>
+              </div>
+              <div className="border border-slate-300 rounded-lg py-1 px-1 bg-slate-50 manual-rm-subtle">
+                <div className="text-[8.5px] text-slate-500 font-sans font-bold uppercase">Suhu</div>
+                <div className="font-black text-slate-900">
+                  {vit.suhu !== undefined && vit.suhu !== null ? `${vit.suhu} °C` : '...... °C'}
+                </div>
+              </div>
+              <div className="border border-slate-300 rounded-lg py-1 px-1 bg-slate-50 manual-rm-subtle">
+                <div className="text-[8.5px] text-slate-500 font-sans font-bold uppercase">Nadi</div>
+                <div className="font-black text-slate-900">
+                  {vit.nadi !== undefined && vit.nadi !== null ? `${vit.nadi} bpm` : '..... bpm'}
+                </div>
+              </div>
+              <div className="border border-slate-300 rounded-lg py-1 px-1 bg-slate-50 manual-rm-subtle">
+                <div className="text-[8.5px] text-slate-500 font-sans font-bold uppercase">SpO2</div>
+                <div className="font-black text-slate-900">
+                  {vit.spo2 !== undefined && vit.spo2 !== null ? `${vit.spo2} %` : '..... %'}
+                </div>
+              </div>
+              <div className="border border-slate-300 rounded-lg py-1 px-1 bg-slate-50 manual-rm-subtle">
+                <div className="text-[8.5px] text-slate-500 font-sans font-bold uppercase">BB</div>
+                <div className="font-black text-slate-900">
+                  {vit.bb !== undefined && vit.bb !== null ? `${vit.bb} kg` : '..... kg'}
+                </div>
+              </div>
+              <div className="border border-slate-300 rounded-lg py-1 px-1 bg-slate-50 manual-rm-subtle">
+                <div className="text-[8.5px] text-slate-500 font-sans font-bold uppercase">TB</div>
+                <div className="font-black text-slate-900">
+                  {vit.tb !== undefined && vit.tb !== null ? `${vit.tb} cm` : '..... cm'}
+                </div>
+              </div>
+              <div className="border border-slate-300 rounded-lg py-1 px-1 bg-slate-50 manual-rm-subtle">
+                <div className="text-[8.5px] text-slate-500 font-sans font-bold uppercase">RR</div>
+                <div className="font-black text-slate-900">
+                  {vit.respirasi !== undefined && vit.respirasi !== null ? `${vit.respirasi} x/m` : '.... x/m'}
+                </div>
+              </div>
+            </div>
+
+            <div className="text-[10.5px] pt-0.5">
+              <span className="font-extrabold text-slate-800">Keluhan Awal Pasien: </span>
+              {payload.initialComplaint ? (
+                <span className="text-slate-900 font-medium">{payload.initialComplaint}</span>
+              ) : (
+                <span className="text-slate-400">
+                  ...........................................................................................................................
+                </span>
+              )}
+            </div>
+
+            {labList.length > 0 && (
+              <div className="pt-1 border-t border-dashed border-slate-300 text-[10px]">
+                <span className="font-extrabold text-slate-800 uppercase">Hasil Lab Terkait: </span>
+                {labList.map((lab, idx) => (
+                  <span key={lab.id || idx} className="text-slate-800">
+                    [{lab.date}] {lab.items.map((it) => `${it.parameter}: ${it.result} ${it.unit || ''} (${it.status || '-'})`).join('; ')}
+                    {lab.conclusion ? ` — Kesimpulan: ${lab.conclusion}` : ''}
+                    {idx < labList.length - 1 ? ' | ' : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* BAGIAN IV: LEMBAR PEMERIKSAAN KLINIS (RME - SOAP) */}
+          <div className="border border-slate-800 rounded-xl overflow-hidden manual-rm-box">
+            <div className="bg-slate-900 text-white px-3 py-1.5 flex items-center justify-between">
+              <span className="font-black text-[10px] uppercase tracking-wider">
+                IV. Lembar Pemeriksaan Rekam Medis (SOAP) — Catatan Dokter
+              </span>
+              <span className="text-[9px] text-slate-300">
+                Isi tulis tangan secara jelas dan terbaca
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-400">
+              {/* S - Subjective */}
+              <div className="p-2.5 min-h-[82px]">
+                <div className="font-black text-[11px] text-slate-900 mb-1">
+                  S :
+                </div>
+                {soap.s && (
+                  <p className="text-[10.5px] text-slate-900 font-medium whitespace-pre-wrap bg-slate-50 px-2 py-1 rounded border border-slate-200 mb-6">
+                    {soap.s}
+                  </p>
+                )}
+              </div>
+
+              {/* O - Objective */}
+              <div className="p-2.5 min-h-[104px]">
+                <div className="font-black text-[11px] text-slate-900 mb-1">
+                  O :
+                </div>
+                {soap.o && (
+                  <p className="text-[10.5px] text-slate-900 font-medium whitespace-pre-wrap bg-slate-50 px-2 py-1 rounded border border-slate-200 mb-6">
+                    {soap.o}
+                  </p>
+                )}
+              </div>
+
+              {/* A - Assessment */}
+              <div className="p-2.5">
+                <div className="font-black text-[10px] uppercase text-slate-900 mb-1.5">
+                  A — Assessment (Diagnosis Klinis &amp; Kode ICD-10):
+                </div>
+                {(selectedIcds.length > 0 || soap.a) && (
+                  <div className="mb-1.5 bg-slate-50 px-2 py-1 rounded border border-slate-200 text-[10.5px] font-bold text-slate-900">
+                    {selectedIcds.length > 0
+                      ? selectedIcds
+                          .map((icd, idx) => `${idx === 0 ? '[Utama]' : `[Sekunder ${idx}]`} ${icd.code} - ${icd.name}`)
+                          .join(' ; ')
+                      : soap.a}
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <div className="flex items-end gap-2">
+                    <span className="w-32 shrink-0 text-[10px] font-bold text-slate-700">
+                      1. Diagnosis Utama :
+                    </span>
+                    <div className="flex-1 border-b border-dotted border-slate-500 h-4" />
+                    <div className="w-32 shrink-0 border border-slate-700 rounded px-1.5 py-0.5 text-[9.5px] font-mono text-slate-600">
+                      ICD-10:
+                    </div>
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <span className="w-32 shrink-0 text-[10px] font-bold text-slate-700">
+                      2. Diagnosis Sekunder :
+                    </span>
+                    <div className="flex-1 border-b border-dotted border-slate-500 h-4" />
+                    <div className="w-32 shrink-0 border border-slate-700 rounded px-1.5 py-0.5 text-[9.5px] font-mono text-slate-600">
+                      ICD-10:
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* P - Plan */}
+              <div className="p-2.5">
+                <div className="font-black text-[10px] uppercase text-slate-900 mb-1">
+                  P — Plan (Rencana Terapi Non-Farmakologis, Tindakan Medis &amp; Edukasi Pasien):
+                </div>
+                {soap.p && (
+                  <p className="text-[10.5px] text-slate-900 font-medium whitespace-pre-wrap mb-1 bg-slate-50 px-2 py-1 rounded border border-slate-200">
+                    {soap.p}
+                  </p>
+                )}
+                {renderWritingLines(soap.p ? 1 : 3)}
+              </div>
+            </div>
+          </div>
+
+          {/* BAGIAN V: KOLOM RESEP OBAT (R/ TERINTEGRASI FARMASI) */}
+          <div className="border-2 border-slate-900 rounded-xl overflow-hidden manual-rm-box manual-rm-section">
+            <div className="bg-slate-100 border-b border-slate-800 px-3 py-1.5 flex items-center justify-between manual-rm-subtle">
+              <div className="flex items-center gap-2">
+                <span className="font-serif font-black text-base italic text-slate-900 leading-none">
+                  R/
+                </span>
+                <span className="font-black text-[10px] uppercase tracking-wider text-slate-900">
+                  V. Lembar Resep Obat / Terapi Farmakologis (Diteruskan ke Farmasi)
+                </span>
+              </div>
+              <span className="text-[9.5px] font-mono text-slate-700">
+                Pro: <strong>{pInfo.name}</strong> ({pInfo.age} thn{vit.bb ? ` / ${vit.bb} kg` : ''})
+              </span>
+            </div>
+
+            <table className="w-full text-left border-collapse text-[10.5px]">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-800 text-[9.5px] uppercase font-black text-slate-800">
+                  <th className="py-1.5 px-2 w-8 text-center border-r border-slate-400">No</th>
+                  <th className="py-1.5 px-2 border-r border-slate-400">
+                    R/ Nama Obat / Sediaan / Racikan &amp; Komposisi
+                  </th>
+                  <th className="py-1.5 px-2 w-24 text-center border-r border-slate-400">
+                    Jumlah / Satuan
+                  </th>
+                  <th className="py-1.5 px-2 w-44 border-r border-slate-400">
+                    Signa / Aturan Pakai
+                  </th>
+                  <th className="py-1.5 px-2 w-24 text-center">Keterangan / Paraf</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-300">
+                {presList.map((item, idx) => (
+                  <tr key={`pres-${idx}`}>
+                    <td className="py-1.5 px-2 text-center font-mono font-bold border-r border-slate-400 align-top">
+                      {idx + 1}
+                    </td>
+                    <td className="py-1.5 px-2 border-r border-slate-400 align-top">
+                      <div className="font-extrabold text-slate-900">
+                        <span className="font-serif italic mr-1">R/</span>
+                        {item.isRacikan ? item.racikanName || item.name : item.name}
+                        {item.isRacikan && item.racikanType ? ` [${item.racikanType}]` : ''}
+                      </div>
+                      {item.isRacikan && item.racikanIngredients && item.racikanIngredients.length > 0 && (
+                        <div className="text-[9.5px] text-slate-700 pl-3 mt-0.5">
+                          Komposisi:{' '}
+                          {item.racikanIngredients
+                            .map((ing) => `${ing.name} (${ing.totalQty} ${ing.unit})`)
+                            .join(', ')}
+                          {item.budDate ? ` · BUD: ${formatDateDDMMYYYY(item.budDate)}` : ''}
+                        </div>
+                      )}
+                      {item.notes && (
+                        <div className="text-[9.5px] text-slate-600 italic pl-3">{item.notes}</div>
+                      )}
+                    </td>
+                    <td className="py-1.5 px-2 text-center font-mono font-bold border-r border-slate-400 align-top">
+                      {item.qty} {item.unit}
+                    </td>
+                    <td className="py-1.5 px-2 font-semibold border-r border-slate-400 align-top">
+                      {item.dosage}
+                    </td>
+                    <td className="py-1.5 px-2 text-center text-[9.5px] text-slate-500 align-top" />
+                  </tr>
+                ))}
+
+                {Array.from({ length: blankPrescriptionRowsCount }).map((_, idx) => (
+                  <tr key={`blank-rx-${idx}`} className="h-7">
+                    <td className="py-1.5 px-2 text-center font-mono text-slate-500 border-r border-slate-400">
+                      {presList.length + idx + 1}
+                    </td>
+                    <td className="py-1.5 px-2 border-r border-slate-400">
+                      <span className="font-serif italic font-bold text-slate-400">R/</span>
+                    </td>
+                    <td className="py-1.5 px-2 border-r border-slate-400" />
+                    <td className="py-1.5 px-2 border-r border-slate-400">
+                      <span className="font-serif italic text-slate-400">S </span>
+                    </td>
+                    <td className="py-1.5 px-2" />
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-400 flex flex-wrap items-center justify-between gap-2 text-[9.5px] text-slate-700 manual-rm-subtle">
+              <span>
+                <strong>Iter Resep:</strong> [ &nbsp; ] Tidak &nbsp; [ &nbsp; ] Ya (___ x)
+              </span>
+              <span>
+                <strong>Jadwal Kontrol:</strong> _____ / _____ / 20_____
+              </span>
+              <span>
+                <strong>Catatan Farmasi / Rujuk:</strong> _________________________________
+              </span>
+            </div>
+          </div>
+
+          {/* BAGIAN VI: TANDA TANGAN & PENGESAHAN */}
+          <div className="grid grid-cols-3 gap-4 pt-2 text-center text-[10.5px] manual-rm-section">
+            <div className="flex flex-col justify-between min-h-[82px]">
+              <p className="font-semibold text-slate-700">
+                Pasien / Keluarga Pasien,
+              </p>
+              <div>
+                <div className="border-b border-slate-700 mx-4 mb-1" />
+                <p className="font-bold text-slate-900">({pInfo.name})</p>
+                <p className="text-[9px] text-slate-500">Persetujuan &amp; Edukasi</p>
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between min-h-[82px]">
+              <p className="font-semibold text-slate-700">
+                Perawat / Petugas Pendamping,
+              </p>
+              <div>
+                <div className="border-b border-slate-700 mx-4 mb-1" />
+                <p className="font-bold text-slate-900">
+                  {companionStaff ? companionStaff.staffName : '( .................................... )'}
+                </p>
+                <p className="text-[9px] text-slate-500">
+                  {companionStaff ? companionStaff.role : 'Tim Medis / Keperawatan'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between min-h-[82px]">
+              <p className="font-semibold text-slate-700">
+                {pharmacyProfile.city}, {formattedVisitDate}
+                <br />
+                Dokter Pemeriksa,
+              </p>
+              <div>
+                <div className="border-b border-slate-700 mx-4 mb-1" />
+                <p className="font-extrabold text-slate-900">
+                  {payload.doctor?.name || dpjProfile.name}
+                </p>
+                <p className="text-[9px] text-slate-600 font-mono">
+                  SIP: {payload.doctor?.sip || dpjProfile.sip}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 5C. FORM INFORMED CONSENT (PEMBERIAN INFORMASI & PERSETUJUAN / PENOLAKAN TINDAKAN MEDIS)
+  if (mode === 'informed-consent') {
+    interface InformedConsentPrintPayload {
+      printedDate: string;
+      printedTime: string;
+      queueNomor: string;
+      queueStatus: string;
+      checkinTime: string;
+      source: string;
+      serviceType: string;
+      patient: {
+        rmId: string;
+        name: string;
+        husbandName?: string;
+        nik?: string;
+        age: number;
+        gender: string;
+        birthDate?: string;
+        phone?: string;
+        address?: string;
+        category?: string;
+        bpjsNo?: string;
+        allergy?: string;
+      };
+      doctor: {
+        id?: string;
+        name: string;
+        sip?: string;
+        specialization?: string;
+      };
+      assignedStaff?: Array<{ staffId?: string; staffName: string; role: string }>;
+      soap?: {
+        s?: string;
+        o?: string;
+        a?: string;
+        p?: string;
+        selectedIcds?: ICD10Item[];
+      };
+    }
+
+    const nomorParam = searchParams.get('nomor') || '';
+    const rmIdParam = searchParams.get('rmId') || '';
+    let payload: InformedConsentPrintPayload | null = null;
+
+    try {
+      const raw =
+        (typeof sessionStorage !== 'undefined'
+          ? sessionStorage.getItem('latisha_active_print_informed_consent')
+          : null) || demoGetItem('latisha_active_print_informed_consent');
+      if (raw) {
+        const parsed = JSON.parse(raw) as InformedConsentPrintPayload;
+        if (
+          parsed &&
+          parsed.patient &&
+          (!nomorParam || parsed.queueNomor === nomorParam || !rmIdParam || parsed.patient.rmId === rmIdParam)
+        ) {
+          payload = parsed;
+        }
+      }
+    } catch {
+      payload = null;
+    }
+
+    // Fallback: build directly from queue + patients master
+    if (!payload) {
+      try {
+        const savedQueueRaw = demoGetItem('latisha_queue');
+        const queueList: PatientQueue[] = savedQueueRaw ? JSON.parse(savedQueueRaw) : [];
+        const matchedQ =
+          queueList.find((q) => (nomorParam && q.nomor === nomorParam) || (rmIdParam && q.rmId === rmIdParam)) ||
+          queueList[0] ||
+          null;
+
+        const savedPatientsRaw = demoGetItem('latisha_patients');
+        const patList: Patient[] = savedPatientsRaw ? JSON.parse(savedPatientsRaw) : INITIAL_PATIENTS;
+        const matchedP = matchedQ
+          ? patList.find(
+              (p) =>
+                p.id === matchedQ.rmId ||
+                p.noRm === matchedQ.rmId ||
+                p.name.toLowerCase() === matchedQ.name.toLowerCase()
+            ) || null
+          : patList.find((p) => rmIdParam && (p.id === rmIdParam || p.noRm === rmIdParam)) || null;
+
+        if (matchedQ || matchedP) {
+          const now = new Date();
+          payload = {
+            printedDate: now.toISOString().split('T')[0],
+            printedTime: now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+            queueNomor: matchedQ?.nomor || '-',
+            queueStatus: matchedQ?.status || 'Diperiksa',
+            checkinTime: matchedQ?.checkinTime || '-',
+            source: matchedQ?.source || 'Pendaftaran Langsung (Walk-in)',
+            serviceType: matchedQ?.serviceType || 'Poli Umum',
+            patient: {
+              rmId: matchedQ?.rmId || matchedP?.id || '-',
+              name: matchedQ?.name || matchedP?.name || '-',
+              husbandName: matchedP?.husbandName || '',
+              nik: matchedP?.nik || '',
+              age: matchedQ?.age ?? matchedP?.age ?? 0,
+              gender: matchedQ?.gender || matchedP?.gender || '-',
+              birthDate: matchedP?.birthDate || '',
+              phone: matchedP?.phone || '',
+              address: matchedP?.address || '',
+              category: matchedP?.category || 'Pasien Praktik',
+              bpjsNo: matchedP?.bpjsNo || '',
+              allergy: matchedP?.allergy || 'Tidak Ada Riwayat Alergi'
+            },
+            doctor: {
+              name: matchedQ?.doctorName || dpjProfile.name,
+              sip: dpjProfile.sip,
+              specialization: dpjProfile.specialization || 'Dokter Umum'
+            },
+            assignedStaff: [],
+            soap: { s: '', o: '', a: '', p: '', selectedIcds: [] }
+          };
+        }
+      } catch {
+        payload = null;
+      }
+    }
+
+    if (!payload) {
+      return (
+        <div className="bg-slate-100 min-h-screen text-slate-900 p-8 font-sans flex flex-col items-center justify-center">
+          <div className="bg-white p-6 rounded-2xl shadow-md border border-slate-200 text-center max-w-sm">
+            <h2 className="text-sm font-bold text-slate-800 mb-2">Data Pasien Tidak Ditemukan</h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Silakan pilih pasien di Ruang Periksa Dokter terlebih dahulu lalu pilih Form Informed Consent.
+            </p>
+            <button
+              onClick={() => window.close()}
+              className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer"
+            >
+              Tutup Halaman
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const pInfo = payload.patient;
+    const soap = payload.soap || {};
+    const selectedIcds = Array.isArray(soap.selectedIcds) ? soap.selectedIcds : [];
+    const assignedStaff = Array.isArray(payload.assignedStaff) ? payload.assignedStaff : [];
+    const companionStaff = assignedStaff.find(
+      (s) => s.role !== 'Dokter' && s.staffName !== payload?.doctor?.name
+    );
+
+    const formattedVisitDate = payload.printedDate
+      ? formatDateDDMMYYYY(payload.printedDate)
+      : formatDateDDMMYYYY(new Date().toISOString().split('T')[0]);
+    const formattedBirthDate = pInfo.birthDate ? formatDateDDMMYYYY(pInfo.birthDate) : '-';
+
+    const diagnosisSummary =
+      selectedIcds.length > 0
+        ? selectedIcds.map((icd) => `${icd.code} - ${icd.name}`).join('; ')
+        : soap.a || '';
+
+    const consentInfoRows: Array<{ no: number; label: string; prefill?: string }> = [
+      { no: 1, label: 'Diagnosis (WD & DD)', prefill: diagnosisSummary },
+      { no: 2, label: 'Dasar Diagnosis' },
+      { no: 3, label: 'Tindakan Kedokteran yang Dilakukan', prefill: soap.p || '' },
+      { no: 4, label: 'Indikasi Tindakan' },
+      { no: 5, label: 'Tata Cara / Prosedur Tindakan' },
+      { no: 6, label: 'Tujuan Tindakan' },
+      { no: 7, label: 'Risiko & Komplikasi yang Mungkin Terjadi' },
+      { no: 8, label: 'Prognosis' },
+      { no: 9, label: 'Alternatif Tindakan & Risikonya' },
+      { no: 10, label: 'Perkiraan Biaya / Informasi Tambahan' }
+    ];
+
+    return (
+      <div className="bg-white min-h-screen text-slate-900 p-4 sm:p-6 max-w-4xl mx-auto font-sans text-xs">
+        {printStyles}
+        <style>{`
+          @page { size: A4 portrait; margin: 9mm 10mm; }
+          @media print {
+            .ic-box { border-color: #1e293b !important; }
+            .ic-subtle { background-color: #f8fafc !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .ic-section { break-inside: avoid; page-break-inside: avoid; }
+          }
+        `}</style>
+        {renderFloatingTopBar('Form Informed Consent — Persetujuan / Penolakan Tindakan Medis')}
+
+        <div
+          id="printable-section"
+          className="space-y-3 border border-slate-300 p-5 sm:p-6 rounded-2xl bg-white shadow-xs text-[10.5px] leading-snug"
+        >
+          {/* KOP RESMI FASKES */}
+          <div className="border-b-2 border-slate-900 pb-2.5">
+            <div className="flex items-center justify-between gap-3">
+              {pharmacyProfile.logoUrl ? (
+                <div className="w-14 h-14 shrink-0 flex items-center justify-center">
+                  <img
+                    src={
+                      pharmacyProfile.logoUrl ||
+                      (hasLocalServerBackend()
+                        ? '/api/facility-logo'
+                        : `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`)
+                    }
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = hasLocalServerBackend()
+                        ? '/api/facility-logo'
+                        : `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`;
+                    }}
+                    alt="Logo Faskes"
+                    className="w-14 h-14 object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="w-14 shrink-0" />
+              )}
+              <div className="flex-1 text-center">
+                <h2 className="text-sm sm:text-base font-black tracking-wider text-slate-900 uppercase">
+                  {pharmacyProfile.name}
+                </h2>
+                <p className="text-[10px] text-slate-700 mt-0.5">
+                  {pharmacyFullAddress} · Telp: {pharmacyProfile.phone} · Email: {pharmacyProfile.email}
+                </p>
+                <p className="text-[9.5px] text-slate-600 font-mono">
+                  {formatPharmacyLegalInfo(pharmacyProfile)}
+                </p>
+              </div>
+              <div className="w-28 shrink-0 text-right border border-slate-800 rounded-lg px-2 py-1 ic-box">
+                <div className="text-[8.5px] uppercase font-bold text-slate-500">No. Rekam Medis</div>
+                <div className="font-mono font-black text-xs text-slate-900 leading-tight">
+                  {pInfo.rmId}
+                </div>
+                <div className="text-[8.5px] font-mono text-slate-600">
+                  Antrean: {payload.queueNomor}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-2 pt-1.5 border-t border-slate-300 text-center">
+              <div className="font-black text-xs sm:text-[13px] uppercase tracking-wide text-slate-900">
+                FORMULIR PEMBERIAN INFORMASI &amp; PERSETUJUAN / PENOLAKAN TINDAKAN MEDIS
+              </div>
+              <div className="text-[9.5px] font-semibold text-slate-600">
+                (INFORMED CONSENT · Permenkes RI No. 290/MENKES/PER/III/2008)
+              </div>
+            </div>
+          </div>
+
+          {/* BAGIAN I: IDENTITAS PASIEN & PELAKSANA */}
+          <div className="grid grid-cols-2 gap-3 border border-slate-800 rounded-xl p-2.5 ic-box ic-subtle">
+            <div className="space-y-0.5 border-r border-slate-300 pr-3">
+              <div className="text-[9.5px] font-black uppercase text-slate-800 border-b border-slate-300 pb-0.5 mb-1">
+                I. Identitas Pasien
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Nama Pasien</span>
+                <span className="col-span-8 font-black text-slate-900">: {pInfo.name}</span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">No. RM / NIK</span>
+                <span className="col-span-8 font-mono text-slate-900">
+                  : <strong>{pInfo.rmId}</strong> {pInfo.nik ? `/ ${pInfo.nik}` : ''}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">JK / Usia / Tgl Lahir</span>
+                <span className="col-span-8 font-bold text-slate-800">
+                  : {pInfo.gender}, {pInfo.age} thn ({formattedBirthDate})
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">Alamat</span>
+                <span className="col-span-8 text-slate-800">: {pInfo.address || '-'}</span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-4 text-slate-600 font-semibold">No. HP / Alergi</span>
+                <span className="col-span-8 text-slate-800">
+                  : {pInfo.phone || '-'} · Alergi: <strong>{pInfo.allergy || 'Tidak Ada'}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-0.5 pl-1">
+              <div className="text-[9.5px] font-black uppercase text-slate-800 border-b border-slate-300 pb-0.5 mb-1">
+                II. Pelaksana &amp; Pemberi Informasi
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-5 text-slate-600 font-semibold">Dokter Pelaksana</span>
+                <span className="col-span-7 font-black text-slate-900">
+                  : {payload.doctor?.name || dpjProfile.name}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-5 text-slate-600 font-semibold">No. SIP Dokter</span>
+                <span className="col-span-7 font-mono text-slate-800">
+                  : {payload.doctor?.sip || dpjProfile.sip}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-5 text-slate-600 font-semibold">Pemberi Informasi</span>
+                <span className="col-span-7 text-slate-800">
+                  : {payload.doctor?.name || dpjProfile.name}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-5 text-slate-600 font-semibold">Tgl. / Layanan</span>
+                <span className="col-span-7 font-mono text-slate-800">
+                  : {formattedVisitDate} · {payload.serviceType || 'Poli Umum'}
+                </span>
+              </div>
+              <div className="grid grid-cols-12">
+                <span className="col-span-5 text-slate-600 font-semibold">Penerima Informasi</span>
+                <span className="col-span-7 text-slate-800">
+                  : ............................................
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* BAGIAN II: TABEL PEMBERIAN INFORMASI */}
+          <div className="border border-slate-800 rounded-xl overflow-hidden ic-box">
+            <div className="bg-slate-900 text-white px-3 py-1 flex items-center justify-between">
+              <span className="font-black text-[10px] uppercase tracking-wider">
+                III. Pemberian Informasi Tindakan Kedokteran
+              </span>
+              <span className="text-[9px] text-slate-300">
+                Beri tanda centang (✓) pada kolom kanan setelah dijelaskan
+              </span>
+            </div>
+
+            <table className="w-full text-left border-collapse text-[10px]">
+              <thead>
+                <tr className="bg-slate-100 border-b border-slate-800 font-black uppercase text-[9.5px] text-slate-800 ic-subtle">
+                  <th className="py-1 px-2 w-8 text-center border-r border-slate-400">No</th>
+                  <th className="py-1 px-2 w-48 border-r border-slate-400">Jenis Informasi</th>
+                  <th className="py-1 px-2 border-r border-slate-400">Isi Informasi</th>
+                  <th className="py-1 px-2 w-14 text-center">Tanda (✓)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-300">
+                {consentInfoRows.map((row) => (
+                  <tr key={row.no} className="min-h-[22px]">
+                    <td className="py-1 px-2 text-center font-mono font-bold border-r border-slate-400 align-top">
+                      {row.no}
+                    </td>
+                    <td className="py-1 px-2 font-bold text-slate-800 border-r border-slate-400 align-top">
+                      {row.label}
+                    </td>
+                    <td className="py-1 px-2 text-slate-900 border-r border-slate-400 align-top min-h-[22px]">
+                      {row.prefill ? (
+                        <span className="font-medium">{row.prefill}</span>
+                      ) : (
+                        <span className="inline-block h-3.5" />
+                      )}
+                    </td>
+                    <td className="py-1 px-2 text-center align-middle">
+                      <span className="inline-block w-3.5 h-3.5 border border-slate-700 rounded-[2px]" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            {/* Konfirmasi Pemberian & Penerimaan Informasi */}
+            <div className="grid grid-cols-12 border-t border-slate-800 text-[9.5px]">
+              <div className="col-span-9 p-2 border-r border-slate-400">
+                Dengan ini menyatakan bahwa saya (Dokter) telah menerangkan hal-hal di atas secara benar dan jelas serta memberikan kesempatan untuk bertanya dan/atau berdiskusi.
+              </div>
+              <div className="col-span-3 p-2 text-center flex flex-col justify-between">
+                <span className="font-bold text-slate-700">Paraf Dokter</span>
+                <span className="text-slate-400 mt-3">( .................... )</span>
+              </div>
+            </div>
+            <div className="grid grid-cols-12 border-t border-slate-400 text-[9.5px]">
+              <div className="col-span-9 p-2 border-r border-slate-400">
+                Dengan ini menyatakan bahwa saya (Pasien / Keluarga / Wali) telah menerima dan memahami informasi sebagaimana di atas serta telah diberikan kesempatan bertanya.
+              </div>
+              <div className="col-span-3 p-2 text-center flex flex-col justify-between">
+                <span className="font-bold text-slate-700">Paraf Pasien/Wali</span>
+                <span className="text-slate-400 mt-3">( .................... )</span>
+              </div>
+            </div>
+          </div>
+
+          {/* BAGIAN III: PERNYATAAN PERSETUJUAN / PENOLAKAN TINDAKAN KEDOKTERAN */}
+          <div className="border-2 border-slate-900 rounded-xl p-3 space-y-2 ic-box ic-section">
+            <div className="text-center font-black text-[11px] uppercase tracking-wide border-b border-slate-400 pb-1">
+              IV. PERNYATAAN PERSETUJUAN / PENOLAKAN TINDAKAN MEDIS
+            </div>
+
+            <p className="text-[10px]">Yang bertanda tangan di bawah ini:</p>
+
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[10px] pl-2">
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0 font-semibold">Nama Lengkap</span>
+                <span className="flex-1 border-b border-dotted border-slate-500">: </span>
+              </div>
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0 font-semibold">Umur / JK</span>
+                <span className="flex-1 border-b border-dotted border-slate-500">: ........... thn / ( L / P )</span>
+              </div>
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0 font-semibold">Alamat</span>
+                <span className="flex-1 border-b border-dotted border-slate-500">: </span>
+              </div>
+              <div className="flex gap-1">
+                <span className="w-24 shrink-0 font-semibold">No. HP / Telp</span>
+                <span className="flex-1 border-b border-dotted border-slate-500">: </span>
+              </div>
+              <div className="col-span-2 flex flex-wrap items-center gap-2 pt-0.5">
+                <span className="w-24 shrink-0 font-semibold">Hubungan dgn Pasien</span>
+                <span>:</span>
+                <span>[ &nbsp; ] Pasien Sendiri</span>
+                <span>[ &nbsp; ] Suami/Istri</span>
+                <span>[ &nbsp; ] Orang Tua</span>
+                <span>[ &nbsp; ] Anak</span>
+                <span>[ &nbsp; ] Wali/Lainnya: ......................</span>
+              </div>
+            </div>
+
+            <div className="pt-1 space-y-1.5 text-[10px] leading-relaxed">
+              <div className="flex flex-wrap items-center gap-3 font-extrabold text-[10.5px] bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-400 ic-subtle">
+                <span>Dengan ini menyatakan:</span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block w-3.5 h-3.5 border-2 border-slate-900 rounded-[2px]" />
+                  <span>MENYETUJUI (PERSETUJUAN)</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block w-3.5 h-3.5 border-2 border-slate-900 rounded-[2px]" />
+                  <span>MENOLAK (PENOLAKAN)</span>
+                </span>
+              </div>
+
+              <p>
+                Untuk dilakukannya tindakan kedokteran berupa:{' '}
+                <span className="inline-block min-w-[260px] border-b border-dotted border-slate-600 font-bold">
+                  {soap.p ? soap.p : '\u00A0'}
+                </span>{' '}
+                terhadap diri saya sendiri / pasien bernama <strong>{pInfo.name}</strong> (No. RM:{' '}
+                <strong className="font-mono">{pInfo.rmId}</strong>, Usia: <strong>{pInfo.age} tahun</strong>,{' '}
+                {pInfo.gender}, Alamat: {pInfo.address || '-'}).
+              </p>
+
+              <p className="text-[9.5px] text-slate-700">
+                Saya memahami perlunya dan manfaat tindakan tersebut sebagaimana telah dijelaskan kepada saya, termasuk risiko dan komplikasi yang mungkin timbul, serta bertanggung jawab penuh atas keputusan yang saya ambil secara sadar dan tanpa paksaan dari pihak mana pun.
+              </p>
+            </div>
+          </div>
+
+          {/* BAGIAN IV: PENGESAHAN & TANDA TANGAN */}
+          <div className="space-y-2 pt-1 ic-section">
+            <div className="text-right text-[10px] font-semibold text-slate-800">
+              {pharmacyProfile.city}, {formattedVisitDate} · Pukul: ........ : ........ WIB
+            </div>
+
+            <div className="grid grid-cols-4 gap-2 text-center text-[9.5px]">
+              <div className="flex flex-col justify-between min-h-[76px] border border-slate-300 rounded-lg p-2">
+                <p className="font-bold text-slate-800 leading-tight">
+                  Yang Menyatakan
+                  <br />
+                  <span className="font-normal text-[8.5px] text-slate-500">(Pasien / Keluarga / Wali)</span>
+                </p>
+                <div>
+                  <div className="border-b border-slate-700 mx-1 mb-1" />
+                  <p className="font-bold text-slate-900 truncate">({pInfo.name})</p>
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between min-h-[76px] border border-slate-300 rounded-lg p-2">
+                <p className="font-bold text-slate-800 leading-tight">
+                  Dokter Pelaksana /
+                  <br />
+                  <span className="font-normal text-[8.5px] text-slate-500">Pemberi Informasi</span>
+                </p>
+                <div>
+                  <div className="border-b border-slate-700 mx-1 mb-1" />
+                  <p className="font-extrabold text-slate-900 leading-tight">
+                    {payload.doctor?.name || dpjProfile.name}
+                  </p>
+                  <p className="text-[8px] font-mono text-slate-600">
+                    SIP: {payload.doctor?.sip || dpjProfile.sip}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between min-h-[76px] border border-slate-300 rounded-lg p-2">
+                <p className="font-bold text-slate-800 leading-tight">
+                  Saksi I
+                  <br />
+                  <span className="font-normal text-[8.5px] text-slate-500">(Petugas / Perawat Faskes)</span>
+                </p>
+                <div>
+                  <div className="border-b border-slate-700 mx-1 mb-1" />
+                  <p className="font-bold text-slate-900 truncate">
+                    {companionStaff ? companionStaff.staffName : '( .......................... )'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between min-h-[76px] border border-slate-300 rounded-lg p-2">
+                <p className="font-bold text-slate-800 leading-tight">
+                  Saksi II
+                  <br />
+                  <span className="font-normal text-[8.5px] text-slate-500">(Pihak Keluarga / Pasien)</span>
+                </p>
+                <div>
+                  <div className="border-b border-slate-700 mx-1 mb-1" />
+                  <p className="font-bold text-slate-900">( .......................... )</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // 6. KARTU PASIEN (PATIENT MEMBERSHIP CARD)
   if (mode === 'kartu-pasien') {
     const patientId = searchParams.get('patientId') || '';
@@ -2423,13 +3655,18 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
   // 7. LAPORAN KEUANGAN & AUDIT MEDIS
   if (mode === 'laporan-keuangan') {
-    const tabParam = searchParams.get('tab') || 'fee-medis';
+    const tabParam = searchParams.get('tab') || 'laba-rugi';
     const startDate = searchParams.get('startDate') || '2026-10-01';
     const endDate = searchParams.get('endDate') || new Date().toISOString().split('T')[0];
     const salaryModeParam = (searchParams.get('salaryMode') || 'config') as
       | 'config'
       | 'full-month'
       | 'prorata-days';
+    const ownershipFilterParam = (searchParams.get('ownershipFilter') || 'ALL') as
+      | 'ALL'
+      | 'MILIK_SENDIRI'
+      | 'KONSINYASI';
+    const roleFilterParam = searchParams.get('roleFilter') || 'SEMUA';
 
     let transactions: Transaction[] = INITIAL_TRANSACTIONS;
     let rmeRecords: RMERecord[] = INITIAL_RME_RECORDS;
@@ -2439,6 +3676,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     let stockMutationsList: StockMutation[] = INITIAL_STOCK_MUTATIONS;
     let opnameRecordsList: StockOpnameRecord[] = [];
     let disposalRecordsList: ProductDisposalRecord[] = [];
+    let purchaseInvoicesList: PurchaseInvoice[] = INITIAL_PURCHASE_INVOICES;
+    let consignmentSalesLedgerList: ConsignmentSaleLedgerEntry[] = [];
+    let savedFeeConfigObj: FeeConfig | null = null;
     try {
       const savedTrx = demoGetItem('latisha_transactions');
       if (savedTrx) transactions = JSON.parse(savedTrx);
@@ -2457,10 +3697,17 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       if (savedOpnames) opnameRecordsList = JSON.parse(savedOpnames);
       const savedDisposals = demoGetItem('latisha_product_disposal_history');
       if (savedDisposals) disposalRecordsList = JSON.parse(savedDisposals);
+      const savedInvoices = demoGetItem('latisha_purchase_invoices');
+      if (savedInvoices) purchaseInvoicesList = JSON.parse(savedInvoices);
+      const savedConsLedger = demoGetItem('latisha_consignment_sales_ledger_v1');
+      if (savedConsLedger) consignmentSalesLedgerList = JSON.parse(savedConsLedger);
+      const savedFeeCfg = demoGetItem('latisha_fee_config');
+      if (savedFeeCfg) savedFeeConfigObj = JSON.parse(savedFeeCfg);
     } catch (e) {}
 
     const deletedTrxIdsGlobal = getDeletedIdsSet('transactions');
     const deletedRmeIdsGlobal = getDeletedIdsSet('rme_records');
+    const deletedInvIdsGlobal = getDeletedIdsSet('purchase_invoices');
 
     const filteredTrx = transactions.filter((t) => {
       if (!t?.id || deletedTrxIdsGlobal.has(String(t.id).trim())) return false;
@@ -2473,6 +3720,72 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const totalOmzet = filteredTrx.reduce((acc, t) => acc + t.total, 0);
     const totalHpp = filteredTrx.reduce((acc, t) => acc + t.hppTotal, 0);
     const grossProfit = totalOmzet - totalHpp;
+
+    const revenueByChannelPrint = filteredTrx.reduce(
+      (acc, t) => {
+        const amount = Number(t.total) || 0;
+        const trxType = String(t.type || 'REGULER').trim().toUpperCase();
+        if (trxType === 'KLINIK' || trxType === 'DPM INTERNAL' || trxType === 'DPM_INTERNAL') {
+          acc.dpmInternal.total += amount;
+          acc.dpmInternal.count += 1;
+        } else if (trxType === 'MITRA' || trxType === 'FAKTUR_PENJUALAN') {
+          acc.mitra.total += amount;
+          acc.mitra.count += 1;
+        } else {
+          acc.reguler.total += amount;
+          acc.reguler.count += 1;
+        }
+        return acc;
+      },
+      {
+        reguler: { total: 0, count: 0 },
+        dpmInternal: { total: 0, count: 0 },
+        mitra: { total: 0, count: 0 }
+      }
+    );
+
+    const totalOperationalDiscountPrint = filteredTrx.reduce((acc, t) => {
+      const trxType = String(t.type || 'REGULER').trim().toUpperCase();
+      const headerDiscount = Math.max(0, Number(t.discount) || 0);
+      if (trxType === 'FAKTUR_PENJUALAN') {
+        return acc + headerDiscount;
+      }
+      const itemDiscounts = (t.items || []).reduce(
+        (sum, item) => sum + Math.max(0, Number(item.discount) || 0),
+        0
+      );
+      return acc + headerDiscount + itemDiscounts;
+    }, 0);
+    const totalOperationalDiscountPrintPct =
+      totalOmzet > 0 ? (totalOperationalDiscountPrint / totalOmzet) * 100 : 0;
+
+    // Consignment sales summary for period (matching FinancialReportsView)
+    const cancelledOrReturnedTrxIdsPrint = new Set(
+      transactions
+        .filter((t) => t?.id && (t.status === 'Dibatalkan' || t.status === 'Diretur'))
+        .map((t) => String(t.id).trim())
+    );
+    const consignmentPeriodSummaryPrint = (consignmentSalesLedgerList || []).reduce(
+      (acc, entry) => {
+        if (entry.transactionStatus === 'DIBATALKAN') return acc;
+        const cleanTrxId = String(entry.transactionId || '').trim();
+        if (
+          cleanTrxId &&
+          (deletedTrxIdsGlobal.has(cleanTrxId) || cancelledOrReturnedTrxIdsPrint.has(cleanTrxId))
+        ) {
+          return acc;
+        }
+        const d = normalizeTransactionDateToYMD(entry.transactionDate);
+        if ((startDate && d < startDate) || (endDate && d > endDate)) return acc;
+        acc.count += 1;
+        acc.grossSale += Number(entry.grossSaleTotal) || 0;
+        acc.setorTotal += Number(entry.setorTotal) || 0;
+        acc.commissionTotal += Number(entry.commissionTotal) || 0;
+        acc.remainingPayable += Math.max(0, Number(entry.remainingAmount) || 0);
+        return acc;
+      },
+      { count: 0, grossSale: 0, setorTotal: 0, commissionTotal: 0, remainingPayable: 0 }
+    );
 
     const activeOpnamesPrint = buildUnifiedActiveOpnameRecords({
       opnameRecords: opnameRecordsList,
@@ -2502,12 +3815,22 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const disposalLossPrint = summarizeDisposalLosses(unifiedDisposalPrint, startDate, endDate);
     const totalDisposalLossPrint = disposalLossPrint.totalLoss;
     const filteredDisposalsPrint = disposalLossPrint.filteredRecords;
-    const estimatedNetProfitPrint = grossProfit + netOpnameNominalPrint - totalDisposalLossPrint;
 
-    // Build payroll + fee + Sunday overtime summary when tabParam === 'fee-medis'
+    // Staff medical fees & payroll summary (needed for both 'laba-rugi' and 'fee-medis')
     let payrollPrintSummary: ReturnType<typeof buildStaffPayrollSummary> | null = null;
-    if (tabParam === 'fee-medis') {
-      const deletedTrxIds = getDeletedIdsSet('transactions');
+    let totalDoctorFeePrint = 0;
+    let totalSupportFeePrint = 0;
+    let totalPharmacistFeePrint = 0;
+    let totalAdminFeePrint = 0;
+    let totalMedicalExpensesPrint = 0;
+    let ledgerRevenueSplitPrint = {
+      serviceLineCount: 0,
+      totalBiayaLayanan: 0,
+      totalFeePetugas: 0,
+      totalFeeFasilitas: 0
+    };
+
+    if (tabParam === 'fee-medis' || tabParam === 'laba-rugi') {
       const deletedLedgerIds = getDeletedIdsSet('fee_ledger');
       const activeNonCancelledTrxIds = new Set(
         transactions
@@ -2516,7 +3839,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               t?.id &&
               t.status !== 'Dibatalkan' &&
               t.status !== 'Diretur' &&
-              !deletedTrxIds.has(String(t.id).trim())
+              !deletedTrxIdsGlobal.has(String(t.id).trim())
           )
           .map((t) => String(t.id).trim())
       );
@@ -2525,17 +3848,18 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         if (!e?.id) return false;
         const cleanId = String(e.id).trim();
         const cleanTrxId = String(e.transaction_id || '').trim();
-        if (deletedLedgerIds.has(cleanId) || (cleanTrxId && deletedTrxIds.has(cleanTrxId))) {
+        if (deletedLedgerIds.has(cleanId) || (cleanTrxId && deletedTrxIdsGlobal.has(cleanTrxId))) {
           return false;
         }
         if (!cleanTrxId || !activeNonCancelledTrxIds.has(cleanTrxId)) return false;
         return (
           e.status_pembayaran !== 'dibatalkan' &&
           (Number(e.total_fee_item) || 0) > 0 &&
-          (!startDate || normalizeTransactionDateToYMD(e.transaction_date) >= startDate) &&
-          (!endDate || normalizeTransactionDateToYMD(e.transaction_date) <= endDate)
+          (!startDate || normalizeTransactionDateToYMD(e.transaction_date || e.transaction_datetime) >= startDate) &&
+          (!endDate || normalizeTransactionDateToYMD(e.transaction_date || e.transaction_datetime) <= endDate)
         );
       });
+      ledgerRevenueSplitPrint = summarizeLedgerRevenueSplit(activeLedgerEntries);
       const activeLedgerTrxIds = new Set(activeLedgerEntries.map((e) => e.transaction_id));
 
       const filteredRme = rmeRecords.filter((r) => {
@@ -2612,7 +3936,6 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         assigned.forEach(addFee);
       });
 
-      // Any orphaned active ledger rows whose transaction isn't in filteredTrx
       activeLedgerEntries.forEach((entry) => {
         if (matchedTrxIds.has(entry.transaction_id)) return;
         addFee({
@@ -2623,30 +3946,236 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         });
       });
 
-      payrollPrintSummary = buildStaffPayrollSummary({
-        staffList,
-        payrollConfig: loadLocalPayrollConfig(null),
-        attendanceRecords: loadLocalAttendanceRecords(),
-        schedules,
-        staffFeeInputs: Array.from(feeMap.values()),
-        startDate,
-        endDate,
-        salaryModeOverride: salaryModeParam
-      });
+      const feeSummaryList = Array.from(feeMap.values());
+      const totalStaffFeesAcc = feeSummaryList.reduce((acc, s) => acc + s.totalFee, 0);
+      const isDocFeeRole = (role?: string) => {
+        const low = String(role || '').toLowerCase();
+        return role === 'Dokter' || low.includes('dokter');
+      };
+      const isSupportFeeRole = (role?: string) => {
+        const low = String(role || '').toLowerCase();
+        return (
+          role === 'Perawat / Bidan' ||
+          role === 'Perawat / Nakes Lapangan' ||
+          low.includes('perawat') ||
+          low.includes('bidan') ||
+          low.includes('nakes')
+        );
+      };
+      const isPharmacistFeeRole = (role?: string) => {
+        const low = String(role || '').toLowerCase();
+        return (
+          role === 'Apoteker' ||
+          isOwnerAdminRole(role) ||
+          low.includes('apoteker') ||
+          low.includes('apj')
+        );
+      };
+
+      totalDoctorFeePrint =
+        totalStaffFeesAcc > 0
+          ? feeSummaryList.filter((s) => isDocFeeRole(s.role)).reduce((acc, s) => acc + s.totalFee, 0)
+          : filteredRme.reduce((acc, r) => acc + (r.doctorFee || 20000), 0);
+      totalSupportFeePrint =
+        totalStaffFeesAcc > 0
+          ? feeSummaryList
+              .filter((s) => !isDocFeeRole(s.role) && isSupportFeeRole(s.role))
+              .reduce((acc, s) => acc + s.totalFee, 0)
+          : filteredRme.reduce((acc, r) => acc + (r.medicalSupportFee || 5000), 0);
+      totalPharmacistFeePrint =
+        totalStaffFeesAcc > 0
+          ? feeSummaryList
+              .filter((s) => !isDocFeeRole(s.role) && !isSupportFeeRole(s.role) && isPharmacistFeeRole(s.role))
+              .reduce((acc, s) => acc + s.totalFee, 0)
+          : 0;
+      totalAdminFeePrint =
+        totalStaffFeesAcc > 0
+          ? feeSummaryList
+              .filter(
+                (s) =>
+                  !isDocFeeRole(s.role) &&
+                  !isSupportFeeRole(s.role) &&
+                  !isPharmacistFeeRole(s.role)
+              )
+              .reduce((acc, s) => acc + s.totalFee, 0)
+          : filteredRme.reduce((acc, r) => acc + (r.adminFee || 1000), 0);
+      totalMedicalExpensesPrint =
+        totalStaffFeesAcc > 0
+          ? totalStaffFeesAcc
+          : filteredRme.reduce(
+              (acc, r) => acc + (r.doctorFee || 20000) + (r.medicalSupportFee || 5000) + (r.adminFee || 1000),
+              0
+            );
+
+      if (tabParam === 'fee-medis') {
+        const rawPayroll = buildStaffPayrollSummary({
+          staffList,
+          payrollConfig: loadLocalPayrollConfig(savedFeeConfigObj),
+          attendanceRecords: loadLocalAttendanceRecords(),
+          schedules,
+          staffFeeInputs: feeSummaryList,
+          startDate,
+          endDate,
+          salaryModeOverride: salaryModeParam
+        });
+        if (roleFilterParam && roleFilterParam !== 'SEMUA') {
+          const filteredRows = rawPayroll.rows.filter((r) => r.role === roleFilterParam);
+          payrollPrintSummary = {
+            ...rawPayroll,
+            rows: filteredRows,
+            totals: {
+              ...rawPayroll.totals,
+              totalSalaryPay: filteredRows.reduce((s, r) => s + r.totalSalaryPay, 0),
+              totalFeePay: filteredRows.reduce((s, r) => s + r.totalFeePay, 0),
+              totalOvertimePay: filteredRows.reduce((s, r) => s + r.totalOvertimePay, 0),
+              grandTotal: filteredRows.reduce((s, r) => s + r.grandTotal, 0)
+            }
+          };
+        } else {
+          payrollPrintSummary = rawPayroll;
+        }
+      }
     }
+
+    // Pencatatan Biaya Lain-Lain (Beban Apotek) & Pendapatan Non Modal (Manual + Otomatis POS)
+    const deletedAccEntryIdsPrint = getDeletedIdsSet('accounting_entries');
+    const localAccEntriesPrint = loadLocalAccountingEntries().filter((entry) => {
+      if (!entry?.id || deletedAccEntryIdsPrint.has(String(entry.id).trim())) return false;
+      const d = normalizeTransactionDateToYMD(entry.date);
+      return (!startDate || d >= startDate) && (!endDate || d <= endDate);
+    });
+    const otherExpensesPrint = localAccEntriesPrint.filter((e) => e.entryType === 'BIAYA_LAIN');
+    const manualNonModalPrint = localAccEntriesPrint.filter((e) => e.entryType === 'PENDAPATAN_NON_MODAL');
+
+    const otherExpenseCatMapPrint = new Map<string, { category: string; count: number; total: number }>();
+    let totalOtherExpensesPrint = 0;
+    otherExpensesPrint.forEach((e) => {
+      const amt = Math.max(0, Number(e.amount) || 0);
+      totalOtherExpensesPrint += amt;
+      const cat = (e.category || 'Lain-Lain').trim();
+      const existing = otherExpenseCatMapPrint.get(cat);
+      if (existing) {
+        existing.count += 1;
+        existing.total += amt;
+      } else {
+        otherExpenseCatMapPrint.set(cat, { category: cat, count: 1, total: amt });
+      }
+    });
+    const otherExpensesByCategoryPrint = Array.from(otherExpenseCatMapPrint.values()).sort(
+      (a, b) => b.total - a.total
+    );
+
+    const manualNonModalCatMapPrint = new Map<string, { category: string; count: number; total: number }>();
+    let totalManualNonModalPrint = 0;
+    manualNonModalPrint.forEach((e) => {
+      const amt = Math.max(0, Number(e.amount) || 0);
+      totalManualNonModalPrint += amt;
+      const cat = (e.category || 'Pendapatan Lain-Lain').trim();
+      const existing = manualNonModalCatMapPrint.get(cat);
+      if (existing) {
+        existing.count += 1;
+        existing.total += amt;
+      } else {
+        manualNonModalCatMapPrint.set(cat, { category: cat, count: 1, total: amt });
+      }
+    });
+    const manualNonModalByCategoryPrint = Array.from(manualNonModalCatMapPrint.values()).sort(
+      (a, b) => b.total - a.total
+    );
+
+    const autoNonModalPrint =
+      tabParam === 'laba-rugi' || !['hasil-stokopname', 'kerugian-pemusnahan', 'valuasi-aset', 'fee-medis', 'hutang-pbf'].includes(tabParam)
+        ? computeAutoNonModalRevenues({
+            transactions,
+            feeLedger: loadLocalFeeLedger(),
+            startDate,
+            endDate
+          })
+        : {
+            rows: [],
+            totalBagiHasilFasilitas: 0,
+            countBagiHasilFasilitas: 0,
+            totalBiayaFasilitas: 0,
+            countBiayaFasilitas: 0,
+            totalServiceCharge: 0,
+            countServiceCharge: 0,
+            totalAutoNonModal: 0
+          };
+
+    const estimatedNetProfitPrint =
+      grossProfit +
+      totalManualNonModalPrint -
+      totalMedicalExpensesPrint -
+      totalOtherExpensesPrint +
+      netOpnameNominalPrint -
+      totalDisposalLossPrint;
+
+    // Valuation data for tabParam === 'valuasi-aset'
+    const ownedMedicinesPrint = medicinesList.filter((m) => !isConsignmentMedicine(m));
+    const consignmentMedicinesPrint = medicinesList.filter((m) => isConsignmentMedicine(m));
+    const totalOwnedAssetValuePrint = ownedMedicinesPrint.reduce((acc, m) => acc + m.stock * m.hpp, 0);
+    const totalOwnedRetailValuePrint = ownedMedicinesPrint.reduce((acc, m) => acc + m.stock * m.sellPrice, 0);
+    const totalOwnedStockItemsPrint = ownedMedicinesPrint.reduce((acc, m) => acc + m.stock, 0);
+    const totalConsignmentAssetValuePrint = consignmentMedicinesPrint.reduce(
+      (acc, m) => acc + m.stock * resolveConsignmentSetorPerUnit(m),
+      0
+    );
+    const totalConsignmentRetailValuePrint = consignmentMedicinesPrint.reduce(
+      (acc, m) => acc + m.stock * m.sellPrice,
+      0
+    );
+    const totalConsignmentStockItemsPrint = consignmentMedicinesPrint.reduce((acc, m) => acc + m.stock, 0);
+    const filteredValuationMedsPrint =
+      ownershipFilterParam === 'MILIK_SENDIRI'
+        ? ownedMedicinesPrint
+        : ownershipFilterParam === 'KONSINYASI'
+        ? consignmentMedicinesPrint
+        : medicinesList;
+
+    // PBF Invoices data for tabParam === 'hutang-pbf'
+    const activePurchaseInvoicesPrint = purchaseInvoicesList.filter(
+      (inv) =>
+        inv?.id &&
+        !deletedInvIdsGlobal.has(String(inv.id).trim()) &&
+        inv.processingStatus !== 'DRAFT'
+    );
+    const unpaidPurchaseInvoicesPrint = activePurchaseInvoicesPrint.filter((inv) => inv.status !== 'Lunas');
+    const totalHutangPbfPrint = unpaidPurchaseInvoicesPrint.reduce((acc, inv) => {
+      const paid = inv.paidAmount !== undefined ? inv.paidAmount : 0;
+      const rem = inv.remainingAmount !== undefined ? inv.remainingAmount : Math.max(0, inv.totalTagihan - paid);
+      return acc + rem;
+    }, 0);
+
+    const topBarTitle =
+      tabParam === 'fee-medis'
+        ? 'Rekap Gaji, Fee, dan Lembur Hari Minggu'
+        : tabParam === 'hasil-stokopname'
+        ? 'Laporan Hasil Stok Opname & Nominal Selisih'
+        : tabParam === 'kerugian-pemusnahan'
+        ? 'Laporan Beban Kerugian Pemusnahan Obat (HPP)'
+        : tabParam === 'valuasi-aset'
+        ? 'Laporan Valuasi Aset Inventaris Sentral'
+        : tabParam === 'hutang-pbf'
+        ? 'Daftar Hutang Faktur Pembelian Supplier (PBF)'
+        : 'Laporan Laba Rugi Operasional, Hasil Stokopname & Beban Pemusnahan';
+
+    const reportHeaderBadgeTitle =
+      tabParam === 'fee-medis'
+        ? 'REKAPITULASI GAJI, FEE LAYANAN MEDIS, DAN LEMBUR HARI MINGGU'
+        : tabParam === 'hasil-stokopname'
+        ? 'LAPORAN HASIL STOKOPNAME & NOMINAL SELISIH INVENTARIS'
+        : tabParam === 'kerugian-pemusnahan'
+        ? 'LAPORAN BEBAN KERUGIAN PEMUSNAHAN OBAT ED / RUSAK (HPP)'
+        : tabParam === 'valuasi-aset'
+        ? 'LAPORAN VALUASI ASET INVENTARIS SENTRAL'
+        : tabParam === 'hutang-pbf'
+        ? 'DAFTAR HUTANG FAKTUR PEMBELIAN SUPPLIER (PBF)'
+        : 'LAPORAN LABA RUGI OPERASIONAL, HASIL STOKOPNAME & BEBAN PEMUSNAHAN';
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-4xl mx-auto font-sans text-xs">
         {printStyles}
-        {renderFloatingTopBar(
-          tabParam === 'fee-medis'
-            ? 'Rekap Gaji, Fee, dan Lembur Hari Minggu'
-            : tabParam === 'hasil-stokopname'
-            ? 'Laporan Hasil Stok Opname & Nominal Selisih'
-            : tabParam === 'kerugian-pemusnahan'
-            ? 'Laporan Beban Kerugian Pemusnahan Obat (HPP)'
-            : 'Laporan Keuangan & Rekapitulasi'
-        )}
+        {renderFloatingTopBar(topBarTitle)}
 
         <div id="printable-section" className="space-y-6 border border-slate-300 p-8 rounded-2xl bg-white shadow-xs">
           <div className="border-b-2 border-slate-900 pb-4">
@@ -2677,16 +4206,24 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             </div>
             <div className="text-center">
               <div className="mt-2 inline-block px-4 py-1 bg-emerald-50 text-emerald-900 rounded-full font-black text-xs uppercase border border-emerald-300">
-                {tabParam === 'fee-medis'
-                  ? 'REKAPITULASI GAJI, FEE LAYANAN MEDIS, DAN LEMBUR HARI MINGGU'
-                  : tabParam === 'hasil-stokopname'
-                  ? 'LAPORAN HASIL STOK OPNAME & NOMINAL SELISIH (HPP)'
-                  : tabParam === 'kerugian-pemusnahan'
-                  ? 'LAPORAN BEBAN KERUGIAN PEMUSNAHAN OBAT ED / RUSAK (HPP)'
-                  : 'LAPORAN KEUANGAN RESMI & REKAPITULASI PELAYANAN'}
+                {reportHeaderBadgeTitle}
               </div>
               <p className="text-[10px] text-slate-500 font-bold mt-1">
-                Periode: {startDate} s.d. {endDate}
+                {tabParam === 'valuasi-aset'
+                  ? `Posisi Stok Inventaris per ${new Date().toLocaleDateString('id-ID')}${
+                      ownershipFilterParam === 'MILIK_SENDIRI'
+                        ? ' · Filter: Milik Sendiri'
+                        : ownershipFilterParam === 'KONSINYASI'
+                        ? ' · Filter: Konsinyasi'
+                        : ' · Semua Kepemilikan'
+                    }`
+                  : tabParam === 'hutang-pbf'
+                  ? `Per Tanggal Cetak: ${new Date().toLocaleDateString('id-ID')}`
+                  : `Periode: ${startDate} s.d. ${endDate}${
+                      tabParam === 'fee-medis' && roleFilterParam !== 'SEMUA'
+                        ? ` · Peran: ${roleFilterParam}`
+                        : ''
+                    }`}
               </p>
             </div>
           </div>
@@ -2955,111 +4492,460 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 )}
               </div>
             </>
-          ) : (
+          ) : tabParam === 'valuasi-aset' ? (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-500 uppercase block font-bold">Total Omzet Penjualan</span>
-                  <span className="text-sm font-black font-mono text-slate-900 mt-1 block">
-                    Rp {totalOmzet.toLocaleString('id-ID')}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-xl bg-sky-50/70 border border-sky-200 flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] font-black uppercase text-sky-700 block">
+                      Valuasi Aset Obat Milik Sendiri (HPP)
+                    </span>
+                    <span className="text-base font-black font-mono text-sky-900 mt-0.5 block">
+                      Rp {totalOwnedAssetValuePrint.toLocaleString('id-ID')}
+                    </span>
+                    <span className="text-[10px] text-sky-700/80 block">
+                      {ownedMedicinesPrint.length} SKU · {totalOwnedStockItemsPrint.toLocaleString('id-ID')} Unit (Nilai Jual: Rp {totalOwnedRetailValuePrint.toLocaleString('id-ID')})
+                    </span>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-lg bg-sky-600 text-white text-[9px] font-black">
+                    ASET APOTEK
                   </span>
                 </div>
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-500 uppercase block font-bold">HPP Obat Terjual (COGS)</span>
-                  <span className="text-sm font-black font-mono text-amber-800 mt-1 block">
-                    Rp {totalHpp.toLocaleString('id-ID')}
-                  </span>
-                </div>
-                <div className="p-3 bg-indigo-50 rounded-xl border border-indigo-200">
-                  <span className="text-[10px] text-indigo-800 uppercase block font-bold">Selisih Stok Opname</span>
-                  <span className={`text-sm font-black font-mono mt-1 block ${netOpnameNominalPrint >= 0 ? 'text-indigo-800' : 'text-rose-700'}`}>
-                    {netOpnameNominalPrint >= 0 ? '+' : '-'}Rp {Math.abs(netOpnameNominalPrint).toLocaleString('id-ID')}
-                  </span>
-                </div>
-                <div className="p-3 bg-rose-50 rounded-xl border border-rose-200">
-                  <span className="text-[10px] text-rose-800 uppercase block font-bold">Beban Pemusnahan (HPP)</span>
-                  <span className="text-sm font-black font-mono text-rose-700 mt-1 block">
-                    {totalDisposalLossPrint > 0 ? '-' : ''}Rp {totalDisposalLossPrint.toLocaleString('id-ID')}
-                  </span>
-                </div>
-                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-                  <span className="text-[10px] text-emerald-800 uppercase block font-bold">Laba Setelah Penyesuaian</span>
-                  <span className={`text-sm font-black font-mono mt-1 block ${estimatedNetProfitPrint < 0 ? 'text-rose-700' : 'text-emerald-800'}`}>
-                    {estimatedNetProfitPrint < 0 ? '-' : ''}Rp {Math.abs(estimatedNetProfitPrint).toLocaleString('id-ID')}
+                <div className="p-3.5 rounded-xl bg-violet-50/70 border border-violet-200 flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] font-black uppercase text-violet-700 block">
+                      Stok Titipan Konsinyasi (Terpisah)
+                    </span>
+                    <span className="text-base font-black font-mono text-violet-900 mt-0.5 block">
+                      Rp {totalConsignmentAssetValuePrint.toLocaleString('id-ID')}
+                    </span>
+                    <span className="text-[10px] text-violet-700/80 block">
+                      {consignmentMedicinesPrint.length} SKU · {totalConsignmentStockItemsPrint.toLocaleString('id-ID')} Unit (Nilai Jual: Rp {totalConsignmentRetailValuePrint.toLocaleString('id-ID')})
+                    </span>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-lg bg-violet-600 text-white text-[9px] font-black">
+                    BUKAN ASET
                   </span>
                 </div>
               </div>
 
-              {filteredDisposalsPrint.length > 0 && (
-                <div className="space-y-2">
-                  <h3 className="font-bold text-xs uppercase tracking-wider text-rose-800">
-                    Beban Kerugian Pemusnahan Obat ED / Rusak (HPP):
-                  </h3>
-                  <table className="w-full text-left text-xs border border-collapse">
-                    <thead className="bg-rose-50 font-bold text-[10px] uppercase text-rose-900">
+              <div className="space-y-2">
+                <table className="w-full text-left text-[11px] border border-collapse">
+                  <thead className="bg-slate-100 font-bold uppercase text-[10px] text-slate-700">
+                    <tr>
+                      <th className="p-2 border text-center w-8">No</th>
+                      <th className="p-2 border">Nama Obat / Barang</th>
+                      <th className="p-2 border text-center">Kepemilikan</th>
+                      <th className="p-2 border text-center">Kategori</th>
+                      <th className="p-2 border text-center w-20">Stok</th>
+                      <th className="p-2 border text-right w-24">HPP / Setor</th>
+                      <th className="p-2 border text-right w-24">Harga Jual</th>
+                      <th className="p-2 border text-right w-28">Nilai Persediaan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y font-medium text-slate-700">
+                    {filteredValuationMedsPrint.length === 0 ? (
                       <tr>
-                        <th className="p-2 border">No. Berita Acara</th>
-                        <th className="p-2 border">Tanggal</th>
-                        <th className="p-2 border">Metode &amp; Petugas</th>
-                        <th className="p-2 border text-center">Item / Unit</th>
-                        <th className="p-2 border text-right">Beban Kerugian (HPP)</th>
+                        <td colSpan={8} className="p-4 text-center text-slate-500">
+                          Tidak ada data obat inventaris pada filter kepemilikan ini.
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y text-slate-700 font-medium">
-                      {filteredDisposalsPrint.map((rec) => {
-                        const recLoss = computeDisposalRecordTotalLoss(rec);
+                    ) : (
+                      filteredValuationMedsPrint.map((m, idx) => {
+                        const isCons = isConsignmentMedicine(m);
+                        const unitCost = isCons ? resolveConsignmentSetorPerUnit(m) : m.hpp;
+                        const subTotal = m.stock * unitCost;
                         return (
-                          <tr key={rec.id} className="border-b">
-                            <td className="p-2 border font-mono font-bold text-rose-700">{rec.baNumber}</td>
-                            <td className="p-2 border font-mono">{rec.date}</td>
-                            <td className="p-2 border">{rec.method} · {rec.petugas}</td>
-                            <td className="p-2 border text-center font-mono">
-                              {rec.totalItems} / {rec.totalQty.toLocaleString('id-ID')}
+                          <tr key={m.id} className={`border-b ${isCons ? 'bg-violet-50/30' : ''}`}>
+                            <td className="p-2 border text-center font-mono">{idx + 1}</td>
+                            <td className="p-2 border font-bold text-slate-900">
+                              <div>{m.name}</div>
+                              {isCons && (m.consignorName || m.supplier) && (
+                                <div className="text-[9px] font-semibold text-violet-700">
+                                  Penitip: {m.consignorName || m.supplier}
+                                </div>
+                              )}
                             </td>
-                            <td className="p-2 border text-right font-mono font-bold text-rose-700">
-                              -Rp {recLoss.toLocaleString('id-ID')}
+                            <td className="p-2 border text-center text-[10px] font-bold">
+                              {isCons ? 'KONSINYASI' : 'Milik Sendiri'}
+                            </td>
+                            <td className="p-2 border text-center text-[10px]">{m.category || '-'}</td>
+                            <td className="p-2 border text-center font-mono font-bold">
+                              {m.stock} {m.unit}
+                            </td>
+                            <td className="p-2 border text-right font-mono">
+                              Rp {unitCost.toLocaleString('id-ID')}
+                            </td>
+                            <td className="p-2 border text-right font-mono">
+                              Rp {m.sellPrice.toLocaleString('id-ID')}
+                            </td>
+                            <td className={`p-2 border text-right font-mono font-black ${isCons ? 'text-violet-700' : 'text-sky-800'}`}>
+                              Rp {subTotal.toLocaleString('id-ID')}
                             </td>
                           </tr>
                         );
-                      })}
-                    </tbody>
-                  </table>
+                      })
+                    )}
+                  </tbody>
+                </table>
+                <div className="text-right space-y-1 pt-2 font-mono">
+                  <div className="text-xs font-black text-slate-900">
+                    Total Valuasi Aset Obat Milik Sendiri: <span className="text-sky-800">Rp {totalOwnedAssetValuePrint.toLocaleString('id-ID')}</span>
+                  </div>
+                  {consignmentMedicinesPrint.length > 0 && (
+                    <div className="text-[11px] font-extrabold text-violet-700">
+                      Total Nilai Stok Titipan Konsinyasi (Terpisah / Bukan Aset Apotek): Rp {totalConsignmentAssetValuePrint.toLocaleString('id-ID')}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : tabParam === 'hutang-pbf' ? (
+            <>
+              <div className="grid grid-cols-3 gap-3 text-center">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <span className="text-[10px] text-slate-500 uppercase block font-bold">Total Faktur Aktif</span>
+                  <span className="text-sm font-black font-mono text-slate-900 mt-1 block">
+                    {activePurchaseInvoicesPrint.length} Faktur
+                  </span>
+                </div>
+                <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
+                  <span className="text-[10px] text-amber-800 uppercase block font-bold">Belum / Sebagian Lunas</span>
+                  <span className="text-sm font-black font-mono text-amber-900 mt-1 block">
+                    {unpaidPurchaseInvoicesPrint.length} Faktur
+                  </span>
+                </div>
+                <div className="p-3 bg-rose-50 rounded-xl border border-rose-200">
+                  <span className="text-[10px] text-rose-800 uppercase block font-bold">Total Hutang Belum Lunas</span>
+                  <span className="text-sm font-black font-mono text-rose-800 mt-1 block">
+                    Rp {totalHutangPbfPrint.toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <table className="w-full text-left text-xs border border-collapse">
+                  <thead className="bg-slate-100 font-bold uppercase text-[10px] text-slate-700">
+                    <tr>
+                      <th className="p-2 border text-center w-8">No</th>
+                      <th className="p-2 border">No. Faktur</th>
+                      <th className="p-2 border">Supplier PBF</th>
+                      <th className="p-2 border">Tgl Faktur</th>
+                      <th className="p-2 border text-rose-700">Jatuh Tempo</th>
+                      <th className="p-2 border text-right">Total Tagihan</th>
+                      <th className="p-2 border text-center">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y font-medium text-slate-700">
+                    {activePurchaseInvoicesPrint.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="p-4 text-center text-slate-500">
+                          Belum ada data faktur pembelian supplier (PBF).
+                        </td>
+                      </tr>
+                    ) : (
+                      activePurchaseInvoicesPrint.map((inv, idx) => {
+                        const paid =
+                          inv.paidAmount !== undefined
+                            ? inv.paidAmount
+                            : inv.status === 'Lunas'
+                            ? inv.totalTagihan
+                            : 0;
+                        const rem =
+                          inv.remainingAmount !== undefined
+                            ? inv.remainingAmount
+                            : Math.max(0, inv.totalTagihan - paid);
+                        return (
+                          <tr key={inv.id} className="border-b">
+                            <td className="p-2 border text-center font-mono">{idx + 1}</td>
+                            <td className="p-2 border font-mono font-bold text-sky-800">
+                              <span>{inv.invoiceNo}</span>
+                              {isOpeningDebtInvoice(inv) && (
+                                <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[9px] font-extrabold uppercase">
+                                  Hutang Awal
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-2 border font-bold text-slate-900">{inv.pbfName}</td>
+                            <td className="p-2 border font-mono">{inv.date}</td>
+                            <td className="p-2 border font-mono font-bold text-rose-700">{inv.dueDate}</td>
+                            <td className="p-2 border text-right font-mono font-black">
+                              <div>Rp {inv.totalTagihan.toLocaleString('id-ID')}</div>
+                              {inv.status !== 'Lunas' && rem !== inv.totalTagihan && (
+                                <div className="text-[10px] font-semibold text-rose-600">
+                                  Sisa: Rp {rem.toLocaleString('id-ID')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-2 border text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                                  inv.status === 'Lunas'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : inv.status === 'Sebagian'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {inv.status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+                <div className="text-right text-xs font-black font-mono text-rose-700 pt-2">
+                  Total Hutang Dagang PBF Belum Lunas: Rp {totalHutangPbfPrint.toLocaleString('id-ID')}
+                </div>
+              </div>
+            </>
+          ) : (
+            /* Default & tabParam === 'laba-rugi': LAPORAN LABA RUGI OPERASIONAL, HASIL STOKOPNAME & BEBAN PEMUSNAHAN */
+            <div className="space-y-4 font-mono text-xs">
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5">
+                <div className="flex justify-between font-bold text-slate-900 text-xs border-b border-slate-200 pb-1.5">
+                  <span>1. PENDAPATAN OPERASIONAL</span>
+                  <span>Rp {totalOmzet.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Reguler ({revenueByChannelPrint.reguler.count} Transaksi)</span>
+                  <span>Rp {revenueByChannelPrint.reguler.total.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- DPM Internal ({revenueByChannelPrint.dpmInternal.count} Transaksi)</span>
+                  <span>Rp {revenueByChannelPrint.dpmInternal.total.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Mitra ({revenueByChannelPrint.mitra.count} Transaksi)</span>
+                  <span>Rp {revenueByChannelPrint.mitra.total.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-amber-800 font-semibold pl-4 pt-1.5 border-t border-dashed border-slate-200">
+                  <span>
+                    Info Total Diskon ({totalOperationalDiscountPrintPct.toFixed(2)}% dari Pendapatan Operasional)
+                  </span>
+                  <span>Rp {totalOperationalDiscountPrint.toLocaleString('id-ID')}</span>
+                </div>
+              </div>
+
+              <div className="p-4 bg-teal-50/60 rounded-2xl border border-teal-200 space-y-1.5">
+                <div className="flex justify-between font-bold text-teal-950 text-xs border-b border-teal-200 pb-1.5">
+                  <span>PENDAPATAN NON MODAL (NON-STOK / JASA &amp; LAINNYA)</span>
+                  <span className="text-teal-700">
+                    {totalManualNonModalPrint > 0
+                      ? `+Rp ${totalManualNonModalPrint.toLocaleString('id-ID')}`
+                      : 'Rp 0 (Manual)'}
+                  </span>
+                </div>
+                <div className="text-[10px] font-sans font-bold uppercase text-teal-800/80 pl-2">
+                  A. Otomatis dari POS (Sudah Termasuk di 1. Pendapatan Operasional — Tidak Dihitung Ganda)
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Bagi Hasil Fasilitas pada Jasa ({autoNonModalPrint.countBagiHasilFasilitas} Item)</span>
+                  <span>Rp {autoNonModalPrint.totalBagiHasilFasilitas.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Biaya Fasilitas pada Jasa ({autoNonModalPrint.countBiayaFasilitas} Item)</span>
+                  <span>Rp {autoNonModalPrint.totalBiayaFasilitas.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Service Charge POS ({autoNonModalPrint.countServiceCharge} Transaksi)</span>
+                  <span>Rp {autoNonModalPrint.totalServiceCharge.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between font-bold text-teal-900 pl-4 pt-1 border-t border-dashed border-teal-200/80">
+                  <span>Subtotal Pendapatan Non Modal Otomatis POS (Info)</span>
+                  <span>Rp {autoNonModalPrint.totalAutoNonModal.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="text-[10px] font-sans font-bold uppercase text-emerald-800 pl-2 pt-1.5 border-t border-teal-200">
+                  B. Pendapatan Non Modal Manual (Di Luar POS — Menambah Laba Bersih)
+                </div>
+                {manualNonModalByCategoryPrint.length === 0 ? (
+                  <div className="flex justify-between text-slate-500 pl-4 italic">
+                    <span>- Belum ada pencatatan pendapatan non modal manual pada periode ini</span>
+                    <span>Rp 0</span>
+                  </div>
+                ) : (
+                  manualNonModalByCategoryPrint.map((cat) => (
+                    <div key={cat.category} className="flex justify-between text-emerald-800 pl-4">
+                      <span>- {cat.category} ({cat.count} Catatan)</span>
+                      <span className="font-bold">+Rp {cat.total.toLocaleString('id-ID')}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5">
+                <div className="flex justify-between font-bold text-amber-900 text-xs border-b border-slate-200 pb-1.5">
+                  <span>2. BEBAN POKOK PENJUALAN (HPP / COGS)</span>
+                  <span>(Rp {totalHpp.toLocaleString('id-ID')})</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Harga Pokok Obat Terjual (Batch Cost)</span>
+                  <span>Rp {totalHpp.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between font-black text-slate-900 pt-1.5 border-t border-slate-200">
+                  <span>LABA KOTOR (GROSS PROFIT)</span>
+                  <span>Rp {grossProfit.toLocaleString('id-ID')}</span>
+                </div>
+              </div>
+
+              {consignmentPeriodSummaryPrint.count > 0 && (
+                <div className="p-4 bg-violet-50/70 rounded-2xl border border-violet-200 space-y-1.5">
+                  <div className="flex justify-between font-bold text-violet-900 text-xs border-b border-violet-200 pb-1.5">
+                    <span>RINCIAN PENJUALAN PRODUK KONSINYASI ({consignmentPeriodSummaryPrint.count} item terjual)</span>
+                    <span>Rp {consignmentPeriodSummaryPrint.grossSale.toLocaleString('id-ID')}</span>
+                  </div>
+                  <div className="flex justify-between text-violet-800 pl-4">
+                    <span>- Kewajiban Setor ke Penitip (Hutang Konsinyasi)</span>
+                    <span>(Rp {consignmentPeriodSummaryPrint.setorTotal.toLocaleString('id-ID')})</span>
+                  </div>
+                  <div className="flex justify-between font-black text-emerald-700 pl-4">
+                    <span>- Bagian Komisi / Margin Apotek (Konsinyasi)</span>
+                    <span>Rp {consignmentPeriodSummaryPrint.commissionTotal.toLocaleString('id-ID')}</span>
+                  </div>
+                  {consignmentPeriodSummaryPrint.remainingPayable > 0 && (
+                    <div className="flex justify-between text-[11px] text-rose-700 pl-4 pt-1 border-t border-violet-200/70">
+                      <span>- Sisa Kewajiban Konsinyasi Belum Lunas Periode Ini</span>
+                      <span>Rp {consignmentPeriodSummaryPrint.remainingPayable.toLocaleString('id-ID')}</span>
+                    </div>
+                  )}
                 </div>
               )}
 
-              <div className="space-y-2">
-                <h3 className="font-bold text-xs uppercase tracking-wider text-slate-800">
-                  Daftar Riwayat Transaksi Jalur Kasir & Pasien:
-                </h3>
-                <table className="w-full text-left text-xs border border-collapse">
-                  <thead className="bg-slate-100 font-bold text-[10px] uppercase text-slate-700">
-                    <tr>
-                      <th className="p-2 border">No. Transaksi</th>
-                      <th className="p-2 border">Tanggal & Waktu</th>
-                      <th className="p-2 border">Nama Pelanggan / Pasien</th>
-                      <th className="p-2 border">Jalur</th>
-                      <th className="p-2 border text-right">Total Transaksi</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y text-slate-700 font-medium">
-                    {filteredTrx.map((t) => (
-                      <tr key={t.id} className="border-b">
-                        <td className="p-2 border font-mono font-bold text-sky-800">{t.id}</td>
-                        <td className="p-2 border font-mono">{t.date}</td>
-                        <td className="p-2 border font-bold text-slate-900">{t.customerName}</td>
-                        <td className="p-2 border">{t.type}</td>
-                        <td className="p-2 border text-right font-mono font-bold">
-                          Rp {t.total.toLocaleString('id-ID')}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5">
+                <div className="flex justify-between font-bold text-slate-900 text-xs border-b border-slate-200 pb-1.5">
+                  <span>3. BIAYA JASA MEDIS &amp; OPERASIONAL</span>
+                  <span>(Rp {totalMedicalExpensesPrint.toLocaleString('id-ID')})</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Jasa Medis Pemeriksaan Dokter</span>
+                  <span>Rp {totalDoctorFeePrint.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Jasa Penunjang Medis (Perawat / Bidan)</span>
+                  <span>Rp {totalSupportFeePrint.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Jasa Pelayanan Kefarmasian (Apoteker / APJ)</span>
+                  <span>Rp {totalPharmacistFeePrint.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>- Jasa Kasir / Front Office &amp; Petugas Lainnya</span>
+                  <span>Rp {totalAdminFeePrint.toLocaleString('id-ID')}</span>
+                </div>
+                {ledgerRevenueSplitPrint.serviceLineCount > 0 && (
+                  <div className="mt-1.5 pt-1.5 border-t border-slate-200/80 pl-4 text-[10px] flex flex-wrap justify-between gap-2 text-slate-600">
+                    <span>
+                      Info Bagi Hasil Jasa POS ({ledgerRevenueSplitPrint.serviceLineCount} item layanan): Biaya Pasien{' '}
+                      <strong className="text-slate-800">Rp {ledgerRevenueSplitPrint.totalBiayaLayanan.toLocaleString('id-ID')}</strong>
+                      {' − '}Fee Petugas{' '}
+                      <strong className="text-indigo-700">Rp {ledgerRevenueSplitPrint.totalFeePetugas.toLocaleString('id-ID')}</strong>
+                    </span>
+                    <span className="font-bold text-emerald-700">
+                      Bagian Fasilitas: Rp {ledgerRevenueSplitPrint.totalFeeFasilitas.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                )}
               </div>
-            </>
+
+              <div className="p-4 bg-indigo-50/60 rounded-2xl border border-indigo-200 space-y-1.5">
+                <div className="flex justify-between font-bold text-indigo-950 text-xs border-b border-indigo-200 pb-1.5">
+                  <span>4. LAPORAN HASIL STOKOPNAME (NOMINAL SELISIH STOK)</span>
+                  <span className={netOpnameNominalPrint > 0 ? 'text-blue-700' : netOpnameNominalPrint < 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                    {netOpnameNominalPrint >= 0 ? '+' : '-'}Rp {Math.abs(netOpnameNominalPrint).toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>
+                    - Selisih Lebih Stokopname / Surplus Fisik ({filteredOpnamesPrint.reduce((a, r) => a + r.surplusCount, 0)} Item)
+                  </span>
+                  <span className="text-blue-700 font-bold">+Rp {totalOpnameSurplusPrint.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>
+                    - Selisih Kurang Stokopname / Beban Susut Fisik ({filteredOpnamesPrint.reduce((a, r) => a + r.deficitCount, 0)} Item)
+                  </span>
+                  <span className="text-rose-700 font-bold">(Rp {totalOpnameDeficitPrint.toLocaleString('id-ID')})</span>
+                </div>
+                <div className="flex justify-between font-black text-indigo-950 pt-1.5 border-t border-indigo-200 pl-4">
+                  <span>TOTAL NOMINAL SELISIH STOKOPNAME BERSIH ({filteredOpnamesPrint.length} Sesi Opname)</span>
+                  <span>
+                    {netOpnameNominalPrint >= 0 ? '+' : '-'}Rp {Math.abs(netOpnameNominalPrint).toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-4 bg-rose-50/70 rounded-2xl border border-rose-200 space-y-1.5">
+                <div className="flex justify-between font-bold text-rose-950 text-xs border-b border-rose-200 pb-1.5">
+                  <span>5. BEBAN KERUGIAN PEMUSNAHAN OBAT ED / RUSAK (HPP)</span>
+                  <span className={totalDisposalLossPrint > 0 ? 'text-rose-700' : 'text-slate-700'}>
+                    {totalDisposalLossPrint > 0 ? `(Rp ${totalDisposalLossPrint.toLocaleString('id-ID')})` : 'Rp 0'}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>
+                    - Beban Kerugian Pemusnahan Produk ED / Rusak ({filteredDisposalsPrint.length} Berita Acara · {disposalLossPrint.totalItems} Item / {disposalLossPrint.totalQty.toLocaleString('id-ID')} Unit)
+                  </span>
+                  <span className="text-rose-700 font-bold">(Rp {totalDisposalLossPrint.toLocaleString('id-ID')})</span>
+                </div>
+                <div className="flex justify-between font-black text-rose-950 pt-1.5 border-t border-rose-200 pl-4">
+                  <span>TOTAL BEBAN KERUGIAN PEMUSNAHAN OBAT (HPP)</span>
+                  <span>
+                    {totalDisposalLossPrint > 0 ? `-Rp ${totalDisposalLossPrint.toLocaleString('id-ID')}` : 'Rp 0'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-4 bg-orange-50/70 rounded-2xl border border-orange-200 space-y-1.5">
+                <div className="flex justify-between font-bold text-orange-950 text-xs border-b border-orange-200 pb-1.5">
+                  <span>6. BIAYA LAIN-LAIN / BEBAN OPERASIONAL APOTEK</span>
+                  <span className={totalOtherExpensesPrint > 0 ? 'text-rose-700' : 'text-slate-700'}>
+                    {totalOtherExpensesPrint > 0 ? `(Rp ${totalOtherExpensesPrint.toLocaleString('id-ID')})` : 'Rp 0'}
+                  </span>
+                </div>
+                {otherExpensesByCategoryPrint.length === 0 ? (
+                  <div className="flex justify-between text-slate-500 pl-4 italic">
+                    <span>- Belum ada catatan biaya operasional apotek pada periode ini</span>
+                    <span>Rp 0</span>
+                  </div>
+                ) : (
+                  otherExpensesByCategoryPrint.map((cat) => (
+                    <div key={cat.category} className="flex justify-between text-slate-700 pl-4">
+                      <span>- {cat.category} ({cat.count} Transaksi)</span>
+                      <span className="text-rose-700 font-bold">(Rp {cat.total.toLocaleString('id-ID')})</span>
+                    </div>
+                  ))
+                )}
+                <div className="flex justify-between font-black text-orange-950 pt-1.5 border-t border-orange-200 pl-4">
+                  <span>TOTAL BEBAN OPERASIONAL APOTEK ({otherExpensesPrint.length} Catatan)</span>
+                  <span>
+                    {totalOtherExpensesPrint > 0 ? `-Rp ${totalOtherExpensesPrint.toLocaleString('id-ID')}` : 'Rp 0'}
+                  </span>
+                </div>
+              </div>
+
+              <div
+                className={`p-4 rounded-2xl border-2 flex justify-between items-center gap-2 font-black text-sm ${
+                  estimatedNetProfitPrint < 0
+                    ? 'bg-rose-50 border-rose-300 text-rose-950'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                }`}
+              >
+                <div>
+                  <span className="block">ESTIMASI LABA BERSIH (NET PROFIT):</span>
+                  <span className="block text-[10px] font-sans font-semibold opacity-75 mt-0.5">
+                    Laba Kotor + Pendapatan Non Modal (Manual) − Biaya Jasa Medis − Biaya Lain-Lain Apotek ± Selisih Stokopname − Beban Pemusnahan (HPP)
+                  </span>
+                </div>
+                <span>
+                  {estimatedNetProfitPrint < 0 ? '-' : ''}Rp {Math.abs(estimatedNetProfitPrint).toLocaleString('id-ID')}
+                </span>
+              </div>
+            </div>
           )}
 
-          {tabParam === 'laba-rugi' || !searchParams.get('tab') ? (
+          {tabParam === 'laba-rugi' ? (
             <div className="grid grid-cols-2 pt-8 text-xs">
               <div />
               <div className="text-center space-y-14">
@@ -3644,27 +5530,74 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
   // MODE 10: LAPORAN MEDIS & MORBIDITAS ICD-10 (DOKUMEN RESMI DPJ)
   // ==========================================
   if (mode === 'laporan-morbiditas') {
-    const reportType = (searchParams.get('reportType') || 'KUNJUNGAN') as 'KUNJUNGAN' | 'KASUS';
+    const reportType = (searchParams.get('reportType') || 'KUNJUNGAN') as
+      | 'KUNJUNGAN'
+      | 'KASUS'
+      | 'KUNJUNGAN_LAB';
     const startDate = searchParams.get('startDate') || '2026-10-01';
     const endDate = searchParams.get('endDate') || new Date().toISOString().split('T')[0];
 
+    let activePrintPayload: any = null;
+    try {
+      const rawPayload = demoGetItem('latisha_active_print_morbiditas');
+      if (rawPayload) activePrintPayload = JSON.parse(rawPayload);
+    } catch {}
+
     let rmeRecords: RMERecord[] = INITIAL_RME_RECORDS;
+    let labRecordsList: any[] = [];
     try {
       const savedRme = demoGetItem('latisha_rme_records');
       if (savedRme) rmeRecords = JSON.parse(savedRme);
+      const savedLab = demoGetItem('latisha_lab_records');
+      if (savedLab) labRecordsList = JSON.parse(savedLab);
     } catch (e) {}
 
     const deletedRmeIdsMorbid = getDeletedIdsSet('rme_records');
-    const filteredRecords = rmeRecords.filter((ex) => {
-      if (!ex?.id || deletedRmeIdsMorbid.has(String(ex.id).trim())) return false;
-      const matchDate = (!startDate || ex.date >= startDate) && (!endDate || ex.date <= endDate);
-      return matchDate;
-    });
+    const deletedLabIdsMorbid = getDeletedIdsSet('lab_records');
+
+    const payloadMatches =
+      activePrintPayload &&
+      activePrintPayload.reportType === reportType &&
+      activePrintPayload.startDate === startDate &&
+      activePrintPayload.endDate === endDate;
+
+    const filteredRecords: RMERecord[] =
+      payloadMatches && reportType === 'KUNJUNGAN' && Array.isArray(activePrintPayload.kunjungan)
+        ? activePrintPayload.kunjungan
+        : payloadMatches && reportType === 'KASUS' && Array.isArray(activePrintPayload.kasus)
+        ? activePrintPayload.kasus
+        : rmeRecords.filter((ex) => {
+            if (!ex?.id || deletedRmeIdsMorbid.has(String(ex.id).trim())) return false;
+            const matchDate = (!startDate || ex.date >= startDate) && (!endDate || ex.date <= endDate);
+            return matchDate;
+          });
+
+    const filteredLabRecords: any[] =
+      payloadMatches && reportType === 'KUNJUNGAN_LAB' && Array.isArray(activePrintPayload.kunjunganLab)
+        ? activePrintPayload.kunjunganLab
+        : labRecordsList.filter((rec) => {
+            if (!rec?.id || deletedLabIdsMorbid.has(String(rec.id).trim())) return false;
+            const d = String(rec.date || '').split('T')[0];
+            return (!startDate || d >= startDate) && (!endDate || d <= endDate);
+          });
+
+    const totalLabParamsPrint = filteredLabRecords.reduce(
+      (sum, rec) => sum + (Array.isArray(rec.items) ? rec.items.length : 0),
+      0
+    );
+    const totalLabCostPrint = filteredLabRecords.reduce(
+      (sum, rec) => sum + (Number(rec.cost) || 0),
+      0
+    );
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-4xl mx-auto font-sans text-xs">
         {printStyles}
-        {renderFloatingTopBar('Laporan Medis & Morbiditas ICD-10')}
+        {renderFloatingTopBar(
+          reportType === 'KUNJUNGAN_LAB'
+            ? 'Laporan Medis — Kunjungan Lab & Diagnostik'
+            : 'Laporan Medis & Morbiditas ICD-10'
+        )}
 
         <div id="printable-section" className="space-y-6 border border-slate-300 p-8 rounded-2xl bg-white shadow-xs">
           {/* Kop Surat Terintegrasi Profil Apotek, APJ, dan DPJ */}
@@ -3698,8 +5631,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             </div>
             <div className="text-center">
               <div className="mt-3 inline-block px-4 py-1 bg-sky-100 text-sky-900 rounded-full font-black text-xs uppercase border border-sky-200">
-                {reportType === 'KUNJUNGAN' && 'LAPORAN REKAPITULASI KUNJUNGAN PASIEN'}
-                {reportType === 'KASUS' && 'LAPORAN DISTRIBUSI KASUS & DIAGNOSA (ICD-10)'}
+                {reportType === 'KUNJUNGAN' && 'LAPORAN MEDIS — REKAPITULASI KUNJUNGAN PASIEN'}
+                {reportType === 'KASUS' && 'LAPORAN MEDIS — DISTRIBUSI KASUS & DIAGNOSA (ICD-10)'}
+                {reportType === 'KUNJUNGAN_LAB' && 'LAPORAN MEDIS — REKAPITULASI KUNJUNGAN LAB & DIAGNOSTIK'}
               </div>
               <p className="text-[10px] text-slate-500 font-bold mt-1">
                 Periode Evaluasi: {startDate} s.d. {endDate}
@@ -3720,44 +5654,116 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             </div>
           </div>
 
-          <table className="w-full text-left text-xs border border-collapse">
-            <thead className="bg-slate-100 font-bold text-[10px] uppercase text-slate-700">
-              <tr>
-                <th className="p-2 border text-center w-10">No</th>
-                <th className="p-2 border w-24">Tanggal</th>
-                <th className="p-2 border w-24">No. RM</th>
-                <th className="p-2 border">Nama Pasien</th>
-                <th className="p-2 border text-center w-20">Usia</th>
-                <th className="p-2 border">Diagnosa ICD-10</th>
-                <th className="p-2 border">Terapi / Obat</th>
-                <th className="p-2 border w-32">Dokter Pemeriksa</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y text-slate-700 font-medium">
-              {filteredRecords.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="p-6 text-center text-slate-400 italic">
-                    Tidak ada data rekam medis pada periode ini.
-                  </td>
-                </tr>
-              ) : (
-                filteredRecords.map((item, idx) => (
-                  <tr key={item.id} className="border-b">
-                    <td className="p-2 border text-center font-mono">{idx + 1}</td>
-                    <td className="p-2 border font-mono">{item.date}</td>
-                    <td className="p-2 border font-mono font-bold text-sky-700">{item.rmId}</td>
-                    <td className="p-2 border font-bold text-slate-900">{item.patientName}</td>
-                    <td className="p-2 border text-center">{item.age} thn</td>
-                    <td className="p-2 border font-semibold">{item.soapA}</td>
-                    <td className="p-2 border text-[11px]">
-                      {item.prescription?.map((p) => `${p.name} (${p.qty} ${p.unit})`).join(', ') || '-'}
-                    </td>
-                    <td className="p-2 border">{item.doctorName || dpjProfile.name}</td>
+          {reportType === 'KUNJUNGAN_LAB' ? (
+            <>
+              <table className="w-full text-left text-xs border border-collapse">
+                <thead className="bg-slate-100 font-bold text-[10px] uppercase text-slate-700">
+                  <tr>
+                    <th className="p-2 border text-center w-8">No</th>
+                    <th className="p-2 border w-24">Tanggal</th>
+                    <th className="p-2 border w-24">No. RM</th>
+                    <th className="p-2 border">Nama Pasien</th>
+                    <th className="p-2 border">Parameter &amp; Hasil Pemeriksaan</th>
+                    <th className="p-2 border">Kesimpulan</th>
+                    <th className="p-2 border w-28">Pemeriksa</th>
+                    <th className="p-2 border text-right w-24">Biaya</th>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                </thead>
+                <tbody className="divide-y text-slate-700 font-medium">
+                  {filteredLabRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-6 text-center text-slate-400 italic">
+                        Tidak ada data kunjungan laboratorium pada periode ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredLabRecords.map((rec: any, idx: number) => (
+                      <tr key={rec.id} className="border-b">
+                        <td className="p-2 border text-center font-mono">{idx + 1}</td>
+                        <td className="p-2 border font-mono">
+                          <div>{rec.date}</div>
+                          {rec.time && <div className="text-[10px] text-slate-500">{rec.time}</div>}
+                        </td>
+                        <td className="p-2 border font-mono font-bold text-purple-700">{rec.rmId || '-'}</td>
+                        <td className="p-2 border font-bold text-slate-900">
+                          <div>{rec.patientName}</div>
+                          {rec.age !== undefined && (
+                            <div className="text-[10px] font-normal text-slate-500">
+                              {rec.age} thn{rec.gender ? ` · ${rec.gender}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2 border text-[11px]">
+                          {Array.isArray(rec.items) && rec.items.length > 0
+                            ? rec.items
+                                .map(
+                                  (it: any) =>
+                                    `${it.parameter}: ${it.result}${it.unit ? ` ${it.unit}` : ''} (${it.status || 'Normal'})`
+                                )
+                                .join('; ')
+                            : '-'}
+                        </td>
+                        <td className="p-2 border text-[11px]">
+                          {rec.conclusion || rec.clinicalDiagnosis || '-'}
+                        </td>
+                        <td className="p-2 border text-[11px]">{rec.analystName || rec.doctorName || '-'}</td>
+                        <td className="p-2 border text-right font-mono font-bold">
+                          Rp {(Number(rec.cost) || 0).toLocaleString('id-ID')}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+              <div className="flex flex-wrap justify-between items-center text-xs font-bold text-slate-700 pt-2">
+                <span>
+                  Total Kunjungan Lab: <strong className="text-purple-700">{filteredLabRecords.length} Pasien</strong> · Total Parameter: <strong className="text-slate-900">{totalLabParamsPrint} Tes</strong>
+                </span>
+                <span>
+                  Total Biaya Lab: <strong className="font-mono text-emerald-700">Rp {totalLabCostPrint.toLocaleString('id-ID')}</strong>
+                </span>
+              </div>
+            </>
+          ) : (
+            <table className="w-full text-left text-xs border border-collapse">
+              <thead className="bg-slate-100 font-bold text-[10px] uppercase text-slate-700">
+                <tr>
+                  <th className="p-2 border text-center w-10">No</th>
+                  <th className="p-2 border w-24">Tanggal</th>
+                  <th className="p-2 border w-24">No. RM</th>
+                  <th className="p-2 border">Nama Pasien</th>
+                  <th className="p-2 border text-center w-20">Usia</th>
+                  <th className="p-2 border">Diagnosa ICD-10</th>
+                  <th className="p-2 border">Terapi / Obat</th>
+                  <th className="p-2 border w-32">Dokter Pemeriksa</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y text-slate-700 font-medium">
+                {filteredRecords.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="p-6 text-center text-slate-400 italic">
+                      Tidak ada data rekam medis pada periode ini.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRecords.map((item, idx) => (
+                    <tr key={item.id} className="border-b">
+                      <td className="p-2 border text-center font-mono">{idx + 1}</td>
+                      <td className="p-2 border font-mono">{item.date}</td>
+                      <td className="p-2 border font-mono font-bold text-sky-700">{item.rmId}</td>
+                      <td className="p-2 border font-bold text-slate-900">{item.patientName}</td>
+                      <td className="p-2 border text-center">{item.age} thn</td>
+                      <td className="p-2 border font-semibold">{item.soapA}</td>
+                      <td className="p-2 border text-[11px]">
+                        {item.prescription?.map((p) => `${p.name} (${p.qty} ${p.unit})`).join(', ') || '-'}
+                      </td>
+                      <td className="p-2 border">{item.doctorName || dpjProfile.name}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
 
           <div className="flex justify-end pt-8 text-xs">
             <div className="w-1/2 text-center space-y-12">

@@ -8427,11 +8427,16 @@ export function supabaseRowToMorbidityReport(
   }
 
   const rawType = String(row.report_type || row.reportType || 'KUNJUNGAN').toUpperCase();
-  const reportType: 'KUNJUNGAN' | 'KASUS' = rawType === 'KASUS' ? 'KASUS' : 'KUNJUNGAN';
+  const reportType: 'KUNJUNGAN' | 'KASUS' | 'KUNJUNGAN_LAB' =
+    rawType === 'KASUS'
+      ? 'KASUS'
+      : rawType === 'KUNJUNGAN_LAB'
+      ? 'KUNJUNGAN_LAB'
+      : 'KUNJUNGAN';
 
   return {
     id: String(row.id || `LPM-${Date.now()}`),
-    title: String(row.title || 'Laporan Medis & Morbiditas'),
+    title: String(row.title || 'Laporan Medis'),
     reportType,
     startDate: String(row.start_date || row.startDate || ''),
     endDate: String(row.end_date || row.endDate || ''),
@@ -8455,7 +8460,11 @@ export function supabaseRowToMorbidityReport(
     branchId: String(row.branch_id || row.branchId || 'BR-01'),
     createdAt: String(row.created_at || row.createdAt || new Date().toISOString()),
     updatedAt: row.updated_at || row.updatedAt || undefined,
-    recordsSnapshot
+    recordsSnapshot: reportType === 'KUNJUNGAN_LAB' ? undefined : recordsSnapshot,
+    labRecordsSnapshot:
+      reportType === 'KUNJUNGAN_LAB'
+        ? (recordsSnapshot as unknown as LabTestRecord[] | undefined)
+        : undefined
   };
 }
 

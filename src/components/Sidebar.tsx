@@ -33,7 +33,8 @@ import {
   ShoppingBag,
   BadgePercent,
   Megaphone,
-  Calculator
+  Calculator,
+  BookOpen
 } from 'lucide-react';
 import { isOwnerAdminRole } from '../types';
 
@@ -74,7 +75,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const canAccess = (permId: string): boolean => {
     if (isAdmin) return true;
     if (!allowedPermissions) return true;
-    return allowedPermissions.includes(permId);
+    if (allowedPermissions.includes(permId)) return true;
+    if (permId === 'keuangan-pencatatan') {
+      return (
+        allowedPermissions.includes('keuangan-pencatatan-biaya') ||
+        allowedPermissions.includes('keuangan-pencatatan-nonmodal')
+      );
+    }
+    return false;
   };
 
   const hasFrontOffice =
@@ -108,6 +116,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const hasFinance =
     canAccess('keuangan-labarugi') ||
+    canAccess('keuangan-pencatatan') ||
     canAccess('keuangan-hutang-piutang') ||
     canAccess('keuangan-setting') ||
     canAccess('keuangan-pph');
@@ -151,6 +160,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'inv-konsinyasi', title: 'Produk Konsinyasi (Barang Titipan)', group: 'Inventaris & Logistik Pusat', perm: 'inv-konsinyasi', icon: Handshake },
     { id: 'inv-defecta', title: 'Defecta & Re-Order Otomatis', group: 'Inventaris & Logistik Pusat', perm: 'inv-defecta', icon: AlertTriangle },
     { id: 'keuangan-labarugi', title: 'Laba Rugi & Valuasi Aset', group: 'Keuangan & Akuntansi', perm: 'keuangan-labarugi', icon: TrendingUp },
+    { id: 'keuangan-pencatatan', title: 'Pencatatan (Biaya Lain & Non Modal)', group: 'Keuangan & Akuntansi', perm: 'keuangan-pencatatan', icon: BookOpen },
     { id: 'keuangan-hutang-piutang', title: 'Hutang & Piutang Keuangan', group: 'Keuangan & Akuntansi', perm: 'keuangan-hutang-piutang', icon: CreditCard },
     { id: 'keuangan-setting', title: 'Gaji, Jasa, Fee & Lembur', group: 'Keuangan & Akuntansi', perm: 'keuangan-setting', icon: Settings },
     { id: 'keuangan-pph', title: 'Estimasi PPh (WP OP)', group: 'Keuangan & Akuntansi', perm: 'keuangan-pph', icon: Calculator },
@@ -673,6 +683,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   >
                     <TrendingUp className="w-4 h-4 text-emerald-400" />
                     <span>Laba Rugi & Valuasi Aset</span>
+                  </button>
+                )}
+
+                {canAccess('keuangan-pencatatan') && (
+                  <button
+                    onClick={() => handleSelectTab('keuangan-pencatatan')}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors ${
+                      activeTab === 'keuangan-pencatatan'
+                        ? 'bg-slate-800 text-white font-bold'
+                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <BookOpen className="w-4 h-4 text-rose-400" />
+                    <span>Pencatatan</span>
                   </button>
                 )}
 

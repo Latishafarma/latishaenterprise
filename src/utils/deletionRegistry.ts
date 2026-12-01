@@ -22,7 +22,8 @@ export type SyncRegistryDomain =
   | 'patients'
   | 'staff'
   | 'disposal_records'
-  | 'purchase_returns';
+  | 'purchase_returns'
+  | 'accounting_entries';
 
 const MAX_TOMBSTONES = 3000;
 
@@ -189,6 +190,13 @@ const STORAGE_KEYS: Record<
     pendingSync: 'latisha_pending_sync_purchase_return_ids_v1',
     clearAllPending: 'latisha_pending_clear_purchase_returns_v1',
     syncedOnce: 'latisha_purchase_returns_cloud_synced_once_v1'
+  },
+  accounting_entries: {
+    deleted: 'latisha_deleted_accounting_entry_ids_v1',
+    pendingDelete: 'latisha_pending_delete_accounting_entry_ids_v1',
+    pendingSync: 'latisha_pending_sync_accounting_entry_ids_v1',
+    clearAllPending: 'latisha_pending_clear_accounting_entries_v1',
+    syncedOnce: 'latisha_accounting_entries_cloud_synced_once_v1'
   }
 };
 
