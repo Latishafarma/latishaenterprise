@@ -29,9 +29,20 @@ import {
   Code,
   CheckCircle2,
   Copy,
-  Check
+  Check,
+  ArrowRightLeft
 } from 'lucide-react';
-import { Transaction, Medicine, StockMutation, CartItem, Branch, Mitra, isOwnerAdminRole } from '../types';
+import {
+  Transaction,
+  Medicine,
+  StockMutation,
+  CartItem,
+  Branch,
+  Mitra,
+  RMERecord,
+  EPrescription,
+  isOwnerAdminRole
+} from '../types';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
@@ -58,6 +69,8 @@ interface SalesHistoryViewProps {
   currentBranch: Branch;
   userName: string;
   mitraList?: Mitra[];
+  rmeRecords?: RMERecord[];
+  prescriptions?: EPrescription[];
   activeRole?: string;
   onDeleteTransactions?: (ids: string[], snapshots?: Transaction[]) =>
     | void
@@ -130,6 +143,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   currentBranch,
   userName,
   mitraList = [],
+  rmeRecords = [],
+  prescriptions = [],
   activeRole = 'APJ / Owner',
   onDeleteTransactions,
   onSyncSupabase,
@@ -250,6 +265,230 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [endDate, setEndDate] = useState(() => toLocalYMD(new Date()));
   const [statusFilter, setStatusFilter] = useState<'all' | 'Selesai' | 'Dibatalkan' | 'Diretur'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR'>('all');
+
+  // Smart Jalur Correction (Hari Ini / Tanggal Pilihan)
+  const [showFixJalurModal, setShowFixJalurModal] = useState(false);
+  const [fixJalurDate, setFixJalurDate] = useState(() => toLocalYMD(new Date()));
+  const [fixJalurDrafts, setFixJalurDrafts] = useState<Record<string, 'REGULER' | 'KLINIK' | 'MITRA'>>({});
+
+  const normalizePersonName = (raw?: string): string =>
+    String(raw || '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const isGenericWalkInName = (raw?: string): boolean => {
+    const clean = normalizePersonName(raw);
+    return !clean || clean === 'pelanggan umum' || clean === 'reguler' || clean === 'umum' || clean === '-';
+  };
+
+  const mitraNameSet = useMemo(
+    () => new Set(mitraList.map((m) => normalizePersonName(m.name)).filter(Boolean)),
+    [mitraList]
+  );
+
+  const detectSuggestedJalur = (
+    trx: Transaction
+  ): { suggestedType: 'REGULER' | 'KLINIK' | 'MITRA'; reason: string } => {
+    const custNorm = normalizePersonName(trx.customerName);
+    const trxYmd = normalizeDateToYMD(trx.date);
+    const desc = String(trx.description || '');
+
+    // 1. Cek apakah pelanggan terdaftar di Master Mitra
+    if (custNorm && mitraNameSet.has(custNorm)) {
+      return {
+        suggestedType: 'MITRA',
+        reason: 'Nama pelanggan terdaftar di daftar Mitra'
+      };
+    }
+
+    // 2. Cek referensi E-Resep di catatan transaksi
+    const rxMatch = desc.match(/E-Resep\s*#([A-Za-z0-9\-]+)/i);
+    if (rxMatch) {
+      const rxId = rxMatch[1].trim();
+      const matchedRx = prescriptions.find(
+        (rx) => String(rx.id || '').trim().toLowerCase() === rxId.toLowerCase()
+      );
+      if (matchedRx?.isExternalRx || rxId.toUpperCase().startsWith('RXL-')) {
+        return {
+          suggestedType: 'REGULER',
+          reason: `Resep luar (${rxId}) masuk jalur Reguler`
+        };
+      }
+      return {
+        suggestedType: 'KLINIK',
+        reason: `Terhubung langsung dengan E-Resep internal #${rxId}`
+      };
+    }
+
+    // 3. Cek item Jasa Layanan / Medis / Lab di dalam keranjang
+    const hasJasaOrLab = (trx.items || []).some(
+      (it) => isJasaCartItem(it) || String(it.id || '').startsWith('LAB-FEE-')
+    );
+    if (hasJasaOrLab) {
+      return {
+        suggestedType: 'KLINIK',
+        reason: 'Terdapat item Jasa Layanan / Tindakan Medis'
+      };
+    }
+
+    // 4. Cek kesesuaian nama pasien dengan Rekam Medis (RME) atau E-Resep internal di tanggal yang sama
+    if (!isGenericWalkInName(trx.customerName)) {
+      const matchedRmeSameDay = rmeRecords.some(
+        (r) =>
+          normalizePersonName(r.patientName) === custNorm &&
+          (!trxYmd || normalizeDateToYMD(r.date) === trxYmd)
+      );
+      if (matchedRmeSameDay) {
+        return {
+          suggestedType: 'KLINIK',
+          reason: 'Nama pasien tercatat di Rekam Medis (RME) pada tanggal yang sama'
+        };
+      }
+
+      const matchedInternalRxSameDay = prescriptions.some(
+        (rx) =>
+          !rx.isExternalRx &&
+          !String(rx.id || '').toUpperCase().startsWith('RXL-') &&
+          normalizePersonName(rx.patientName) === custNorm &&
+          (!trxYmd || normalizeDateToYMD(rx.timestamp) === trxYmd)
+      );
+      if (matchedInternalRxSameDay) {
+        return {
+          suggestedType: 'KLINIK',
+          reason: 'Nama pasien memiliki E-Resep Klinik pada tanggal yang sama'
+        };
+      }
+    }
+
+    // 5. Selain itu: transaksi penjualan apotek Reguler (OTC / Umum)
+    return {
+      suggestedType: 'REGULER',
+      reason: 'Tidak ditemukan RME, E-Resep internal, item jasa medis, maupun Mitra pada tanggal ini'
+    };
+  };
+
+  const todayYmdStr = toLocalYMD(new Date());
+
+  const todayMismatchCount = useMemo(() => {
+    return transactions.filter((t) => {
+      if (isOpeningReceivableTransaction(t)) return false;
+      if (t.type === 'FAKTUR_PENJUALAN' || t.type === 'PIUTANG_AWAL') return false;
+      if (normalizeDateToYMD(t.date) !== todayYmdStr) return false;
+      const currentType = (t.type || 'REGULER').toUpperCase();
+      const { suggestedType } = detectSuggestedJalur(t);
+      return currentType !== suggestedType;
+    }).length;
+  }, [transactions, rmeRecords, prescriptions, mitraNameSet, todayYmdStr]);
+
+  const fixJalurCandidates = useMemo(() => {
+    return transactions
+      .filter((t) => {
+        if (isOpeningReceivableTransaction(t)) return false;
+        if (t.type === 'FAKTUR_PENJUALAN' || t.type === 'PIUTANG_AWAL') return false;
+        return normalizeDateToYMD(t.date) === fixJalurDate;
+      })
+      .map((t) => {
+        const currentType: 'REGULER' | 'KLINIK' | 'MITRA' =
+          t.type === 'KLINIK' ? 'KLINIK' : t.type === 'MITRA' ? 'MITRA' : 'REGULER';
+        const { suggestedType, reason } = detectSuggestedJalur(t);
+        return {
+          trx: t,
+          currentType,
+          suggestedType,
+          reason
+        };
+      });
+  }, [transactions, fixJalurDate, rmeRecords, prescriptions, mitraNameSet]);
+
+  const handleOpenFixJalurModal = (targetDate?: string) => {
+    const resolvedDate = targetDate || toLocalYMD(new Date());
+    setFixJalurDate(resolvedDate);
+    const nextDrafts: Record<string, 'REGULER' | 'KLINIK' | 'MITRA'> = {};
+    transactions.forEach((t) => {
+      if (isOpeningReceivableTransaction(t)) return;
+      if (t.type === 'FAKTUR_PENJUALAN' || t.type === 'PIUTANG_AWAL') return;
+      if (normalizeDateToYMD(t.date) !== resolvedDate) return;
+      nextDrafts[t.id] = detectSuggestedJalur(t).suggestedType;
+    });
+    setFixJalurDrafts(nextDrafts);
+    setShowFixJalurModal(true);
+  };
+
+  const handleChangeFixJalurDate = (newDate: string) => {
+    setFixJalurDate(newDate);
+    const nextDrafts: Record<string, 'REGULER' | 'KLINIK' | 'MITRA'> = {};
+    transactions.forEach((t) => {
+      if (isOpeningReceivableTransaction(t)) return;
+      if (t.type === 'FAKTUR_PENJUALAN' || t.type === 'PIUTANG_AWAL') return;
+      if (normalizeDateToYMD(t.date) !== newDate) return;
+      nextDrafts[t.id] = detectSuggestedJalur(t).suggestedType;
+    });
+    setFixJalurDrafts(nextDrafts);
+  };
+
+  const handleApplyInlineJalurChange = (
+    trx: Transaction,
+    nextType: 'REGULER' | 'KLINIK' | 'MITRA'
+  ) => {
+    if (trx.type === nextType) return;
+    const updated: Transaction = {
+      ...trx,
+      type: nextType,
+      doctorName:
+        nextType === 'KLINIK'
+          ? trx.doctorName
+          : trx.doctorName === 'Internal'
+          ? undefined
+          : trx.doctorName
+    };
+    onUpdateTransaction(updated);
+    const labelMap = { REGULER: 'Reguler', KLINIK: 'Klinik / Resep', MITRA: 'Mitra' };
+    setSyncToast({
+      type: 'success',
+      message: `Jalur transaksi #${trx.id} berhasil diubah ke ${labelMap[nextType]} dan disinkronkan ke Supabase.`
+    });
+  };
+
+  const pendingFixChangesCount = useMemo(() => {
+    return fixJalurCandidates.filter((row) => {
+      const target = fixJalurDrafts[row.trx.id] ?? row.suggestedType;
+      return target !== row.currentType;
+    }).length;
+  }, [fixJalurCandidates, fixJalurDrafts]);
+
+  const handleSaveFixJalurBatch = () => {
+    let changedCount = 0;
+    fixJalurCandidates.forEach((row) => {
+      const targetType = fixJalurDrafts[row.trx.id] ?? row.suggestedType;
+      if (targetType !== row.currentType) {
+        const updated: Transaction = {
+          ...row.trx,
+          type: targetType,
+          doctorName:
+            targetType === 'KLINIK'
+              ? row.trx.doctorName
+              : row.trx.doctorName === 'Internal'
+              ? undefined
+              : row.trx.doctorName
+        };
+        onUpdateTransaction(updated);
+        changedCount += 1;
+      }
+    });
+    setShowFixJalurModal(false);
+    if (changedCount > 0) {
+      setSyncToast({
+        type: 'success',
+        message: `${changedCount} transaksi pada tanggal ${fixJalurDate} berhasil dikoreksi jalurnya dan otomatis disinkronkan ke Supabase.`
+      });
+    } else {
+      setSyncToast({
+        type: 'warning',
+        message: `Tidak ada perubahan jalur yang perlu disimpan pada tanggal ${fixJalurDate}.`
+      });
+    }
+  };
 
   const handleSelectDatePreset = (preset: 'all' | 'today' | '7days' | 'month' | 'custom') => {
     setDateFilterPreset(preset);
@@ -1033,6 +1272,21 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
           <button
             type="button"
+            onClick={() => handleOpenFixJalurModal(toLocalYMD(new Date()))}
+            className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl font-bold text-xs transition cursor-pointer"
+            title="Deteksi & perbaiki transaksi yang salah jalur (Reguler / Klinik / Mitra)"
+          >
+            <ArrowRightLeft className="w-3.5 h-3.5" />
+            <span>Perbaiki Jalur Hari Ini</span>
+            {todayMismatchCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-black leading-none">
+                {todayMismatchCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setInvoiceErrorMsg(null);
               setShowNewInvoiceModal(true);
@@ -1381,19 +1635,46 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                       </td>
 
                       <td className="p-3">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${
-                            isFaktur
-                              ? 'bg-indigo-100 text-indigo-700'
-                              : t.type === 'KLINIK'
-                              ? 'bg-sky-100 text-sky-700'
-                              : t.type === 'MITRA'
-                              ? 'bg-purple-100 text-purple-700'
-                              : 'bg-emerald-100 text-emerald-700'
-                          }`}
-                        >
-                          {isFaktur ? 'Faktur PBF/B2B' : t.type}
-                        </span>
+                        {isFaktur ? (
+                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-700">
+                            Faktur PBF/B2B
+                          </span>
+                        ) : (
+                          <select
+                            aria-label={`Ubah jalur transaksi ${t.id}`}
+                            title="Klik untuk mengubah jalur transaksi ini"
+                            value={
+                              t.type === 'KLINIK'
+                                ? 'KLINIK'
+                                : t.type === 'MITRA'
+                                ? 'MITRA'
+                                : 'REGULER'
+                            }
+                            onChange={(e) =>
+                              handleApplyInlineJalurChange(
+                                t,
+                                e.target.value as 'REGULER' | 'KLINIK' | 'MITRA'
+                              )
+                            }
+                            className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider border cursor-pointer focus:outline-none focus:ring-1 focus:ring-indigo-400 ${
+                              t.type === 'KLINIK'
+                                ? 'bg-sky-100 text-sky-700 border-sky-200'
+                                : t.type === 'MITRA'
+                                ? 'bg-purple-100 text-purple-700 border-purple-200'
+                                : 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            <option value="REGULER" className="bg-white text-slate-800">
+                              REGULER
+                            </option>
+                            <option value="KLINIK" className="bg-white text-slate-800">
+                              KLINIK
+                            </option>
+                            <option value="MITRA" className="bg-white text-slate-800">
+                              MITRA
+                            </option>
+                          </select>
+                        )}
                         <div className="text-[10px] text-slate-400 mt-0.5">
                           {t.paymentMethod || 'Tunai'}
                         </div>
@@ -3001,6 +3282,190 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                 <pre className="p-4 rounded-2xl bg-slate-950 text-emerald-300 font-mono text-[11px] overflow-x-auto max-h-80 leading-relaxed">
                   {SUPABASE_TRANSACTIONS_SQL_SCHEMA}
                 </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL KOREKSI JALUR TRANSAKSI HARI INI / PER TANGGAL */}
+      {showFixJalurModal && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-3xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-black text-base text-slate-900 flex items-center gap-2">
+                  <ArrowRightLeft className="w-4 h-4 text-amber-600" />
+                  Koreksi Jalur Transaksi POS
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Sistem otomatis mencocokkan transaksi dengan Rekam Medis (RME), E-Resep, item Jasa Layanan, dan daftar Mitra. Anda tetap dapat menyesuaikan pilihan jalur sebelum menyimpan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFixJalurModal(false)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-indigo-600" />
+                <span className="font-bold text-slate-700">Tanggal Transaksi:</span>
+                <input
+                  type="date"
+                  value={fixJalurDate}
+                  onChange={(e) => handleChangeFixJalurDate(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-mono font-bold text-slate-800"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleChangeFixJalurDate(toLocalYMD(new Date()))}
+                  className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold cursor-pointer"
+                >
+                  Hari Ini
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500">
+                  Total POS: <strong className="text-slate-800">{fixJalurCandidates.length}</strong>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="text-amber-700 font-bold">
+                  Perlu Dikoreksi: <strong>{pendingFixChangesCount}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1">
+              {fixJalurCandidates.length === 0 ? (
+                <div className="py-12 text-center text-slate-400 text-xs">
+                  <Receipt className="w-8 h-8 mx-auto mb-2 opacity-40" />
+                  <p className="font-bold text-slate-600">
+                    Tidak ada transaksi POS pada tanggal {fixJalurDate}.
+                  </p>
+                  <p className="mt-1">Pilih tanggal lain di atas untuk memeriksa transaksi sebelumnya.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-black uppercase text-[10px] tracking-wider border-b border-slate-200">
+                      <tr>
+                        <th className="p-3">Transaksi &amp; Pelanggan</th>
+                        <th className="p-3">Rincian Item</th>
+                        <th className="p-3 text-right">Total</th>
+                        <th className="p-3 text-center">Jalur Saat Ini</th>
+                        <th className="p-3 text-center">Jalur Seharusnya</th>
+                        <th className="p-3">Dasar Deteksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {fixJalurCandidates.map(({ trx, currentType, suggestedType, reason }) => {
+                        const selectedType = fixJalurDrafts[trx.id] ?? suggestedType;
+                        const isChanged = selectedType !== currentType;
+
+                        return (
+                          <tr
+                            key={trx.id}
+                            className={isChanged ? 'bg-amber-50/60' : 'bg-white'}
+                          >
+                            <td className="p-3 align-top">
+                              <div className="font-mono font-bold text-slate-800">{trx.id}</div>
+                              <div className="font-bold text-slate-700 mt-0.5">
+                                {!trx.customerName || trx.customerName === 'Pelanggan Umum'
+                                  ? 'Reguler'
+                                  : trx.customerName}
+                              </div>
+                              <div className="text-[10px] text-slate-400 mt-0.5">{trx.date}</div>
+                            </td>
+                            <td className="p-3 align-top max-w-[200px]">
+                              {trx.items.slice(0, 2).map((it, i) => (
+                                <div key={i} className="truncate text-[11px] text-slate-700">
+                                  • {it.name} ({it.qty} {it.unit})
+                                </div>
+                              ))}
+                              {trx.items.length > 2 && (
+                                <div className="text-[10px] text-indigo-600 font-bold">
+                                  +{trx.items.length - 2} item lainnya
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-3 align-top text-right font-black text-slate-800 whitespace-nowrap">
+                              Rp {trx.total.toLocaleString('id-ID')}
+                            </td>
+                            <td className="p-3 align-top text-center">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                                  currentType === 'KLINIK'
+                                    ? 'bg-sky-100 text-sky-700'
+                                    : currentType === 'MITRA'
+                                    ? 'bg-purple-100 text-purple-700'
+                                    : 'bg-emerald-100 text-emerald-700'
+                                }`}
+                              >
+                                {currentType}
+                              </span>
+                            </td>
+                            <td className="p-3 align-top text-center">
+                              <select
+                                value={selectedType}
+                                onChange={(e) =>
+                                  setFixJalurDrafts((prev) => ({
+                                    ...prev,
+                                    [trx.id]: e.target.value as 'REGULER' | 'KLINIK' | 'MITRA'
+                                  }))
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-400 ${
+                                  isChanged
+                                    ? 'bg-amber-100 border-amber-400 text-amber-900'
+                                    : 'bg-white border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                <option value="REGULER">REGULER</option>
+                                <option value="KLINIK">KLINIK / RESEP</option>
+                                <option value="MITRA">MITRA</option>
+                              </select>
+                            </td>
+                            <td className="p-3 align-top text-[11px] text-slate-600 max-w-[220px]">
+                              <div>{reason}</div>
+                              {isChanged && (
+                                <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-200/80 text-amber-900 text-[10px] font-bold">
+                                  Akan diubah: {currentType} &rarr; {selectedType}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+              <p className="text-[11px] text-slate-500">
+                Perubahan akan langsung memperbarui laporan penjualan, buku fee jasa, dan tersinkron otomatis ke Supabase.
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowFixJalurModal(false)}
+                  className="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-xs cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={pendingFixChangesCount === 0}
+                  onClick={handleSaveFixJalurBatch}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs shadow-sm cursor-pointer"
+                >
+                  Simpan Perbaikan ({pendingFixChangesCount} Transaksi)
+                </button>
               </div>
             </div>
           </div>

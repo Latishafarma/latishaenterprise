@@ -7450,6 +7450,34 @@ export default function App() {
           })
           .catch((err) => console.warn('Supabase consignment cancel sync error:', err));
       }
+    } else if (updated.type) {
+      // Sinkronkan trx_type pada feeLedger bila jalur transaksi (REGULER / KLINIK / MITRA) dikoreksi
+      const nowIso = new Date().toISOString();
+      const updatedFeeRows: StaffFeeLedgerEntry[] = [];
+      setFeeLedger((prev) => {
+        let changed = false;
+        const next = prev.map((entry) => {
+          if (entry.transaction_id !== updated.id) return entry;
+          if (entry.trx_type === updated.type) return entry;
+          changed = true;
+          const patched: StaffFeeLedgerEntry = {
+            ...entry,
+            trx_type: updated.type,
+            updated_at: nowIso
+          };
+          updatedFeeRows.push(patched);
+          return patched;
+        });
+        if (changed) persistFeeLedgerNow(next);
+        return changed ? next : prev;
+      });
+      if (updatedFeeRows.length > 0 && !isDemoActive && !isDemoMode()) {
+        upsertFeeLedgerEntriesToSupabase(updatedFeeRows)
+          .then((res) => {
+            if (res.needsTableSetup) setFeeLedgerNeedsTableSetup(true);
+          })
+          .catch((err) => console.warn('Supabase fee ledger trx_type sync error:', err));
+      }
     }
     if (!isDemoActive && !isDemoMode()) {
       markIdsPendingSync('transactions', [updated.id]);
@@ -7460,7 +7488,10 @@ export default function App() {
         })
         .catch((err) => console.warn('Supabase sales transaction update error:', err));
     }
-    addAuditLog('Riwayat Penjualan', `Transaksi #${updated.id} diperbarui (Status: ${updated.status || 'Selesai'})`);
+    addAuditLog(
+      'Riwayat Penjualan',
+      `Transaksi #${updated.id} diperbarui (Jalur: ${updated.type || 'REGULER'}, Status: ${updated.status || 'Selesai'})`
+    );
   };
 
   // ============================================================================
@@ -18075,6 +18106,8 @@ export default function App() {
                   currentBranch={currentBranch}
                   userName={userName}
                   mitraList={mitraList}
+                  rmeRecords={rmeRecords}
+                  prescriptions={prescriptions}
                   activeRole={activeRole}
                   onDeleteTransactions={handleDeleteTransactions}
                   onSyncSupabase={handleSyncTransactionsSupabase}
