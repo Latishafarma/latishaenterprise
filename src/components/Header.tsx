@@ -34,6 +34,8 @@ interface HeaderProps {
   onOpenSettings?: (tab?: 'apotek' | 'apj' | 'dpj' | 'pegawai') => void;
   pendingShiftApprovalCount?: number;
   onNavigateToCashierShiftApproval?: () => void;
+  negativeStockPriorityCount?: number;
+  onNavigateToPriorityOpname?: () => void;
   pendingStaffValidationCount?: number;
   onOpenStaffValidation?: () => void;
   isDemoMode?: boolean;
@@ -62,6 +64,8 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   onOpenSettings,
   pendingShiftApprovalCount = 0,
   onNavigateToCashierShiftApproval,
+  negativeStockPriorityCount = 0,
+  onNavigateToPriorityOpname,
   pendingStaffValidationCount = 0,
   onOpenStaffValidation,
   isDemoMode = false,
@@ -201,6 +205,22 @@ export const Header: React.FC<HeaderProps> = React.memo(({
 
       {/* Zone 3: Demo Controls, Mobile Mode Toggle, Logged-in User Display & Settings */}
       <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        {negativeStockPriorityCount > 0 &&
+          (hasSuperAdminRole || canAccess('inv-stok-opname') || canAccess('mobile-lapangan')) &&
+          onNavigateToPriorityOpname && (
+            <button
+              type="button"
+              onClick={onNavigateToPriorityOpname}
+              title={`${negativeStockPriorityCount} produk memiliki stok sistem minus (< 0). Klik untuk membuka daftar prioritas stok opname.`}
+              className="flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold bg-rose-100 hover:bg-rose-200 text-rose-950 border border-rose-400 transition-all shadow-xs cursor-pointer whitespace-nowrap"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 animate-pulse" />
+              <span className="hidden sm:inline">Prioritas Opname</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
+                {negativeStockPriorityCount}
+              </span>
+            </button>
+          )}
         {hasSuperAdminRole && pendingStaffValidationCount > 0 && (
           <button
             type="button"

@@ -74,6 +74,7 @@ import {
   isOpnameRecordApproved
 } from '../utils/opnameVerificationHelper';
 import {
+  OPNAME_SESSION_DURATION_MINUTES,
   OPNAME_SESSION_DURATION_MS,
   OPNAME_MAX_ITEMS_PER_SESSION,
   OPNAME_COUNTS_STORAGE_KEY,
@@ -190,6 +191,8 @@ interface MobileFieldStaffViewProps {
   currentBranch?: Branch;
   onAuditLog?: (module: string, action: string) => void;
   initialTab?: 'stokopname' | 'cekstok' | 'antrean' | 'absensi';
+  initialOpnameStatusFilter?: 'ALL' | 'PRIORITY_NEGATIVE';
+  priorityFilterTrigger?: number;
   isDemoSandbox?: boolean;
 }
 
@@ -208,6 +211,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   currentBranch,
   onAuditLog,
   initialTab,
+  initialOpnameStatusFilter = 'ALL',
+  priorityFilterTrigger = 0,
   isDemoSandbox = false
 }) => {
   // Mobile Tab: default to initialTab or 'stokopname'
@@ -650,13 +655,26 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   const [opnameSearch, setOpnameSearch] = useState('');
   const deferredOpnameSearch = useDeferredValue(opnameSearch);
   const [selectedRack, setSelectedRack] = useState<string>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'UNCOUNTED' | 'COUNTED' | 'DIFF' | 'BEING_COUNTED_OTHER'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | 'PRIORITY_NEGATIVE' | 'UNCOUNTED' | 'COUNTED' | 'DIFF' | 'BEING_COUNTED_OTHER'
+  >(initialOpnameStatusFilter || 'ALL');
   const [opnamePage, setOpnamePage] = useState(1);
   const OPNAME_PAGE_SIZE = 20;
 
   useEffect(() => {
     setOpnamePage(1);
   }, [deferredOpnameSearch, selectedRack, statusFilter]);
+
+  useEffect(() => {
+    if (!priorityFilterTrigger) return;
+    if (mobileAttendanceGate.canAccessMobileOpname) {
+      setMobileTab('stokopname');
+    }
+    setStatusFilter('PRIORITY_NEGATIVE');
+    setOpnameSearch('');
+    setSelectedRack('ALL');
+    setOpnamePage(1);
+  }, [priorityFilterTrigger, mobileAttendanceGate.canAccessMobileOpname]);
 
   const [showPostingConfirmModal, setShowPostingConfirmModal] = useState(false);
   const [postingSuccessMessage, setPostingSuccessMessage] = useState<string | null>(null);
@@ -759,7 +777,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
           type: 'warning',
           text:
             reason === 'TIMEOUT'
-              ? `Timer 10 menit habis untuk ${activeOfficerName}! Sesi dikunci otomatis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
+              ? `Timer ${OPNAME_SESSION_DURATION_MINUTES} menit habis untuk ${activeOfficerName}! Sesi dikunci otomatis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
               : `Kuota maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item tercapai untuk ${activeOfficerName}! Sesi dikunci otomatis meskipun waktu masih tersisa. Klik "Posting Hasil Opname" atau "Reset Sesi".`
         });
       }
@@ -777,7 +795,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     return () => window.clearInterval(intervalId);
   }, [rawOfficerSession.status, rawOfficerSession.expiresAtMs, activeOfficerKey]);
 
-  // Rule 1: Auto-lock session immediately when 10-minute timer reaches 00:00
+  // Rule 1: Auto-lock session immediately when timer reaches 00:00
   useEffect(() => {
     if (
       rawOfficerSession.status === 'ACTIVE' &&
@@ -810,7 +828,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     lockCurrentOfficerSession
   ]);
 
-  // Start a new 10-minute / max 10-item opname session using exact device clock
+  // Start a new opname session (30-minute timer / max 10 items) using exact device clock
   const handleStartOpnameSession = () => {
     const now = new Date();
     const startedAtIso = now.toISOString();
@@ -833,7 +851,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     setOverriddenLocks({});
     setMobileScanBanner({
       type: 'success',
-      text: `Sesi opname ${activeOfficerName} dimulai pukul ${formatDeviceTimeHMS(startedAtIso)} WIB (Timer 10 menit · Maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+      text: `Sesi opname ${activeOfficerName} dimulai pukul ${formatDeviceTimeHMS(startedAtIso)} WIB (Timer ${OPNAME_SESSION_DURATION_MINUTES} menit · Maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
     });
   };
 
@@ -858,14 +876,14 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     if (effectiveSessionStatus === 'IDLE') {
       setMobileScanBanner({
         type: 'warning',
-        text: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (batas 10 menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+        text: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (batas ${OPNAME_SESSION_DURATION_MINUTES} menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
       });
       return false;
     }
     if (effectiveSessionStatus === 'LOCKED_TIMEOUT') {
       setMobileScanBanner({
         type: 'warning',
-        text: `Sesi opname ${activeOfficerName} terkunci karena timer 10 menit habis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
+        text: `Sesi opname ${activeOfficerName} terkunci karena timer ${OPNAME_SESSION_DURATION_MINUTES} menit habis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
       });
       return false;
     }
@@ -1509,10 +1527,15 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
   }, [combinedMobileMedicines, mobileCounts, liveSalesMap, medicineOpnameHistoryMap]);
 
+  const priorityNegativeOpnameCount = useMemo(
+    () => reconciledItems.filter((item) => (Number(item.systemStock) || 0) < 0).length,
+    [reconciledItems]
+  );
+
   // Filtered items based on search, rack, and status
   const filteredOpnameItems = useMemo(() => {
     const q = deferredOpnameSearch.toLowerCase();
-    return reconciledItems.filter((item) => {
+    const filtered = reconciledItems.filter((item) => {
       const matchSearch =
         !q ||
         item.name.toLowerCase().includes(q) ||
@@ -1524,6 +1547,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       const matchRack = selectedRack === 'ALL' || item.rack === selectedRack;
 
       let matchStatus = true;
+      if (statusFilter === 'PRIORITY_NEGATIVE') matchStatus = (Number(item.systemStock) || 0) < 0;
       if (statusFilter === 'UNCOUNTED') matchStatus = !item.isOpnamed4MonthsOrSession;
       if (statusFilter === 'COUNTED') matchStatus = item.isOpnamed4MonthsOrSession;
       if (statusFilter === 'DIFF') matchStatus = item.hasCounted && item.difference !== 0;
@@ -1533,6 +1557,13 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
       return matchSearch && matchRack && matchStatus;
     });
+
+    if (statusFilter === 'PRIORITY_NEGATIVE') {
+      return [...filtered].sort(
+        (a, b) => (Number(a.systemStock) || 0) - (Number(b.systemStock) || 0) || a.name.localeCompare(b.name)
+      );
+    }
+    return filtered;
   }, [reconciledItems, deferredOpnameSearch, selectedRack, statusFilter, remoteOpnameActivities]);
 
   const totalOpnamePages = Math.max(1, Math.ceil(filteredOpnameItems.length / OPNAME_PAGE_SIZE));
@@ -1890,6 +1921,38 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         )}
       </div>
 
+      {/* Clickable Priority Negative-Stock Opname Notification Banner (Mobile) */}
+      {priorityNegativeOpnameCount > 0 &&
+        mobileAttendanceGate.canAccessMobileOpname &&
+        !(mobileTab === 'stokopname' && statusFilter === 'PRIORITY_NEGATIVE') && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileTab('stokopname');
+              setStatusFilter('PRIORITY_NEGATIVE');
+              setOpnameSearch('');
+              setSelectedRack('ALL');
+              setOpnamePage(1);
+            }}
+            className="w-full bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2 text-left flex items-center justify-between gap-2 border-b border-rose-700 transition cursor-pointer shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-200 shrink-0 animate-pulse" />
+              <div className="min-w-0">
+                <p className="text-[11px] font-black leading-tight truncate">
+                  Prioritas Opname: {priorityNegativeOpnameCount} Produk Stok Minus
+                </p>
+                <p className="text-[10px] text-rose-100 truncate">
+                  Ketuk untuk langsung buka daftar stok sistem &lt; 0
+                </p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded-lg bg-white text-rose-700 font-black text-[10px] shrink-0">
+              Opname &rarr;
+            </span>
+          </button>
+        )}
+
       {/* Success Notification Banner */}
       {postingSuccessMessage && (
         <div className="bg-emerald-600 text-white p-3 text-xs font-bold flex items-center justify-between shadow-md animate-fade-in shrink-0">
@@ -2163,7 +2226,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               </div>
             )}
 
-            {/* ================= KONTROL SESI OPNAME MOBILE (TIMER 10 MENIT & KUOTA MAKS 10 ITEM) ================= */}
+            {/* ================= KONTROL SESI OPNAME MOBILE (TIMER 30 MENIT & KUOTA MAKS 10 ITEM) ================= */}
             <div
               className={`p-3 rounded-2xl border-2 shadow-sm space-y-2.5 ${
                 effectiveSessionStatus === 'ACTIVE'
@@ -2190,7 +2253,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                       : effectiveSessionStatus === 'ACTIVE'
                       ? 'Sesi Opname Aktif (Live Sync)'
                       : effectiveSessionStatus === 'LOCKED_TIMEOUT'
-                      ? 'Sesi Terkunci — Timer 10 Menit Habis'
+                      ? `Sesi Terkunci — Timer ${OPNAME_SESSION_DURATION_MINUTES} Menit Habis`
                       : `Sesi Terkunci — Kuota ${OPNAME_MAX_ITEMS_PER_SESSION} Item Tercapai`}
                   </span>
                 </div>
@@ -2246,7 +2309,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               {effectiveSessionStatus === 'IDLE' && (
                 <div className="space-y-2">
                   <p className="text-[10px] text-slate-300 leading-relaxed">
-                    Klik <strong>Mulai Opname</strong> untuk mencatat jam mulai sesuai waktu perangkat. Timer <strong>10 menit</strong> berjalan otomatis dengan batas maksimal <strong>{OPNAME_MAX_ITEMS_PER_SESSION} item per sesi</strong> untuk setiap petugas (termasuk APJ/Owner).
+                    Klik <strong>Mulai Opname</strong> untuk mencatat jam mulai sesuai waktu perangkat. Timer <strong>{OPNAME_SESSION_DURATION_MINUTES} menit</strong> berjalan otomatis dengan batas maksimal <strong>{OPNAME_MAX_ITEMS_PER_SESSION} item per sesi</strong> untuk setiap petugas (termasuk APJ/Owner).
                   </p>
                   <button
                     type="button"
@@ -2328,7 +2391,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                   <p className="text-[10px] text-rose-900 leading-relaxed font-medium">
                     {effectiveSessionStatus === 'LOCKED_TIMEOUT' ? (
                       <>
-                        Batas waktu <strong>10 menit</strong> untuk <strong>{activeOfficerName}</strong> (mulai{' '}
+                        Batas waktu <strong>{OPNAME_SESSION_DURATION_MINUTES} menit</strong> untuk <strong>{activeOfficerName}</strong> (mulai{' '}
                         <span className="font-mono font-bold">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</span>) telah habis. Input dikunci otomatis.
                       </>
                     ) : (
@@ -2547,9 +2610,16 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as any)}
-                  className="w-36 p-2 bg-white border border-slate-200 rounded-xl font-bold text-[11px] text-slate-700 outline-none shadow-xs"
+                  className={`w-40 p-2 rounded-xl font-bold text-[11px] outline-none shadow-xs border ${
+                    statusFilter === 'PRIORITY_NEGATIVE'
+                      ? 'bg-rose-50 border-rose-400 text-rose-900'
+                      : 'bg-white border-slate-200 text-slate-700'
+                  }`}
                 >
                   <option value="ALL">Semua Status</option>
+                  <option value="PRIORITY_NEGATIVE">
+                    Prioritas Stok Minus ({priorityNegativeOpnameCount})
+                  </option>
                   <option value="UNCOUNTED">Belum Opname ({opnameMetrics.belumOpnameCount})</option>
                   <option value="COUNTED">Sudah Opname ({opnameMetrics.sudahOpnameCount})</option>
                   <option value="DIFF">Ada Selisih</option>
@@ -2558,6 +2628,24 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                   </option>
                 </select>
               </div>
+
+              {statusFilter === 'PRIORITY_NEGATIVE' && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-300 text-[11px] text-rose-900">
+                  <div className="flex items-center gap-1.5 font-extrabold min-w-0">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                    <span className="truncate">
+                      Mode Prioritas Stok Minus ({priorityNegativeOpnameCount} produk)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter('ALL')}
+                    className="text-[10px] font-black text-rose-700 underline shrink-0"
+                  >
+                    Tampilkan Semua
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* List of Medicines for Stock Opname */}

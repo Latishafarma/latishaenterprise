@@ -1,6 +1,7 @@
 import { demoGetItem, demoSetItem } from './demoSandbox';
 
-export const OPNAME_SESSION_DURATION_MS = 10 * 60 * 1000; // 10 menit per sesi
+export const OPNAME_SESSION_DURATION_MINUTES = 30;
+export const OPNAME_SESSION_DURATION_MS = OPNAME_SESSION_DURATION_MINUTES * 60 * 1000; // 30 menit per sesi
 export const OPNAME_MAX_ITEMS_PER_SESSION = 10; // Maksimal 10 item per sesi
 export const OPNAME_SESSIONS_STORAGE_KEY = 'latisha_opname_sessions_by_officer';
 export const OPNAME_COUNTS_STORAGE_KEY = 'latisha_opname_counts_by_officer';

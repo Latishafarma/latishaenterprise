@@ -51,6 +51,7 @@ import {
   reconcileOpnameBatchesWithLiveDelta
 } from '../utils/opnameReconciliation';
 import {
+  OPNAME_SESSION_DURATION_MINUTES,
   OPNAME_SESSION_DURATION_MS,
   OPNAME_MAX_ITEMS_PER_SESSION,
   OPNAME_COUNTS_STORAGE_KEY,
@@ -179,6 +180,15 @@ interface StockOpnameViewProps {
   }>;
   needsTableSetup?: boolean;
   isDemoSandbox?: boolean;
+  initialStatusFilter?:
+    | 'ALL'
+    | 'PRIORITY_NEGATIVE'
+    | 'COUNTED'
+    | 'UNCOUNTED'
+    | 'DISCREPANCY'
+    | 'MATCH'
+    | 'BEING_COUNTED_OTHER';
+  priorityFilterTrigger?: number;
 }
 
 interface OpnameBatchEntry {
@@ -222,7 +232,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   onDeleteOpnameRecord,
   onSyncSupabase,
   needsTableSetup = false,
-  isDemoSandbox = false
+  isDemoSandbox = false,
+  initialStatusFilter = 'ALL',
+  priorityFilterTrigger = 0
 }) => {
   const isOwnerAdmin = useIsOwnerAdmin();
   const [selectedOpnameStaff, setSelectedOpnameStaff] = useState(userName);
@@ -694,8 +706,28 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedRack, setSelectedRack] = useState('ALL');
   const [ownershipFilter, setOwnershipFilter] = useState<'ALL' | 'MILIK_SENDIRI' | 'KONSINYASI'>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'COUNTED' | 'UNCOUNTED' | 'DISCREPANCY' | 'MATCH' | 'BEING_COUNTED_OTHER'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | 'PRIORITY_NEGATIVE' | 'COUNTED' | 'UNCOUNTED' | 'DISCREPANCY' | 'MATCH' | 'BEING_COUNTED_OTHER'
+  >(initialStatusFilter || 'ALL');
+  const priorityFilterSectionRef = useRef<HTMLDivElement | null>(null);
   const [scannedBarcode, setScannedBarcode] = useState('');
+
+  // Auto-focus Priority Negative Stock list when user clicks any negative-stock notification
+  useEffect(() => {
+    if (!priorityFilterTrigger) return;
+    setViewMode('live');
+    setStatusFilter('PRIORITY_NEGATIVE');
+    setSearchTerm('');
+    setDebouncedSearchTerm('');
+    setSelectedCategory('ALL');
+    setSelectedRack('ALL');
+    setOwnershipFilter('ALL');
+    setCurrentPage(1);
+    const scrollTimer = window.setTimeout(() => {
+      priorityFilterSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(scrollTimer);
+  }, [priorityFilterTrigger]);
   const [isBarcodeSearching, setIsBarcodeSearching] = useState(false);
   const [showCameraScanner, setShowCameraScanner] = useState(false);
 
@@ -1218,9 +1250,41 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   const remoteLockedFilterKey =
     statusFilter === 'BEING_COUNTED_OTHER' ? remoteLockedIds.join(',') : '';
 
+  // Live list of all priority products with negative system stock (< 0), sorted most negative first
+  const priorityNegativeMedicines = useMemo(() => {
+    return medicines
+      .filter((m) => (Number(m.stock) || 0) < 0)
+      .sort((a, b) => (Number(a.stock) || 0) - (Number(b.stock) || 0) || a.name.localeCompare(b.name));
+  }, [medicines]);
+
+  const priorityNegativeFilteredMedicines = useMemo(() => {
+    const q = debouncedSearchTerm.toLowerCase();
+    return priorityNegativeMedicines.filter((med) => {
+      if (selectedCategory !== 'ALL' && med.category !== selectedCategory) return false;
+      if (selectedRack !== 'ALL' && med.rack !== selectedRack) return false;
+      if (ownershipFilter === 'MILIK_SENDIRI' && isConsignmentMedicine(med)) return false;
+      if (ownershipFilter === 'KONSINYASI' && !isConsignmentMedicine(med)) return false;
+      if (q) {
+        const matchSearch =
+          med.name.toLowerCase().includes(q) ||
+          med.id.toLowerCase().includes(q) ||
+          (med.barcode && med.barcode.toLowerCase().includes(q)) ||
+          med.rack.toLowerCase().includes(q) ||
+          (med.batchNo && med.batchNo.toLowerCase().includes(q)) ||
+          (med.batches && med.batches.some((b) => b.batchNo.toLowerCase().includes(q)));
+        if (!matchSearch) return false;
+      }
+      return true;
+    });
+  }, [priorityNegativeMedicines, debouncedSearchTerm, selectedCategory, selectedRack, ownershipFilter]);
+
   // Server-Side Pagination & Search Query against Supabase `master_obat` (.range() + .count('exact') + .ilike())
   useEffect(() => {
     if (viewMode !== 'live' || !useServerPagination) return;
+    if (statusFilter === 'PRIORITY_NEGATIVE') {
+      setIsServerLoading(false);
+      return;
+    }
 
     let cancelled = false;
     setIsServerLoading(true);
@@ -1302,6 +1366,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         if (!matchSearch) return false;
       }
 
+      if (statusFilter === 'PRIORITY_NEGATIVE') {
+        return (Number(med.stock) || 0) < 0;
+      }
       if (statusFilter === 'BEING_COUNTED_OTHER') {
         return Boolean(remoteOpnameActivities[med.id] && remoteOpnameActivities[med.id].length > 0);
       }
@@ -1359,10 +1426,15 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     setCurrentPage(1);
   };
 
-  const totalFilteredCount = useServerPagination
+  const isPriorityNegativeFilterActive = statusFilter === 'PRIORITY_NEGATIVE';
+  const totalFilteredCount = isPriorityNegativeFilterActive
+    ? priorityNegativeFilteredMedicines.length
+    : useServerPagination
     ? serverTotalCount
     : localFilteredMedicines.length;
-  const totalPages = useServerPagination
+  const totalPages = isPriorityNegativeFilterActive
+    ? Math.max(1, Math.ceil(priorityNegativeFilteredMedicines.length / pageSize))
+    : useServerPagination
     ? serverTotalPages
     : Math.max(1, Math.ceil(localFilteredMedicines.length / pageSize));
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
@@ -1370,6 +1442,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
   // Paginated raw items (25 or 50 items max!) — overlays live `medicines` prop so POS sales reflect immediately
   const paginatedRawMedicines = useMemo(() => {
+    if (statusFilter === 'PRIORITY_NEGATIVE') {
+      return priorityNegativeFilteredMedicines.slice(pageStartIndex, pageStartIndex + pageSize);
+    }
     if (useServerPagination) {
       const liveById = new Map(medicines.map((m) => [m.id, m]));
       if (ownershipFilter === 'KONSINYASI') {
@@ -1394,6 +1469,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     }
     return localFilteredMedicines.slice(pageStartIndex, pageStartIndex + pageSize);
   }, [
+    statusFilter,
+    priorityNegativeFilteredMedicines,
     useServerPagination,
     ownershipFilter,
     medicines,
@@ -1597,7 +1674,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         if (reason === 'TIMEOUT') {
           setSyncToast({
             type: 'warning',
-            message: `Waktu sesi opname (10 menit) untuk ${activeOfficerName} telah habis! Sesi dikunci otomatis. Silakan klik "Terapkan Hasil Opname" atau "Reset Sesi".`
+            message: `Waktu sesi opname (${OPNAME_SESSION_DURATION_MINUTES} menit) untuk ${activeOfficerName} telah habis! Sesi dikunci otomatis. Silakan klik "Terapkan Hasil Opname" atau "Reset Sesi".`
           });
         } else {
           setSyncToast({
@@ -1620,7 +1697,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     return () => window.clearInterval(intervalId);
   }, [rawOfficerSession.status, rawOfficerSession.expiresAtMs, activeOfficerKey]);
 
-  // Rule 1: Auto-lock session immediately when 10-minute timer reaches 00:00
+  // Rule 1: Auto-lock session immediately when timer reaches 00:00
   useEffect(() => {
     if (
       rawOfficerSession.status === 'ACTIVE' &&
@@ -1654,7 +1731,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     lockCurrentOfficerSession
   ]);
 
-  // Start a new 10-minute / max 10-item opname session using exact device clock
+  // Start a new opname session (30-minute timer / max 10 items) using exact device clock
   const handleStartOpnameSession = () => {
     const now = new Date();
     const startedAtIso = now.toISOString();
@@ -1677,7 +1754,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     setOverriddenLocks({});
     setSyncToast({
       type: 'success',
-      message: `Sesi opname dimulai untuk ${activeOfficerName} pukul ${formatDeviceTimeHMS(startedAtIso)} WIB. Timer 10 menit aktif · Kuota maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item.`
+      message: `Sesi opname dimulai untuk ${activeOfficerName} pukul ${formatDeviceTimeHMS(startedAtIso)} WIB. Timer ${OPNAME_SESSION_DURATION_MINUTES} menit aktif · Kuota maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item.`
     });
   };
 
@@ -1686,14 +1763,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     if (effectiveSessionStatus === 'IDLE') {
       setSyncToast({
         type: 'warning',
-        message: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (batas 10 menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+        message: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (batas ${OPNAME_SESSION_DURATION_MINUTES} menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
       });
       return false;
     }
     if (effectiveSessionStatus === 'LOCKED_TIMEOUT') {
       setSyncToast({
         type: 'warning',
-        message: `Sesi opname ${activeOfficerName} terkunci karena timer 10 menit sudah habis. Klik "Terapkan Hasil Opname" atau "Reset Sesi".`
+        message: `Sesi opname ${activeOfficerName} terkunci karena timer ${OPNAME_SESSION_DURATION_MINUTES} menit sudah habis. Klik "Terapkan Hasil Opname" atau "Reset Sesi".`
       });
       return false;
     }
@@ -2045,14 +2122,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     if (effectiveSessionStatus === 'IDLE') {
       setSyncToast({
         type: 'warning',
-        message: `Klik tombol "Mulai Opname" terlebih dahulu untuk mengaktifkan sesi ${activeOfficerName} (10 menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+        message: `Klik tombol "Mulai Opname" terlebih dahulu untuk mengaktifkan sesi ${activeOfficerName} (${OPNAME_SESSION_DURATION_MINUTES} menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
       });
       return;
     }
     if (effectiveSessionStatus === 'LOCKED_TIMEOUT') {
       setSyncToast({
         type: 'warning',
-        message: `Sesi opname ${activeOfficerName} terkunci karena batas waktu 10 menit telah habis.`
+        message: `Sesi opname ${activeOfficerName} terkunci karena batas waktu ${OPNAME_SESSION_DURATION_MINUTES} menit telah habis.`
       });
       return;
     }
@@ -2409,7 +2486,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                   ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
                   : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
               }`}
-              title="Batas waktu 10 menit dan kuota maksimal 10 item per sesi opname per petugas"
+              title={`Batas waktu ${OPNAME_SESSION_DURATION_MINUTES} menit dan kuota maksimal ${OPNAME_MAX_ITEMS_PER_SESSION} item per sesi opname per petugas`}
             >
               <Clock className="w-4 h-4 shrink-0" />
               <div className="leading-tight">
@@ -2525,7 +2602,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                   type="button"
                   onClick={handleStartOpnameSession}
                   className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-lg shadow-emerald-900/40 cursor-pointer active:scale-95 border border-emerald-300"
-                  title="Mulai sesi stok opname baru (timer otomatis 10 menit, maks. 10 item)"
+                  title={`Mulai sesi stok opname baru (timer otomatis ${OPNAME_SESSION_DURATION_MINUTES} menit, maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item)`}
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   <span>Mulai Opname</span>
@@ -3396,7 +3473,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                   </h3>
                   <p className="text-xs text-slate-600 leading-relaxed">
                     Klik tombol <strong>Mulai Opname</strong> untuk mencatat waktu mulai sesuai jam perangkat dan membuka kolom input hitung fisik.
-                    Setiap sesi dibatasi <strong>timer otomatis 10 menit</strong> dan <strong>kuota maksimal 10 item obat</strong> (sesi otomatis terkunci jika waktu habis atau 10 item tercapai — berlaku untuk semua petugas termasuk akun APJ/Owner).
+                    Setiap sesi dibatasi <strong>timer otomatis {OPNAME_SESSION_DURATION_MINUTES} menit</strong> dan <strong>kuota maksimal {OPNAME_MAX_ITEMS_PER_SESSION} item obat</strong> (sesi otomatis terkunci jika waktu habis atau {OPNAME_MAX_ITEMS_PER_SESSION} item tercapai — berlaku untuk semua petugas termasuk akun APJ/Owner).
                   </p>
                 </div>
               </div>
@@ -3486,14 +3563,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                 <div className="space-y-1">
                   <h3 className="text-sm font-black text-rose-950">
                     {effectiveSessionStatus === 'LOCKED_TIMEOUT'
-                      ? `Sesi Opname Dikunci Otomatis — Batas Waktu 10 Menit Habis (${activeOfficerName})`
+                      ? `Sesi Opname Dikunci Otomatis — Batas Waktu ${OPNAME_SESSION_DURATION_MINUTES} Menit Habis (${activeOfficerName})`
                       : `Sesi Opname Dikunci Otomatis — Kuota Maksimal ${OPNAME_MAX_ITEMS_PER_SESSION}/${OPNAME_MAX_ITEMS_PER_SESSION} Item Tercapai (${activeOfficerName})`}
                   </h3>
                   <p className="text-xs text-rose-900 leading-relaxed">
                     Dimulai pukul <strong className="font-mono">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</strong>
                     {effectiveSessionStatus === 'LOCKED_QUOTA'
-                      ? ` · Sisa timer saat dikunci: ${formatCountdownMMSS(remainingMs)}. Meskipun waktu masih tersisa, sesi dikunci otomatis karena batas 10 item per sesi telah terpenuhi.`
-                      : ` · Timer 10 menit telah berakhir (00:00). Seluruh kolom input hitung fisik untuk petugas ini dikunci otomatis.`}
+                      ? ` · Sisa timer saat dikunci: ${formatCountdownMMSS(remainingMs)}. Meskipun waktu masih tersisa, sesi dikunci otomatis karena batas ${OPNAME_MAX_ITEMS_PER_SESSION} item per sesi telah terpenuhi.`
+                      : ` · Timer ${OPNAME_SESSION_DURATION_MINUTES} menit telah berakhir (00:00). Seluruh kolom input hitung fisik untuk petugas ini dikunci otomatis.`}
                     {' '}
                     {stats.readyToApplyCount > 0
                       ? isOwnerAdmin
@@ -3726,11 +3803,17 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         </div>
 
         {/* Status Filter Badges */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-xs">
+        <div
+          ref={priorityFilterSectionRef}
+          className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-xs"
+        >
           <span className="text-[11px] font-bold text-slate-400 mr-2">Status Opname (4 Bulan Terakhir):</span>
           <button
             type="button"
-            onClick={() => setStatusFilter('ALL')}
+            onClick={() => {
+              setStatusFilter('ALL');
+              setCurrentPage(1);
+            }}
             className={`px-3 py-1 rounded-lg font-bold transition text-xs cursor-pointer ${
               statusFilter === 'ALL'
                 ? 'bg-slate-900 text-white'
@@ -3738,6 +3821,24 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             }`}
           >
             Semua ({stats.totalItems})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('PRIORITY_NEGATIVE');
+              setCurrentPage(1);
+            }}
+            title="Menampilkan daftar produk prioritas stok opname yang memiliki stok sistem minus (< 0), diurutkan dari minus terbesar"
+            className={`px-3 py-1 rounded-lg font-extrabold transition text-xs cursor-pointer inline-flex items-center gap-1.5 ${
+              statusFilter === 'PRIORITY_NEGATIVE'
+                ? 'bg-rose-600 text-white shadow-xs ring-2 ring-rose-300'
+                : priorityNegativeMedicines.length > 0
+                ? 'bg-rose-100 text-rose-900 border border-rose-300 hover:bg-rose-200 animate-pulse'
+                : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            <span>Prioritas Stok Minus ({priorityNegativeMedicines.length})</span>
           </button>
           <button
             type="button"
@@ -3831,6 +3932,81 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
           )}
         </div>
 
+        {/* Banner Informasi Daftar Produk Prioritas Stok Minus */}
+        {statusFilter === 'PRIORITY_NEGATIVE' ? (
+          priorityNegativeMedicines.length > 0 ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-950 text-xs">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <span className="p-1.5 rounded-lg bg-rose-600 text-white shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </span>
+                <div className="text-[11px] leading-relaxed">
+                  <span className="font-black text-rose-900 text-xs">
+                    Daftar Prioritas Stok Opname ({priorityNegativeMedicines.length} Produk Stok Sistem Minus)
+                  </span>
+                  <p className="text-rose-800 mt-0.5">
+                    Menampilkan seluruh produk dengan stok sistem di bawah 0 (diurutkan dari stok minus terbesar). Segera mulai sesi opname dan masukkan jumlah stok fisik aktual di rak agar saldo stok kembali akurat.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('ALL');
+                  setCurrentPage(1);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 font-bold text-[11px] shrink-0 cursor-pointer transition"
+              >
+                Tampilkan Semua Obat
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="font-bold text-[11px]">
+                  Tidak ada produk dengan stok sistem minus saat ini. Seluruh stok prioritas dalam kondisi aman.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('ALL');
+                  setCurrentPage(1);
+                }}
+                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shrink-0 cursor-pointer transition"
+              >
+                Lihat Semua Produk
+              </button>
+            </div>
+          )
+        ) : priorityNegativeMedicines.length > 0 ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-rose-50/90 border border-rose-300 text-rose-950 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 animate-pulse" />
+              <span className="text-[11px] font-bold truncate">
+                Ada <strong className="font-black text-rose-700">{priorityNegativeMedicines.length} produk</strong> dengan stok sistem minus (&lt; 0) yang menjadi prioritas stok opname.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('PRIORITY_NEGATIVE');
+                setSearchTerm('');
+                setDebouncedSearchTerm('');
+                setSelectedCategory('ALL');
+                setSelectedRack('ALL');
+                setOwnershipFilter('ALL');
+                setCurrentPage(1);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[11px] inline-flex items-center gap-1 shrink-0 cursor-pointer transition shadow-2xs"
+            >
+              <span>Buka Daftar Prioritas</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : null}
+
         {/* Pemisahan Valuasi Stok Milik Sendiri vs Stok Titipan Konsinyasi */}
         {ownershipValuationSplit.consignmentCount > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-violet-50/70 border border-violet-200 text-[11px]">
@@ -3920,8 +4096,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                     effectiveSessionStatus === 'IDLE'
                       ? 'Klik tombol "Mulai Opname" terlebih dahulu untuk mulai menginput'
                       : effectiveSessionStatus === 'LOCKED_TIMEOUT'
-                      ? 'Sesi terkunci: batas waktu 10 menit telah habis'
-                      : 'Sesi terkunci: kuota maksimal 10 item per sesi telah tercapai';
+                      ? `Sesi terkunci: batas waktu ${OPNAME_SESSION_DURATION_MINUTES} menit telah habis`
+                      : `Sesi terkunci: kuota maksimal ${OPNAME_MAX_ITEMS_PER_SESSION} item per sesi telah tercapai`;
 
                   const rowBgClass = isBeingCountedByOther
                     ? 'bg-amber-50/70'
