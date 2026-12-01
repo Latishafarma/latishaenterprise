@@ -663,14 +663,14 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     const newItem: PrescriptionItem = {
       medicineId: med.id,
       name: med.name,
-      qty: 10,
+      qty: 0,
       unit: med.satuanKecil || med.unit || 'Tablet',
       price: med.sellPriceKlinik || med.sellPrice,
-      dosage: '3x1 Tablet Sesudah Makan',
+      dosage: '',
       notes: ''
     };
 
-    setPresItems([...presItems, newItem]);
+    setPresItems((prev) => [...prev, newItem]);
     setMedSearch('');
     setShowMedDropdown(false);
   };
@@ -755,6 +755,28 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   const handlePublishEPrescription = () => {
     if (!currentPatient) {
       showRmeToast('warning', 'Pilih pasien dari antrean terlebih dahulu!');
+      return;
+    }
+
+    const incompleteQtyItems = presItems.filter((it) => !it.qty || it.qty <= 0);
+    if (incompleteQtyItems.length > 0) {
+      showRmeToast(
+        'warning',
+        `Isi kolom Jumlah (> 0) terlebih dahulu untuk obat: ${incompleteQtyItems
+          .map((it) => (it.isRacikan ? it.racikanName || it.name : it.name))
+          .join(', ')}.`
+      );
+      return;
+    }
+
+    const incompleteSignaItems = presItems.filter((it) => !String(it.dosage || '').trim());
+    if (incompleteSignaItems.length > 0) {
+      showRmeToast(
+        'warning',
+        `Isi kolom Signa / Aturan Minum terlebih dahulu untuk obat: ${incompleteSignaItems
+          .map((it) => (it.isRacikan ? it.racikanName || it.name : it.name))
+          .join(', ')}.`
+      );
       return;
     }
 
@@ -1940,12 +1962,13 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                             <input
                               type="number"
                               min={1}
-                              value={item.qty}
+                              value={item.qty > 0 ? item.qty : ''}
                               onChange={(e) => {
-                                const val = parseInt(e.target.value) || 1;
-                                const copy = [...presItems];
-                                copy[idx].qty = val;
-                                setPresItems(copy);
+                                const raw = e.target.value.trim();
+                                const val = raw === '' ? 0 : Math.max(0, parseInt(raw, 10) || 0);
+                                setPresItems((prev) =>
+                                  prev.map((it, i) => (i === idx ? { ...it, qty: val } : it))
+                                );
                               }}
                               className="w-14 p-1 border rounded font-mono font-bold text-center bg-white"
                             />
@@ -1955,12 +1978,14 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                             <input
                               type="text"
                               value={item.dosage}
+                              placeholder="Isi signa / aturan minum..."
                               onChange={(e) => {
-                                const copy = [...presItems];
-                                copy[idx].dosage = e.target.value;
-                                setPresItems(copy);
+                                const val = e.target.value;
+                                setPresItems((prev) =>
+                                  prev.map((it, i) => (i === idx ? { ...it, dosage: val } : it))
+                                );
                               }}
-                              className="w-full p-1 border rounded bg-white text-xs font-semibold"
+                              className="w-full p-1 border rounded bg-white text-xs font-semibold placeholder:text-slate-300 placeholder:font-normal"
                             />
                           </td>
                           <td className="p-2.5 text-center">

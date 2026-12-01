@@ -863,6 +863,11 @@ export interface CartItem {
   subtotal: number;
   hpp: number;
   labConsumedProducts?: LabConsumedProduct[];
+  isRacikan?: boolean;
+  racikanType?: 'Puyer' | 'Kapsul Racikan' | 'Salep Racikan' | 'Sirup Racikan';
+  racikanPackQty?: number;
+  racikanPackUnit?: string;
+  racikanConsumedProducts?: LabConsumedProduct[];
   // Jasa & Fee Petugas Snapshot Fields (POS Multi-Tier & Ledger)
   penerima_role?: ServiceFeeRole;
   wajib_pilih_petugas?: boolean;

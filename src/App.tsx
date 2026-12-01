@@ -6909,7 +6909,14 @@ export default function App() {
             .reduce((s, lp) => s + (Number(lp.qty) || 0) * (Number(i.qty) || 1), 0);
           return sum + matchedLabQty;
         }, 0);
-        const totalOut = directOut + labOut;
+        const racikanOut = enrichedTrx.items.reduce((sum, i) => {
+          if (!i.racikanConsumedProducts || i.racikanConsumedProducts.length === 0) return sum;
+          const matchedRacikQty = i.racikanConsumedProducts
+            .filter((rc) => rc.medicineId === m.id)
+            .reduce((s, rc) => s + (Number(rc.qty) || 0) * (Number(i.qty) || 1), 0);
+          return sum + matchedRacikQty;
+        }, 0);
+        const totalOut = directOut + labOut + racikanOut;
         if (totalOut > 0) {
           const pref = preferredByMedId.get(m.id);
           const updated = pref?.batchNo
@@ -8098,6 +8105,22 @@ export default function App() {
           });
           return;
         }
+        if (it.isRacikan || (it.racikanConsumedProducts && it.racikanConsumedProducts.length > 0)) {
+          (it.racikanConsumedProducts || []).forEach((rc) => {
+            if (!rc.medicineId) return;
+            const qtyRacik = Math.max(0, Number(rc.qty) || 0) * Math.max(1, Number(it.qty) || 1);
+            if (qtyRacik <= 0) return;
+            restoreOneItem(
+              rc.medicineId,
+              rc.medicineName || 'Bahan Racikan',
+              qtyRacik,
+              undefined,
+              undefined,
+              `Pengembalian Stok Bahan Racikan "${it.name}" dari Hapus Penjualan #${trx.id}`
+            );
+          });
+          return;
+        }
         if (it.id.startsWith('JASA-')) return;
         restoreOneItem(it.id, it.name, Number(it.qty) || 0, it.batchNo, it.expDate);
       });
@@ -8730,6 +8753,22 @@ export default function App() {
             undefined,
             undefined,
             `${actionType === 'Batal' ? 'Pembatalan' : 'Retur'} Produk Lab #${refNo}: ${reason}`
+          );
+        });
+        return;
+      }
+      if (it.isRacikan || (it.racikanConsumedProducts && it.racikanConsumedProducts.length > 0)) {
+        (it.racikanConsumedProducts || []).forEach((rc) => {
+          if (!rc.medicineId) return;
+          const qtyRacik = Math.max(0, Number(rc.qty) || 0) * Math.max(1, Number(it.qty) || 1);
+          if (qtyRacik <= 0) return;
+          restoreLine(
+            rc.medicineId,
+            rc.medicineName || 'Bahan Racikan',
+            qtyRacik,
+            undefined,
+            undefined,
+            `${actionType === 'Batal' ? 'Pembatalan' : 'Retur'} Bahan Racikan "${it.name}" #${refNo}: ${reason}`
           );
         });
         return;

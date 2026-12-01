@@ -886,6 +886,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       setPendingConfirmLoadRx(rx);
       return;
     }
+    lastLoadedPrescriptionSigRef.current = null;
+    lastLoadedPrescriptionIdRef.current = null;
     setPendingConfirmLoadRx(null);
     setShowPrescriptionQueueModal(false);
     onSelectPrescriptionFromQueue?.(rx);
@@ -906,12 +908,23 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
   const getCartRequestedSmallQty = (medId: string, cartList: CartItem[]): number => {
     const med = posMedPoolMap.get(medId) || medicines.find((m) => m.id === medId);
-    return cartList
-      .filter((c) => c.id === medId && !c.id.startsWith('JASA-') && !c.id.startsWith('LAB-FEE-'))
+    const directQty = cartList
+      .filter((c) => c.id === medId && !c.id.startsWith('JASA-') && !c.id.startsWith('LAB-FEE-') && !c.isRacikan)
       .reduce((sum, c) => {
         const mult = med ? getMedUnitMultiplier(med, c.unit) : 1;
         return sum + Math.max(0, Number(c.qty) || 0) * mult;
       }, 0);
+    const racikanQty = cartList.reduce((sum, c) => {
+      if (!c.racikanConsumedProducts || c.racikanConsumedProducts.length === 0) return sum;
+      const matched = c.racikanConsumedProducts
+        .filter((rc) => rc.medicineId === medId)
+        .reduce((s, rc) => {
+          const mult = med ? getMedUnitMultiplier(med, rc.unit) : 1;
+          return s + Math.max(0, Number(rc.qty) || 0) * Math.max(1, Number(c.qty) || 1) * mult;
+        }, 0);
+      return sum + matched;
+    }, 0);
+    return directQty + racikanQty;
   };
 
   const validatePosStockForAdd = (
@@ -954,6 +967,22 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     const requestedByMed = new Map<string, { name: string; requested: number }>();
     cart.forEach((item) => {
       if (item.id.startsWith('JASA-') || item.id.startsWith('LAB-FEE-')) return;
+      if (item.racikanConsumedProducts && item.racikanConsumedProducts.length > 0) {
+        item.racikanConsumedProducts.forEach((rc) => {
+          const med = posMedPoolMap.get(rc.medicineId);
+          if (!med) return;
+          const addUnits =
+            Math.max(0, Number(rc.qty) || 0) *
+            Math.max(1, Number(item.qty) || 1) *
+            getMedUnitMultiplier(med, rc.unit);
+          const prev = requestedByMed.get(med.id);
+          requestedByMed.set(med.id, {
+            name: med.name || rc.medicineName,
+            requested: (prev?.requested || 0) + addUnits
+          });
+        });
+        return;
+      }
       const med = posMedPoolMap.get(item.id);
       if (!med) return;
       const addUnits = Math.max(0, Number(item.qty) || 0) * getMedUnitMultiplier(med, item.unit);
@@ -1082,12 +1111,6 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   };
 
   const handleToggleService = (srv: ResolvedTariffItem) => {
-    const exists = cart.some((c) => c.id === srv.id);
-    if (exists) {
-      setCart(cart.filter((c) => c.id !== srv.id));
-      return;
-    }
-
     const rules =
       Array.isArray(srv.fee_recipients) && srv.fee_recipients.length > 0
         ? srv.fee_recipients
@@ -1141,7 +1164,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     };
 
     const newItem = recomputeServiceCartSnapshot(baseItem, initialAllocations, 1);
-    setCart([...cart, newItem]);
+    setCart((prev) => {
+      const exists = prev.some((c) => c.id === srv.id);
+      if (exists) {
+        return prev.filter((c) => c.id !== srv.id);
+      }
+      return [...prev, newItem];
+    });
     setCheckoutValidationError(null);
   };
 
@@ -1351,97 +1380,204 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setShowServiceDropdown(false);
   };
 
+  // Keep latest master data in refs so background cloud/realtime sync of medicines, staff, or feeConfig
+  // NEVER re-triggers the E-Resep loader and wipes out selected Jasa / extra items in the POS cart.
+  const latestMedicinesRef = useRef<Medicine[]>(medicines);
+  latestMedicinesRef.current = medicines;
+  const latestStaffListRef = useRef<Staff[]>(staffList);
+  latestStaffListRef.current = staffList;
+  const latestCurrentFeesRef = useRef<FeeConfig>(currentFees);
+  latestCurrentFeesRef.current = currentFees;
+  const lastLoadedPrescriptionSigRef = useRef<string | null>(null);
+  const lastLoadedPrescriptionIdRef = useRef<string | null>(null);
+
   // Load Incoming E-Prescription from POS Antrian E-Resep / Doctor's SOAP
   useEffect(() => {
-    if (activePrescription) {
-      setPosJalur(activePrescription.isExternalRx ? 'REGULER' : 'KLINIK');
-      setCustomer(activePrescription.patientName || 'Pasien Klinik');
-      setDoctor(activePrescription.doctorName || 'dr. Anis Prima Dewi');
-      setDescription(`E-Resep #${activePrescription.id}`);
+    if (!activePrescription) {
+      lastLoadedPrescriptionSigRef.current = null;
+      lastLoadedPrescriptionIdRef.current = null;
+      return;
+    }
 
-      if (activePrescription.assignedStaff && activePrescription.assignedStaff.length > 0) {
-        setAssignedStaff(activePrescription.assignedStaff);
-      } else if (!activePrescription.isExternalRx) {
-        const foundDoc = staffList.find(
-          (s) => s.role === 'Dokter' || s.name.toLowerCase().includes('dr.')
-        );
-        setAssignedStaff([
-          {
-            staffId: foundDoc?.id || 'STF-02',
-            staffName: activePrescription.doctorName || foundDoc?.name || 'dr. Anis Prima Dewi',
-            role: 'Dokter',
-            fee: currentFees.doctorFee || 20000
-          }
-        ]);
-      } else {
-        setAssignedStaff([]);
-      }
+    const rxSignature = JSON.stringify({
+      id: activePrescription.id,
+      patientName: activePrescription.patientName,
+      doctorName: activePrescription.doctorName,
+      isExternalRx: Boolean(activePrescription.isExternalRx),
+      items: (activePrescription.items || []).map((it) => ({
+        medicineId: it.medicineId,
+        name: it.name,
+        qty: it.qty,
+        unit: it.unit,
+        price: it.price,
+        isRacikan: Boolean(it.isRacikan),
+        racikanName: it.racikanName,
+        racikanType: it.racikanType,
+        racikanIngredients: (it.racikanIngredients || []).map((ing) => ({
+          medicineId: ing.medicineId,
+          name: ing.name,
+          totalQty: ing.totalQty,
+          unit: ing.unit,
+          price: ing.price,
+          hpp: ing.hpp
+        }))
+      }))
+    });
 
-      const loadedCart: CartItem[] = activePrescription.items.flatMap((it, itemIdx) => {
-        if (it.isRacikan && it.racikanIngredients && it.racikanIngredients.length > 0) {
-          const racikanTitle = it.racikanName || it.racikanType || 'Racikan';
-          return it.racikanIngredients.map((ing, ingIdx) => {
-            const med = medicines.find(
+    // Jangan muat ulang / timpa keranjang POS jika E-Resep yang sama sudah dimuat (mencegah item Jasa hilang)
+    if (lastLoadedPrescriptionSigRef.current === rxSignature) {
+      return;
+    }
+
+    const isSameRxUpdated = lastLoadedPrescriptionIdRef.current === activePrescription.id;
+    lastLoadedPrescriptionSigRef.current = rxSignature;
+    lastLoadedPrescriptionIdRef.current = activePrescription.id;
+
+    const medsPool = latestMedicinesRef.current;
+    const staffPool = latestStaffListRef.current;
+    const feesSnapshot = latestCurrentFeesRef.current;
+
+    setPosJalur(activePrescription.isExternalRx ? 'REGULER' : 'KLINIK');
+    setCustomer(activePrescription.patientName || 'Pasien Klinik');
+    setDoctor(activePrescription.doctorName || 'dr. Anis Prima Dewi');
+    setDescription(`E-Resep #${activePrescription.id}`);
+
+    if (activePrescription.assignedStaff && activePrescription.assignedStaff.length > 0) {
+      setAssignedStaff(activePrescription.assignedStaff);
+    } else if (!activePrescription.isExternalRx) {
+      const foundDoc = staffPool.find(
+        (s) => s.role === 'Dokter' || s.name.toLowerCase().includes('dr.')
+      );
+      setAssignedStaff([
+        {
+          staffId: foundDoc?.id || 'STF-02',
+          staffName: activePrescription.doctorName || foundDoc?.name || 'dr. Anis Prima Dewi',
+          role: 'Dokter',
+          fee: feesSnapshot.doctorFee || 20000
+        }
+      ]);
+    } else {
+      setAssignedStaff([]);
+    }
+
+    const priceTier = activePrescription.isExternalRx ? 'Harga Jual 1' : 'Harga Jual 2';
+
+    const loadedCart: CartItem[] = activePrescription.items.flatMap((it, itemIdx) => {
+      if (it.isRacikan || (it.racikanIngredients && it.racikanIngredients.length > 0)) {
+        const racikanLabel =
+          (it.racikanName || '').trim() ||
+          (it.name || '').replace(/\s*\[.*\]\s*$/, '').trim() ||
+          it.racikanType ||
+          'Puyer Racikan';
+
+        const consumedIngredients: LabConsumedProduct[] = (it.racikanIngredients || []).map(
+          (ing, ingIdx) => {
+            const med = medsPool.find(
               (m) =>
                 m.id === ing.medicineId ||
                 m.name.toLowerCase().trim() === ing.name.toLowerCase().trim()
             );
             const targetUnit = ing.unit || med?.satuanKecil || med?.unit || 'Tablet';
-            const p =
-              ing.price > 0
-                ? ing.price
+            const unitPrice =
+              Number(ing.price) > 0
+                ? Number(ing.price)
                 : med
-                ? resolvePrice(med, 'Harga Jual 2', targetUnit)
+                ? resolvePrice(med, priceTier, targetUnit)
                 : 0;
-            const itemQty = Math.max(1, Number(ing.totalQty) || 1);
-            const tuslahFee = ingIdx === 0 ? 2000 : 0;
+            const ingQty = Number(ing.totalQty) > 0 ? Number(ing.totalQty) : 1;
+            const unitHpp = ing.hpp ?? med?.hpp ?? 0;
 
             return {
-              id: med?.id || ing.medicineId || `EXT-RACIK-${itemIdx}-${ingIdx}`,
-              name: `${ing.name} [Racikan: ${racikanTitle}]`,
-              qty: itemQty,
+              medicineId: med?.id || ing.medicineId || `EXT-RACIK-${itemIdx}-${ingIdx}`,
+              medicineName: ing.name || med?.name || 'Bahan Racikan',
+              qty: ingQty,
               unit: targetUnit,
-              tuslah: tuslahFee,
-              price: p,
-              discount: 0,
-              subtotal: p * itemQty + tuslahFee,
-              hpp: ing.hpp ?? med?.hpp ?? 0
+              unitPrice,
+              hpp: unitHpp
             };
-          });
-        }
-
-        const med = medicines.find(
-          (m) =>
-            m.id === it.medicineId ||
-            m.name.toLowerCase().trim() === it.name.toLowerCase().trim() ||
-            m.name.toLowerCase().includes(it.name.toLowerCase().trim())
+          }
         );
 
-        const targetUnit = it.unit || med?.satuanKecil || med?.unit || 'Strip';
-        const priceTier = activePrescription.isExternalRx ? 'Harga Jual 1' : 'Harga Jual 2';
-        const p = med
-          ? resolvePrice(med, priceTier, targetUnit)
-          : Number(it.price) || 0;
-        const itemQty = Math.max(1, Number(it.qty) || 1);
+        const totalIngredientsPrice =
+          consumedIngredients.length > 0
+            ? Math.round(
+                consumedIngredients.reduce(
+                  (sum, rc) => sum + (Number(rc.unitPrice) || 0) * (Number(rc.qty) || 0),
+                  0
+                )
+              )
+            : Math.max(0, Math.round((Number(it.price) || 0) * Math.max(1, Number(it.qty) || 1)));
+
+        const totalIngredientsHpp = consumedIngredients.reduce(
+          (sum, rc) => sum + (Number(rc.hpp) || 0) * (Number(rc.qty) || 0),
+          0
+        );
+
+        const packQty = Math.max(1, Math.round(Number(it.qty) || 1));
+        const packUnit = (it.unit || 'Bungkus').trim();
 
         return [
           {
-            id: med?.id || it.medicineId || `EXT-MED-${itemIdx + 1}`,
-            name: it.name,
-            qty: itemQty,
-            unit: targetUnit,
-            tuslah: 1000, // standard tuslah per prescription item
-            price: p,
+            id:
+              it.medicineId && it.medicineId.startsWith('RACIKAN-')
+                ? it.medicineId
+                : `RACIKAN-${activePrescription.id}-${itemIdx + 1}`,
+            name: racikanLabel,
+            qty: 1,
+            unit: `${packQty} ${packUnit}`,
+            tuslah: 0,
+            price: totalIngredientsPrice,
             discount: 0,
-            subtotal: p * itemQty + 1000,
-            hpp: med?.hpp || 0
+            subtotal: totalIngredientsPrice,
+            hpp: totalIngredientsHpp,
+            isRacikan: true,
+            racikanType: it.racikanType || 'Puyer',
+            racikanPackQty: packQty,
+            racikanPackUnit: packUnit,
+            racikanConsumedProducts:
+              consumedIngredients.length > 0 ? consumedIngredients : undefined
           }
         ];
-      });
+      }
 
+      const med = medsPool.find(
+        (m) =>
+          m.id === it.medicineId ||
+          m.name.toLowerCase().trim() === it.name.toLowerCase().trim() ||
+          m.name.toLowerCase().includes(it.name.toLowerCase().trim())
+      );
+
+      const targetUnit = it.unit || med?.satuanKecil || med?.unit || 'Strip';
+      const p = med ? resolvePrice(med, priceTier, targetUnit) : Number(it.price) || 0;
+      const itemQty = Math.max(1, Number(it.qty) || 1);
+
+      return [
+        {
+          id: med?.id || it.medicineId || `EXT-MED-${itemIdx + 1}`,
+          name: it.name,
+          qty: itemQty,
+          unit: targetUnit,
+          tuslah: 1000, // standard tuslah per prescription item
+          price: p,
+          discount: 0,
+          subtotal: p * itemQty + 1000,
+          hpp: med?.hpp || 0
+        }
+      ];
+    });
+
+    if (isSameRxUpdated) {
+      // Pertahankan item Jasa Layanan / Biaya Lab yang sudah dipilih kasir saat resep yang sama diperbarui
+      setCart((prev) => {
+        const preservedManual = prev.filter(
+          (c) => isJasaCartItem(c) || c.id.startsWith('LAB-FEE-')
+        );
+        return [...loadedCart, ...preservedManual];
+      });
+    } else {
       setCart(loadedCart);
     }
-  }, [activePrescription, medicines, staffList, currentFees]);
+  }, [activePrescription]);
 
   const handleMedSelect = (med: Medicine) => {
     const defUnit = med.satuanKecil || med.unit || 'Strip';
@@ -1626,7 +1762,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       hpp: med.hpp || 2000
     };
 
-    setCart([...cart, newItem]);
+    setCart((prev) => [...prev, newItem]);
     setCheckoutValidationError(null);
 
     // Reset line inputs
@@ -1640,7 +1776,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   };
 
   const handleRemoveItem = (idx: number) => {
-    setCart(cart.filter((_, i) => i !== idx));
+    setCart((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const cartSubtotal = cart.reduce((acc, i) => acc + i.subtotal, 0);
@@ -1931,10 +2067,40 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         });
       });
 
+    // 3. Mutasi stok otomatis untuk bahan obat penyusun Puyer / Racikan yang diringkas menjadi 1 baris di POS
+    cart
+      .filter((c) => c.isRacikan && c.racikanConsumedProducts && c.racikanConsumedProducts.length > 0)
+      .forEach((c) => {
+        (c.racikanConsumedProducts || []).forEach((rc) => {
+          const med = medicines.find((m) => m.id === rc.medicineId);
+          if (!med) return;
+          const deductQty = Math.max(0, Number(rc.qty) || 0) * Math.max(1, Number(c.qty) || 1);
+          if (deductQty <= 0) return;
+          newMutations.push({
+            id: `MUT-RCK-${Date.now()}-${Math.random().toString().slice(2, 6)}`,
+            date: today,
+            time: nowClock,
+            medicineId: med.id,
+            medicineName: rc.medicineName || med.name,
+            refNo: newTrxId,
+            type: posJalur === 'KLINIK' ? 'RESEP_DOKTER' : 'PENJUALAN',
+            inQty: 0,
+            outQty: deductQty,
+            balance: getNextBalance(med.id, deductQty),
+            ket: `Bahan Racikan "${c.name}" (${resolvedCustomerName})`,
+            petugas: currentCashierName,
+            branchId,
+            hpp: (rc.hpp || med.hpp || 0) * deductQty
+          });
+        });
+      });
+
     onSaveTransaction(newTrx, newMutations);
     setLastFinishedTrx(newTrx);
 
     // Reset Form
+    lastLoadedPrescriptionSigRef.current = null;
+    lastLoadedPrescriptionIdRef.current = null;
     setCart([]);
     setCustomer('');
     setAssignedStaff([]);
@@ -2317,6 +2483,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  lastLoadedPrescriptionSigRef.current = null;
+                  lastLoadedPrescriptionIdRef.current = null;
                   onClearActivePrescription();
                   setCart([]);
                   setCustomer('');
@@ -3026,8 +3194,19 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 const { totalServiceFee, facilityShare } = isJasa
                   ? calculateFacilityShareForCartItem(item)
                   : { totalServiceFee: 0, facilityShare: 0 };
-                const isStockBlocked = !isJasa && !item.id.startsWith('LAB-FEE-') && insufficientStockIdSet.has(item.id);
-                const matchedMedInCart = !isJasa && !item.id.startsWith('LAB-FEE-') ? posMedPoolMap.get(item.id) : undefined;
+                const isStockBlocked =
+                  !isJasa &&
+                  !item.id.startsWith('LAB-FEE-') &&
+                  (insufficientStockIdSet.has(item.id) ||
+                    Boolean(
+                      item.racikanConsumedProducts?.some((rc) =>
+                        insufficientStockIdSet.has(rc.medicineId)
+                      )
+                    ));
+                const matchedMedInCart =
+                  !isJasa && !item.id.startsWith('LAB-FEE-') && !item.isRacikan
+                    ? posMedPoolMap.get(item.id)
+                    : undefined;
 
                 return (
                   <tr
@@ -3039,6 +3218,16 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                     <td className="p-2.5 border-r font-bold text-slate-900">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span>{item.name}</span>
+                        {item.isRacikan && (
+                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
+                            {item.racikanType || 'Puyer'}
+                          </span>
+                        )}
+                        {isStockBlocked && item.isRacikan && (
+                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-700 border border-rose-200 shrink-0">
+                            Stok Bahan Kurang · Diblokir
+                          </span>
+                        )}
                         {isStockBlocked && matchedMedInCart && (
                           <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-700 border border-rose-200 shrink-0">
                             Stok {matchedMedInCart.stock} {matchedMedInCart.satuanKecil || matchedMedInCart.unit} · Diblokir
