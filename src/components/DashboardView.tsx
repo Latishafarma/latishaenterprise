@@ -745,7 +745,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* ========================================================================= */}
       {/* GRAFIK PERBANDINGAN PENDAPATAN HARIAN (REGULER, KLINIK, FAKTUR MITRA)    */}
+      {/* Khusus Dashboard APJ / Owner                                             */}
       {/* ========================================================================= */}
+      {isOwnerAdmin && (
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-4">
           <div className="space-y-1">
@@ -1036,6 +1038,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         </div>
       </div>
+      )}
 
       {/* ========================================================================= */}
       {/* FITUR 1: MODUL NOTIFIKASI OTOMATIS OBAT KEDALUWARSA (< 3 BULAN)         */}

@@ -88,13 +88,13 @@ interface StockCardViewProps {
 
 const MUTATION_TYPE_LABELS: { value: string; label: string }[] = [
   { value: 'SEMUA', label: 'Semua Jenis Mutasi' },
-  { value: 'STOK_AWAL', label: 'Stok Awal' },
+  { value: 'STOK_AWAL', label: 'Stok Awal (Opname Awal)' },
   { value: 'PEMBELIAN', label: 'Pembelian PBF' },
   { value: 'MASUK_KONSINYASI', label: 'Masuk Konsinyasi (Titipan)' },
   { value: 'PENJUALAN', label: 'Penjualan POS / Faktur' },
   { value: 'BATAL_JUAL', label: 'Batal / Hapus Penjualan' },
   { value: 'PENYESUAIAN', label: 'Penyesuaian / Retur Jual' },
-  { value: 'STOK_OPNAME', label: 'Stok Opname' },
+  { value: 'STOK_OPNAME', label: 'Stok Opname (Semua Jenis)' },
   { value: 'BATAL_OPNAME', label: 'Batal / Hapus Opname' },
   { value: 'BATAL_BELI', label: 'Batal / Hapus Pembelian' },
   { value: 'RETUR PEMBELIAN', label: 'Retur Pembelian' },
@@ -286,6 +286,14 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
   const [stockCardTableInput, setStockCardTableInput] = useState(
     () => getSupabaseConfig().stockCardTable || DEFAULT_STOCK_CARD_TABLE
   );
+  const hasAutoSyncedOnMountRef = useRef(false);
+
+  // Silent background refresh when opening Mutasi & Kartu Stok so newly approved opname/sales mutations always appear immediately
+  useEffect(() => {
+    if (hasAutoSyncedOnMountRef.current || isDemoSandbox || !onSyncSupabase) return;
+    hasAutoSyncedOnMountRef.current = true;
+    onSyncSupabase().catch(() => {});
+  }, [isDemoSandbox, onSyncSupabase]);
 
   // Bulk Selection & Delete States (APJ / Owner)
   const [selectedMutIds, setSelectedMutIds] = useState<string[]>([]);
@@ -315,7 +323,16 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
       }
       if (startDate && m.date < startDate) return false;
       if (endDate && m.date > endDate) return false;
-      if (typeFilter !== 'SEMUA' && m.type !== typeFilter) return false;
+      if (typeFilter !== 'SEMUA') {
+        if (typeFilter === 'STOK_OPNAME') {
+          const isStokAwalFromOpname =
+            m.type === 'STOK_AWAL' &&
+            (/^SO-/i.test(m.refNo || '') || /opname/i.test(m.ket || ''));
+          if (m.type !== 'STOK_OPNAME' && !isStokAwalFromOpname) return false;
+        } else if (m.type !== typeFilter) {
+          return false;
+        }
+      }
       if (q) {
         const med = medicineById.get(m.medicineId);
         const batchInfo = resolvedBatchByMutId.get(m.id);

@@ -874,6 +874,43 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     setShowMedDropdown(false);
   };
 
+  // Keep open invoice item stock & metadata synchronized with live `medicines` prop (POS / Opname / Purchase / Realtime)
+  useEffect(() => {
+    if (invoiceItems.length === 0 || medicines.length === 0) return;
+    const medById = new Map(medicines.map((m) => [m.id, m]));
+    setInvoiceItems((prev) => {
+      let anyChanged = false;
+      const next = prev.map((it) => {
+        const live = medById.get(it.medicineId);
+        if (!live) return it;
+        const liveStock = live.stock;
+        const liveName = live.name;
+        const liveKekuatan = live.kekuatan || '-';
+        const liveBatch = live.batchNo || '-';
+        const liveExp = live.expDate || '';
+        if (
+          it.availableStock !== liveStock ||
+          it.name !== liveName ||
+          it.kekuatan !== liveKekuatan ||
+          it.batchNo !== liveBatch ||
+          it.expDate !== liveExp
+        ) {
+          anyChanged = true;
+          return {
+            ...it,
+            availableStock: liveStock,
+            name: liveName,
+            kekuatan: liveKekuatan,
+            batchNo: liveBatch,
+            expDate: liveExp
+          };
+        }
+        return it;
+      });
+      return anyChanged ? next : prev;
+    });
+  }, [medicines, invoiceItems.length]);
+
   const handleAddItemToInvoice = () => {
     let med = medicines.find((m) => m.id === selectedMedId);
     if (!med && medSearchQuery.trim()) {

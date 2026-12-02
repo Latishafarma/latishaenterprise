@@ -56,6 +56,7 @@ import { PaginationControls } from './PaginationControls';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import {
+  ATTENDANCE_STORAGE_KEY,
   ATTENDANCE_UPDATED_EVENT,
   formatIsoToIdDate,
   formatMinutesDuration,
@@ -63,12 +64,13 @@ import {
   syncAllAttendanceWithSupabase
 } from '../utils/attendanceService';
 import {
+  PAYROLL_CONFIG_STORAGE_KEY,
   PAYROLL_CONFIG_UPDATED_EVENT,
   PAYROLL_ROLE_LIST,
   buildStaffPayrollSummary,
   loadLocalPayrollConfig
 } from '../utils/payrollService';
-import { isDemoMode } from '../utils/demoSandbox';
+import { getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
 import { isJasaCartItem } from '../utils/transactionPrintHelper';
 import {
   loadLocalFeeLedger,
@@ -77,6 +79,7 @@ import {
 } from '../utils/serviceFeeHelper';
 import { getDeletedIdsSet } from '../utils/deletionRegistry';
 import {
+  ACCOUNTING_ENTRIES_STORAGE_KEY,
   ACCOUNTING_ENTRIES_UPDATED_EVENT,
   computeAutoNonModalRevenues,
   loadLocalAccountingEntries,
@@ -196,13 +199,25 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     const onAttendanceUpdate = () => setAttendanceRecords(loadLocalAttendanceRecords());
     const onPayrollUpdate = () => setPayrollRefreshTick((t) => t + 1);
     const onAccountingUpdate = () => setAccountingEntries(loadLocalAccountingEntries());
+    const onStorageSync = (e: StorageEvent) => {
+      if (!e.key) return;
+      if (e.key === getScopedStorageKey(ATTENDANCE_STORAGE_KEY)) {
+        onAttendanceUpdate();
+      } else if (e.key === getScopedStorageKey(PAYROLL_CONFIG_STORAGE_KEY)) {
+        onPayrollUpdate();
+      } else if (e.key === getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY)) {
+        onAccountingUpdate();
+      }
+    };
     window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceUpdate);
     window.addEventListener(PAYROLL_CONFIG_UPDATED_EVENT, onPayrollUpdate);
     window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, onAccountingUpdate);
+    window.addEventListener('storage', onStorageSync);
     return () => {
       window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceUpdate);
       window.removeEventListener(PAYROLL_CONFIG_UPDATED_EVENT, onPayrollUpdate);
       window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, onAccountingUpdate);
+      window.removeEventListener('storage', onStorageSync);
     };
   }, []);
 

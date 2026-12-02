@@ -475,7 +475,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     historyStartDate,
     historyEndDate,
     historyRefreshTick,
-    opnameRecords.length
+    opnameRecords,
+    stockMutations.length
   ]);
 
   const totalHistoryItems = useServerHistoryPagination
@@ -1342,6 +1343,53 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     serverRefreshTick,
     remoteLockedFilterKey
   ]);
+
+  // Keep server-paginated medicines synchronized immediately when live `medicines` adds/deletes/updates rows
+  const prevLiveOpnameMedicinesRef = useRef<Medicine[]>(medicines);
+  useEffect(() => {
+    if (prevLiveOpnameMedicinesRef.current === medicines) return;
+    const prevById = new Map(prevLiveOpnameMedicinesRef.current.map((m) => [m.id, m]));
+    const nextById = new Map(medicines.map((m) => [m.id, m]));
+    prevLiveOpnameMedicinesRef.current = medicines;
+    if (!useServerPagination) return;
+
+    let hasStructuralChange = false;
+    const deletedIds = new Set<string>();
+    for (const prevId of prevById.keys()) {
+      if (!nextById.has(prevId)) {
+        deletedIds.add(prevId);
+        hasStructuralChange = true;
+      }
+    }
+    for (const nextMed of medicines) {
+      const prevMed = prevById.get(nextMed.id);
+      if (!prevMed) {
+        hasStructuralChange = true;
+        break;
+      }
+      if (
+        prevMed.category !== nextMed.category ||
+        prevMed.rack !== nextMed.rack
+      ) {
+        hasStructuralChange = true;
+        break;
+      }
+    }
+
+    if (deletedIds.size > 0) {
+      setServerMedicines((prevRows) => {
+        const filtered = prevRows.filter((row) => !deletedIds.has(row.id));
+        return filtered.length !== prevRows.length ? filtered : prevRows;
+      });
+    }
+
+    if (hasStructuralChange && viewMode === 'live' && statusFilter !== 'PRIORITY_NEGATIVE') {
+      const timer = window.setTimeout(() => {
+        setServerRefreshTick((t) => t + 1);
+      }, 400);
+      return () => window.clearTimeout(timer);
+    }
+  }, [medicines, useServerPagination, viewMode, statusFilter]);
 
   // Local fallback filter (used ONLY when offline / Demo Sandbox, then sliced to active page before reconciliation!)
   const localFilteredMedicines = useMemo(() => {

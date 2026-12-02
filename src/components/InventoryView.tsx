@@ -1057,31 +1057,75 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   useEffect(() => {
     if (prevLiveMedicinesRef.current === medicines) return;
     const prevById = new Map(prevLiveMedicinesRef.current.map((item) => [item.id, item]));
+    const nextById = new Map(medicines.map((item) => [item.id, item]));
     prevLiveMedicinesRef.current = medicines;
     if (!useServerPagination) return;
 
     const changedLiveMap = new Map<string, Medicine>();
+    let hasAdditions = false;
+    let hasFilterRelevantChange = false;
+    const hasActiveFilterOrSort =
+      stockStatusFilter !== 'SEMUA' || categoryFilter !== 'SEMUA' || Boolean(sortBy);
+
     for (const nextItem of medicines) {
       const prevItem = prevById.get(nextItem.id);
-      if (prevItem !== nextItem) {
+      if (!prevItem) {
+        hasAdditions = true;
         changedLiveMap.set(nextItem.id, nextItem);
+      } else if (prevItem !== nextItem) {
+        changedLiveMap.set(nextItem.id, nextItem);
+        if (
+          hasActiveFilterOrSort &&
+          (prevItem.stock !== nextItem.stock ||
+            prevItem.minStock !== nextItem.minStock ||
+            prevItem.category !== nextItem.category ||
+            prevItem.expDate !== nextItem.expDate ||
+            prevItem.name !== nextItem.name ||
+            prevItem.hpp !== nextItem.hpp ||
+            prevItem.sellPrice !== nextItem.sellPrice ||
+            prevItem.sellPriceKlinik !== nextItem.sellPriceKlinik ||
+            prevItem.sellPriceMitra !== nextItem.sellPriceMitra)
+        ) {
+          hasFilterRelevantChange = true;
+        }
       }
     }
-    if (changedLiveMap.size === 0) return;
+
+    const deletedIds = new Set<string>();
+    for (const prevId of prevById.keys()) {
+      if (!nextById.has(prevId)) {
+        deletedIds.add(prevId);
+      }
+    }
+
+    if (changedLiveMap.size === 0 && deletedIds.size === 0) return;
 
     setServerMedicines((prevRows) => {
-      let anyUpdated = false;
-      const nextRows = prevRows.map((row) => {
+      let anyChanged = false;
+      const nextRows: Medicine[] = [];
+      for (const row of prevRows) {
+        if (deletedIds.has(row.id)) {
+          anyChanged = true;
+          continue;
+        }
         const updated = changedLiveMap.get(row.id);
         if (updated) {
-          anyUpdated = true;
-          return updated;
+          anyChanged = true;
+          nextRows.push(updated);
+        } else {
+          nextRows.push(row);
         }
-        return row;
-      });
-      return anyUpdated ? nextRows : prevRows;
+      }
+      return anyChanged ? nextRows : prevRows;
     });
-  }, [medicines, useServerPagination]);
+
+    if (hasAdditions || deletedIds.size > 0 || hasFilterRelevantChange) {
+      const timer = window.setTimeout(() => {
+        setServerRefreshTick((t) => t + 1);
+      }, 350);
+      return () => window.clearTimeout(timer);
+    }
+  }, [medicines, useServerPagination, stockStatusFilter, categoryFilter, sortBy]);
 
   // Local fallback filter & pagination (Demo Sandbox / Supabase Offline)
   const localFilteredMedicines = useMemo(() => {

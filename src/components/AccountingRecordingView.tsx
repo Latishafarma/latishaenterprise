@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { AccountingEntry, AccountingEntryType, StaffFeeLedgerEntry, Transaction } from '../types';
 import {
+  ACCOUNTING_ENTRIES_STORAGE_KEY,
   ACCOUNTING_ENTRIES_UPDATED_EVENT,
   ACCOUNTING_PAYMENT_METHODS,
   CustomAccountingCategoriesMap,
@@ -37,7 +38,7 @@ import {
   syncAllAccountingEntriesWithSupabase,
   upsertAccountingEntryToSupabase
 } from '../utils/accountingEntryService';
-import { isDemoMode } from '../utils/demoSandbox';
+import { getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
 import { loadLocalFeeLedger, reconcileFeeLedgerWithTransactions } from '../utils/serviceFeeHelper';
 
 interface AccountingRecordingViewProps {
@@ -138,7 +139,13 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   // Background non-blocking sync on mount (skipped in Demo Mode)
   useEffect(() => {
     const handleExternalUpdate = () => setEntries(loadLocalAccountingEntries());
+    const handleStorageSync = (e: StorageEvent) => {
+      if (e.key === getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY)) {
+        setEntries(loadLocalAccountingEntries());
+      }
+    };
     window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
+    window.addEventListener('storage', handleStorageSync);
 
     if (!isDemoMode()) {
       let cancelled = false;
@@ -152,11 +159,13 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       return () => {
         cancelled = true;
         window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
+        window.removeEventListener('storage', handleStorageSync);
       };
     }
 
     return () => {
       window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
+      window.removeEventListener('storage', handleStorageSync);
     };
   }, []);
 

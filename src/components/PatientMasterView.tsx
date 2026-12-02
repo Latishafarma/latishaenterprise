@@ -167,6 +167,80 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
     serverRefreshTick
   ]);
 
+  // Keep server-paginated rows in sync immediately whenever live `patients` changes externally
+  // (e.g., Check-In, Online Registration, RME, SatuSehat IHS update, Realtime, or cross-tab sync)
+  const prevLivePatientsRef = React.useRef<Patient[]>(patients);
+  useEffect(() => {
+    if (prevLivePatientsRef.current === patients) return;
+    const getPatientKey = (p: Patient) => String(p.dbId || p.id || p.noRm || '').trim();
+    const prevByKey = new Map<string, Patient>();
+    prevLivePatientsRef.current.forEach((p) => {
+      const k = getPatientKey(p);
+      if (k) prevByKey.set(k, p);
+    });
+    const nextByKey = new Map<string, Patient>();
+    patients.forEach((p) => {
+      const k = getPatientKey(p);
+      if (k) nextByKey.set(k, p);
+    });
+    prevLivePatientsRef.current = patients;
+    if (!useServerPagination) return;
+
+    const changedMap = new Map<string, Patient>();
+    let hasAdditions = false;
+    for (const nextP of patients) {
+      const k = getPatientKey(nextP);
+      if (!k) continue;
+      const prevP = prevByKey.get(k);
+      if (!prevP) {
+        hasAdditions = true;
+        changedMap.set(k, nextP);
+        if (nextP.id) changedMap.set(String(nextP.id).trim(), nextP);
+      } else if (prevP !== nextP) {
+        changedMap.set(k, nextP);
+        if (nextP.id) changedMap.set(String(nextP.id).trim(), nextP);
+      }
+    }
+
+    const deletedKeys = new Set<string>();
+    for (const [prevK, prevP] of prevByKey.entries()) {
+      if (!nextByKey.has(prevK)) {
+        deletedKeys.add(prevK);
+        if (prevP.id) deletedKeys.add(String(prevP.id).trim());
+      }
+    }
+
+    if (changedMap.size === 0 && deletedKeys.size === 0) return;
+
+    setServerPatients((prevRows) => {
+      let anyChanged = false;
+      const nextRows: Patient[] = [];
+      for (const row of prevRows) {
+        const rk = getPatientKey(row);
+        const rid = String(row.id || '').trim();
+        if (deletedKeys.has(rk) || (rid && deletedKeys.has(rid))) {
+          anyChanged = true;
+          continue;
+        }
+        const updated = changedMap.get(rk) || (rid ? changedMap.get(rid) : undefined);
+        if (updated) {
+          anyChanged = true;
+          nextRows.push(updated);
+        } else {
+          nextRows.push(row);
+        }
+      }
+      return anyChanged ? nextRows : prevRows;
+    });
+
+    if (hasAdditions || deletedKeys.size > 0) {
+      const timer = window.setTimeout(() => {
+        triggerServerRefresh();
+      }, 350);
+      return () => window.clearTimeout(timer);
+    }
+  }, [patients, useServerPagination, triggerServerRefresh]);
+
   // Local fallback filtering & pagination when Supabase is offline or Demo Sandbox is active
   const dedupedLocalPatients = useMemo(() => {
     if (useServerPagination) return [];

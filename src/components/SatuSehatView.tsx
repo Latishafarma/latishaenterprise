@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -208,8 +208,9 @@ export const SatuSehatView: React.FC<SatuSehatViewProps> = ({
     }
   };
 
-  const displayedLookupPatients = isDemoSandbox || !isSupabaseConfigured
-    ? patients
+  const displayedLookupPatients = useMemo(() => {
+    if (isDemoSandbox || !isSupabaseConfigured) {
+      return patients
         .filter((p) => {
           const q = debouncedPatientQuery.toLowerCase();
           if (!q) return true;
@@ -219,8 +220,20 @@ export const SatuSehatView: React.FC<SatuSehatViewProps> = ({
             (p.noRm || p.id).toLowerCase().includes(q)
           );
         })
-        .slice(0, 25)
-    : lookupPatients;
+        .slice(0, 25);
+    }
+    const liveByKey = new Map<string, Patient>();
+    patients.forEach((p) => {
+      if (p.dbId) liveByKey.set(String(p.dbId).trim(), p);
+      if (p.id) liveByKey.set(String(p.id).trim(), p);
+    });
+    return lookupPatients.map((row) => {
+      const live =
+        (row.dbId ? liveByKey.get(String(row.dbId).trim()) : undefined) ||
+        (row.id ? liveByKey.get(String(row.id).trim()) : undefined);
+      return live ? { ...row, ...live } : row;
+    });
+  }, [isDemoSandbox, isSupabaseConfigured, patients, debouncedPatientQuery, lookupPatients]);
 
   return (
     <div className="space-y-4">

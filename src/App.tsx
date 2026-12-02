@@ -1952,16 +1952,30 @@ export default function App() {
     ((sourceMeds: Medicine[], targetMedIds?: Set<string>, sourceLabel?: string) => number) | null
   >(null);
 
+  const tabInstanceIdRef = React.useRef<string>(
+    `TAB-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const globalSyncChannelRef = React.useRef<BroadcastChannel | null>(null);
+  const notifyCrossTabStateSync = useCallback((baseKey: string) => {
+    try {
+      globalSyncChannelRef.current?.postMessage({
+        senderId: tabInstanceIdRef.current,
+        key: baseKey
+      });
+    } catch {}
+  }, []);
+
   const persistTransactionsNow = useCallback((nextList: Transaction[]) => {
     transactionsRef.current = nextList;
     prevPersistedRefs.current['latisha_transactions'] = nextList;
     pendingPersistMapRef.current.delete('latisha_transactions');
     try {
       demoSetItem('latisha_transactions', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_transactions');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_transactions:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistPrescriptionsNow = useCallback((nextList: EPrescription[]) => {
     prescriptionsRef.current = nextList;
@@ -1969,10 +1983,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_prescriptions');
     try {
       demoSetItem('latisha_prescriptions', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_prescriptions');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_prescriptions:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistRmeNow = useCallback((nextList: RMERecord[]) => {
     rmeRecordsRef.current = nextList;
@@ -1980,10 +1995,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_rme_records');
     try {
       demoSetItem('latisha_rme_records', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_rme_records');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_rme_records:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistOpnameNow = useCallback((nextList: StockOpnameRecord[]) => {
     opnameRecordsRef.current = nextList;
@@ -1991,10 +2007,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_stock_opname_records');
     try {
       demoSetItem('latisha_stock_opname_records', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_stock_opname_records');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_stock_opname_records:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistCashierShiftsNow = useCallback((nextList: CashierShiftSession[]) => {
     cashierShiftsRef.current = nextList;
@@ -2002,10 +2019,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_cashier_shifts');
     try {
       demoSetItem('latisha_cashier_shifts', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_cashier_shifts');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_cashier_shifts:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistPurchaseOrdersNow = useCallback((nextList: PurchaseOrder[]) => {
     purchaseOrdersRef.current = nextList;
@@ -2013,10 +2031,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_purchase_orders');
     try {
       demoSetItem('latisha_purchase_orders', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_purchase_orders');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_purchase_orders:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistDisposalRecordsNow = useCallback((nextList: ProductDisposalRecord[]) => {
     disposalRecordsRef.current = nextList;
@@ -2024,10 +2043,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_product_disposal_history');
     try {
       demoSetItem('latisha_product_disposal_history', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_product_disposal_history');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_product_disposal_history:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistPurchaseReturnsNow = useCallback((nextList: PurchaseReturnRecord[]) => {
     purchaseReturnsRef.current = nextList;
@@ -2035,10 +2055,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_purchase_returns');
     try {
       demoSetItem('latisha_purchase_returns', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_purchase_returns');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_purchase_returns:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistMarketingCampaignsNow = useCallback((nextList: MarketingCampaign[]) => {
     marketingCampaignsRef.current = nextList;
@@ -2046,17 +2067,19 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_marketing_campaigns');
     try {
       demoSetItem('latisha_marketing_campaigns', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_marketing_campaigns');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_marketing_campaigns:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistFeeLedgerNow = useCallback((nextList: StaffFeeLedgerEntry[]) => {
     feeLedgerRef.current = nextList;
     prevPersistedRefs.current['latisha_fee_ledger'] = nextList;
     pendingPersistMapRef.current.delete('latisha_fee_ledger');
     saveLocalFeeLedger(nextList);
-  }, []);
+    notifyCrossTabStateSync('latisha_fee_ledger');
+  }, [notifyCrossTabStateSync]);
 
   const persistLabRecordsNow = useCallback((nextList: LabTestRecord[]) => {
     labRecordsRef.current = nextList;
@@ -2064,10 +2087,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_lab_records');
     try {
       demoSetItem('latisha_lab_records', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_lab_records');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_lab_records:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistStockMutationsNow = useCallback((nextList: StockMutation[]) => {
     stockMutationsRef.current = nextList;
@@ -2075,10 +2099,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_stock_mutations');
     try {
       demoSetItem('latisha_stock_mutations', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_stock_mutations');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_stock_mutations:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistMorbidityReportsNow = useCallback((nextList: MedicalMorbidityReportRecord[]) => {
     morbidityReportsRef.current = nextList;
@@ -2086,10 +2111,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_morbidity_reports');
     try {
       demoSetItem('latisha_morbidity_reports', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_morbidity_reports');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_morbidity_reports:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistSuppliersNow = useCallback((nextList: Supplier[]) => {
     suppliersRef.current = nextList;
@@ -2097,10 +2123,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_suppliers');
     try {
       demoSetItem('latisha_suppliers', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_suppliers');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_suppliers:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistMitraListNow = useCallback((nextList: Mitra[]) => {
     mitraListRef.current = nextList;
@@ -2108,10 +2135,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_mitra');
     try {
       demoSetItem('latisha_mitra', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_mitra');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_mitra:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistPurchaseInvoicesNow = useCallback((nextList: PurchaseInvoice[]) => {
     purchaseInvoicesRef.current = nextList;
@@ -2119,10 +2147,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_purchase_invoices');
     try {
       demoSetItem('latisha_purchase_invoices', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_purchase_invoices');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_purchase_invoices:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistMitraOrdersNow = useCallback((nextList: MitraOrder[]) => {
     mitraOrdersRef.current = nextList;
@@ -2130,10 +2159,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_mitra_orders');
     try {
       demoSetItem('latisha_mitra_orders', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_mitra_orders');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_mitra_orders:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistTransfersNow = useCallback((nextList: StockTransfer[]) => {
     transfersRef.current = nextList;
@@ -2141,10 +2171,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_transfers');
     try {
       demoSetItem('latisha_transfers', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_transfers');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_transfers:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const persistBranchesNow = useCallback((nextList: Branch[]) => {
     branchesRef.current = nextList;
@@ -2152,10 +2183,11 @@ export default function App() {
     pendingPersistMapRef.current.delete('latisha_branches');
     try {
       demoSetItem('latisha_branches', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_branches');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_branches:', err);
     }
-  }, []);
+  }, [notifyCrossTabStateSync]);
 
   const pruneFeeLedgerWithTransactions = useCallback(
     (txList: Transaction[], isAuthoritative: boolean) => {
@@ -2304,6 +2336,7 @@ export default function App() {
           pendingPersistMapRef.current.delete(key);
           try {
             demoSetItem(key, serialize());
+            notifyCrossTabStateSync(key);
           } catch (err) {
             console.warn(`Local cache write skipped for ${key}:`, err);
           }
@@ -2465,8 +2498,293 @@ export default function App() {
       }
     };
 
+    const applyCrossTabStorageKey = (baseKey: string, rawValue: string | null) => {
+      if (!rawValue) return;
+      try {
+        const parsed = JSON.parse(rawValue);
+        const markSynced = (val: unknown) => {
+          prevPersistedRefs.current[baseKey] = val;
+          pendingPersistMapRef.current.delete(baseKey);
+        };
+        switch (baseKey) {
+          case 'latisha_medicines':
+            if (Array.isArray(parsed)) {
+              medicinesRef.current = parsed;
+              markSynced(parsed);
+              setMedicines(parsed);
+            }
+            break;
+          case 'latisha_patients':
+            if (Array.isArray(parsed)) {
+              markSynced(parsed);
+              setPatients(parsed);
+            }
+            break;
+          case 'latisha_queue':
+            if (Array.isArray(parsed)) {
+              markSynced(parsed);
+              setQueue(parsed);
+            }
+            break;
+          case 'latisha_online_registrations':
+            if (Array.isArray(parsed)) {
+              markSynced(parsed);
+              setOnlineRegistrations(parsed);
+            }
+            break;
+          case 'latisha_rme_records':
+            if (Array.isArray(parsed)) {
+              rmeRecordsRef.current = parsed;
+              markSynced(parsed);
+              setRmeRecords(parsed);
+            }
+            break;
+          case 'latisha_lab_records':
+            if (Array.isArray(parsed)) {
+              labRecordsRef.current = parsed;
+              markSynced(parsed);
+              setLabRecords(parsed);
+            }
+            break;
+          case 'latisha_prescriptions':
+            if (Array.isArray(parsed)) {
+              prescriptionsRef.current = parsed;
+              markSynced(parsed);
+              setPrescriptions(parsed);
+            }
+            break;
+          case 'latisha_transactions':
+            if (Array.isArray(parsed)) {
+              transactionsRef.current = parsed;
+              markSynced(parsed);
+              setTransactions(parsed);
+            }
+            break;
+          case 'latisha_purchase_invoices':
+            if (Array.isArray(parsed)) {
+              purchaseInvoicesRef.current = parsed;
+              markSynced(parsed);
+              setPurchaseInvoices(parsed);
+            }
+            break;
+          case 'latisha_purchase_orders':
+            if (Array.isArray(parsed)) {
+              purchaseOrdersRef.current = parsed;
+              markSynced(parsed);
+              setPurchaseOrders(parsed);
+            }
+            break;
+          case 'latisha_stock_mutations':
+            if (Array.isArray(parsed)) {
+              stockMutationsRef.current = parsed;
+              markSynced(parsed);
+              setStockMutations(parsed);
+            }
+            break;
+          case 'latisha_transfers':
+            if (Array.isArray(parsed)) {
+              transfersRef.current = parsed;
+              markSynced(parsed);
+              setTransfers(parsed);
+            }
+            break;
+          case 'latisha_branches':
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              branchesRef.current = parsed;
+              markSynced(parsed);
+              setBranches(parsed);
+              setCurrentBranch((curr) => parsed.find((b: Branch) => b.id === curr.id) || parsed[0] || curr);
+            }
+            break;
+          case 'latisha_fee_config':
+            if (parsed && typeof parsed === 'object') {
+              markSynced(parsed);
+              setFeeConfig(parsed);
+            }
+            break;
+          case 'latisha_fee_ledger':
+            if (Array.isArray(parsed)) {
+              feeLedgerRef.current = parsed;
+              markSynced(parsed);
+              setFeeLedger(parsed);
+            }
+            break;
+          case 'latisha_mitra':
+            if (Array.isArray(parsed)) {
+              mitraListRef.current = parsed;
+              markSynced(parsed);
+              setMitraList(parsed);
+            }
+            break;
+          case 'latisha_suppliers':
+            if (Array.isArray(parsed)) {
+              suppliersRef.current = parsed;
+              markSynced(parsed);
+              setSuppliers(parsed);
+            }
+            break;
+          case 'latisha_purchase_returns':
+            if (Array.isArray(parsed)) {
+              purchaseReturnsRef.current = parsed;
+              markSynced(parsed);
+              setPurchaseReturns(parsed);
+            }
+            break;
+          case 'latisha_product_disposal_history':
+            if (Array.isArray(parsed)) {
+              disposalRecordsRef.current = parsed;
+              markSynced(parsed);
+              setDisposalRecords(parsed);
+            }
+            break;
+          case 'latisha_stock_opname_records':
+            if (Array.isArray(parsed)) {
+              opnameRecordsRef.current = parsed;
+              markSynced(parsed);
+              setOpnameRecords(parsed);
+            }
+            break;
+          case 'latisha_schedules':
+            if (Array.isArray(parsed)) {
+              schedulesRef.current = parsed;
+              markSynced(parsed);
+              setSchedules(parsed);
+            }
+            break;
+          case 'latisha_morbidity_reports':
+            if (Array.isArray(parsed)) {
+              morbidityReportsRef.current = parsed;
+              markSynced(parsed);
+              setMorbidityReports(parsed);
+            }
+            break;
+          case 'latisha_cashier_shifts':
+            if (Array.isArray(parsed)) {
+              cashierShiftsRef.current = parsed;
+              markSynced(parsed);
+              setCashierShifts(parsed);
+            }
+            break;
+          case 'latisha_icd10_list':
+            if (Array.isArray(parsed)) {
+              markSynced(parsed);
+              setIcd10List(parsed);
+            }
+            break;
+          case 'latisha_mitra_orders':
+            if (Array.isArray(parsed)) {
+              mitraOrdersRef.current = parsed;
+              markSynced(parsed);
+              setMitraOrders(parsed);
+            }
+            break;
+          case 'latisha_sales_discounts':
+            if (Array.isArray(parsed)) {
+              salesDiscountsRef.current = parsed;
+              markSynced(parsed);
+              setSalesDiscounts(parsed);
+            }
+            break;
+          case 'latisha_promo_ads':
+            if (Array.isArray(parsed)) {
+              promoAdsRef.current = parsed;
+              markSynced(parsed);
+              setPromoAds(parsed);
+            }
+            break;
+          case 'latisha_marketing_campaigns':
+            if (Array.isArray(parsed)) {
+              marketingCampaignsRef.current = parsed;
+              markSynced(parsed);
+              setMarketingCampaigns(parsed);
+            }
+            break;
+          case 'latisha_consignment_receipts_v1':
+            if (Array.isArray(parsed)) {
+              consignmentReceiptsRef.current = parsed;
+              setConsignmentReceipts(parsed);
+            }
+            break;
+          case 'latisha_consignment_sales_ledger_v1':
+            if (Array.isArray(parsed)) {
+              consignmentSalesLedgerRef.current = parsed;
+              setConsignmentSalesLedger(parsed);
+            }
+            break;
+          case 'latisha_consignment_settlements_v1':
+            if (Array.isArray(parsed)) {
+              consignmentSettlementsRef.current = parsed;
+              setConsignmentSettlements(parsed);
+            }
+            break;
+          case 'latisha_consignment_returns_v1':
+            if (Array.isArray(parsed)) {
+              consignmentReturnsRef.current = parsed;
+              setConsignmentReturns(parsed);
+            }
+            break;
+          default:
+            break;
+        }
+      } catch {}
+    };
+
+    const syncedBaseKeys = [
+      'latisha_medicines',
+      'latisha_patients',
+      'latisha_queue',
+      'latisha_online_registrations',
+      'latisha_rme_records',
+      'latisha_lab_records',
+      'latisha_prescriptions',
+      'latisha_transactions',
+      'latisha_purchase_invoices',
+      'latisha_purchase_orders',
+      'latisha_stock_mutations',
+      'latisha_transfers',
+      'latisha_branches',
+      'latisha_fee_config',
+      'latisha_fee_ledger',
+      'latisha_mitra',
+      'latisha_suppliers',
+      'latisha_purchase_returns',
+      'latisha_product_disposal_history',
+      'latisha_stock_opname_records',
+      'latisha_schedules',
+      'latisha_morbidity_reports',
+      'latisha_cashier_shifts',
+      'latisha_icd10_list',
+      'latisha_mitra_orders',
+      'latisha_sales_discounts',
+      'latisha_promo_ads',
+      'latisha_marketing_campaigns',
+      'latisha_consignment_receipts_v1',
+      'latisha_consignment_sales_ledger_v1',
+      'latisha_consignment_settlements_v1',
+      'latisha_consignment_returns_v1'
+    ];
+    const scopedToBaseKeyMap = new Map<string, string>(
+      syncedBaseKeys.map((baseKey) => [getScopedStorageKey(baseKey), baseKey])
+    );
+
+    const bcGlobalState = new BroadcastChannel(
+      getDemoBroadcastChannelName('latisha_global_state_sync_v1')
+    );
+    globalSyncChannelRef.current = bcGlobalState;
+    bcGlobalState.onmessage = (event) => {
+      const msg = event.data;
+      if (!msg || msg.senderId === tabInstanceIdRef.current || !msg.key) return;
+      const raw = demoGetItem(String(msg.key));
+      applyCrossTabStorageKey(String(msg.key), raw);
+    };
+
     const handleAlarmStorageSync = (ev: StorageEvent) => {
       if (!ev.key) return;
+      const mappedBaseKey = scopedToBaseKeyMap.get(ev.key);
+      if (mappedBaseKey && ev.newValue) {
+        applyCrossTabStorageKey(mappedBaseKey, ev.newValue);
+        return;
+      }
       if (ev.key === ackStorageKey && ev.newValue) {
         try {
           const parsed = JSON.parse(ev.newValue);
@@ -2510,6 +2828,8 @@ export default function App() {
       bcMitra.close();
       bcAlarm.close();
       bcPortalActivity.close();
+      bcGlobalState.close();
+      globalSyncChannelRef.current = null;
       alarmChannelRef.current = null;
       window.removeEventListener('storage', handleAlarmStorageSync);
     };
@@ -16406,6 +16726,160 @@ export default function App() {
       setMobilePriorityFilterTrigger(0);
     }
   }, [isMobileMode]);
+
+  // Automatic silent cross-feature background sync on tab switch & window focus (zero-refresh multi-device integration)
+  const silentDomainSyncHandlersRef = React.useRef({
+    medicines: handleSyncMedicinesSupabase,
+    transactions: handleSyncTransactionsSupabase,
+    stockMutations: handleSyncStockMutationsSupabase,
+    opnameRecords: handleSyncOpnameRecordsSupabase,
+    purchaseInvoices: handleSyncPurchaseInvoicesSupabase,
+    purchaseOrders: handleSyncPurchaseOrdersSupabase,
+    purchaseReturns: handleSyncPurchaseReturnsSupabase,
+    disposalHistory: handleSyncDisposalHistorySupabase,
+    rme: () => handleSyncRmeSupabase({ silentAudit: true }),
+    labRecords: handleSyncLabRecordsSupabase,
+    morbidity: handleSyncMorbiditySupabase,
+    mitra: handleSyncMitraSupabase,
+    promoDiscount: handleSyncPromoDiscountSupabase,
+    feeConfig: handleSyncFeeConfigSupabase,
+    feeLedger: handleSyncFeeLedgerSupabase,
+    schedules: handleSyncSchedulesSupabase,
+    consignment: handleSyncConsignmentSupabase,
+    marketing: handleSyncMarketingCampaignsSupabase
+  });
+  silentDomainSyncHandlersRef.current = {
+    medicines: handleSyncMedicinesSupabase,
+    transactions: handleSyncTransactionsSupabase,
+    stockMutations: handleSyncStockMutationsSupabase,
+    opnameRecords: handleSyncOpnameRecordsSupabase,
+    purchaseInvoices: handleSyncPurchaseInvoicesSupabase,
+    purchaseOrders: handleSyncPurchaseOrdersSupabase,
+    purchaseReturns: handleSyncPurchaseReturnsSupabase,
+    disposalHistory: handleSyncDisposalHistorySupabase,
+    rme: () => handleSyncRmeSupabase({ silentAudit: true }),
+    labRecords: handleSyncLabRecordsSupabase,
+    morbidity: handleSyncMorbiditySupabase,
+    mitra: handleSyncMitraSupabase,
+    promoDiscount: handleSyncPromoDiscountSupabase,
+    feeConfig: handleSyncFeeConfigSupabase,
+    feeLedger: handleSyncFeeLedgerSupabase,
+    schedules: handleSyncSchedulesSupabase,
+    consignment: handleSyncConsignmentSupabase,
+    marketing: handleSyncMarketingCampaignsSupabase
+  };
+
+  const lastDomainSyncAtRef = React.useRef<Record<string, number>>({});
+  const inFlightDomainSyncRef = React.useRef<Set<string>>(new Set());
+
+  const runSilentDomainSync = useCallback(
+    (
+      domains: Array<keyof typeof silentDomainSyncHandlersRef.current>,
+      cooldownMs = 15000
+    ) => {
+      if (typeof window === 'undefined' || isDemoActive || isDemoMode() || !isLoggedIn) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (!getSupabaseClient()) return;
+
+      const now = Date.now();
+      for (const domain of domains) {
+        const lastAt = lastDomainSyncAtRef.current[domain] || 0;
+        if (now - lastAt < cooldownMs) continue;
+        if (inFlightDomainSyncRef.current.has(domain)) continue;
+        lastDomainSyncAtRef.current[domain] = now;
+        inFlightDomainSyncRef.current.add(domain);
+        const fn = silentDomainSyncHandlersRef.current[domain];
+        Promise.resolve(fn())
+          .catch(() => {})
+          .finally(() => {
+            inFlightDomainSyncRef.current.delete(domain);
+          });
+      }
+    },
+    [isDemoActive, isLoggedIn]
+  );
+
+  const getDomainsForActiveTab = useCallback(
+    (tabId: string): Array<keyof typeof silentDomainSyncHandlersRef.current> => {
+      switch (tabId) {
+        case 'dashboard':
+          return ['medicines', 'transactions', 'opnameRecords'];
+        case 'pos-kasir':
+          return ['medicines', 'promoDiscount', 'feeConfig'];
+        case 'pos-riwayat':
+          return ['transactions', 'medicines'];
+        case 'pos-order-mitra':
+          return ['mitra', 'medicines', 'promoDiscount'];
+        case 'inv-stok':
+          return ['medicines'];
+        case 'inv-kelola-produk':
+          return ['medicines', 'disposalHistory', 'purchaseReturns', 'purchaseInvoices'];
+        case 'inv-kartu-stok':
+          return ['stockMutations', 'medicines'];
+        case 'inv-stok-opname':
+          return ['opnameRecords', 'medicines', 'stockMutations'];
+        case 'inv-faktur-beli':
+          return ['purchaseInvoices', 'purchaseOrders', 'medicines'];
+        case 'inv-retur-beli':
+          return ['purchaseReturns', 'purchaseInvoices', 'medicines'];
+        case 'inv-defecta':
+          return ['medicines', 'purchaseOrders', 'purchaseInvoices'];
+        case 'inv-konsinyasi':
+          return ['consignment', 'medicines'];
+        case 'keuangan-hutang-piutang':
+          return ['purchaseInvoices', 'transactions', 'consignment'];
+        case 'keuangan-labarugi':
+          return ['transactions', 'purchaseInvoices', 'feeLedger', 'opnameRecords', 'disposalHistory', 'medicines'];
+        case 'keuangan-pencatatan':
+          return ['transactions', 'feeLedger'];
+        case 'keuangan-pajak':
+          return ['transactions', 'feeConfig', 'feeLedger', 'schedules'];
+        case 'rme-dokter':
+        case 'rme-riwayat':
+          return ['rme', 'medicines'];
+        case 'rme-lab':
+          return ['labRecords', 'medicines'];
+        case 'rme-laporan':
+          return ['rme', 'morbidity'];
+        case 'rme-jadwal':
+          return ['schedules'];
+        case 'setup-mitra':
+          return ['mitra'];
+        case 'setup-promo':
+          return ['promoDiscount', 'medicines'];
+        case 'marketing-strategi':
+          return ['marketing', 'promoDiscount', 'transactions', 'medicines'];
+        case 'setup-jasa':
+          return ['feeConfig', 'feeLedger'];
+        default:
+          return ['medicines', 'transactions'];
+      }
+    },
+    []
+  );
+
+  // Silently synchronize relevant domain datasets when navigating between features
+  useEffect(() => {
+    if (!isLoggedIn || isDemoActive) return;
+    const domains = getDomainsForActiveTab(activeTab);
+    runSilentDomainSync(domains, 15000);
+  }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
+
+  // Silently re-sync active feature data when returning to the browser tab/window
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive) return;
+    const handleReturnToApp = () => {
+      if (document.visibilityState === 'hidden') return;
+      const domains = getDomainsForActiveTab(activeTab);
+      runSilentDomainSync(domains, 25000);
+    };
+    window.addEventListener('focus', handleReturnToApp);
+    document.addEventListener('visibilitychange', handleReturnToApp);
+    return () => {
+      window.removeEventListener('focus', handleReturnToApp);
+      document.removeEventListener('visibilitychange', handleReturnToApp);
+    };
+  }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
 
   if (showMitraPortal || showPublicPortal) {
     const initialUnifiedSection: 'order' | 'pasien' = showPublicPortal ? 'pasien' : 'order';

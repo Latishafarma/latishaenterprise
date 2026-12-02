@@ -52,7 +52,7 @@ import { ConsignmentSettlementPayload } from './ConsignmentView';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
-import { demoGetItem, demoSetItem, isDemoMode } from '../utils/demoSandbox';
+import { demoGetItem, demoSetItem, getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
 import {
   getSupabaseClient,
   fetchPurchaseInvoicesFromSupabase,
@@ -186,8 +186,34 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         }
       } catch {}
     };
+    const handleStorageSync = (e: StorageEvent) => {
+      if (!e.key) return;
+      const debtKey = getScopedStorageKey('latisha_debt_payments');
+      const recKey = getScopedStorageKey('latisha_receivable_payments');
+      const cfKey = getScopedStorageKey('latisha_cash_flow');
+      if (e.key === debtKey && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) setDebtPayments(parsed);
+        } catch {}
+      } else if (e.key === recKey && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) setReceivablePayments(parsed);
+        } catch {}
+      } else if (e.key === cfKey && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) setCashFlowRecords(parsed);
+        } catch {}
+      }
+    };
     window.addEventListener('latisha-cashflow-updated', refreshCashFlowFromStorage);
-    return () => window.removeEventListener('latisha-cashflow-updated', refreshCashFlowFromStorage);
+    window.addEventListener('storage', handleStorageSync);
+    return () => {
+      window.removeEventListener('latisha-cashflow-updated', refreshCashFlowFromStorage);
+      window.removeEventListener('storage', handleStorageSync);
+    };
   }, []);
 
   // Search and filters

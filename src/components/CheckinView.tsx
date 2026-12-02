@@ -144,9 +144,9 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
   }, [patients, remoteSearchPatients, patientSearch]);
 
   const selectedPatient =
-    (selectedPatientObj && selectedPatientObj.id === selectedPatientId ? selectedPatientObj : null) ||
-    remoteSearchPatients.find((p) => p.id === selectedPatientId) ||
-    patients.find((p) => p.id === selectedPatientId);
+    patients.find((p) => p.id === selectedPatientId || (p.dbId && p.dbId === selectedPatientId)) ||
+    remoteSearchPatients.find((p) => p.id === selectedPatientId || (p.dbId && p.dbId === selectedPatientId)) ||
+    (selectedPatientObj && selectedPatientObj.id === selectedPatientId ? selectedPatientObj : null);
 
   // BMI Calculation
   const bmiInfo = useMemo(() => {
