@@ -1,4 +1,4 @@
-import React, { createContext, useContext } from 'react';
+import React, { createContext, useContext, useMemo } from 'react';
 import { StaffRole, OWNER_ADMIN_ROLE, isOwnerAdminRole, normalizeStaffRole } from '../types';
 
 interface RoleAccessContextValue {
@@ -18,8 +18,13 @@ export const RoleAccessProvider: React.FC<{
   const normalized = normalizeStaffRole(activeRole);
   const isOwnerAdmin = isOwnerAdminRole(normalized);
 
+  const value = useMemo(
+    () => ({ activeRole: normalized, isOwnerAdmin }),
+    [normalized, isOwnerAdmin]
+  );
+
   return (
-    <RoleAccessContext.Provider value={{ activeRole: normalized, isOwnerAdmin }}>
+    <RoleAccessContext.Provider value={value}>
       {children}
     </RoleAccessContext.Provider>
   );

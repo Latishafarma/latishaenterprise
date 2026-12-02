@@ -360,7 +360,11 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
   // Clear invalid selection IDs when list changes
   useEffect(() => {
     const visibleSet = new Set(filteredMutations.map((m) => m.id));
-    setSelectedMutIds((prev) => prev.filter((id) => visibleSet.has(id)));
+    setSelectedMutIds((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter((id) => visibleSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
   }, [filteredMutations]);
 
   const { totalIn, totalOut } = useMemo(() => {

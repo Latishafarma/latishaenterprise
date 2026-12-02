@@ -758,6 +758,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   const [overriddenLocks, setOverriddenLocks] = useState<Record<string, boolean>>({});
   const activityControllerRef = useRef<LiveOpnameActivityController | null>(null);
   const prevOpnameIdsRef = useRef<Set<string> | null>(null);
+  const attemptedHydrateIdsRef = useRef<Set<string>>(new Set());
 
   // Subscribe to Real-Time Multi-User Opname Activity Channel
   useEffect(() => {
@@ -997,17 +998,28 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     const countIds = Object.keys(counts);
     if (countIds.length === 0) return;
     const missingIds = countIds.filter(
-      (id) => !cachedMedicinesById[id] && !medicines.some((m) => m.id === id)
+      (id) =>
+        !attemptedHydrateIdsRef.current.has(id) &&
+        !cachedMedicinesById[id] &&
+        !medicines.some((m) => m.id === id)
     );
     if (missingIds.length === 0) return;
+
+    missingIds.forEach((id) => attemptedHydrateIdsRef.current.add(id));
 
     let cancelled = false;
     fetchMedicinesByIdsFromSupabase(missingIds).then((res) => {
       if (cancelled || res.data.length === 0) return;
       setCachedMedicinesById((prev) => {
+        let changed = false;
         const next = { ...prev };
-        for (const m of res.data) next[m.id] = m;
-        return next;
+        for (const m of res.data) {
+          if (next[m.id] !== m) {
+            next[m.id] = m;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
       });
     });
     return () => {
@@ -4028,31 +4040,6 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
               </button>
             </div>
           )
-        ) : priorityNegativeMedicines.length > 0 ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-rose-50/90 border border-rose-300 text-rose-950 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 animate-pulse" />
-              <span className="text-[11px] font-bold truncate">
-                Ada <strong className="font-black text-rose-700">{priorityNegativeMedicines.length} produk</strong> dengan stok sistem minus (&lt; 0) yang menjadi prioritas stok opname.
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter('PRIORITY_NEGATIVE');
-                setSearchTerm('');
-                setDebouncedSearchTerm('');
-                setSelectedCategory('ALL');
-                setSelectedRack('ALL');
-                setOwnershipFilter('ALL');
-                setCurrentPage(1);
-              }}
-              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[11px] inline-flex items-center gap-1 shrink-0 cursor-pointer transition shadow-2xs"
-            >
-              <span>Buka Daftar Prioritas</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
         ) : null}
 
         {/* Pemisahan Valuasi Stok Milik Sendiri vs Stok Titipan Konsinyasi */}

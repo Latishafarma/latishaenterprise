@@ -38,6 +38,7 @@ import {
   MedicineBatch,
   MedicineOwnershipType,
   Mitra,
+  PurchaseOrder,
   StockMutation,
   StockOpnameRecord,
   Supplier,
@@ -55,6 +56,11 @@ import {
   resolveBatchInitialStocksForForm,
   resolveMedicineInitialStockInfo
 } from '../utils/initialStockMeta';
+import {
+  buildActivePoByMedicineMap,
+  formatActivePoTooltip,
+  lookupMedicineActivePo
+} from '../utils/activePoHelper';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import {
   PRESCRIPTION_STATUS_COLOR_PALETTE,
@@ -84,6 +90,9 @@ import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
+);
+const MedicineStockHistoryModal = lazy(() =>
+  import('./MedicineStockHistoryModal').then((m) => ({ default: m.MedicineStockHistoryModal }))
 );
 
 const PAGE_SIZE_OPTIONS = DEFAULT_PAGE_SIZE_OPTIONS;
@@ -193,6 +202,7 @@ interface InventoryViewProps {
   mitraList?: Mitra[];
   opnameRecords?: StockOpnameRecord[];
   stockMutations?: StockMutation[];
+  purchaseOrders?: PurchaseOrder[];
   activeRole?: string;
   onAddMedicine: (med: Medicine, options?: { recordInitialStock?: boolean }) => void | Promise<any>;
   onUpdateMedicine: (
@@ -222,6 +232,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   mitraList = [],
   opnameRecords = [],
   stockMutations = [],
+  purchaseOrders = [],
   activeRole = 'APJ / Owner',
   onAddMedicine,
   onUpdateMedicine,
@@ -231,6 +242,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   needsTableSetup = false,
   isDemoSandbox = false
 }) => {
+  const activePoIndex = useMemo(
+    () => buildActivePoByMedicineMap(purchaseOrders),
+    [purchaseOrders]
+  );
   const extraConsignorNames = useMemo(() => {
     const names: string[] = [];
     medicines.forEach((m) => {
@@ -1219,6 +1234,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     if (useServerPagination) return serverMedicines;
     return localSortedMedicines.slice(pageStartIndex, pageEndIndex);
   }, [useServerPagination, serverMedicines, localSortedMedicines, pageStartIndex, pageEndIndex]);
+
+  const [stockHistoryMedicine, setStockHistoryMedicine] = useState<Medicine | null>(null);
+  const activeStockHistoryMedicine = useMemo(() => {
+    if (!stockHistoryMedicine) return null;
+    return medicines.find((item) => item.id === stockHistoryMedicine.id) || stockHistoryMedicine;
+  }, [stockHistoryMedicine, medicines]);
+  const handleCloseStockHistoryModal = useCallback(() => {
+    setStockHistoryMedicine(null);
+  }, []);
+
+  const initialStockInfoByMedId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveMedicineInitialStockInfo>>();
+    for (let i = 0; i < paginatedMedicines.length; i++) {
+      const med = paginatedMedicines[i];
+      if (!med?.id) continue;
+      map.set(med.id, resolveMedicineInitialStockInfo(med, opnameRecords, stockMutations));
+    }
+    return map;
+  }, [paginatedMedicines, opnameRecords, stockMutations]);
 
   const handleOpenAdd = () => {
     setEditId(null);
@@ -2424,15 +2458,29 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {m.barcode} · ID: {m.id}
                         </p>
                       </div>
-                      <span
-                        className={`shrink-0 font-black font-mono tabular-nums px-2.5 py-1 rounded-full text-[11px] border ${
-                          isLowStock
-                            ? 'bg-rose-100 text-rose-800 border-rose-300'
-                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        }`}
-                      >
-                        {m.stock} {m.unit}
-                      </span>
+                      <div className="shrink-0 flex flex-col items-end gap-1">
+                        <span
+                          className={`font-black font-mono tabular-nums px-2.5 py-1 rounded-full text-[11px] border ${
+                            isLowStock
+                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          }`}
+                        >
+                          {m.stock} {m.unit}
+                        </span>
+                        {(() => {
+                          const poInfo = lookupMedicineActivePo(activePoIndex, m.id, m.name);
+                          if (!poInfo) return null;
+                          return (
+                            <span
+                              className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[9px] font-bold whitespace-nowrap"
+                              title={formatActivePoTooltip(poInfo)}
+                            >
+                              PO Aktif +{poInfo.totalQtyBesar} {poInfo.primarySatuanBesar}
+                            </span>
+                          );
+                        })()}
+                      </div>
                     </div>
 
                     {/* Badges: Zat Aktif & Kekuatan, Kategori, Kelas Terapi, NAPPZA, Status Resep */}
@@ -3113,23 +3161,33 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         )}
 
                         {isColVisible('stock') && (() => {
-                          const initInfo = resolveMedicineInitialStockInfo(
-                            m,
-                            opnameRecords,
-                            stockMutations
-                          );
+                          const initInfo =
+                            initialStockInfoByMedId.get(m.id) ||
+                            resolveMedicineInitialStockInfo(m, opnameRecords, stockMutations);
+                          const poInfo = lookupMedicineActivePo(activePoIndex, m.id, m.name);
                           return (
                             <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                              <span
-                                className={`inline-block font-black font-mono tabular-nums px-2 py-0.5 rounded-full text-[11px] ${
+                              <button
+                                type="button"
+                                onClick={() => setStockHistoryMedicine(m)}
+                                className={`inline-block font-black font-mono tabular-nums px-2 py-0.5 rounded-full text-[11px] cursor-pointer transition-all hover:ring-2 hover:ring-offset-1 ${
                                   isLowStock
-                                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                                    : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    ? 'bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200 hover:ring-rose-300'
+                                    : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 hover:ring-emerald-300'
                                 }`}
-                                title="Stok Saat Ini (stok sistem real-time)"
+                                title="Klik untuk melihat riwayat pergerakan stok obat ini"
+                                aria-label={`Lihat riwayat stok ${m.name}`}
                               >
                                 {m.stock} {m.unit}
-                              </span>
+                              </button>
+                              {poInfo && (
+                                <span
+                                  className="block mt-0.5 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[9px] font-bold"
+                                  title={formatActivePoTooltip(poInfo)}
+                                >
+                                  PO Aktif +{poInfo.totalQtyBesar} {poInfo.primarySatuanBesar}
+                                </span>
+                              )}
                               {initInfo.hasRecord && (
                                 <span
                                   className="block mt-0.5 text-[9px] font-semibold text-indigo-700 font-mono tabular-nums"
@@ -5079,6 +5137,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 setCurrentPage(1);
               }
             }}
+          />
+        </Suspense>
+      )}
+      {activeStockHistoryMedicine !== null && (
+        <Suspense fallback={null}>
+          <MedicineStockHistoryModal
+            medicine={activeStockHistoryMedicine}
+            stockMutations={stockMutations}
+            onClose={handleCloseStockHistoryModal}
           />
         </Suspense>
       )}

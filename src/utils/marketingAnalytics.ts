@@ -10,6 +10,7 @@ import {
   PromoAd,
   RMERecord,
   SalesDiscount,
+  StockMutation,
   Transaction
 } from '../types';
 import { INITIAL_INTERAKSI_OBAT, checkDrugPairInteractionQuiet } from '../data/drugInteractions';
@@ -18,6 +19,7 @@ import {
   isNappzaRxAsli,
   getMedicinePrescriptionRequirement
 } from './medicineRegulation';
+import { getDeletedIdsSet } from './deletionRegistry';
 
 export type MarketingPeriodPreset = '7d' | '30d' | '90d' | 'month' | 'all' | 'custom';
 export type MarketingChannelFilter = 'ALL' | 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR_PENJUALAN';
@@ -51,6 +53,10 @@ export interface MarketingReliabilityMeta {
   validTransactionsCount: number;
   excludedCancelledCount: number;
   excludedReturnedCount: number;
+  excludedOpeningReceivableCount: number;
+  unparsedTxDateCount: number;
+  totalStockMutationsChecked: number;
+  reconciledSalesMutationsCount: number;
   totalLineItems: number;
   productLineItemsCount: number;
   serviceLineItemsCount: number;
@@ -132,6 +138,11 @@ export interface ProductPerformanceRow {
   quadrant: ProductQuadrant;
   isRestrictedRx: boolean;
   stockAssetValueHpp: number;
+  lastSaleDate?: string;
+  lastMutationDate?: string;
+  lastMutationType?: string;
+  nonSalesMutationCountInPeriod: number;
+  salesReconciledFromMutationQty: number;
 }
 
 export interface BasketPairRow {
@@ -340,16 +351,108 @@ export function toLocalDateString(d: Date = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
+const MONTH_NAME_MAP: Record<string, string> = {
+  jan: '01',
+  januari: '01',
+  january: '01',
+  feb: '02',
+  februari: '02',
+  february: '02',
+  mar: '03',
+  maret: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  mei: '05',
+  may: '05',
+  jun: '06',
+  juni: '06',
+  june: '06',
+  jul: '07',
+  juli: '07',
+  july: '07',
+  agu: '08',
+  agt: '08',
+  agustus: '08',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  okt: '10',
+  oktober: '10',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  des: '12',
+  desember: '12',
+  dec: '12',
+  december: '12'
+};
+
+function isValidYmdParts(year: number, month: number, day: number): boolean {
+  return (
+    Number.isFinite(year) &&
+    Number.isFinite(month) &&
+    Number.isFinite(day) &&
+    year >= 1970 &&
+    year <= 2100 &&
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= 31
+  );
+}
+
 export function extractDateOnly(raw?: string): string {
   const s = String(raw || '').trim();
   if (!s) return '';
-  // Match YYYY-MM-DD at start or embedded
-  const isoMatch = s.match(/(\d{4}-\d{2}-\d{2})/);
-  if (isoMatch) return isoMatch[1];
-  // Match DD/MM/YYYY
-  const dmyMatch = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-  if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`;
-  const parsed = new Date(s);
+
+  // 1. Match YYYY-MM-DD or YYYY/MM/DD (with optional single-digit M/D)
+  const isoMatch = s.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (isValidYmdParts(y, m, d)) {
+      return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  // 2. Match Indonesian / DMY format: D/M/YYYY, DD/MM/YYYY, D-M-YYYY, DD-MM-YYYY
+  // Handles POS toLocaleString('id-ID') such as "2/12/2026, 09.15.30" or "15/4/2026, 14.20.00"
+  const dmyMatch = s.match(/(?:^|[\s,])(\d{1,2})[/\-](\d{1,2})[/\-](\d{4})(?:[\s,T].*|$)/);
+  if (dmyMatch) {
+    const d = Number(dmyMatch[1]);
+    const m = Number(dmyMatch[2]);
+    const y = Number(dmyMatch[3]);
+    if (isValidYmdParts(y, m, d)) {
+      return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+    // Fallback if stored as MM/DD/YYYY (m > 12)
+    if (isValidYmdParts(y, d, m)) {
+      return `${String(y).padStart(4, '0')}-${String(d).padStart(2, '0')}-${String(m).padStart(2, '0')}`;
+    }
+  }
+
+  // 3. Match Indonesian / English named month: "2 Des 2026", "02 Desember 2026, 14.30"
+  const namedDmyMatch = s.match(/(?:^|[\s,])(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{4})/);
+  if (namedDmyMatch) {
+    const d = Number(namedDmyMatch[1]);
+    const mon = MONTH_NAME_MAP[namedDmyMatch[2].toLowerCase()];
+    const y = Number(namedDmyMatch[3]);
+    if (mon && isValidYmdParts(y, Number(mon), d)) {
+      return `${String(y).padStart(4, '0')}-${mon}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  // 4. General JS Date fallback (normalize Indonesian dot time HH.mm.ss -> HH:mm:ss first)
+  const normalizedForJsDate = s.replace(
+    /(\d{1,2})\.(\d{2})(?:\.(\d{2}))?/,
+    (_m, hh, mm, ss) => (ss ? `${hh}:${mm}:${ss}` : `${hh}:${mm}`)
+  );
+  const parsed = new Date(normalizedForJsDate);
   if (!Number.isNaN(parsed.getTime())) {
     return toLocalDateString(parsed);
   }
@@ -359,12 +462,49 @@ export function extractDateOnly(raw?: string): string {
 export function extractHourFromDateStr(raw?: string): number | null {
   const s = String(raw || '').trim();
   if (!s) return null;
-  const timeMatch = s.match(/(?:T|\s)(\d{2}):(\d{2})/);
+  // Support both ISO/standard HH:mm and Indonesian locale HH.mm (e.g. "2/12/2026, 09.15.30")
+  const timeMatch = s.match(/(?:T|,\s*|\s)(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?/);
   if (timeMatch) {
     const h = Number(timeMatch[1]);
     if (Number.isFinite(h) && h >= 0 && h <= 23) return h;
   }
   return null;
+}
+
+function isOpeningReceivableTx(trx?: Partial<Transaction> | null): boolean {
+  if (!trx) return false;
+  if (trx.recordType === 'OPENING_RECEIVABLE') return true;
+  if (String(trx.type || '').trim().toUpperCase() === 'PIUTANG_AWAL') return true;
+  if (String(trx.id || '').trim().toUpperCase().startsWith('PTG-AWAL-')) return true;
+  return false;
+}
+
+function normalizeTxChannel(rawType?: string): string {
+  const upper = String(rawType || 'REGULER').trim().toUpperCase();
+  if (!upper || upper === 'UMUM' || upper === 'POS' || upper === 'OTC') return 'REGULER';
+  if (upper === 'RESEP' || upper === 'DOKTER' || upper === 'RESEP_DOKTER') return 'KLINIK';
+  if (upper === 'FAKTUR' || upper === 'B2B') return 'FAKTUR_PENJUALAN';
+  return upper;
+}
+
+function normalizeMedNameKey(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function stripUnitSuffixFromName(raw?: string): string {
+  return normalizeMedNameKey(raw).replace(/\s*\(\s*\d+(?:[.,]\d+)?\s+[^)]+\)\s*$/, '').trim();
+}
+
+function inferChannelFromMutation(mut: StockMutation): string {
+  if (mut.type === 'RESEP_DOKTER') return 'KLINIK';
+  const ket = String(mut.ket || '').toUpperCase();
+  if (ket.includes('FAKTUR') || ket.includes('PBF/MITRA')) return 'FAKTUR_PENJUALAN';
+  if (ket.includes('JALUR MITRA') || ket.includes('ORDER MITRA')) return 'MITRA';
+  if (ket.includes('JALUR KLINIK') || ket.includes('RESEP')) return 'KLINIK';
+  return 'REGULER';
 }
 
 export function diffDaysBetween(earlierYmd: string, laterYmd: string): number | null {
@@ -514,6 +654,7 @@ function computeLineItemSmallQtyAndCogs(
 
 export function computeMarketingAnalytics(params: {
   transactions: Transaction[];
+  stockMutations?: StockMutation[];
   medicines: Medicine[];
   patients: Patient[];
   mitraList: Mitra[];
@@ -528,6 +669,7 @@ export function computeMarketingAnalytics(params: {
 }): MarketingAnalyticsResult {
   const {
     transactions,
+    stockMutations = [],
     medicines,
     patients,
     mitraList,
@@ -541,54 +683,139 @@ export function computeMarketingAnalytics(params: {
     referenceTodayYmd = toLocalDateString()
   } = params;
 
+  const deletedTrxIds = getDeletedIdsSet('transactions');
   const nearEdWindowDays = filters.nearEdWindowDays ?? 90;
-  const allTxDates = transactions.map((t) => extractDateOnly(t.date)).filter(Boolean);
+  const cleanFilterBranch = String(filters.branchId || 'ALL').trim();
+  const branchMatches = (itemBranchId?: string): boolean => {
+    if (cleanFilterBranch === 'ALL') return true;
+    const b = String(itemBranchId || '').trim();
+    return !b || b === cleanFilterBranch;
+  };
+
+  const allActivityDates: string[] = [];
+  for (const t of transactions) {
+    if (!t || deletedTrxIds.has(String(t.id || '').trim()) || isOpeningReceivableTx(t)) continue;
+    const ymd = extractDateOnly(t.date);
+    if (ymd) allActivityDates.push(ymd);
+  }
+  for (const mut of stockMutations) {
+    if (!mut || (mut.type !== 'PENJUALAN' && mut.type !== 'RESEP_DOKTER')) continue;
+    const ymd = extractDateOnly(mut.date);
+    if (ymd) allActivityDates.push(ymd);
+  }
+
   const period = getPeriodDateRange(
     filters.periodPreset,
     filters.customStartDate,
     filters.customEndDate,
     referenceTodayYmd,
-    allTxDates
+    allActivityDates
   );
 
-  const scopedMedicines = medicines.filter(
-    (m) => filters.branchId === 'ALL' || !m.branchId || m.branchId === filters.branchId
-  );
+  const scopedMedicines = medicines.filter((m) => branchMatches(m.branchId));
 
-  // Build deterministic lookups for medicines by id & normalized name
+  // Build deterministic lookups for medicines by id & normalized name (including unit-suffix fallback)
   const medById = new Map<string, Medicine>();
   const medByNormName = new Map<string, Medicine>();
   for (const m of scopedMedicines) {
-    if (m.id) medById.set(m.id, m);
-    if (m.name) medByNormName.set(m.name.trim().toLowerCase(), m);
+    const cleanId = String(m.id || '').trim();
+    if (cleanId) medById.set(cleanId, m);
+    const norm = normalizeMedNameKey(m.name);
+    if (norm) medByNormName.set(norm, m);
   }
   // Fallback lookups across all branches in case transaction references another branch medicine id
   for (const m of medicines) {
-    if (m.id && !medById.has(m.id)) medById.set(m.id, m);
-    if (m.name && !medByNormName.has(m.name.trim().toLowerCase())) {
-      medByNormName.set(m.name.trim().toLowerCase(), m);
+    const cleanId = String(m.id || '').trim();
+    if (cleanId && !medById.has(cleanId)) medById.set(cleanId, m);
+    const norm = normalizeMedNameKey(m.name);
+    if (norm && !medByNormName.has(norm)) {
+      medByNormName.set(norm, m);
     }
   }
 
   const resolveMed = (itemId?: string, itemName?: string): Medicine | undefined => {
-    if (itemId && medById.has(itemId)) return medById.get(itemId);
-    const norm = String(itemName || '').trim().toLowerCase();
+    const cleanId = String(itemId || '').trim();
+    if (cleanId && medById.has(cleanId)) return medById.get(cleanId);
+    const norm = normalizeMedNameKey(itemName);
     if (norm && medByNormName.has(norm)) return medByNormName.get(norm);
+    const stripped = stripUnitSuffixFromName(itemName);
+    if (stripped && medByNormName.has(stripped)) return medByNormName.get(stripped);
     return undefined;
+  };
+
+  // Track excluded/voided transaction IDs and all-time last sale date per medicine
+  const excludedTrxIds = new Set<string>();
+  const allTimeLastSaleByKey = new Map<string, string>();
+  const recordAllTimeSaleDate = (key: string, ymd: string) => {
+    if (!key || !ymd) return;
+    const prev = allTimeLastSaleByKey.get(key);
+    if (!prev || ymd > prev) allTimeLastSaleByKey.set(key, ymd);
   };
 
   // Filter transactions in date + branch + channel scope
   let totalTransactionsRaw = 0;
   let excludedCancelledCount = 0;
   let excludedReturnedCount = 0;
-  const validTxs: Array<{ trx: Transaction; ymd: string; hour: number | null }> = [];
+  let excludedOpeningReceivableCount = 0;
+  let unparsedTxDateCount = 0;
+  const validTxs: Array<{ trx: Transaction; normalizedChannel: string; ymd: string; hour: number | null }> = [];
 
   for (const trx of transactions) {
     if (!trx) continue;
-    if (filters.branchId !== 'ALL' && trx.branchId && trx.branchId !== filters.branchId) continue;
-    if (filters.channel !== 'ALL' && trx.type !== filters.channel) continue;
+    const cleanTrxId = String(trx.id || '').trim();
+    if (cleanTrxId && deletedTrxIds.has(cleanTrxId)) {
+      excludedTrxIds.add(cleanTrxId);
+      continue;
+    }
+    if (isOpeningReceivableTx(trx)) {
+      if (cleanTrxId) excludedTrxIds.add(cleanTrxId);
+      excludedOpeningReceivableCount += 1;
+      continue;
+    }
+    if (trx.status === 'Dibatalkan') {
+      if (cleanTrxId) excludedTrxIds.add(cleanTrxId);
+    } else if (trx.status === 'Diretur') {
+      if (cleanTrxId) excludedTrxIds.add(cleanTrxId);
+    }
+
+    if (!branchMatches(trx.branchId)) continue;
+    const normalizedChannel = normalizeTxChannel(trx.type);
     const ymd = extractDateOnly(trx.date);
-    if (!ymd || ymd < period.startDate || ymd > period.endDate) continue;
+    if (!ymd) {
+      unparsedTxDateCount += 1;
+      continue;
+    }
+
+    // Record all-time last sale date per medicine before date-range filter
+    if (trx.status !== 'Dibatalkan' && trx.status !== 'Diretur') {
+      for (const item of Array.isArray(trx.items) ? trx.items : []) {
+        if (!item) continue;
+        const itemId = String((item as any).medicineId || item.id || '').trim();
+        if (itemId.toUpperCase().startsWith('LAB-FEE-') && Array.isArray(item.labConsumedProducts)) {
+          for (const lp of item.labConsumedProducts) {
+            const med = resolveMed(lp.medicineId, lp.medicineName);
+            const k = med?.id || `NAME:${normalizeMedNameKey(lp.medicineName)}`;
+            recordAllTimeSaleDate(k, ymd);
+          }
+          continue;
+        }
+        if (item.isRacikan && Array.isArray(item.racikanConsumedProducts) && item.racikanConsumedProducts.length > 0) {
+          for (const rc of item.racikanConsumedProducts) {
+            const med = resolveMed(rc.medicineId, rc.medicineName);
+            const k = med?.id || `NAME:${normalizeMedNameKey(rc.medicineName)}`;
+            recordAllTimeSaleDate(k, ymd);
+          }
+          continue;
+        }
+        if (isServiceFeeLineItem(item)) continue;
+        const med = resolveMed(itemId, item.name);
+        const k = med?.id || `NAME:${normalizeMedNameKey(item.name)}`;
+        recordAllTimeSaleDate(k, ymd);
+      }
+    }
+
+    if (filters.channel !== 'ALL' && normalizedChannel !== filters.channel) continue;
+    if (ymd < period.startDate || ymd > period.endDate) continue;
 
     totalTransactionsRaw += 1;
     if (trx.status === 'Dibatalkan') {
@@ -599,7 +826,7 @@ export function computeMarketingAnalytics(params: {
       excludedReturnedCount += 1;
       continue;
     }
-    validTxs.push({ trx, ymd, hour: extractHourFromDateStr(trx.date) });
+    validTxs.push({ trx, normalizedChannel, ymd, hour: extractHourFromDateStr(trx.date) });
   }
 
   // Aggregation accumulators
@@ -623,8 +850,12 @@ export function computeMarketingAnalytics(params: {
     cogs: number;
     hasAnyValidCogs: boolean;
     fallbackName: string;
+    reconciledFromMutationQty: number;
   }
   const prodAccMap = new Map<string, ProdAcc>();
+  const countedRefMedPairs = new Set<string>();
+  const countedRefNamePairs = new Set<string>();
+
   const dailyMap = new Map<string, { revenue: number; cogs: number; txCount: number }>();
   const dowAcc = INDONESIAN_DOW_LABELS.map((label, idx) => ({
     dayIndex: idx,
@@ -658,16 +889,16 @@ export function computeMarketingAnalytics(params: {
   const pairAccMap = new Map<string, PairAcc>();
   const itemTxPresenceCount = new Map<string, number>();
 
-  for (const { trx, ymd, hour } of validTxs) {
+  for (const { trx, normalizedChannel, ymd, hour } of validTxs) {
     const trxTotal = Math.max(0, Number(trx.total) || 0);
     totalRevenue += trxTotal;
-    if (trx.type === 'KLINIK') clinicVisitCount += 1;
-    if (trx.type === 'MITRA' || trx.type === 'FAKTUR_PENJUALAN') mitraRevenue += trxTotal;
-    if (!trx.rmId && trx.type !== 'MITRA' && trx.type !== 'FAKTUR_PENJUALAN') {
+    if (normalizedChannel === 'KLINIK') clinicVisitCount += 1;
+    if (normalizedChannel === 'MITRA' || normalizedChannel === 'FAKTUR_PENJUALAN') mitraRevenue += trxTotal;
+    if (!trx.rmId && normalizedChannel !== 'MITRA' && normalizedChannel !== 'FAKTUR_PENJUALAN') {
       unlinkedPatientTxCount += 1;
     }
 
-    const trxTypeKey = trx.type || 'REGULER';
+    const trxTypeKey = normalizedChannel || 'REGULER';
     const chEntry = channelMap.get(trxTypeKey) || { txCount: 0, unitsSold: 0, revenue: 0, cogs: 0 };
     chEntry.txCount += 1;
     chEntry.revenue += trxTotal;
@@ -675,6 +906,7 @@ export function computeMarketingAnalytics(params: {
     const items = Array.isArray(trx.items) ? trx.items : [];
     let trxProductCogsSum = 0;
     let trxItemsRevenueSum = 0;
+    let trxServiceRevenueSum = 0;
     let trxProductUnits = 0;
 
     // Track distinct physical products in this transaction for Market Basket
@@ -688,26 +920,33 @@ export function computeMarketingAnalytics(params: {
     }> = [];
     const seenKeysInTrx = new Set<string>();
 
-    for (const item of items) {
-      totalLineItems += 1;
-      if (isServiceFeeLineItem(item)) {
-        serviceLineItemsCount += 1;
-        serviceRevenue += Math.max(0, Number(item.subtotal) || (Number(item.qty) || 0) * (Number(item.price) || 0));
-        continue;
-      }
+    const recordProductContribution = (args: {
+      med: Medicine | undefined;
+      rawId?: string;
+      rawName?: string;
+      qtySmall: number;
+      lineRevenue: number;
+      lineCogs: number;
+      hasValidCogs: boolean;
+      fallbackUnitPrice?: number;
+      addToBasket?: boolean;
+    }) => {
+      const {
+        med,
+        rawId,
+        rawName,
+        qtySmall,
+        lineRevenue,
+        lineCogs,
+        hasValidCogs,
+        fallbackUnitPrice = 0,
+        addToBasket = true
+      } = args;
 
-      productLineItemsCount += 1;
-      const med = resolveMed(item.id, item.name);
-      const { qtySmall, lineRevenue, lineCogs, hasValidCogs } = computeLineItemSmallQtyAndCogs(item, med);
-
-      // Proportional transaction-level discount allocation is applied later via ratio if needed; keep line net here
-      trxItemsRevenueSum += lineRevenue;
-      trxProductCogsSum += lineCogs;
-      trxProductUnits += qtySmall;
-      totalUnitsSoldSmall += qtySmall;
-
-      const prodKey = med?.id || `NAME:${String(item.name || '').trim().toLowerCase()}`;
-      const prodDisplayName = med?.name || item.name || 'Produk Tanpa Nama';
+      const cleanRawId = String(rawId || '').trim();
+      const prodDisplayName = med?.name || rawName || 'Produk Tanpa Nama';
+      const normDisplayName = normalizeMedNameKey(prodDisplayName);
+      const prodKey = med?.id || `NAME:${normDisplayName}`;
       const prodCategory = med?.category || 'Belum Berkategori';
 
       const acc = prodAccMap.get(prodKey) || {
@@ -716,7 +955,8 @@ export function computeMarketingAnalytics(params: {
         revenue: 0,
         cogs: 0,
         hasAnyValidCogs: false,
-        fallbackName: prodDisplayName
+        fallbackName: prodDisplayName,
+        reconciledFromMutationQty: 0
       };
       acc.qtySoldSmall += qtySmall;
       acc.txIds.add(trx.id);
@@ -724,6 +964,14 @@ export function computeMarketingAnalytics(params: {
       acc.cogs += lineCogs;
       if (hasValidCogs) acc.hasAnyValidCogs = true;
       prodAccMap.set(prodKey, acc);
+
+      if (trx.id) {
+        if (med?.id) countedRefMedPairs.add(`${trx.id}::${med.id}`);
+        if (cleanRawId) countedRefMedPairs.add(`${trx.id}::${cleanRawId}`);
+        if (normDisplayName) countedRefNamePairs.add(`${trx.id}::${normDisplayName}`);
+        const normRawName = normalizeMedNameKey(rawName);
+        if (normRawName) countedRefNamePairs.add(`${trx.id}::${normRawName}`);
+      }
 
       const catAcc = categoryMap.get(prodCategory) || {
         txIds: new Set<string>(),
@@ -737,26 +985,161 @@ export function computeMarketingAnalytics(params: {
       catAcc.cogs += lineCogs;
       categoryMap.set(prodCategory, catAcc);
 
-      if (!seenKeysInTrx.has(prodKey) && qtySmall > 0) {
+      if (addToBasket && !seenKeysInTrx.has(prodKey) && qtySmall > 0) {
         seenKeysInTrx.add(prodKey);
-        const unitSell = qtySmall > 0 ? lineRevenue / qtySmall : Number(item.price) || 0;
+        const unitSell = qtySmall > 0 && lineRevenue > 0 ? lineRevenue / qtySmall : fallbackUnitPrice;
         const unitCost = qtySmall > 0 ? lineCogs / qtySmall : 0;
         distinctBasketProducts.push({
           key: prodKey,
-          id: med?.id || item.id || prodKey,
+          id: med?.id || cleanRawId || prodKey,
           name: prodDisplayName,
           category: prodCategory,
           unitRevenue: unitSell,
           unitMargin: hasValidCogs ? Math.max(0, unitSell - unitCost) : 0
         });
       }
+    };
+
+    for (const item of items) {
+      if (!item) continue;
+      totalLineItems += 1;
+      const itemId = String((item as any).medicineId || item.id || '').trim();
+      const itemIdUpper = itemId.toUpperCase();
+
+      // 1. Lab fee item: count service fee AND unpack any consumed master products (e.g. test strips/reagents)
+      if (itemIdUpper.startsWith('LAB-FEE-')) {
+        serviceLineItemsCount += 1;
+        const labFeeRev = Math.max(
+          0,
+          Number(item.subtotal) || (Number(item.qty) || 0) * (Number(item.price) || 0)
+        );
+        serviceRevenue += labFeeRev;
+        trxServiceRevenueSum += labFeeRev;
+
+        const consumedList = Array.isArray(item.labConsumedProducts) ? item.labConsumedProducts : [];
+        const packMult = Math.max(1, Number(item.qty) || 1);
+        for (const lp of consumedList) {
+          const lpQty = Math.max(0, Number(lp.qty) || 0) * packMult;
+          if (lpQty <= 0) continue;
+          const med = resolveMed(lp.medicineId, lp.medicineName);
+          const unitHpp = Math.max(0, Number(lp.hpp) || Number(med?.hpp) || 0);
+          const lineCogs = unitHpp * lpQty;
+          trxProductCogsSum += lineCogs;
+          trxProductUnits += lpQty;
+          totalUnitsSoldSmall += lpQty;
+          recordProductContribution({
+            med,
+            rawId: lp.medicineId,
+            rawName: lp.medicineName,
+            qtySmall: lpQty,
+            lineRevenue: 0, // Revenue already recorded on LAB-FEE service line
+            lineCogs,
+            hasValidCogs: unitHpp > 0,
+            fallbackUnitPrice: Number(lp.unitPrice) || Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0,
+            addToBasket: false
+          });
+        }
+        continue;
+      }
+
+      if (isServiceFeeLineItem(item)) {
+        serviceLineItemsCount += 1;
+        const svcRev = Math.max(
+          0,
+          Number(item.subtotal) || (Number(item.qty) || 0) * (Number(item.price) || 0)
+        );
+        serviceRevenue += svcRev;
+        trxServiceRevenueSum += svcRev;
+        continue;
+      }
+
+      // 2. Racikan item: unpack consumed medicine ingredients so every ingredient medicine records its movement & margin
+      if (
+        item.isRacikan &&
+        Array.isArray(item.racikanConsumedProducts) &&
+        item.racikanConsumedProducts.length > 0
+      ) {
+        productLineItemsCount += 1;
+        const packMult = Math.max(1, Number(item.qty) || 1);
+        const racikanRev = Math.max(
+          0,
+          Number(item.subtotal) || packMult * (Number(item.price) || 0)
+        );
+        trxItemsRevenueSum += racikanRev;
+
+        const ingredientEntries = item.racikanConsumedProducts
+          .map((rc) => {
+            const med = resolveMed(rc.medicineId, rc.medicineName);
+            const qtySmall = Math.max(0, Number(rc.qty) || 0) * packMult;
+            const unitSell =
+              Number(rc.unitPrice) || Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0;
+            const unitHpp = Math.max(0, Number(rc.hpp) || Number(med?.hpp) || 0);
+            return {
+              rc,
+              med,
+              qtySmall,
+              weight: Math.max(0, unitSell * qtySmall),
+              lineCogs: unitHpp * qtySmall,
+              hasValidCogs: unitHpp > 0,
+              unitSell
+            };
+          })
+          .filter((entry) => entry.qtySmall > 0);
+
+        const totalWeight = ingredientEntries.reduce((sum, e) => sum + e.weight, 0);
+        const equalShare =
+          ingredientEntries.length > 0 ? racikanRev / ingredientEntries.length : 0;
+
+        for (const entry of ingredientEntries) {
+          const allocRev =
+            totalWeight > 0 ? (racikanRev * entry.weight) / totalWeight : equalShare;
+          trxProductCogsSum += entry.lineCogs;
+          trxProductUnits += entry.qtySmall;
+          totalUnitsSoldSmall += entry.qtySmall;
+          recordProductContribution({
+            med: entry.med,
+            rawId: entry.rc.medicineId,
+            rawName: entry.rc.medicineName,
+            qtySmall: entry.qtySmall,
+            lineRevenue: allocRev,
+            lineCogs: entry.lineCogs,
+            hasValidCogs: entry.hasValidCogs,
+            fallbackUnitPrice: entry.unitSell,
+            addToBasket: true
+          });
+        }
+        continue;
+      }
+
+      // 3. Standard product line item
+      productLineItemsCount += 1;
+      const med = resolveMed(itemId, item.name);
+      const { qtySmall, lineRevenue, lineCogs, hasValidCogs } = computeLineItemSmallQtyAndCogs(item, med);
+
+      trxItemsRevenueSum += lineRevenue;
+      trxProductCogsSum += lineCogs;
+      trxProductUnits += qtySmall;
+      totalUnitsSoldSmall += qtySmall;
+
+      recordProductContribution({
+        med,
+        rawId: itemId,
+        rawName: item.name,
+        qtySmall,
+        lineRevenue,
+        lineCogs,
+        hasValidCogs,
+        fallbackUnitPrice: Number(item.price) || Number(med?.sellPrice) || 0,
+        addToBasket: true
+      });
     }
 
     // If transaction.hppTotal exists and items lacked cogs, use authoritative trx.hppTotal
     const effectiveTrxCogs =
       trxProductCogsSum > 0 ? trxProductCogsSum : Math.max(0, Number(trx.hppTotal) || 0);
     totalCogs += effectiveTrxCogs;
-    productRevenue += trxItemsRevenueSum > 0 ? trxItemsRevenueSum : Math.max(0, trxTotal - serviceRevenue);
+    productRevenue +=
+      trxItemsRevenueSum > 0 ? trxItemsRevenueSum : Math.max(0, trxTotal - trxServiceRevenueSum);
 
     chEntry.unitsSold += trxProductUnits;
     chEntry.cogs += effectiveTrxCogs;
@@ -817,6 +1200,125 @@ export function computeMarketingAnalytics(params: {
     }
   }
 
+  // Cross-check & reconcile Stock Mutations (Kartu Stok)
+  // - Reconciles outgoing PENJUALAN / RESEP_DOKTER mutations whose refNo+medicine wasn't already counted from validTxs
+  // - Tracks latest mutation date/type and non-sales mutation count per medicine so UI transparently explains activity
+  interface MedMutationSummary {
+    lastAnyDate: string;
+    lastAnyType: string;
+    nonSalesCountInPeriod: number;
+  }
+  const medMutationSummaryMap = new Map<string, MedMutationSummary>();
+  let totalStockMutationsChecked = 0;
+  let reconciledSalesMutationsCount = 0;
+
+  for (const mut of stockMutations) {
+    if (!mut) continue;
+    if (!branchMatches(mut.branchId)) continue;
+    totalStockMutationsChecked += 1;
+
+    const mutYmd = extractDateOnly(mut.date);
+    const med = resolveMed(mut.medicineId, mut.medicineName);
+    const prodDisplayName = med?.name || mut.medicineName || 'Produk Tanpa Nama';
+    const normDisplayName = normalizeMedNameKey(prodDisplayName);
+    const prodKey = med?.id || `NAME:${normDisplayName}`;
+    const cleanRef = String(mut.refNo || '').trim();
+    const isSalesOutType = mut.type === 'PENJUALAN' || mut.type === 'RESEP_DOKTER';
+    const outQty = Math.max(0, Number(mut.outQty) || 0);
+    const isInPeriod = Boolean(mutYmd && mutYmd >= period.startDate && mutYmd <= period.endDate);
+
+    // Track latest mutation of any kind
+    const summary = medMutationSummaryMap.get(prodKey) || {
+      lastAnyDate: '',
+      lastAnyType: '',
+      nonSalesCountInPeriod: 0
+    };
+    if (mutYmd && (!summary.lastAnyDate || mutYmd >= summary.lastAnyDate)) {
+      summary.lastAnyDate = mutYmd;
+      summary.lastAnyType = mut.type;
+    }
+    if (isInPeriod && !isSalesOutType) {
+      summary.nonSalesCountInPeriod += 1;
+    }
+    medMutationSummaryMap.set(prodKey, summary);
+
+    if (!isSalesOutType || outQty <= 0) continue;
+    if (cleanRef && excludedTrxIds.has(cleanRef)) continue;
+
+    // Record all-time last sale date from factual outgoing sales/dispensing mutation
+    if (mutYmd) recordAllTimeSaleDate(prodKey, mutYmd);
+
+    if (!isInPeriod) continue;
+
+    // Respect channel filter for reconciled mutations
+    const mutChannel = inferChannelFromMutation(mut);
+    if (filters.channel !== 'ALL' && mutChannel !== filters.channel) continue;
+
+    // Deduplicate against already counted transaction line items (incl. unpacked racikan & lab items)
+    const cleanMutMedId = String(mut.medicineId || '').trim();
+    const normMutName = normalizeMedNameKey(mut.medicineName);
+    if (
+      cleanRef &&
+      ((med?.id && countedRefMedPairs.has(`${cleanRef}::${med.id}`)) ||
+        (cleanMutMedId && countedRefMedPairs.has(`${cleanRef}::${cleanMutMedId}`)) ||
+        (normDisplayName && countedRefNamePairs.has(`${cleanRef}::${normDisplayName}`)) ||
+        (normMutName && countedRefNamePairs.has(`${cleanRef}::${normMutName}`)))
+    ) {
+      continue;
+    }
+
+    // Reconcile this outgoing sales/dispensing mutation into product movement stats
+    reconciledSalesMutationsCount += 1;
+    const txRefKey = cleanRef || mut.id || `MUT-${reconciledSalesMutationsCount}`;
+    const unitPriceEst =
+      mutChannel === 'KLINIK'
+        ? Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0
+        : Number(med?.sellPrice) || 0;
+    const estRevenue = outQty * unitPriceEst;
+    const mutHppTotal = Number(mut.hpp) || 0;
+    const medUnitHpp = Number(med?.hpp) || 0;
+    const estCogs = mutHppTotal > 0 ? mutHppTotal : outQty * medUnitHpp;
+    const hasValidCogs = estCogs > 0;
+
+    const acc = prodAccMap.get(prodKey) || {
+      qtySoldSmall: 0,
+      txIds: new Set<string>(),
+      revenue: 0,
+      cogs: 0,
+      hasAnyValidCogs: false,
+      fallbackName: prodDisplayName,
+      reconciledFromMutationQty: 0
+    };
+    acc.qtySoldSmall += outQty;
+    acc.reconciledFromMutationQty += outQty;
+    acc.txIds.add(txRefKey);
+    acc.revenue += estRevenue;
+    acc.cogs += estCogs;
+    if (hasValidCogs) acc.hasAnyValidCogs = true;
+    prodAccMap.set(prodKey, acc);
+
+    totalUnitsSoldSmall += outQty;
+
+    const prodCategory = med?.category || 'Belum Berkategori';
+    const catAcc = categoryMap.get(prodCategory) || {
+      txIds: new Set<string>(),
+      unitsSold: 0,
+      revenue: 0,
+      cogs: 0
+    };
+    catAcc.txIds.add(txRefKey);
+    catAcc.unitsSold += outQty;
+    catAcc.revenue += estRevenue;
+    catAcc.cogs += estCogs;
+    categoryMap.set(prodCategory, catAcc);
+
+    if (cleanRef) {
+      if (med?.id) countedRefMedPairs.add(`${cleanRef}::${med.id}`);
+      if (cleanMutMedId) countedRefMedPairs.add(`${cleanRef}::${cleanMutMedId}`);
+      if (normDisplayName) countedRefNamePairs.add(`${cleanRef}::${normDisplayName}`);
+    }
+  }
+
   // Build product list combining all scoped medicines + any sold uncataloged items
   interface RawProductStats {
     med?: Medicine;
@@ -827,14 +1329,16 @@ export function computeMarketingAnalytics(params: {
     revenue: number;
     cogs: number;
     hasValidHpp: boolean;
+    salesReconciledFromMutationQty: number;
   }
   const rawProductStats: RawProductStats[] = [];
   const handledKeys = new Set<string>();
 
   for (const med of scopedMedicines) {
-    const acc = prodAccMap.get(med.id) || prodAccMap.get(`NAME:${med.name.trim().toLowerCase()}`);
+    const normMedName = normalizeMedNameKey(med.name);
+    const acc = prodAccMap.get(med.id) || prodAccMap.get(`NAME:${normMedName}`);
     handledKeys.add(med.id);
-    if (med.name) handledKeys.add(`NAME:${med.name.trim().toLowerCase()}`);
+    if (normMedName) handledKeys.add(`NAME:${normMedName}`);
     rawProductStats.push({
       med,
       key: med.id,
@@ -843,7 +1347,8 @@ export function computeMarketingAnalytics(params: {
       txFrequency: acc?.txIds.size || 0,
       revenue: acc?.revenue || 0,
       cogs: acc?.cogs || 0,
-      hasValidHpp: Number(med.hpp) > 0 || Boolean(acc?.hasAnyValidCogs)
+      hasValidHpp: Number(med.hpp) > 0 || Boolean(acc?.hasAnyValidCogs),
+      salesReconciledFromMutationQty: acc?.reconciledFromMutationQty || 0
     });
   }
 
@@ -858,7 +1363,8 @@ export function computeMarketingAnalytics(params: {
       txFrequency: acc.txIds.size,
       revenue: acc.revenue,
       cogs: acc.cogs,
-      hasValidHpp: acc.hasAnyValidCogs || Number(fallbackMed?.hpp || 0) > 0
+      hasValidHpp: acc.hasAnyValidCogs || Number(fallbackMed?.hpp || 0) > 0,
+      salesReconciledFromMutationQty: acc.reconciledFromMutationQty
     });
   }
 
@@ -964,6 +1470,13 @@ export function computeMarketingAnalytics(params: {
         isNappzaRxAsli(med)
       : false;
 
+    const mutInfo =
+      medMutationSummaryMap.get(r.key) ||
+      medMutationSummaryMap.get(`NAME:${normalizeMedNameKey(r.name)}`);
+    const lastSaleDate =
+      allTimeLastSaleByKey.get(r.key) ||
+      allTimeLastSaleByKey.get(`NAME:${normalizeMedNameKey(r.name)}`);
+
     return {
       id: r.key,
       name: r.name,
@@ -999,7 +1512,12 @@ export function computeMarketingAnalytics(params: {
       movementClass,
       quadrant,
       isRestrictedRx,
-      stockAssetValueHpp
+      stockAssetValueHpp,
+      lastSaleDate: lastSaleDate || undefined,
+      lastMutationDate: mutInfo?.lastAnyDate || undefined,
+      lastMutationType: mutInfo?.lastAnyType || undefined,
+      nonSalesMutationCountInPeriod: mutInfo?.nonSalesCountInPeriod || 0,
+      salesReconciledFromMutationQty: r.salesReconciledFromMutationQty
     };
   });
 
@@ -1170,11 +1688,13 @@ export function computeMarketingAnalytics(params: {
 
   for (const trx of transactions) {
     if (!trx || trx.status === 'Dibatalkan' || trx.status === 'Diretur') continue;
-    if (trx.type === 'MITRA' || trx.type === 'FAKTUR_PENJUALAN') continue;
-    if (filters.branchId !== 'ALL' && trx.branchId && trx.branchId !== filters.branchId) continue;
+    if (deletedTrxIds.has(String(trx.id || '').trim()) || isOpeningReceivableTx(trx)) continue;
+    const ch = normalizeTxChannel(trx.type);
+    if (ch === 'MITRA' || ch === 'FAKTUR_PENJUALAN') continue;
+    if (!branchMatches(trx.branchId)) continue;
 
     const cleanName = String(trx.customerName || '').trim();
-    const isAnonWalkin = !trx.rmId && (!cleanName || /^(pasien\s+umum|pelanggan\s+umum|umum|walk-in|-)$/i.test(cleanName));
+    const isAnonWalkin = !trx.rmId && (!cleanName || /^(pasien\s+umum|pelanggan\s+umum|umum|reguler|walk-in|-)$/i.test(cleanName));
     if (isAnonWalkin) continue;
 
     const patMaster = trx.rmId ? patientByRm.get(trx.rmId) : undefined;
@@ -1185,7 +1705,7 @@ export function computeMarketingAnalytics(params: {
       rmId: trx.rmId || '-',
       name: patMaster?.name || cleanName || 'Pasien',
       phone: patMaster?.phone || trx.customerPhone || '',
-      category: patMaster?.category || (trx.type === 'KLINIK' ? 'Pasien Praktik' : 'Pasien Umum'),
+      category: patMaster?.category || (ch === 'KLINIK' ? 'Pasien Praktik' : 'Pasien Umum'),
       txCount: 0,
       rmeVisits: 0,
       totalSpent: 0,
@@ -1329,8 +1849,10 @@ export function computeMarketingAnalytics(params: {
 
   for (const trx of transactions) {
     if (!trx || trx.status === 'Dibatalkan' || trx.status === 'Diretur') continue;
-    if (trx.type !== 'MITRA' && trx.type !== 'FAKTUR_PENJUALAN') continue;
-    if (filters.branchId !== 'ALL' && trx.branchId && trx.branchId !== filters.branchId) continue;
+    if (deletedTrxIds.has(String(trx.id || '').trim()) || isOpeningReceivableTx(trx)) continue;
+    const ch = normalizeTxChannel(trx.type);
+    if (ch !== 'MITRA' && ch !== 'FAKTUR_PENJUALAN') continue;
+    if (!branchMatches(trx.branchId)) continue;
     const matched = Array.from(mitraAccMap.values()).find(
       (m) => m.name.toLowerCase() === String(trx.customerName || '').trim().toLowerCase()
     );
@@ -1436,7 +1958,25 @@ export function computeMarketingAnalytics(params: {
       detail: `${excludedCancelledCount} transaksi Dibatalkan dan ${excludedReturnedCount} Diretur dikeluarkan dari omset bersih agar bebas salah hitung.`
     });
   }
-  if (validTxCount === 0) {
+  if (reconciledSalesMutationsCount > 0) {
+    dataGaps.push({
+      id: 'reconciled-mutations',
+      severity: 'info',
+      label: 'Mutasi Penjualan/Resep Kartu Stok Direkonsiliasi',
+      count: reconciledSalesMutationsCount,
+      detail: `${reconciledSalesMutationsCount} baris mutasi keluar (PENJUALAN/RESEP_DOKTER) yang tidak tercantum langsung pada struk POS ikut diperhitungkan ke pergerakan produk agar tidak salah masuk kategori Dead Stock.`
+    });
+  }
+  if (unparsedTxDateCount > 0) {
+    dataGaps.push({
+      id: 'unparsed-tx-date',
+      severity: 'warning',
+      label: 'Transaksi dengan Format Tanggal Tidak Valid',
+      count: unparsedTxDateCount,
+      detail: 'Sebagian transaksi memiliki format tanggal kosong/tidak dikenali sehingga tidak dapat dipetakan ke rentang periode.'
+    });
+  }
+  if (validTxCount === 0 && reconciledSalesMutationsCount === 0) {
     dataGaps.push({
       id: 'empty-tx',
       severity: 'critical',
@@ -1774,6 +2314,10 @@ export function computeMarketingAnalytics(params: {
       validTransactionsCount: validTxCount,
       excludedCancelledCount,
       excludedReturnedCount,
+      excludedOpeningReceivableCount,
+      unparsedTxDateCount,
+      totalStockMutationsChecked,
+      reconciledSalesMutationsCount,
       totalLineItems,
       productLineItemsCount,
       serviceLineItemsCount,
@@ -1858,17 +2402,22 @@ export function evaluateCampaignImpact(params: {
   const theoreticalAfterEnd = addDaysYmd(activatedYmd, windowDays - 1);
   const afterEnd = theoreticalAfterEnd < referenceTodayYmd ? theoreticalAfterEnd : referenceTodayYmd;
 
+  const deletedTrxIds = getDeletedIdsSet('transactions');
   const medById = new Map<string, Medicine>();
+  const medByNormName = new Map<string, Medicine>();
   for (const m of medicines) {
     if (m.id) medById.set(m.id, m);
+    const norm = normalizeMedNameKey(m.name);
+    if (norm && !medByNormName.has(norm)) medByNormName.set(norm, m);
   }
 
   const targetChannelMatch = (trxType: string): boolean => {
+    const ch = normalizeTxChannel(trxType);
     if (!campaign.targetChannel || campaign.targetChannel === 'ALL') return true;
     if (campaign.targetChannel === 'PORTAL_MITRA') {
-      return trxType === 'MITRA' || trxType === 'FAKTUR_PENJUALAN';
+      return ch === 'MITRA' || ch === 'FAKTUR_PENJUALAN';
     }
-    return trxType === campaign.targetChannel;
+    return ch === normalizeTxChannel(campaign.targetChannel);
   };
 
   const aggregateWindow = (startYmd: string, endYmd: string): CampaignImpactSnapshot => {
@@ -1879,7 +2428,8 @@ export function evaluateCampaignImpact(params: {
     if (startYmd <= endYmd) {
       for (const trx of transactions) {
         if (!trx || trx.status === 'Dibatalkan' || trx.status === 'Diretur') continue;
-        if (branchId !== 'ALL' && trx.branchId && trx.branchId !== branchId) continue;
+        if (deletedTrxIds.has(String(trx.id || '').trim()) || isOpeningReceivableTx(trx)) continue;
+        if (branchId !== 'ALL' && trx.branchId && trx.branchId.trim() !== branchId.trim()) continue;
         if (!targetChannelMatch(trx.type)) continue;
         const ymd = extractDateOnly(trx.date);
         if (!ymd || ymd < startYmd || ymd > endYmd) continue;
@@ -1889,8 +2439,29 @@ export function evaluateCampaignImpact(params: {
 
         let trxCogs = 0;
         for (const item of trx.items || []) {
+          if (!item) continue;
+          const itemId = String((item as any).medicineId || item.id || '').trim();
+          if (itemId.toUpperCase().startsWith('LAB-FEE-')) {
+            const packMult = Math.max(1, Number(item.qty) || 1);
+            for (const lp of item.labConsumedProducts || []) {
+              const med = medById.get(lp.medicineId) || medByNormName.get(normalizeMedNameKey(lp.medicineName));
+              trxCogs += Math.max(0, Number(lp.hpp) || Number(med?.hpp) || 0) * Math.max(0, Number(lp.qty) || 0) * packMult;
+            }
+            continue;
+          }
           if (isServiceFeeLineItem(item)) continue;
-          const med = item.id ? medById.get(item.id) : undefined;
+          if (item.isRacikan && Array.isArray(item.racikanConsumedProducts) && item.racikanConsumedProducts.length > 0) {
+            const packMult = Math.max(1, Number(item.qty) || 1);
+            for (const rc of item.racikanConsumedProducts) {
+              const med = medById.get(rc.medicineId) || medByNormName.get(normalizeMedNameKey(rc.medicineName));
+              trxCogs += Math.max(0, Number(rc.hpp) || Number(med?.hpp) || 0) * Math.max(0, Number(rc.qty) || 0) * packMult;
+            }
+            continue;
+          }
+          const med =
+            (itemId ? medById.get(itemId) : undefined) ||
+            medByNormName.get(normalizeMedNameKey(item.name)) ||
+            medByNormName.get(stripUnitSuffixFromName(item.name));
           trxCogs += computeLineItemSmallQtyAndCogs(item, med).lineCogs;
         }
         cogs += trxCogs > 0 ? trxCogs : Math.max(0, Number(trx.hppTotal) || 0);

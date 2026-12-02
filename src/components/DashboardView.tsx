@@ -67,6 +67,104 @@ interface DashboardViewProps {
   onNavigateTab: (tab: string) => void;
 }
 
+const REV_CHART_MARGIN = { top: 10, right: 16, left: 8, bottom: 8 };
+const DRP_CHART_MARGIN = { top: 20, right: 30, left: 0, bottom: 25 };
+const REV_X_AXIS_TICK = { fill: '#475569', fontSize: 11, fontWeight: 600 };
+const REV_X_AXIS_LINE = { stroke: '#cbd5e1' };
+const REV_Y_AXIS_TICK = { fill: '#64748b', fontSize: 11 };
+const DRP_X_AXIS_TICK = { fill: '#475569', fontSize: 11, fontWeight: 700 };
+const DRP_Y_AXIS_TICK = { fill: '#64748b', fontSize: 11 };
+const REV_LEGEND_WRAPPER_STYLE = { fontSize: '12px', paddingTop: '10px', fontWeight: 600 };
+const REV_BAR_RADIUS: [number, number, number, number] = [5, 5, 0, 0];
+const DRP_BAR_RADIUS: [number, number, number, number] = [8, 8, 0, 0];
+const REV_ACTIVE_DOT = { r: 5 };
+
+const formatCompactRupiah = (val: number): string => {
+  const abs = Math.abs(val);
+  if (abs >= 1_000_000_000) return `Rp ${(val / 1_000_000_000).toFixed(1).replace('.', ',')}M`;
+  if (abs >= 1_000_000) return `Rp ${(val / 1_000_000).toFixed(1).replace('.', ',')}jt`;
+  if (abs >= 1_000) return `Rp ${Math.round(val / 1_000)}rb`;
+  return `Rp ${val}`;
+};
+
+const CustomRevenueTooltip = React.memo(({ active, payload }: any) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const row = payload[0]?.payload;
+  if (!row) return null;
+
+  return (
+    <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-xl border border-slate-700 text-xs min-w-[230px] space-y-2">
+      <div className="flex items-center justify-between gap-3 border-b border-slate-700/80 pb-1.5">
+        <span className="font-bold text-slate-100">{row.fullDateLabel}</span>
+        <span className="font-mono tabular-nums text-[10px] text-slate-400">
+          {row.trxCount} transaksi
+        </span>
+      </div>
+      <div className="space-y-1.5 font-mono tabular-nums text-[11px]">
+        <div className="flex items-center justify-between gap-4">
+          <span className="flex items-center gap-1.5 font-sans text-slate-300">
+            <span className="w-2.5 h-2.5 rounded-xs bg-green-500 shrink-0" />
+            Penjualan Reguler
+          </span>
+          <strong className="text-green-400">Rp {row.reguler.toLocaleString('id-ID')}</strong>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="flex items-center gap-1.5 font-sans text-slate-300">
+            <span className="w-2.5 h-2.5 rounded-xs bg-red-500 shrink-0" />
+            Penjualan Klinik
+          </span>
+          <strong className="text-red-400">Rp {row.klinik.toLocaleString('id-ID')}</strong>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="flex items-center gap-1.5 font-sans text-slate-300">
+            <span className="w-2.5 h-2.5 rounded-xs bg-blue-500 shrink-0" />
+            Faktur Penjualan Mitra
+          </span>
+          <strong className="text-blue-400">Rp {row.mitra.toLocaleString('id-ID')}</strong>
+        </div>
+      </div>
+      <div className="pt-1.5 border-t border-slate-700/80 flex items-center justify-between font-mono tabular-nums">
+        <span className="font-sans font-bold text-slate-200">Total Pendapatan</span>
+        <strong className="text-white text-xs">Rp {row.total.toLocaleString('id-ID')}</strong>
+      </div>
+    </div>
+  );
+});
+
+const CustomDrpTooltip = React.memo(({ active, payload }: any) => {
+  if (active && payload && payload.length) {
+    const data = payload[0].payload;
+    return (
+      <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-xl border border-slate-700 text-xs max-w-xs space-y-1.5 animate-in fade-in">
+        <div className="flex justify-between items-center gap-2">
+          <span className="font-extrabold text-sm text-amber-300">{data.name}</span>
+          <span
+            className={`px-2 py-0.5 rounded text-[10px] font-black uppercase text-white ${
+              data.severity === 'Kritis' ? 'bg-rose-600' : 'bg-amber-500'
+            }`}
+          >
+            {data.severity}
+          </span>
+        </div>
+        <div className="text-slate-300">
+          Frekuensi Terdeteksi: <strong className="text-white font-mono">{data.count} Kasus</strong> bulan ini
+        </div>
+        <p className="text-[11px] text-slate-300 leading-tight">
+          <strong>Mekanisme:</strong> {data.mechanism}
+        </p>
+        <div className="pt-1 border-t border-slate-800 text-[10px] text-sky-300 font-mono flex items-center gap-1">
+          <BookOpen className="w-3 h-3 text-sky-400 shrink-0" />
+          <span>Ref: {data.reference}</span>
+        </div>
+      </div>
+    );
+  }
+  return null;
+});
+
+const REV_TOOLTIP_CONTENT = <CustomRevenueTooltip />;
+const DRP_TOOLTIP_CONTENT = <CustomDrpTooltip />;
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   transactions,
   medicines,
@@ -257,58 +355,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, [transactions, revenueRangeDays]);
 
-  const formatCompactRupiah = (val: number): string => {
-    const abs = Math.abs(val);
-    if (abs >= 1_000_000_000) return `Rp ${(val / 1_000_000_000).toFixed(1).replace('.', ',')}M`;
-    if (abs >= 1_000_000) return `Rp ${(val / 1_000_000).toFixed(1).replace('.', ',')}jt`;
-    if (abs >= 1_000) return `Rp ${Math.round(val / 1_000)}rb`;
-    return `Rp ${val}`;
-  };
-
-  const CustomRevenueTooltip = ({ active, payload }: any) => {
-    if (!active || !payload || payload.length === 0) return null;
-    const row = payload[0]?.payload;
-    if (!row) return null;
-
-    return (
-      <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-xl border border-slate-700 text-xs min-w-[230px] space-y-2">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-700/80 pb-1.5">
-          <span className="font-bold text-slate-100">{row.fullDateLabel}</span>
-          <span className="font-mono tabular-nums text-[10px] text-slate-400">
-            {row.trxCount} transaksi
-          </span>
-        </div>
-        <div className="space-y-1.5 font-mono tabular-nums text-[11px]">
-          <div className="flex items-center justify-between gap-4">
-            <span className="flex items-center gap-1.5 font-sans text-slate-300">
-              <span className="w-2.5 h-2.5 rounded-xs bg-green-500 shrink-0" />
-              Penjualan Reguler
-            </span>
-            <strong className="text-green-400">Rp {row.reguler.toLocaleString('id-ID')}</strong>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="flex items-center gap-1.5 font-sans text-slate-300">
-              <span className="w-2.5 h-2.5 rounded-xs bg-red-500 shrink-0" />
-              Penjualan Klinik
-            </span>
-            <strong className="text-red-400">Rp {row.klinik.toLocaleString('id-ID')}</strong>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="flex items-center gap-1.5 font-sans text-slate-300">
-              <span className="w-2.5 h-2.5 rounded-xs bg-blue-500 shrink-0" />
-              Faktur Penjualan Mitra
-            </span>
-            <strong className="text-blue-400">Rp {row.mitra.toLocaleString('id-ID')}</strong>
-          </div>
-        </div>
-        <div className="pt-1.5 border-t border-slate-700/80 flex items-center justify-between font-mono tabular-nums">
-          <span className="font-sans font-bold text-slate-200">Total Pendapatan</span>
-          <strong className="text-white text-xs">Rp {row.total.toLocaleString('id-ID')}</strong>
-        </div>
-      </div>
-    );
-  };
-
   // =========================================================================
   // MODUL 1: NOTIFIKASI OTOMATIS OBAT KEDALUWARSA (< 3 BULAN / 90 HARI)
   // Per-batch monitoring: otomatis menyembunyikan batch dengan stok <= 0 atau batch yang sudah dimusnahkan.
@@ -444,167 +490,138 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // =========================================================================
   // MODUL 2: TREN INTERAKSI OBAT & DRP BERDASARKAN DATA REAL PRESCRIPTIONS
   // =========================================================================
-  let adminErrorCount = 0;
-  let farmasetikErrorCount = 0;
-  let ddiCount = 0;
-  let kontraindikasiCount = 0;
-  let duplikasiCount = 0;
-  let gantiRxCount = 0;
-  let ditolakCount = 0;
-  let lolosCount = 0;
+  const { drpTrendData, lolosCount, totalDrpThisMonth } = React.useMemo(() => {
+    let adminErrorCount = 0;
+    let farmasetikErrorCount = 0;
+    let ddiCount = 0;
+    let kontraindikasiCount = 0;
+    let duplikasiCount = 0;
+    let gantiRxCount = 0;
+    let ditolakCount = 0;
+    let lolos = 0;
 
-  prescriptions.forEach((p) => {
-    const checks = p.screeningChecks;
-    const notes = (p.screeningNotes || '').toLowerCase();
-    const status = (p.status || '').toLowerCase();
+    prescriptions.forEach((p) => {
+      const checks = p.screeningChecks;
+      const notes = (p.screeningNotes || '').toLowerCase();
+      const status = (p.status || '').toLowerCase();
 
-    // Administrative check errors (when any admin check is false)
-    if (checks?.admin) {
-      if (!checks.admin.namaDokter || !checks.admin.sip || !checks.admin.tglResep || !checks.admin.paraf) {
-        adminErrorCount++;
+      // Administrative check errors (when any admin check is false)
+      if (checks?.admin) {
+        if (!checks.admin.namaDokter || !checks.admin.sip || !checks.admin.tglResep || !checks.admin.paraf) {
+          adminErrorCount++;
+        }
       }
-    }
 
-    // Pharmaceutical check errors (when any pharmaceutical check is false)
-    if (checks?.farmasetik) {
-      if (!checks.farmasetik.bentukSediaan || !checks.farmasetik.dosis || !checks.farmasetik.stabilitas || !checks.farmasetik.kompatibilitas) {
-        farmasetikErrorCount++;
+      // Pharmaceutical check errors (when any pharmaceutical check is false)
+      if (checks?.farmasetik) {
+        if (!checks.farmasetik.bentukSediaan || !checks.farmasetik.dosis || !checks.farmasetik.stabilitas || !checks.farmasetik.kompatibilitas) {
+          farmasetikErrorCount++;
+        }
       }
-    }
 
-    if (notes.includes('interaksi') || notes.includes('ddi') || notes.includes('severity') || notes.includes('major') || notes.includes('moderate')) {
-      ddiCount++;
-    }
-    if (notes.includes('kontraindikasi') || notes.includes('contraindicated')) {
-      kontraindikasiCount++;
-    }
-    if (notes.includes('duplikasi') || notes.includes('duplication')) {
-      duplikasiCount++;
-    }
-    if (status.includes('ganti rx') || status.includes('konfirmasi')) {
-      gantiRxCount++;
-    }
-    if (status.includes('ditolak') || status.includes('ada drps')) {
-      ditolakCount++;
-    }
-    if (status.includes('lolos') || status.includes('diterima') || status.includes('selesai')) {
-      lolosCount++;
-    }
-  });
+      if (notes.includes('interaksi') || notes.includes('ddi') || notes.includes('severity') || notes.includes('major') || notes.includes('moderate')) {
+        ddiCount++;
+      }
+      if (notes.includes('kontraindikasi') || notes.includes('contraindicated')) {
+        kontraindikasiCount++;
+      }
+      if (notes.includes('duplikasi') || notes.includes('duplication')) {
+        duplikasiCount++;
+      }
+      if (status.includes('ganti rx') || status.includes('konfirmasi')) {
+        gantiRxCount++;
+      }
+      if (status.includes('ditolak') || status.includes('ada drps')) {
+        ditolakCount++;
+      }
+      if (status.includes('lolos') || status.includes('diterima') || status.includes('selesai')) {
+        lolos++;
+      }
+    });
 
-  const drpTrendData = [
-    {
-      name: 'Penilaian Administrasi (Tidak Lengkap)',
-      shortName: 'Admin Kurang',
-      count: adminErrorCount,
-      severity: 'Sedang',
-      color: '#f59e0b',
-      mechanism: 'Ketidaklengkapan komponen administratif resep (Nama dokter, SIP, tanggal, atau paraf).',
-      recommendation: 'Konfirmasi kepada dokter peresep untuk melengkapi informasi administratif resep.',
-      reference: 'Permenkes No. 73 Tahun 2016',
-      referenceUrl: 'https://pionas.pom.go.id/'
-    },
-    {
-      name: 'Penilaian Farmasetik (Tidak Sesuai)',
-      shortName: 'Farmasetik Kurang',
-      count: farmasetikErrorCount,
-      severity: 'Sedang',
-      color: '#f97316',
-      mechanism: 'Ketidaksesuaian bentuk sediaan, kekuatan, stabilitas, atau kompatibilitas obat.',
-      recommendation: 'Lakukan penyesuaian sediaan atau konsultasi farmasetik.',
-      reference: 'Standar Pelayanan Kefarmasian di Apotek',
-      referenceUrl: 'https://pionas.pom.go.id/'
-    },
-    {
-      name: 'Interaksi Obat (DDI)',
-      shortName: 'Interaksi DDI',
-      count: ddiCount,
-      severity: 'Major',
-      color: '#eab308',
-      mechanism: 'Potensi interaksi farmakokinetik atau farmakodinamik antar obat dalam resep.',
-      recommendation: 'Lakukan penyesuaian dosis, pemantauan klinis, atau penggantian obat.',
-      reference: 'BNF 86 & Database interaksi_obat Supabase',
-      referenceUrl: 'https://pionas.pom.go.id/'
-    },
-    {
-      name: 'Kontraindikasi',
-      shortName: 'Kontraindikasi',
-      count: kontraindikasiCount,
-      severity: 'Kritis',
-      color: '#dc2626',
-      mechanism: 'Kombinasi atau indikasi obat yang dikontraindikasikan dengan kondisi pasien.',
-      recommendation: 'Hentikan segera dan ganti dengan terapi alternatif yang aman.',
-      reference: 'Lexicomp & Pedoman Klinis Kemenkes',
-      referenceUrl: 'https://pionas.pom.go.id/'
-    },
-    {
-      name: 'Duplikasi Terapi',
-      shortName: 'Duplikasi Terapi',
-      count: duplikasiCount,
-      severity: 'Sedang',
-      color: '#38bdf8',
-      mechanism: 'Pemberian dua atau lebih obat dengan kelas farmakologis yang sama.',
-      recommendation: 'Hentikan duplikasi dan berikan monoterapi.',
-      reference: 'BPOM PIONAS',
-      referenceUrl: 'https://pionas.pom.go.id/'
-    },
-    {
-      name: 'Ganti Rx (Konfirmasi Dokter)',
-      shortName: 'Ganti Rx',
-      count: gantiRxCount,
-      severity: 'Sedang',
-      color: '#6366f1',
-      mechanism: 'Perlu konfirmasi ulang ke dokter peresep terkait dosis, aturan pakai, atau DRP.',
-      recommendation: 'Hubungi dokter peresep untuk klarifikasi dan revisi resep.',
-      reference: 'Standar Pelayanan Kefarmasian',
-      referenceUrl: 'https://pionas.pom.go.id/'
-    },
-    {
-      name: 'Ditolak (Ada DRPs)',
-      shortName: 'Ditolak DRPs',
-      count: ditolakCount,
-      severity: 'Kritis',
-      color: '#e11d48',
-      mechanism: 'Resep ditolak karena DRPs berat atau ketidakpatuhan standar keselamatan pasien.',
-      recommendation: 'Tolak resep dan berikan lembar konseling farmasis.',
-      reference: 'Permenkes No. 73 Tahun 2016',
-      referenceUrl: 'https://pionas.pom.go.id/'
-    }
-  ];
+    const data = [
+      {
+        name: 'Penilaian Administrasi (Tidak Lengkap)',
+        shortName: 'Admin Kurang',
+        count: adminErrorCount,
+        severity: 'Sedang',
+        color: '#f59e0b',
+        mechanism: 'Ketidaklengkapan komponen administratif resep (Nama dokter, SIP, tanggal, atau paraf).',
+        recommendation: 'Konfirmasi kepada dokter peresep untuk melengkapi informasi administratif resep.',
+        reference: 'Permenkes No. 73 Tahun 2016',
+        referenceUrl: 'https://pionas.pom.go.id/'
+      },
+      {
+        name: 'Penilaian Farmasetik (Tidak Sesuai)',
+        shortName: 'Farmasetik Kurang',
+        count: farmasetikErrorCount,
+        severity: 'Sedang',
+        color: '#f97316',
+        mechanism: 'Ketidaksesuaian bentuk sediaan, kekuatan, stabilitas, atau kompatibilitas obat.',
+        recommendation: 'Lakukan penyesuaian sediaan atau konsultasi farmasetik.',
+        reference: 'Standar Pelayanan Kefarmasian di Apotek',
+        referenceUrl: 'https://pionas.pom.go.id/'
+      },
+      {
+        name: 'Interaksi Obat (DDI)',
+        shortName: 'Interaksi DDI',
+        count: ddiCount,
+        severity: 'Major',
+        color: '#eab308',
+        mechanism: 'Potensi interaksi farmakokinetik atau farmakodinamik antar obat dalam resep.',
+        recommendation: 'Lakukan penyesuaian dosis, pemantauan klinis, atau penggantian obat.',
+        reference: 'BNF 86 & Database interaksi_obat Supabase',
+        referenceUrl: 'https://pionas.pom.go.id/'
+      },
+      {
+        name: 'Kontraindikasi',
+        shortName: 'Kontraindikasi',
+        count: kontraindikasiCount,
+        severity: 'Kritis',
+        color: '#dc2626',
+        mechanism: 'Kombinasi atau indikasi obat yang dikontraindikasikan dengan kondisi pasien.',
+        recommendation: 'Hentikan segera dan ganti dengan terapi alternatif yang aman.',
+        reference: 'Lexicomp & Pedoman Klinis Kemenkes',
+        referenceUrl: 'https://pionas.pom.go.id/'
+      },
+      {
+        name: 'Duplikasi Terapi',
+        shortName: 'Duplikasi Terapi',
+        count: duplikasiCount,
+        severity: 'Sedang',
+        color: '#38bdf8',
+        mechanism: 'Pemberian dua atau lebih obat dengan kelas farmakologis yang sama.',
+        recommendation: 'Hentikan duplikasi dan berikan monoterapi.',
+        reference: 'BPOM PIONAS',
+        referenceUrl: 'https://pionas.pom.go.id/'
+      },
+      {
+        name: 'Ganti Rx (Konfirmasi Dokter)',
+        shortName: 'Ganti Rx',
+        count: gantiRxCount,
+        severity: 'Sedang',
+        color: '#6366f1',
+        mechanism: 'Perlu konfirmasi ulang ke dokter peresep terkait dosis, aturan pakai, atau DRP.',
+        recommendation: 'Hubungi dokter peresep untuk klarifikasi dan revisi resep.',
+        reference: 'Standar Pelayanan Kefarmasian',
+        referenceUrl: 'https://pionas.pom.go.id/'
+      },
+      {
+        name: 'Ditolak (Ada DRPs)',
+        shortName: 'Ditolak DRPs',
+        count: ditolakCount,
+        severity: 'Kritis',
+        color: '#e11d48',
+        mechanism: 'Resep ditolak karena DRPs berat atau ketidakpatuhan standar keselamatan pasien.',
+        recommendation: 'Tolak resep dan berikan lembar konseling farmasis.',
+        reference: 'Permenkes No. 73 Tahun 2016',
+        referenceUrl: 'https://pionas.pom.go.id/'
+      }
+    ];
 
-  const totalDrpThisMonth = drpTrendData.reduce((acc, item) => acc + item.count, 0);
-
-  // Custom Tooltip Recharts
-  const CustomDrpTooltip = ({ active, payload }: any) => {
-    if (active && payload && payload.length) {
-      const data = payload[0].payload;
-      return (
-        <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-xl border border-slate-700 text-xs max-w-xs space-y-1.5 animate-in fade-in">
-          <div className="flex justify-between items-center gap-2">
-            <span className="font-extrabold text-sm text-amber-300">{data.name}</span>
-            <span
-              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase text-white ${
-                data.severity === 'Kritis' ? 'bg-rose-600' : 'bg-amber-500'
-              }`}
-            >
-              {data.severity}
-            </span>
-          </div>
-          <div className="text-slate-300">
-            Frekuensi Terdeteksi: <strong className="text-white font-mono">{data.count} Kasus</strong> bulan ini
-          </div>
-          <p className="text-[11px] text-slate-300 leading-tight">
-            <strong>Mekanisme:</strong> {data.mechanism}
-          </p>
-          <div className="pt-1 border-t border-slate-800 text-[10px] text-sky-300 font-mono flex items-center gap-1">
-            <BookOpen className="w-3 h-3 text-sky-400 shrink-0" />
-            <span>Ref: {data.reference}</span>
-          </div>
-        </div>
-      );
-    }
-    return null;
-  };
+    const total = data.reduce((acc, item) => acc + item.count, 0);
+    return { drpTrendData: data, lolosCount: lolos, totalDrpThisMonth: total };
+  }, [prescriptions]);
 
   return (
     <div className="space-y-6">
@@ -904,58 +921,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         ) : (
           <div className="h-[320px] w-full pt-1">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height={320} minWidth={0} debounce={80}>
               {revenueChartMode === 'bar' ? (
                 <BarChart
                   data={dailyRevenueComparison.series}
-                  margin={{ top: 10, right: 16, left: 8, bottom: 8 }}
+                  margin={REV_CHART_MARGIN}
                 >
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                   <XAxis
                     dataKey="label"
-                    tick={{ fill: '#475569', fontSize: 11, fontWeight: 600 }}
+                    tick={REV_X_AXIS_TICK}
                     tickLine={false}
-                    axisLine={{ stroke: '#cbd5e1' }}
+                    axisLine={REV_X_AXIS_LINE}
                     minTickGap={revenueRangeDays === 30 ? 14 : 4}
                   />
                   <YAxis
-                    tick={{ fill: '#64748b', fontSize: 11 }}
+                    tick={REV_Y_AXIS_TICK}
                     tickLine={false}
                     axisLine={false}
                     width={68}
                     tickFormatter={formatCompactRupiah}
                   />
-                  <Tooltip content={<CustomRevenueTooltip />} />
+                  <Tooltip content={REV_TOOLTIP_CONTENT} isAnimationActive={false} />
                   <Legend
-                    wrapperStyle={{ fontSize: '12px', paddingTop: '10px', fontWeight: 600 }}
+                    wrapperStyle={REV_LEGEND_WRAPPER_STYLE}
                     iconType="square"
                   />
                   <Bar
                     dataKey="reguler"
                     name="Penjualan Reguler"
                     fill="#16a34a"
-                    radius={[5, 5, 0, 0]}
+                    radius={REV_BAR_RADIUS}
                     maxBarSize={24}
+                    isAnimationActive={false}
                   />
                   <Bar
                     dataKey="klinik"
                     name="Penjualan Klinik"
                     fill="#dc2626"
-                    radius={[5, 5, 0, 0]}
+                    radius={REV_BAR_RADIUS}
                     maxBarSize={24}
+                    isAnimationActive={false}
                   />
                   <Bar
                     dataKey="mitra"
                     name="Faktur Penjualan Mitra"
                     fill="#2563eb"
-                    radius={[5, 5, 0, 0]}
+                    radius={REV_BAR_RADIUS}
                     maxBarSize={24}
+                    isAnimationActive={false}
                   />
                 </BarChart>
               ) : (
                 <AreaChart
                   data={dailyRevenueComparison.series}
-                  margin={{ top: 10, right: 16, left: 8, bottom: 8 }}
+                  margin={REV_CHART_MARGIN}
                 >
                   <defs>
                     <linearGradient id="revRegulerGrad" x1="0" y1="0" x2="0" y2="1">
@@ -974,21 +994,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                   <XAxis
                     dataKey="label"
-                    tick={{ fill: '#475569', fontSize: 11, fontWeight: 600 }}
+                    tick={REV_X_AXIS_TICK}
                     tickLine={false}
-                    axisLine={{ stroke: '#cbd5e1' }}
+                    axisLine={REV_X_AXIS_LINE}
                     minTickGap={revenueRangeDays === 30 ? 14 : 4}
                   />
                   <YAxis
-                    tick={{ fill: '#64748b', fontSize: 11 }}
+                    tick={REV_Y_AXIS_TICK}
                     tickLine={false}
                     axisLine={false}
                     width={68}
                     tickFormatter={formatCompactRupiah}
                   />
-                  <Tooltip content={<CustomRevenueTooltip />} />
+                  <Tooltip content={REV_TOOLTIP_CONTENT} isAnimationActive={false} />
                   <Legend
-                    wrapperStyle={{ fontSize: '12px', paddingTop: '10px', fontWeight: 600 }}
+                    wrapperStyle={REV_LEGEND_WRAPPER_STYLE}
                     iconType="square"
                   />
                   <Area
@@ -998,7 +1018,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     stroke="#16a34a"
                     strokeWidth={2.2}
                     fill="url(#revRegulerGrad)"
-                    activeDot={{ r: 5 }}
+                    activeDot={REV_ACTIVE_DOT}
+                    isAnimationActive={false}
                   />
                   <Area
                     type="monotone"
@@ -1007,7 +1028,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     stroke="#dc2626"
                     strokeWidth={2.2}
                     fill="url(#revKlinikGrad)"
-                    activeDot={{ r: 5 }}
+                    activeDot={REV_ACTIVE_DOT}
+                    isAnimationActive={false}
                   />
                   <Area
                     type="monotone"
@@ -1016,7 +1038,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     stroke="#2563eb"
                     strokeWidth={2.2}
                     fill="url(#revMitraGrad)"
-                    activeDot={{ r: 5 }}
+                    activeDot={REV_ACTIVE_DOT}
+                    isAnimationActive={false}
                   />
                 </AreaChart>
               )}
@@ -1286,25 +1309,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
           {/* BarChart Container (8 cols) */}
           <div className="lg:col-span-8 h-[300px] w-full pt-2">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height={300} minWidth={0} debounce={80}>
               <BarChart
                 data={drpTrendData}
-                margin={{ top: 20, right: 30, left: 0, bottom: 25 }}
+                margin={DRP_CHART_MARGIN}
               >
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
                 <XAxis
                   dataKey="shortName"
-                  tick={{ fill: '#475569', fontSize: 11, fontWeight: 700 }}
+                  tick={DRP_X_AXIS_TICK}
                   interval={0}
                   angle={-15}
                   textAnchor="end"
                 />
                 <YAxis
-                  tick={{ fill: '#64748b', fontSize: 11 }}
+                  tick={DRP_Y_AXIS_TICK}
                   allowDecimals={false}
                 />
-                <Tooltip content={<CustomDrpTooltip />} />
-                <Bar dataKey="count" radius={[8, 8, 0, 0]} barSize={36}>
+                <Tooltip content={DRP_TOOLTIP_CONTENT} isAnimationActive={false} />
+                <Bar dataKey="count" radius={DRP_BAR_RADIUS} barSize={36} isAnimationActive={false}>
                   {drpTrendData.map((entry, index) => (
                     <Cell key={`cell-${index}`} fill={entry.color} />
                   ))}

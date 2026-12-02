@@ -10,9 +10,15 @@
   "doctors": [
     {
       "id": "DOC-001",
-      "name": "dr. Anis Prima Dewi",
+      "name": "apt. Mardin, S.Farm",
       "specialization": "Dokter Umum",
       "schedule": "Senin - Sabtu (16.00 - 20.00)"
+    },
+    {
+      "id": "DOC-STF-004",
+      "name": "dr. Anis Prima Dewi",
+      "specialization": "Dokter Umum / Klinis",
+      "schedule": "Senin - Sabtu: 08.00 - 20.00 WIB"
     }
   ],
   "schedules": [
@@ -85,6 +91,20 @@
       "quotaPerDay": 40,
       "status": "Aktif",
       "notes": "Praktik Dokter Umum"
+    },
+    {
+      "id": "SCH-1796025846466-0-290",
+      "staffId": "STF-005",
+      "staffName": "Tri Febriana Sari",
+      "staffRole": "Kasir & Front Office",
+      "day": "Selasa",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
     },
     {
       "id": "SCH-1795279600470-0-440",
@@ -194,6 +214,20 @@
       "endTime": "14:00",
       "serviceUnit": "Kasir & Front Office",
       "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796025927217-0-757",
+      "staffId": "STF-003",
+      "staffName": "DISTI DWISTIKA",
+      "staffRole": "Perawat / Bidan",
+      "day": "Selasa",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
       "quotaPerDay": 40,
       "status": "Aktif",
       "notes": "Pendaftaran & Pelayanan"
@@ -421,24 +455,379 @@
       "quotaPerDay": 40,
       "status": "Aktif",
       "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796007339832-0-290",
+      "staffId": "STF-004",
+      "staffName": "dr. Anis Prima Dewi",
+      "staffRole": "Dokter",
+      "day": "Senin",
+      "startTime": "08:00",
+      "endTime": "20:00",
+      "serviceUnit": "Poli Umum",
+      "sessionLabel": "Full Day (Fleksibel)",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Praktik Dokter Umum"
+    },
+    {
+      "id": "SCH-1796029066399-0-470",
+      "staffId": "STF-004",
+      "staffName": "dr. Anis Prima Dewi",
+      "staffRole": "Dokter",
+      "day": "Selasa",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Poli Umum",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Praktik Dokter Umum"
+    },
+    {
+      "id": "SCH-1796029149645-0-969",
+      "staffId": "STF-005",
+      "staffName": "Tri Febriana Sari",
+      "staffRole": "Kasir & Front Office",
+      "day": "Rabu",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796029170149-0-843",
+      "staffId": "STF-006",
+      "staffName": "Sri Handayani, S.Keb",
+      "staffRole": "Perawat / Bidan",
+      "day": "Rabu",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796029205612-0-148",
+      "staffId": "STF-004",
+      "staffName": "dr. Anis Prima Dewi",
+      "staffRole": "Dokter",
+      "day": "Rabu",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Poli Umum",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Praktik Dokter Umum"
+    },
+    {
+      "id": "SCH-1796029225044-0-112",
+      "staffId": "STF-002",
+      "staffName": "Angga Faryanto",
+      "staffRole": "Kasir & Front Office",
+      "day": "Rabu",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796029240891-0-579",
+      "staffId": "STF-003",
+      "staffName": "DISTI DWISTIKA",
+      "staffRole": "Perawat / Bidan",
+      "day": "Rabu",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796029283363-0-270",
+      "staffId": "STF-005",
+      "staffName": "Tri Febriana Sari",
+      "staffRole": "Kasir & Front Office",
+      "day": "Kamis",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796029293131-0-713",
+      "staffId": "STF-006",
+      "staffName": "Sri Handayani, S.Keb",
+      "staffRole": "Perawat / Bidan",
+      "day": "Kamis",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796029319115-0-659",
+      "staffId": "STF-004",
+      "staffName": "dr. Anis Prima Dewi",
+      "staffRole": "Dokter",
+      "day": "Kamis",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Poli Umum",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Praktik Dokter Umum"
+    },
+    {
+      "id": "SCH-1796029331971-0-50",
+      "staffId": "STF-002",
+      "staffName": "Angga Faryanto",
+      "staffRole": "Kasir & Front Office",
+      "day": "Kamis",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796029342618-0-29",
+      "staffId": "STF-003",
+      "staffName": "DISTI DWISTIKA",
+      "staffRole": "Perawat / Bidan",
+      "day": "Kamis",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796029439578-0-915",
+      "staffId": "STF-005",
+      "staffName": "Tri Febriana Sari",
+      "staffRole": "Kasir & Front Office",
+      "day": "Jumat",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796029450834-0-65",
+      "staffId": "STF-006",
+      "staffName": "Sri Handayani, S.Keb",
+      "staffRole": "Perawat / Bidan",
+      "day": "Jumat",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796029463721-0-773",
+      "staffId": "STF-004",
+      "staffName": "dr. Anis Prima Dewi",
+      "staffRole": "Dokter",
+      "day": "Jumat",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Poli Umum",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Praktik Dokter Umum"
+    },
+    {
+      "id": "SCH-1796029475010-0-542",
+      "staffId": "STF-002",
+      "staffName": "Angga Faryanto",
+      "staffRole": "Kasir & Front Office",
+      "day": "Jumat",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796029486577-0-421",
+      "staffId": "STF-003",
+      "staffName": "DISTI DWISTIKA",
+      "staffRole": "Perawat / Bidan",
+      "day": "Jumat",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796029512273-0-37",
+      "staffId": "STF-002",
+      "staffName": "Angga Faryanto",
+      "staffRole": "Kasir & Front Office",
+      "day": "Sabtu",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796029524977-0-271",
+      "staffId": "STF-006",
+      "staffName": "Sri Handayani, S.Keb",
+      "staffRole": "Perawat / Bidan",
+      "day": "Sabtu",
+      "startTime": "08:00",
+      "endTime": "14:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Pagi",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796029552576-0-241",
+      "staffId": "STF-004",
+      "staffName": "dr. Anis Prima Dewi",
+      "staffRole": "Dokter",
+      "day": "Sabtu",
+      "startTime": "08:00",
+      "endTime": "20:00",
+      "serviceUnit": "Poli Umum",
+      "sessionLabel": "Full Day (Fleksibel)",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Praktik Dokter Umum"
+    },
+    {
+      "id": "SCH-1796029562816-0-401",
+      "staffId": "STF-005",
+      "staffName": "Tri Febriana Sari",
+      "staffRole": "Kasir & Front Office",
+      "day": "Sabtu",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Kasir"
+    },
+    {
+      "id": "SCH-1796029571592-0-303",
+      "staffId": "STF-003",
+      "staffName": "DISTI DWISTIKA",
+      "staffRole": "Perawat / Bidan",
+      "day": "Sabtu",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
+    },
+    {
+      "id": "SCH-1796029588256-0-500",
+      "staffId": "STF-006",
+      "staffName": "Sri Handayani, S.Keb",
+      "staffRole": "Perawat / Bidan",
+      "day": "Minggu",
+      "startTime": "07:30",
+      "endTime": "17:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Lembur Minggu",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Lembur Hari Minggu (07.30 - 17.00 WIB)"
+    },
+    {
+      "id": "SCH-1796029597617-0-933",
+      "staffId": "STF-002",
+      "staffName": "Angga Faryanto",
+      "staffRole": "Kasir & Front Office",
+      "day": "Minggu",
+      "startTime": "07:30",
+      "endTime": "17:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Lembur Minggu",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Lembur Hari Minggu (07.30 - 17.00 WIB)"
+    },
+    {
+      "id": "SCH-1796173277677-0-861",
+      "staffId": "STF-001",
+      "staffName": "apt. Mardin, S.Farm",
+      "staffRole": "APJ / Owner",
+      "day": "Rabu",
+      "startTime": "08:00",
+      "endTime": "20:00",
+      "serviceUnit": "Konseling Farmasi",
+      "sessionLabel": "Full Day (Fleksibel)",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Konseling Farmasi & Pengawasan APJ"
+    },
+    {
+      "id": "SCH-1796028980448-0-206",
+      "staffId": "STF-006",
+      "staffName": "Sri Handayani, S.Keb",
+      "staffRole": "Perawat / Bidan",
+      "day": "Selasa",
+      "startTime": "14:00",
+      "endTime": "20:00",
+      "serviceUnit": "Kasir & Front Office",
+      "sessionLabel": "Shift Sore/Malam",
+      "quotaPerDay": 40,
+      "status": "Aktif",
+      "notes": "Pendaftaran & Pelayanan"
     }
   ],
   "medicines": [
-    {
-      "name": "ALAT NEBULIZER ABN COMP 1",
-      "category": "Alat Kesehatan",
-      "kelas": "Alat Kesehatan & Respirasi",
-      "kekuatan": "-",
-      "stock": 0,
-      "unit": "BOX",
-      "sellPrice": 750000
-    },
     {
       "name": "PRATIFAR 20 mg",
       "category": "Obat Keras",
       "kelas": "Antagonis Reseptor H2 / Saluran Pencernaan",
       "kekuatan": "Famotidine 20 mg",
-      "stock": 0,
+      "stock": 40,
       "unit": "Tablet",
       "sellPrice": 668
     },
@@ -448,8 +837,8 @@
       "kelas": "Vitamin & Suplemen / Neurotropik",
       "kekuatan": "Vit B1, B6, B12",
       "stock": 0,
-      "unit": "Strip",
-      "sellPrice": 8318
+      "unit": "Tablet",
+      "sellPrice": 1080
     },
     {
       "name": "PRATIFAR 40 MG",
@@ -461,7 +850,7 @@
       "sellPrice": 898
     },
     {
-      "name": "MOLACORT 0.5MG TABLET",
+      "name": "MOLACORT 0.5MG 100 TAB",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kortikosteroid / Antiinflamasi",
       "kekuatan": "Dexamethasone 0.5mg",
@@ -470,7 +859,7 @@
       "sellPrice": 2984
     },
     {
-      "name": "MOLACORT 0.75MG TABLET",
+      "name": "MOLACORT 0.75MG TABLET 200 TAB",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kortikosteroid / Antiinflamasi",
       "kekuatan": "Dexamethasone 0.75mg",
@@ -483,7 +872,7 @@
       "category": "Obat Bebas",
       "kelas": "Analgesik / Antipiretik",
       "kekuatan": "Paracetamol 120MG/5ML",
-      "stock": 0,
+      "stock": -1,
       "unit": "BOTOL",
       "sellPrice": 26248
     },
@@ -492,7 +881,7 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Saluran Pernafasan / Mukolitik",
       "kekuatan": "ACETYLCYSTEINE 200mg",
-      "stock": 0,
+      "stock": 160,
       "unit": "KAPS",
       "sellPrice": 1282
     },
@@ -546,9 +935,9 @@
       "category": "Obat Bebas",
       "kelas": "Analgesik / Antipiretik",
       "kekuatan": "Paracetamol 500mg, VIT NEURO",
-      "stock": 0,
+      "stock": 780,
       "unit": "TABLET",
-      "sellPrice": 1504
+      "sellPrice": 1284
     },
     {
       "name": "PARANERVION TAB",
@@ -582,7 +971,7 @@
       "category": "Obat Keras",
       "kelas": "Antikolesterol / Statin",
       "kekuatan": "Simvastatin 20mg",
-      "stock": 0,
+      "stock": 150,
       "unit": "TABLET",
       "sellPrice": 1000
     },
@@ -611,14 +1000,14 @@
       "kekuatan": "CTM 4MG",
       "stock": 0,
       "unit": "CAP",
-      "sellPrice": 200
+      "sellPrice": 180
     },
     {
       "name": "ALERZIN 10 BOX 10 STR @10 TAB",
       "category": "Obat Keras (OWA)",
       "kelas": "Antihistamin / Antialergi",
       "kekuatan": "CETIRIZIN 10MG",
-      "stock": 0,
+      "stock": 187,
       "unit": "TAB",
       "sellPrice": 500
     },
@@ -663,9 +1052,9 @@
       "category": "BMHP",
       "kelas": "Bahan Medis Habis Pakai",
       "kekuatan": "ALKOHOL 70%",
-      "stock": 0,
+      "stock": 8,
       "unit": "BTL",
-      "sellPrice": 8500
+      "sellPrice": 7634
     },
     {
       "name": "ALKOHOL MEDIKA 70% 300 ML",
@@ -690,9 +1079,9 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Antihistamin / Antialergi",
       "kekuatan": "ctm 4mg",
-      "stock": 0,
+      "stock": 40,
       "unit": "KAPLET",
-      "sellPrice": 300
+      "sellPrice": 285
     },
     {
       "name": "ALLERIN EXPECTORANT SYR 60 ML",
@@ -708,9 +1097,9 @@
       "category": "Obat Bebas Terbatas",
       "kelas": "Antihistamin & Antialergi",
       "kekuatan": "CTM 4MG",
-      "stock": 0,
+      "stock": 130,
       "unit": "KAPLET",
-      "sellPrice": 300
+      "sellPrice": 253
     },
     {
       "name": "ALLERON TABLET 4 MG BOX 10 STR @ 10 TAB",
@@ -719,14 +1108,14 @@
       "kekuatan": "CTM 4MG",
       "stock": 0,
       "unit": "TAB",
-      "sellPrice": 300
+      "sellPrice": 269
     },
     {
       "name": "ALLETROL COMPO SALEP MATA 3.5 GR TUB",
       "category": "Obat Keras (OWA)",
       "kelas": "Antibiotik/antiinflamasi",
       "kekuatan": "dexamethasone, neomycin sulfate, dan polymyxin B sulfate",
-      "stock": 0,
+      "stock": 1,
       "unit": "TUB",
       "sellPrice": 25000
     },
@@ -735,7 +1124,7 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Oftalmologi / Obat Mata Antibiotik & Steroid",
       "kekuatan": "dexamethasone, neomycin sulfate, dan polymyxin B sulfate",
-      "stock": 0,
+      "stock": 10,
       "unit": "BTL",
       "sellPrice": 30000
     },
@@ -762,45 +1151,45 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Antigout / Penurun Asam Urat",
       "kekuatan": "Allopurinol 300mg",
-      "stock": 0,
+      "stock": 1,
       "unit": "STR",
-      "sellPrice": 11044
+      "sellPrice": 10956
     },
     {
       "name": "ALOFAR 100 MG 10 BOX STR @ 10 KAPL",
       "category": "Obat Keras (OWA)",
       "kelas": "Antigout / Penurun Asam Urat",
       "kekuatan": "ALLOPURINOL 100MG",
-      "stock": 0,
+      "stock": 240,
       "unit": "KAPLET",
-      "sellPrice": 572
+      "sellPrice": 548
     },
     {
       "name": "ALOFAR 300 MG BOX 10 STR @ 10 KAPL",
       "category": "Obat Keras (OWA)",
       "kelas": "Antigout / Penurun Asam Urat",
       "kekuatan": "Allopurinol 300mg",
-      "stock": 0,
+      "stock": 130,
       "unit": "KAPLET",
-      "sellPrice": 1392
+      "sellPrice": 1210
     },
     {
       "name": "ALPARA BOX 15 STR @ 10 KAPL",
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Antitusif  (Batuk / Flu)",
       "kekuatan": "PPA 12.5MG",
-      "stock": 0,
+      "stock": 140,
       "unit": "KAPLET",
-      "sellPrice": 1500
+      "sellPrice": 1070
     },
     {
       "name": "ALPARA SYR 60 ML",
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Antitusif  (Batuk / Flu)",
       "kekuatan": "PPA 3.125MG",
-      "stock": 0,
+      "stock": 7,
       "unit": "BTL",
-      "sellPrice": 19619
+      "sellPrice": 20000
     },
     {
       "name": "ALPENTIN 100 MG BOX 5 STR @ 10 CAP",
@@ -942,7 +1331,7 @@
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Tubuh",
       "kekuatan": "-",
-      "stock": 0,
+      "stock": 10,
       "unit": "BTL",
       "sellPrice": 15000
     },
@@ -951,7 +1340,7 @@
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Tubuh",
       "kekuatan": "-",
-      "stock": 0,
+      "stock": 6,
       "unit": "BTL",
       "sellPrice": 20000
     },
@@ -960,7 +1349,7 @@
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Tubuh",
       "kekuatan": "-",
-      "stock": 0,
+      "stock": 7,
       "unit": "BTL",
       "sellPrice": 10000
     },
@@ -969,7 +1358,7 @@
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Tubuh",
       "kekuatan": "-",
-      "stock": 0,
+      "stock": 4,
       "unit": "BTL",
       "sellPrice": 20000
     },
@@ -1005,7 +1394,7 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Kontrasepsi / Oral Contraceptive",
       "kekuatan": "levonorgestrel 0.15 mg, ethinylestradiol 0,03 mg",
-      "stock": 0,
+      "stock": 697,
       "unit": "STR",
       "sellPrice": 10000
     },
@@ -1077,7 +1466,7 @@
       "category": "Obat Keras",
       "kelas": "ANTI JAMUR",
       "kekuatan": "KETOKONAZOL 200MG",
-      "stock": 0,
+      "stock": 16,
       "unit": "TAB",
       "sellPrice": 2522
     },
@@ -1230,9 +1619,9 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
       "kekuatan": "asam mefenamat 500mg",
-      "stock": 0,
+      "stock": 100,
       "unit": "KAPLET",
-      "sellPrice": 744
+      "sellPrice": 698
     },
     {
       "name": "ANATON SYR 60ML",
@@ -1347,9 +1736,9 @@
       "category": "QUASI",
       "kelas": "Herbal & Tradisional / Minyak Angin",
       "kekuatan": "Menthol, Camphor, Essential Oils (Strong)",
-      "stock": 0,
+      "stock": 8,
       "unit": "BTL",
-      "sellPrice": 16040
+      "sellPrice": 13784
     },
     {
       "name": "FRESH CARE VAPOBALM MATCHA",
@@ -1374,9 +1763,9 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Saluran Pencernaan / Herbal Asam Lambung",
       "kekuatan": "Honey, Curcuma Xanthorrhiza Extract",
-      "stock": 0,
+      "stock": 2,
       "unit": "BTL",
-      "sellPrice": 160000
+      "sellPrice": 148000
     },
     {
       "name": "FRESHMAG MADU ASAM LAMBUNG BTL 130ML",
@@ -1473,9 +1862,9 @@
       "category": "Obat Keras",
       "kelas": "Saraf Pusat / Antikonvulsan",
       "kekuatan": "Gabapentin 300 mg",
-      "stock": 0,
+      "stock": 2,
       "unit": "CAP",
-      "sellPrice": 4884
+      "sellPrice": 3510
     },
     {
       "name": "GABAPENTIN DEXA 100 MG BOX 10 STR @ 10 TAB",
@@ -1491,18 +1880,18 @@
       "category": "Obat Keras",
       "kelas": "Saraf Pusat / Antikonvulsan",
       "kekuatan": "Gabapentin 300 mg",
-      "stock": 0,
+      "stock": 101,
       "unit": "CAP",
-      "sellPrice": 11100
+      "sellPrice": 2484
     },
     {
       "name": "ATORVASTATIN 20MG OGB BETA BOX 10 STR 10 TAB",
       "category": "Obat Bebas (Hijau)",
       "kelas": "Antikolesterol / Statin",
       "kekuatan": "ATORVASTATIN 20MG",
-      "stock": 0,
+      "stock": 160,
       "unit": "TAB",
-      "sellPrice": 1500
+      "sellPrice": 1455
     },
     {
       "name": "GABAPENTIN MERSI 100MG BOX 5 STR @ 10 TAB",
@@ -1529,7 +1918,7 @@
       "kekuatan": "Gabapentin 100 mg",
       "stock": 0,
       "unit": "CAP",
-      "sellPrice": 4946
+      "sellPrice": 3671
     },
     {
       "name": "GABAPENTIN NULAB 300 MG BOX 3 STR @ 10 TAB",
@@ -1554,9 +1943,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saraf Pusat / Antikonvulsan",
       "kekuatan": "Gabapentin 50 mg",
-      "stock": 0,
+      "stock": 100,
       "unit": "KAPLET",
-      "sellPrice": 742
+      "sellPrice": 706
     },
     {
       "name": "ARCAPEC SYR 60 ML",
@@ -1572,9 +1961,9 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Saraf Pusat & Neurotropik",
       "kekuatan": "Pregabalin 150 mg",
-      "stock": 0,
+      "stock": 30,
       "unit": "CAP",
-      "sellPrice": 6134
+      "sellPrice": 5950
     },
     {
       "name": "GAMALIX 75 BOX 3 STR @ 10 CAPS",
@@ -1590,16 +1979,16 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Saluran Pencernaan / Antiulkus",
       "kekuatan": "Ranitidine 150 mg",
-      "stock": 0,
+      "stock": 160,
       "unit": "TAB",
-      "sellPrice": 648
+      "sellPrice": 570
     },
     {
       "name": "GASTRICID SYR 60ML",
       "category": "Obat Bebas (Hijau)",
       "kelas": "Saluran Pencernaan & Antasida",
       "kekuatan": "Antasida Doen, Simethicone",
-      "stock": 0,
+      "stock": -1,
       "unit": "BTL",
       "sellPrice": 10000
     },
@@ -1617,7 +2006,7 @@
       "category": "Obat Bebas (Hijau)",
       "kelas": "Saluran Pencernaan & Antasida",
       "kekuatan": "Antasida Doen, Simethicone",
-      "stock": 0,
+      "stock": 6,
       "unit": "BTL",
       "sellPrice": 13240
     },
@@ -1739,13 +2128,13 @@
       "sellPrice": 5343
     },
     {
-      "name": "GEA SELANG OKSIGEN ANAK",
+      "name": "GEA SELANG OKSIGEN M",
       "category": "Alat Kesehatan",
       "kelas": "Alat Kesehatan & Respirasi",
-      "kekuatan": "",
-      "stock": 0,
+      "kekuatan": "GEA ",
+      "stock": 6,
       "unit": "PCS",
-      "sellPrice": 15540
+      "sellPrice": 14000
     },
     {
       "name": "ANTIZA TAB 10 STR @ 10 TAB",
@@ -1757,13 +2146,13 @@
       "sellPrice": 2282
     },
     {
-      "name": "GEA SELANG OKSIGEN DEWASA",
+      "name": "GEA SELANG OKSIGEN L",
       "category": "Alat Kesehatan",
       "kelas": "Alat Kesehatan & Respirasi",
-      "kekuatan": "",
-      "stock": 0,
+      "kekuatan": "GEA",
+      "stock": 2,
       "unit": "PCS",
-      "sellPrice": 15540
+      "sellPrice": 14000
     },
     {
       "name": "GEA SILK BRAIDED USP 3/0 (2 METRIC) BOX 36 PCS",
@@ -1896,9 +2285,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Dermatologi/antibakteri",
       "kekuatan": "Gentamicin Sulfate 0.1%",
-      "stock": 0,
+      "stock": 11,
       "unit": "TUB",
-      "sellPrice": 13986
+      "sellPrice": 12388
     },
     {
       "name": "GENOINT SALEP MATA ERELA 5 GR",
@@ -1923,9 +2312,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "",
       "kekuatan": "",
-      "stock": 0,
+      "stock": 11,
       "unit": "STR",
-      "sellPrice": 12001
+      "sellPrice": 11830
     },
     {
       "name": "GESTIN F2 DUS 20 VIAL @ 1 ML",
@@ -2040,7 +2429,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Glibenclamide 5 mg",
-      "stock": 0,
+      "stock": 60,
       "unit": "KAPLET",
       "sellPrice": 651
     },
@@ -2058,7 +2447,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Glibenclamide 5 mg",
-      "stock": 0,
+      "stock": 23,
       "unit": "STR",
       "sellPrice": 2892
     },
@@ -2076,16 +2465,16 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Metformin 500 mg",
-      "stock": 0,
+      "stock": 150,
       "unit": "TAB",
-      "sellPrice": 738
+      "sellPrice": 724
     },
     {
       "name": "GLIKOS 850 BOX 10 STR @ 10 KAPL",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Metformin HCl 850 mg",
-      "stock": 0,
+      "stock": 9,
       "unit": "STR",
       "sellPrice": 4944
     },
@@ -2096,7 +2485,7 @@
       "kekuatan": "Glimepiride 2 mg",
       "stock": 0,
       "unit": "TAB",
-      "sellPrice": 949
+      "sellPrice": 855
     },
     {
       "name": "APETIC DROP 100MG BTL 15 ML",
@@ -2130,27 +2519,27 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Glimepiride 2 mg",
-      "stock": 0,
+      "stock": 310,
       "unit": "TAB",
-      "sellPrice": 500
+      "sellPrice": 486
     },
     {
       "name": "GLIMEPIRIDE DEXA MEDICA 3 MG",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Glimepiride 3 mg",
-      "stock": 0,
+      "stock": 150,
       "unit": "TAB",
-      "sellPrice": 1054
+      "sellPrice": 800
     },
     {
       "name": "GLIMEPIRIDE DEXA MEDICA 4 MG",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Glimepiride 4 mg",
-      "stock": 0,
+      "stock": 100,
       "unit": "TAB",
-      "sellPrice": 7687
+      "sellPrice": 986
     },
     {
       "name": "GLIMEPIRIDE GUARDIAN 2 MG BOX 5 STR @ 10 TAB",
@@ -2193,9 +2582,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Gliquidone 30 mg",
-      "stock": 0,
+      "stock": 100,
       "unit": "TAB",
-      "sellPrice": 1735
+      "sellPrice": 1748
     },
     {
       "name": "ARKAVIT-C BOX 10 STR @ 10 CAP",
@@ -2211,7 +2600,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Gliclazide 80 mg",
-      "stock": 0,
+      "stock": 200,
       "unit": "TAB",
       "sellPrice": 1038
     },
@@ -2355,9 +2744,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antihistamin & Antialergi",
       "kekuatan": "Chlorphenamine Maleate 4 mg",
-      "stock": 0,
+      "stock": 70,
       "unit": "KAPLET",
-      "sellPrice": 527
+      "sellPrice": 522
     },
     {
       "name": "GRAFADON 500 MG BOX 10 STR @ 10 CAP",
@@ -2402,7 +2791,7 @@
       "kekuatan": "",
       "stock": 0,
       "unit": "TAB",
-      "sellPrice": 876
+      "sellPrice": 748
     },
     {
       "name": "GRAFALIN 2 MG BOX 10 STR @ 10 TAB",
@@ -2418,7 +2807,7 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Saluran Pernafasan / Bronkodilator",
       "kekuatan": "Salbutamol 4 mg",
-      "stock": 0,
+      "stock": 280,
       "unit": "TAB",
       "sellPrice": 500
     },
@@ -2456,7 +2845,7 @@
       "kekuatan": "Dexamethasone 0.5 mg",
       "stock": 0,
       "unit": "KAPLET",
-      "sellPrice": 318
+      "sellPrice": 292
     },
     {
       "name": "GRATHEOS 50 MG BOX 10 STR @ 10 TAB",
@@ -2564,7 +2953,7 @@
       "kekuatan": "multivitamin",
       "stock": 0,
       "unit": "KAPLET",
-      "sellPrice": 813
+      "sellPrice": 580
     },
     {
       "name": "GUAIFENESIN TRIFA 100 MG BOX 10 STR @ 10 TAB",
@@ -2616,7 +3005,7 @@
       "category": "MAKANAN & MINUMAN",
       "kelas": "Makanan & Minuman / Snack",
       "kekuatan": "Chocolate Confectionery Ingredients",
-      "stock": 0,
+      "stock": -1,
       "unit": "PCS",
       "sellPrice": 5000
     },
@@ -2643,7 +3032,7 @@
       "category": "MAKANAN & MINUMAN",
       "kelas": "Makanan & Minuman / Snack",
       "kekuatan": "Ice Cream Ingredients (Chocolate)",
-      "stock": 0,
+      "stock": -1,
       "unit": "PCS",
       "sellPrice": 3000
     },
@@ -2652,7 +3041,7 @@
       "category": "MAKANAN & MINUMAN",
       "kelas": "Makanan & Minuman / Snack",
       "kekuatan": "Yogurt Confectionery Ingredients",
-      "stock": 0,
+      "stock": 159,
       "unit": "PCS",
       "sellPrice": 2000
     },
@@ -2706,9 +3095,9 @@
       "category": "OBAT HERBAL",
       "kelas": "Herbal & Tradisional",
       "kekuatan": "Herbal Extracts",
-      "stock": 0,
+      "stock": 16,
       "unit": "BTL",
-      "sellPrice": 255000
+      "sellPrice": 225000
     },
     {
       "name": "H-BOOSTER 50 ML",
@@ -2760,7 +3149,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antibiotik & Antimikroba",
       "kekuatan": "Cefixime 100 mg/5 ml",
-      "stock": 0,
+      "stock": -1,
       "unit": "BTL",
       "sellPrice": 31709
     },
@@ -2877,9 +3266,9 @@
       "category": "QUASI",
       "kelas": "Kosmetika & Perawatan Kulit",
       "kekuatan": "Talk, Sulfur, Salicylic Acid",
-      "stock": 0,
+      "stock": 8,
       "unit": "BTL",
-      "sellPrice": 11000
+      "sellPrice": 10670
     },
     {
       "name": "HESROID BOX 5 STR @ 6 KAPL",
@@ -2976,9 +3365,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antiemetik & Antivertigo",
       "kekuatan": "Betahistine Mesylate 6 mg",
-      "stock": 0,
+      "stock": 10,
       "unit": "STR",
-      "sellPrice": 6534
+      "sellPrice": 5886
     },
     {
       "name": "HISTIGO 6 MG BOX 5 STR",
@@ -2987,7 +3376,7 @@
       "kekuatan": "Betahistine Mesylate 6 mg",
       "stock": 0,
       "unit": "KAPLET",
-      "sellPrice": 1884
+      "sellPrice": 928
     },
     {
       "name": "ASAM TRANEKSAMAT QUANTUM 500MG BOX 10 STR @ 10 TAB",
@@ -3353,10 +3742,10 @@
       "name": "HUFAFED EXPECTORANT 60ML",
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Saluran Pernafasan / Batuk & Pilek",
-      "kekuatan": "Pseudoephedrine HCl, Glyceryl Guaiacolate, CTM",
+      "kekuatan": "Pseudoephedrine HCl 30 mg",
       "stock": 0,
       "unit": "BTL",
-      "sellPrice": 15000
+      "sellPrice": 13950
     },
     {
       "name": "HUFAFURAL 250 MG/ 5 ML SUSP 60 ML",
@@ -3444,9 +3833,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saluran Pernafasan / Batuk & Pilek",
       "kekuatan": "Paracetamol, Pseudoephedrine 30mg, CTM",
-      "stock": 0,
+      "stock": 90,
       "unit": "KAPLET",
-      "sellPrice": 948
+      "sellPrice": 910
     },
     {
       "name": "HUFAGRIP PILEK ANAK SYR 60 ML",
@@ -3669,34 +4058,34 @@
       "category": "Vitamin/Suplemen",
       "kelas": "Analgesik / Antipiretik",
       "kekuatan": "multivitamin",
-      "stock": 0,
+      "stock": 5,
       "unit": "BTL",
-      "sellPrice": 75758
+      "sellPrice": 80704
     },
     {
       "name": "HUFAXOL 30 MG BOX 10 STR @ 10 KAPL",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saluran Pernafasan / Mukolitik",
       "kekuatan": "Ambroxol HCl 30 mg",
-      "stock": 0,
+      "stock": 100,
       "unit": "KAPLET",
-      "sellPrice": 600
+      "sellPrice": 563
     },
     {
       "name": "HUFRALGIN BOX 10 STR @ 10 KAPL",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Analgesik & Antipiretik / Relaksan",
       "kekuatan": "Metampiron, Thiamine HCl, Pyridoxine, Cyanocobalamin",
-      "stock": 0,
+      "stock": 100,
       "unit": "KAPLET",
-      "sellPrice": 1000
+      "sellPrice": 902
     },
     {
       "name": "ARFEN BOX 10 STR @ 10 KAPLET",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
       "kekuatan": "Ibuprofen 400mg",
-      "stock": 0,
+      "stock": 70,
       "unit": "KAPLET",
       "sellPrice": 560
     },
@@ -3723,16 +4112,16 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "",
       "kekuatan": "",
-      "stock": 0,
+      "stock": 71,
       "unit": "STR",
-      "sellPrice": 7160
+      "sellPrice": 9158
     },
     {
       "name": "JOY CUP COKLAT DUS@24",
       "category": "MAKANAN & MINUMAN",
       "kelas": "Makanan & Minuman / Snack",
       "kekuatan": "Chocolate Confectionery Ingredients",
-      "stock": 0,
+      "stock": -6,
       "unit": "PCS",
       "sellPrice": 6000
     },
@@ -3848,7 +4237,7 @@
       "name": "INFLASON 5 MG BOX 20 STR @ 10 KAPL",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kortikosteroid / Antiinflamasi",
-      "kekuatan": "Methylprednisolone 5 mg",
+      "kekuatan": "Prednisone 5 mg",
       "stock": 0,
       "unit": "KAPLET",
       "sellPrice": 490
@@ -4065,7 +4454,7 @@
       "category": "Vitamin/Suplemen",
       "kelas": "Vitamin & Suplemen",
       "kekuatan": "Vitamin C",
-      "stock": 0,
+      "stock": 28,
       "unit": "TAB",
       "sellPrice": 272
     },
@@ -4092,7 +4481,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Vitamin & Suplemen",
       "kekuatan": "Vitamin D3 1000 IU",
-      "stock": 0,
+      "stock": -1,
       "unit": "BTL",
       "sellPrice": 23088
     },
@@ -4101,7 +4490,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kardiovaskuler / Antiangina",
       "kekuatan": "Isosorbide Dinitrate 5 mg",
-      "stock": 0,
+      "stock": 340,
       "unit": "TAB",
       "sellPrice": 556
     },
@@ -4173,9 +4562,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
       "kekuatan": "Diclofenac Sodium 50 mg",
-      "stock": 0,
+      "stock": 28,
       "unit": "STR",
-      "sellPrice": 3608
+      "sellPrice": 3305
     },
     {
       "name": "KAFLAM 50 MG BOX 3 STR @ 10 TAB",
@@ -4227,7 +4616,7 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Dermatologi (Topikal / Kulit)",
       "kekuatan": "Miconazole Nitrate",
-      "stock": 0,
+      "stock": 17,
       "unit": "TUB",
       "sellPrice": 22268
     },
@@ -4349,15 +4738,6 @@
       "sellPrice": 7461
     },
     {
-      "name": "KAPSUL IKAN GABUS 99 BTL 60 CAP",
-      "category": "Obat Bebas Terbatas (Biru)",
-      "kelas": "Vitamin & Suplemen",
-      "kekuatan": "Extract Ikan Gabus (Albumin)",
-      "stock": 0,
-      "unit": "CAP",
-      "sellPrice": 1667
-    },
-    {
       "name": "KAPSUL KOSONG 0 @ 1000 CAP",
       "category": "BMHP",
       "kelas": "Bahan Medis Habis Pakai / Kapsul",
@@ -4386,7 +4766,7 @@
     },
     {
       "name": "KAPSUL KOSONG 2 @ 1000 CAP",
-      "category": "BMHP",
+      "category": "Alat Kesehatan",
       "kelas": "Bahan Medis Habis Pakai / Kapsul",
       "kekuatan": "-",
       "stock": 0,
@@ -4452,7 +4832,7 @@
       "category": "MAKANAN & MINUMAN",
       "kelas": "Makanan & Minuman / Snack",
       "kekuatan": "Yogurt Confectionery Ingredients",
-      "stock": 0,
+      "stock": -4,
       "unit": "PCS",
       "sellPrice": 2000
     },
@@ -4623,9 +5003,9 @@
       "category": "Alat Kesehatan",
       "kelas": "Alat Kesehatan & Diagnostik",
       "kekuatan": "GD AUTOCHECK",
-      "stock": 0,
+      "stock": 10,
       "unit": "STRIP",
-      "sellPrice": 4795
+      "sellPrice": 4320
     },
     {
       "name": "KETOROLAC BERNOFARM 10 MG BOX 3 STR @ 10 KAPL",
@@ -4713,18 +5093,18 @@
       "category": "Alat Kesehatan",
       "kelas": "Analgesik / Antipiretik",
       "kekuatan": "CHO AUTOCHECK",
-      "stock": 0,
+      "stock": 9,
       "unit": "STRIP",
-      "sellPrice": 22339
+      "sellPrice": 20125
     },
     {
       "name": "KITODERM FACIAL SOAP NORMAL 100 ML",
       "category": "KOSMETIK",
       "kelas": "Kosmetika & Perawatan Kulit",
       "kekuatan": "Facial Cleanser Agents",
-      "stock": 0,
+      "stock": 4,
       "unit": "BTL",
-      "sellPrice": 75000
+      "sellPrice": 70000
     },
     {
       "name": "KITODERM GLOWING WHITE SERUM 15 ML",
@@ -4801,11 +5181,11 @@
     {
       "name": "AUTOCHECK URIC ACID BOX 25 STR",
       "category": "Alat Kesehatan",
-      "kelas": "Analgesik / Antipiretik",
+      "kelas": "Alat Kesehatan & Diagnostik",
       "kekuatan": "UA AUTOCHECK",
-      "stock": 0,
+      "stock": 24,
       "unit": "STRIP",
-      "sellPrice": 6053
+      "sellPrice": 5454
     },
     {
       "name": "KLOFERSON CREAM 10 GR TUB",
@@ -4900,11 +5280,11 @@
     {
       "name": "AUTOCLICK BLOOD LANCETS 28G BOX 100 PCS",
       "category": "Alat Kesehatan",
-      "kelas": "",
-      "kekuatan": "",
+      "kelas": "Alat Kesehatan & Diagnostik",
+      "kekuatan": "-",
       "stock": 0,
       "unit": "BOX",
-      "sellPrice": 30976
+      "sellPrice": 25000
     },
     {
       "name": "KOMIX RASA JERUK NIPIS BOX 30 SCHT @ 7ML",
@@ -5255,7 +5635,7 @@
       "kekuatan": "BB Cream Day Agents",
       "stock": 0,
       "unit": "BTL",
-      "sellPrice": 70000
+      "sellPrice": 63045
     },
     {
       "name": "KRIM SIANG DERMA WHITE",
@@ -5525,7 +5905,7 @@
       "kekuatan": "Lansoprazole 30 mg",
       "stock": 0,
       "unit": "CAP",
-      "sellPrice": 1298
+      "sellPrice": 1060
     },
     {
       "name": "LAPIGIM 2/500 MG BOX 3 STR @ 10 KAPL",
@@ -5703,9 +6083,9 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Antihistamin & Antialergi",
       "kekuatan": "Cetirizine HCl 10 mg",
-      "stock": 0,
+      "stock": 26,
       "unit": "STR",
-      "sellPrice": 10269
+      "sellPrice": 9882
     },
     {
       "name": "LERZIN 10 MG BOX 5 STR @ 10 CAP",
@@ -5748,9 +6128,9 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "",
       "kekuatan": "",
-      "stock": 0,
+      "stock": 9,
       "unit": "BTL",
-      "sellPrice": 10000
+      "sellPrice": 11300
     },
     {
       "name": "LESTARI FARMA ALKOHOL 70% SEJAHTERA BTL @ 100 ML",
@@ -5775,9 +6155,9 @@
       "category": "Alat Kesehatan",
       "kelas": "Alat Kesehatan & P3K",
       "kekuatan": "",
-      "stock": 0,
+      "stock": 17,
       "unit": "PCS",
-      "sellPrice": 10984
+      "sellPrice": 10821
     },
     {
       "name": "LEUKOPLAST 1622 2,5 CM X 4,5 M ROL",
@@ -5820,9 +6200,9 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Antihistamin & Antialergi",
       "kekuatan": "Levocetirizine 5 mg",
-      "stock": 0,
+      "stock": 2,
       "unit": "TAB",
-      "sellPrice": 9856
+      "sellPrice": 8880
     },
     {
       "name": "LEXACROL BOX 15 STR @ 10 TAB",
@@ -5856,7 +6236,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antiemetik & Antivertigo",
       "kekuatan": "Betahistine Mesylate 6 mg",
-      "stock": 0,
+      "stock": 80,
       "unit": "TAB",
       "sellPrice": 2066
     },
@@ -6207,9 +6587,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saluran Pencernaan / Antiulkus",
       "kekuatan": "Omeprazole 20 mg",
-      "stock": 0,
+      "stock": 440,
       "unit": "CAPS",
-      "sellPrice": 876
+      "sellPrice": 818
     },
     {
       "name": "AZITHROMYCIN DIHYDRATE SAMPHARINDO 500 MG BOX 5 STR @ 6 KAPL",
@@ -6270,9 +6650,9 @@
       "category": "Obat Bebas Terbatas",
       "kelas": "Antihistamin & Antialergi",
       "kekuatan": "Loratadine 10 mg",
-      "stock": 0,
+      "stock": 200,
       "unit": "TAB",
-      "sellPrice": 475
+      "sellPrice": 451
     },
     {
       "name": "LOSARTAN HEXPHARM 50 MG BOX 3 STR @ 10 KAPL",
@@ -6369,9 +6749,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
       "kekuatan": "Meloxicam 15 mg",
-      "stock": 0,
+      "stock": 270,
       "unit": "TAB",
-      "sellPrice": 520
+      "sellPrice": 460
     },
     {
       "name": "LOXICOX 7.5 MG BOX 10 STR @ 10 TAB",
@@ -6482,13 +6862,13 @@
       "sellPrice": 28028
     },
     {
-      "name": "MADU TJ SACHET 20 GR",
+      "name": "MADU TJ SACHET 20 GR  ORIGINAL",
       "category": "OBAT HERBAL",
       "kelas": "Herbal & Tradisional",
       "kekuatan": "Mel Depuratum (Madu Murni)",
-      "stock": 0,
+      "stock": -2,
       "unit": "SCHT",
-      "sellPrice": 1296
+      "sellPrice": 1000
     },
     {
       "name": "MADU TJ SUPER 150 ML",
@@ -6873,9 +7253,9 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
       "kekuatan": "Mefenamic Acid 500 mg",
-      "stock": 0,
+      "stock": 190,
       "unit": "KAPLET",
-      "sellPrice": 2700
+      "sellPrice": 2572
     },
     {
       "name": "MEFIX 500 MG BOX 10 STR @ 10 TAB",
@@ -6903,15 +7283,6 @@
       "stock": 0,
       "unit": "TAB",
       "sellPrice": 3664
-    },
-    {
-      "name": "MEGABUMIN BTL 60 CAP @ 500MG",
-      "category": "Obat Bebas Terbatas (Biru)",
-      "kelas": "Vitamin & Suplemen",
-      "kekuatan": "Extract Ikan Gabus (Albumin)",
-      "stock": 0,
-      "unit": "BTL",
-      "sellPrice": 65000
     },
     {
       "name": "MEGATIC 50 MG BOX 5 STR @ 10 TAB",
@@ -7017,9 +7388,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Hormonal / Progestogen",
       "kekuatan": "Allylestrenol 5 mg",
-      "stock": 0,
+      "stock": 100,
       "unit": "TAB",
-      "sellPrice": 7992
+      "sellPrice": 6394
     },
     {
       "name": "MEPROMAAG BOX 10 STR @ 10 TAB",
@@ -7044,7 +7415,7 @@
       "category": "Obat Keras",
       "kelas": "Saluran Pernafasan / Bronkodilator",
       "kekuatan": "Ipratropium Bromide, Salbutamol",
-      "stock": 0,
+      "stock": 219,
       "unit": "AMP",
       "sellPrice": 10000
     },
@@ -7125,25 +7496,25 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Pengatur Gula Darah",
       "kekuatan": "Metformin HCl 500 mg",
-      "stock": 0,
+      "stock": 130,
       "unit": "TAB",
-      "sellPrice": 897
+      "sellPrice": 612
     },
     {
       "name": "METHYLERGOMETRINE BERNO 0.125 MG BOX 3 STR @ 10 TAB",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Uterotonika / Oksitosik",
       "kekuatan": "Methylergometrine Maleate 0.125 mg",
-      "stock": 0,
+      "stock": 30,
       "unit": "TAB",
-      "sellPrice": 4077
+      "sellPrice": 3672
     },
     {
       "name": "METHYLPREDNISOLONE TRIMAN 4 MG 100TAB",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kortikosteroid / Antiinflamasi",
       "kekuatan": "Methylprednisolone 4 mg",
-      "stock": 0,
+      "stock": 350,
       "unit": "TAB",
       "sellPrice": 500
     },
@@ -7233,9 +7604,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kortikosteroid & Antihistamin",
       "kekuatan": "Dexamethasone, Dexchlorpheniramine Maleate",
-      "stock": 0,
+      "stock": 340,
       "unit": "TAB",
-      "sellPrice": 620
+      "sellPrice": 615
     },
     {
       "name": "MEXON SYR 60 ML",
@@ -7259,7 +7630,7 @@
       "name": "MEZINEX ANTITUSIF BTL 60 ML",
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Saluran Pernafasan / Batuk & Pilek",
-      "kekuatan": "Oxomemazine, Guaifenesin",
+      "kekuatan": "Pseudoephedrine HCl 30 mg",
       "stock": 0,
       "unit": "BTL",
       "sellPrice": 9396
@@ -7268,7 +7639,7 @@
       "name": "MEZINEX EXPECTORANT  SYR BTL 60ML BIRU",
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Saluran Pernafasan / Batuk & Pilek",
-      "kekuatan": "Oxomemazine, Guaifenesin",
+      "kekuatan": "Pseudoephedrine HCl 30 mg",
       "stock": 0,
       "unit": "BTL",
       "sellPrice": 9396
@@ -7314,17 +7685,17 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Hormonal / Progesteron",
       "kekuatan": "Progesterone 100 mg",
-      "stock": 0,
+      "stock": 25,
       "unit": "CAP",
-      "sellPrice": 21645
+      "sellPrice": 21104
     },
     {
       "name": "MICROGYNON LINGKARAN BIRU BOX 1 STR @ 28 TAB",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kontrasepsi / Oral Contraceptive",
       "kekuatan": "Levonorgestrel, Ethinylestradiol",
-      "stock": 0,
-      "unit": "STR",
+      "stock": 11,
+      "unit": "BOX",
       "sellPrice": 30197
     },
     {
@@ -7359,9 +7730,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Dermatologi / Antijamur Topikal",
       "kekuatan": "Miconazole 2%",
-      "stock": 0,
+      "stock": 1,
       "unit": "TUB",
-      "sellPrice": 7770
+      "sellPrice": 11566
     },
     {
       "name": "MILLSEN SYR 60 ML",
@@ -7377,9 +7748,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kardiovaskuler / Antihipertensi",
       "kekuatan": "Irbesartan 300 mg",
-      "stock": 0,
+      "stock": 23,
       "unit": "CAP",
-      "sellPrice": 3024
+      "sellPrice": 2996
     },
     {
       "name": "MIMI BALM 10 GR",
@@ -7467,7 +7838,7 @@
       "category": "Jamu/Herbal",
       "kelas": "Herbal & Tradisional",
       "kekuatan": "Herbal Oils Blend",
-      "stock": 0,
+      "stock": 10,
       "unit": "BTL",
       "sellPrice": 150000
     },
@@ -7512,7 +7883,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saraf Pusat / Anti Migrain",
       "kekuatan": "Cinnarizin 25 mg",
-      "stock": 0,
+      "stock": 130,
       "unit": "TAB",
       "sellPrice": 520
     },
@@ -7881,9 +8252,9 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Saluran Pernafasan / Bronkodilator & Ekspektoran",
       "kekuatan": "Terbutaline Sulfate, Guaifenesin",
-      "stock": 0,
+      "stock": 2,
       "unit": "BTL",
-      "sellPrice": 11997
+      "sellPrice": 10284
     },
     {
       "name": "NEOZEP FORTE BOX 25 STR @ 4 TAB",
@@ -7971,7 +8342,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Vitamin & Suplemen / Neurotropik",
       "kekuatan": "Vitamin B1, B6, B12 (High Dose)",
-      "stock": 0,
+      "stock": 2,
       "unit": "AMP",
       "sellPrice": 17494
     },
@@ -7982,7 +8353,7 @@
       "kekuatan": "Vitamin B1 100 mg, B6 100 mg, B12 5000 mcg",
       "stock": 0,
       "unit": "TAB",
-      "sellPrice": 5478
+      "sellPrice": 4980
     },
     {
       "name": "NEUROBION FORTE BOX 5 STRIP 10 TAB",
@@ -8061,9 +8432,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Vitamin & Suplemen / Neurotropik",
       "kekuatan": "Vitamin B Complex Injeksi",
-      "stock": 0,
+      "stock": 11,
       "unit": "VIAL",
-      "sellPrice": 16265
+      "sellPrice": 16369
     },
     {
       "name": "NEW ASTAR CREAM 15 GR TUB",
@@ -8088,9 +8459,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antibiotik & Antimikroba",
       "kekuatan": "Cefuroxime 500 mg",
-      "stock": 0,
+      "stock": 75,
       "unit": "KAPLET",
-      "sellPrice": 3528
+      "sellPrice": 3374
     },
     {
       "name": "NEXZINE 5MG/5ML SYR 60ML",
@@ -8447,10 +8818,10 @@
       "name": "NOVAREN 50 BOX 10 BLISTER 10 TABLET",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
-      "kekuatan": "Diclofenac Potassium 50 mg",
+      "kekuatan": "Diclofenac Sodium 50 mg",
       "stock": 0,
       "unit": "TAB",
-      "sellPrice": 500
+      "sellPrice": 428
     },
     {
       "name": "NOVASTAN 500 MG BOX 10 STR @ 10 KAPL",
@@ -8988,9 +9359,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saluran Pernafasan / Mukolitik",
       "kekuatan": "Ambroxol HCl 30 mg",
-      "stock": 0,
+      "stock": 300,
       "unit": "TAB",
-      "sellPrice": 500
+      "sellPrice": 444
     },
     {
       "name": "OMEROXOL 500MG BOX 10 STR @ 10 TAB",
@@ -9274,11 +9645,11 @@
     {
       "name": "BETADINE 1 % ANTISEPTIC SOLUTION 30 ML",
       "category": "Obat Bebas Terbatas (Biru)",
-      "kelas": "",
-      "kekuatan": "",
-      "stock": 0,
+      "kelas": "Analgesik / Antipiretik",
+      "kekuatan": "-",
+      "stock": 2,
       "unit": "BTL",
-      "sellPrice": 44807
+      "sellPrice": 32468
     },
     {
       "name": "ONEMED BLOOD LANCET 28G BOX 100 PCS",
@@ -9600,9 +9971,9 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
       "kekuatan": "Mefenamic Acid 500 mg",
-      "stock": 0,
+      "stock": 180,
       "unit": "KAPLET",
-      "sellPrice": 818
+      "sellPrice": 762
     },
     {
       "name": "OPTIFLOX 0.5 % EYE DRP @ 5 ML",
@@ -9832,8 +10203,8 @@
     {
       "name": "PARAFEN BOX 10 STR @ 10 KAPL",
       "category": "Obat Keras (Merah/K)",
-      "kelas": "Analgesik & Relaksan Otot",
-      "kekuatan": "Paracetamol, Propyphenazone, Orphenadrine",
+      "kelas": "Analgesik & Antipiretik",
+      "kekuatan": "Ibuprofen, Paracetamol",
       "stock": 0,
       "unit": "KAPLET",
       "sellPrice": 963
@@ -9933,7 +10304,7 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Analgesik & Antipiretik",
       "kekuatan": "Paracetamol 500 mg",
-      "stock": 0,
+      "stock": 48,
       "unit": "KAPLET",
       "sellPrice": 3700
     },
@@ -9969,9 +10340,9 @@
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Kulit",
       "kekuatan": "Sunscreen Agents SPF 33",
-      "stock": 0,
+      "stock": 4,
       "unit": "TUB",
-      "sellPrice": 83689
+      "sellPrice": 78343
     },
     {
       "name": "PARATENZA SYR 60 ML (PSE 15MG)",
@@ -10014,36 +10385,36 @@
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Tubuh",
       "kekuatan": "Fragrance Ingredients",
-      "stock": 0,
+      "stock": 45,
       "unit": "PCS",
-      "sellPrice": 28860
+      "sellPrice": 25000
     },
     {
       "name": "PARFUM CAHAYA 10 ML",
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Tubuh",
       "kekuatan": "Fragrance Ingredients",
-      "stock": 0,
+      "stock": 25,
       "unit": "BTL",
-      "sellPrice": 11544
+      "sellPrice": 10000
     },
     {
       "name": "PARFUM CAHAYA 30 ML",
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Tubuh",
       "kekuatan": "Fragrance Ingredients",
-      "stock": 0,
+      "stock": 11,
       "unit": "BTL",
-      "sellPrice": 28860
+      "sellPrice": 25000
     },
     {
       "name": "PARFUM CAHAYA 35 ML",
       "category": "KOSMETIKA",
       "kelas": "Kosmetika & Perawatan Tubuh",
       "kekuatan": "Fragrance Ingredients",
-      "stock": 0,
+      "stock": 23,
       "unit": "BTL",
-      "sellPrice": 34688
+      "sellPrice": 30000
     },
     {
       "name": "BETADINE OINTMENT 20 GR",
@@ -10059,9 +10430,9 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Saluran Pernafasan / Batuk Anak",
       "kekuatan": "Paracetamol, Guaifenesin, CTM",
-      "stock": 0,
+      "stock": 7,
       "unit": "BTL",
-      "sellPrice": 10493
+      "sellPrice": 9920
     },
     {
       "name": "PASABA COUGH & FLU SYR 60 ML",
@@ -10194,9 +10565,9 @@
       "category": "MAKANAN & MINUMAN",
       "kelas": "Makanan & Minuman / Snack",
       "kekuatan": "Sugar Confectionery Ingredients",
-      "stock": 0,
+      "stock": 34,
       "unit": "PCS",
-      "sellPrice": 4999
+      "sellPrice": 5000
     },
     {
       "name": "PERMETHRIN KIMIA FARMA CREAM 10 GR",
@@ -10410,9 +10781,9 @@
       "category": "Obat Bebas Terbatas",
       "kelas": "Saluran Pernafasan / Batuk Anak",
       "kekuatan": "PSE 7.5MG",
-      "stock": 0,
+      "stock": 9,
       "unit": "BTL",
-      "sellPrice": 25000
+      "sellPrice": 24309
     },
     {
       "name": "BETADINE WOUND GEL 15 GRAM",
@@ -10491,9 +10862,9 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Dermatologi / Antiinflamasi Topikal",
       "kekuatan": "Prednisolone Valerate",
-      "stock": 0,
+      "stock": 6,
       "unit": "TUB",
-      "sellPrice": 14996
+      "sellPrice": 12372
     },
     {
       "name": "BETADINE WOUND GEL 8 GRAM",
@@ -10878,7 +11249,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
       "kekuatan": "Ketoprofen 100 mg",
-      "stock": 0,
+      "stock": 4,
       "unit": "CAP",
       "sellPrice": 2222
     },
@@ -10889,16 +11260,16 @@
       "kekuatan": "Griseofulvin 125 mg",
       "stock": 0,
       "unit": "KAPLET",
-      "sellPrice": 1000
+      "sellPrice": 900
     },
     {
       "name": "REXAVIN 500 MG BOX 10 STR @ 10 KAPL",
       "category": "Obat Keras (Merah/K)",
       "kelas": "ANTI JAMUR",
       "kekuatan": "Griseofulvin 500 mg",
-      "stock": 0,
+      "stock": 56,
       "unit": "KAPLET",
-      "sellPrice": 2890
+      "sellPrice": 2864
     },
     {
       "name": "BIMACTRIM FORTE BOX 10 STR @ 10 TAB",
@@ -10923,9 +11294,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kortikosteroid / Antiinflamasi",
       "kekuatan": "Methylprednisolone 4 mg",
-      "stock": 0,
+      "stock": 10,
       "unit": "KAPLET",
-      "sellPrice": 860
+      "sellPrice": 780
     },
     {
       "name": "RHEMAFAR 8 MG BOX 5 STR @ 10 TAB",
@@ -10986,7 +11357,7 @@
       "category": "Obat Keras",
       "kelas": "Antihistamin & Antialergi",
       "kekuatan": "Pseudoephedrine 120mg",
-      "stock": 0,
+      "stock": 29,
       "unit": "CAP",
       "sellPrice": 11322
     },
@@ -11103,7 +11474,7 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saluran Pernafasan / Mukolitik",
       "kekuatan": "Ambroxol HCl 30 mg",
-      "stock": 0,
+      "stock": 109,
       "unit": "CAP",
       "sellPrice": 346
     },
@@ -11207,15 +11578,6 @@
       "sellPrice": 65000
     },
     {
-      "name": "SAH EKSTRAK ALBUMIN IKAN GABUS BOX 60 CAP",
-      "category": "Obat Bebas Terbatas (Biru)",
-      "kelas": "Vitamin & Suplemen",
-      "kekuatan": "Extract Ikan Gabus (Albumin)",
-      "stock": 0,
-      "unit": "BOX",
-      "sellPrice": 40000
-    },
-    {
       "name": "SAKATONIK ABC ANTARIKSA 1 BTL @ 30 TAB",
       "category": "Vitamin/Suplemen",
       "kelas": "Vitamin & Suplemen / Anak",
@@ -11274,9 +11636,9 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Saluran Pernafasan / Bronkodilator",
       "kekuatan": "Salbutamol Sulfate 2 mg",
-      "stock": 0,
+      "stock": 330,
       "unit": "TAB",
-      "sellPrice": 566
+      "sellPrice": 536
     },
     {
       "name": "SALBRON 4 MG BOX 10 STR @ 10 TAB",
@@ -11442,7 +11804,7 @@
     },
     {
       "name": "SAMCE 500 MG BOX 10 STR @ 10 KAPLET",
-      "category": "Obat Keras (Merah/K)",
+      "category": "Vitamin/Suplemen",
       "kelas": "Vitamin & Suplemen",
       "kekuatan": "Vitamin C 500 mg",
       "stock": 0,
@@ -11471,10 +11833,10 @@
       "name": "SAMCOFENAC 50 MG BOX 10 STR @ 10 TAB",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
-      "kekuatan": "Diclofenac Potassium 50 mg",
-      "stock": 0,
+      "kekuatan": "Diclofenac Sodium 50 mg",
+      "stock": 210,
       "unit": "TAB",
-      "sellPrice": 657
+      "sellPrice": 641
     },
     {
       "name": "SAMCOHISTIN 6MG 100TAB",
@@ -11544,7 +11906,7 @@
       "category": "Jamu/Herbal",
       "kelas": "Herbal & Tradisional / Stamina",
       "kekuatan": "Herbal Extracts Blend",
-      "stock": 0,
+      "stock": 6,
       "unit": "BTL",
       "sellPrice": 155000
     },
@@ -11573,7 +11935,7 @@
       "kekuatan": "Antasida Doen, Simethicone",
       "stock": 0,
       "unit": "TAB",
-      "sellPrice": 741
+      "sellPrice": 500
     },
     {
       "name": "SAMTACID SUSPENSION BTL 60ML",
@@ -11589,9 +11951,9 @@
       "category": "Obat Keras",
       "kelas": "Analgesik & Antiinflamasi (NSAID)",
       "kekuatan": "Diclofenac Potassium 50 mg",
-      "stock": 0,
+      "stock": 11,
       "unit": "STR",
-      "sellPrice": 2331
+      "sellPrice": 1800
     },
     {
       "name": "SAN B PLEX MULTIVITAMIN PEDIATRIC DROP 15 ML",
@@ -11634,9 +11996,9 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Saluran Pernafasan / Batuk & Pilek",
       "kekuatan": "Diphenhydramine HCl, Dextromethorphan, Ammonium Chloride, Gu",
-      "stock": 0,
+      "stock": 20,
       "unit": "BTL",
-      "sellPrice": 22503
+      "sellPrice": 22815
     },
     {
       "name": "SANAFLU BOX 25 STR @ 4 KAPL",
@@ -11697,9 +12059,9 @@
       "category": "Obat Bebas (Hijau)",
       "kelas": "Analgesik & Antipiretik",
       "kekuatan": "Paracetamol 500 mg",
-      "stock": 0,
+      "stock": 28,
       "unit": "TAB",
-      "sellPrice": 875
+      "sellPrice": 834
     },
     {
       "name": "SANMOL DROPS 15 ML PARACETAMOL",
@@ -11960,7 +12322,7 @@
       "kekuatan": "Diphenhydramine HCl, Ammonium Chloride, Guaifenesin",
       "stock": 0,
       "unit": "CAP",
-      "sellPrice": 1286
+      "sellPrice": 1276
     },
     {
       "name": "SELESNIZOL 500MG",
@@ -12008,13 +12370,13 @@
       "sellPrice": 500
     },
     {
-      "name": "BISOPROLOL OGB DEXA 2.5 MG BOX 3 STR @ 10 TAB",
+      "name": "BISOPROLOL OGB DEXA 2.5 MG BOX  10STR @ 10 TAB",
       "category": "Obat Keras (Merah/K)",
-      "kelas": "",
-      "kekuatan": "",
+      "kelas": "Kardiovaskuler / Antihipertensi",
+      "kekuatan": "bisoprolol 2.5 mg",
       "stock": 0,
       "unit": "TAB",
-      "sellPrice": 1349
+      "sellPrice": 500
     },
     {
       "name": "SELPROCETA BOX 10 STR @ 10 TAB",
@@ -12120,9 +12482,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kardiovaskuler / Penurun Kolesterol",
       "kekuatan": "Simvastatin 20 mg",
-      "stock": 0,
+      "stock": 80,
       "unit": "TAB",
-      "sellPrice": 800
+      "sellPrice": 663
     },
     {
       "name": "SYNALTEN CREAM 5 GR TUB",
@@ -12201,9 +12563,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saluran Kemih / Prostate",
       "kekuatan": "Tamsulosin HCl 0.4 mg",
-      "stock": 0,
+      "stock": 20,
       "unit": "TAB",
-      "sellPrice": 8880
+      "sellPrice": 6660
     },
     {
       "name": "TAMSULOSIN HCL INTERBAT 0.4 MG BOX 3 STR @ 10 TAB",
@@ -12372,9 +12734,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kardiovaskuler / Antihipertensi",
       "kekuatan": "Candesartan Cilexetil 8 mg",
-      "stock": 0,
+      "stock": 230,
       "unit": "TAB",
-      "sellPrice": 1500
+      "sellPrice": 1931
     },
     {
       "name": "TEOLAS BOX 10 STR @ 10 TAB",
@@ -12390,7 +12752,7 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Saluran Pernafasan / Bronkodilator",
       "kekuatan": "Theophylline, Salbutamol",
-      "stock": 0,
+      "stock": 330,
       "unit": "TAB",
       "sellPrice": 354
     },
@@ -12471,7 +12833,7 @@
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Saluran Pernafasan / Batuk & Pilek",
       "kekuatan": "Paracetamol, Pseudoephedrine, CTM",
-      "stock": 0,
+      "stock": -1,
       "unit": "BTL",
       "sellPrice": 17586
     },
@@ -12696,9 +13058,9 @@
       "category": "Obat Bebas (Hijau)",
       "kelas": "Herbal & Tradisional / Masuk Angin",
       "kekuatan": "Herbal Extracts, Honey, Mint",
-      "stock": 0,
+      "stock": 57,
       "unit": "SCHT",
-      "sellPrice": 4888
+      "sellPrice": 4800
     },
     {
       "name": "TOLAK ANGIN FLU BOX 12 SCHT @ 15 ML",
@@ -12804,9 +13166,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kardiovaskuler / Penurun Kolesterol",
       "kekuatan": "Simvastatin 20 mg",
-      "stock": 0,
+      "stock": 260,
       "unit": "TAB",
-      "sellPrice": 7770
+      "sellPrice": 5440
     },
     {
       "name": "TRANSPULMIN BABY 5GR",
@@ -12849,9 +13211,9 @@
       "category": "OK PREKURSOR",
       "kelas": "Saluran Pernafasan / Batuk & Pilek",
       "kekuatan": "Pseudoephedrine HCl, Triprolidine HCl",
-      "stock": 0,
+      "stock": 4,
       "unit": "TAB",
-      "sellPrice": 3507
+      "sellPrice": 3500
     },
     {
       "name": "TREMENZA SYR 60 ML",
@@ -12930,9 +13292,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kontrasepsi / Hormonal Inj",
       "kekuatan": "Medroxyprogesterone Acetate, Estradiol Cypionate",
-      "stock": 0,
+      "stock": 8,
       "unit": "VIAL",
-      "sellPrice": 11893
+      "sellPrice": 21647
     },
     {
       "name": "TRIDE 5000IU BOX 10 STR @ 6 KAP",
@@ -13245,9 +13607,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Saluran Pencernaan / Empedu",
       "kekuatan": "Ursodeoxycholic Acid 250 mg",
-      "stock": 0,
+      "stock": 100,
       "unit": "TAB",
-      "sellPrice": 5884
+      "sellPrice": 5588
     },
     {
       "name": "VADROL 4 MG BOX 10 STR @ 10 TAB",
@@ -13263,9 +13625,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Kortikosteroid / Antiinflamasi",
       "kekuatan": "Methylprednisolone 8 mg",
-      "stock": 0,
+      "stock": 190,
       "unit": "TAB",
-      "sellPrice": 1224
+      "sellPrice": 990
     },
     {
       "name": "VAGISTIN BOX 2 STR @ 5 SUPP",
@@ -13407,9 +13769,9 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antidiabetes / Kombinasi",
       "kekuatan": "Glimepiride, Metformin HCl",
-      "stock": 0,
+      "stock": 10,
       "unit": "TAB",
-      "sellPrice": 6080
+      "sellPrice": 6000
     },
     {
       "name": "VELACOM PLUS 2/500 BOX 3 STR @ 10 KAPL",
@@ -13479,7 +13841,7 @@
       "category": "Obat Keras (OWA)",
       "kelas": "Saluran Pernafasan / Bronkodilator",
       "kekuatan": "Salbutamol Sulfate 100 mcg/dose",
-      "stock": 0,
+      "stock": 2,
       "unit": "BTL",
       "sellPrice": 202678
     },
@@ -13533,27 +13895,27 @@
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antiemetik / Mual Muntah",
       "kekuatan": "Domperidone 10 mg",
-      "stock": 0,
+      "stock": 110,
       "unit": "TAB",
-      "sellPrice": 500
+      "sellPrice": 479
     },
     {
       "name": "VESPERUM 5 MG/ 5 ML SUSP 60 ML",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antiemetik / Mual Muntah",
       "kekuatan": "Domperidone 5 mg/5 ml",
-      "stock": 0,
+      "stock": 4,
       "unit": "BTL",
-      "sellPrice": 15388
+      "sellPrice": 13940
     },
     {
       "name": "VESPERUM 5 MG/ML DROP 15 ML",
       "category": "Obat Keras (Merah/K)",
       "kelas": "Antiemetik / Mual Muntah",
       "kekuatan": "Domperidone 5 mg/ml",
-      "stock": 0,
+      "stock": 3,
       "unit": "BTL",
-      "sellPrice": 15124
+      "sellPrice": 14368
     },
     {
       "name": "VFRESH AROMATERAPHY LAVENDER 8 ML",
@@ -13623,9 +13985,9 @@
       "category": "Vitamin/Suplemen",
       "kelas": "Vitamin & Suplemen",
       "kekuatan": "Vitamin C 500 mg",
-      "stock": 0,
+      "stock": 170,
       "unit": "TAB",
-      "sellPrice": 1089
+      "sellPrice": 1040
     },
     {
       "name": "VICEE TAB LEM 500 MG BOX 10 STR @ 2 TAB",
@@ -13817,15 +14179,6 @@
       "sellPrice": 22630
     },
     {
-      "name": "VITA ALBUMIN EKSTRAK IKAN GABUS BTL @50 CAP",
-      "category": "Vitamin/Suplemen",
-      "kelas": "Vitamin & Suplemen",
-      "kekuatan": "Extract Ikan Gabus (Albumin)",
-      "stock": 0,
-      "unit": "BTL",
-      "sellPrice": 60009
-    },
-    {
       "name": "VITABUMIN MADU 130 ML",
       "category": "Obat Bebas Terbatas (Biru)",
       "kelas": "Herbal & Tradisional / Nafsu Makan Anak",
@@ -13877,7 +14230,7 @@
       "kekuatan": "Docusate Sodium 0.5%",
       "stock": 0,
       "unit": "BTL",
-      "sellPrice": 23394
+      "sellPrice": 22967
     },
     {
       "name": "VITALYSINE SYR 100ML",
@@ -13923,36 +14276,77 @@
       "stock": 0,
       "unit": "STR",
       "sellPrice": 2226
+    },
+    {
+      "name": "VITAMIN B COMPLEX IMFARMIND 1 BTL @ 100 TAB",
+      "category": "Vitamin/Suplemen",
+      "kelas": "Vitamin & Suplemen",
+      "kekuatan": "Vitamin B Complex",
+      "stock": 0,
+      "unit": "TAB",
+      "sellPrice": 293
+    },
+    {
+      "name": "VITAMIN B COMPLEX NOVAPHARIN BOX 10 STR @10 TAB",
+      "category": "Vitamin/Suplemen",
+      "kelas": "Vitamin & Suplemen",
+      "kekuatan": "Vitamin B Complex",
+      "stock": 0,
+      "unit": "TAB",
+      "sellPrice": 210
+    },
+    {
+      "name": "VITAMIN B1 PIM 5 MG BTL @100 TAB",
+      "category": "Vitamin/Suplemen",
+      "kelas": "Vitamin & Suplemen",
+      "kekuatan": "Vitamin B1 (Thiamine) 5 mg",
+      "stock": 0,
+      "unit": "TAB",
+      "sellPrice": 148
+    },
+    {
+      "name": "VITAMIN B12 PIM 1 BTL @ 100 TAB",
+      "category": "Vitamin/Suplemen",
+      "kelas": "Vitamin & Suplemen",
+      "kekuatan": "Vitamin B12 (Cyanocobalamin)",
+      "stock": 0,
+      "unit": "TAB",
+      "sellPrice": 100
+    },
+    {
+      "name": "VITAMIN B6 10 MG TRIFA BOX 10 STR @10 TAB",
+      "category": "Vitamin/Suplemen",
+      "kelas": "Vitamin & Suplemen",
+      "kekuatan": "Vitamin B6 (Pyridoxine) 10 mg",
+      "stock": 0,
+      "unit": "TAB",
+      "sellPrice": 364
     }
   ],
   "activePromos": [
     {
-      "title": "PROMO ALL PRODUK ALL CUSTOMER",
-      "subtitle": "Order Melalui Portal  Hemat 2% All Product"
+      "title": "DISKON BESAR HINGGA 20% UNTUK PRODUK SAMCE VIT C500",
+      "subtitle": "Nikmati diskon besar-besaran untuk produk SAMCE 500mg (VIT C), jaga sistem imum anda dari sekarang"
     },
     {
-      "title": "ODER BY PORTAL MITRA",
-      "subtitle": "Dapatkan potongan 2% untuk pemesanan melalui portal order mitra"
+      "title": "PROMO MITRA KHUSUS! SPIRONOLACTONE 25 mg DEXA MEDICA",
+      "subtitle": "Stok sediaan 25 mg untuk kebutuhan terapi hipertensi, gagal jantung, dan edema di fasilitas kesehatan mitra."
     },
     {
-      "title": "DISKON ULTAH LATISHA",
-      "subtitle": "DAPATKAN PROMO DISC 10% UNTUK SELURUH PELANGGAN APOTEK LATISHA FARMA untuk semua produk"
-    },
-    {
-      "title": "Order Melalui Portal  Hemat 2% All Product",
-      "subtitle": "Diskon 2%"
-    },
-    {
-      "title": "vitamin C 500mg promo besar disc 20%, jaga imunitas selalu saat aktivitas",
+      "title": "DISCON SAMCE VIT C 500MG",
       "subtitle": "Diskon 20%"
     },
     {
-      "title": "DISC2%",
+      "title": "HEMAT 10% UNTUK SPIRONOLACTONE 25MG DEXA",
+      "subtitle": "Diskon 10%"
+    },
+    {
+      "title": "FOR MITRA",
       "subtitle": "Diskon 2%"
     }
   ],
   "serviceFees": {
-    "medicalSupportFee": 5000,
+    "medicalSupportFee": 0,
     "homeVisitFee": 50000,
     "customTariffs": [
       {
@@ -13974,15 +14368,11 @@
       {
         "name": "Jasa Medikasi",
         "price": 50000
-      },
-      {
-        "name": "Biaya Fasilitas",
-        "price": 9000
       }
     ]
   },
   "queueSummary": {
     "waitingCount": 0
   },
-  "updatedAt": 1795825725087
+  "updatedAt": 1796221114534
 }

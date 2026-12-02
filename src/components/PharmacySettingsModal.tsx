@@ -449,10 +449,12 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
   }, [isOpen]);
 
   useEffect(() => {
-    setNewStaffForm((prev) => ({
-      ...prev,
-      branchId: branches.some((b) => b.id === prev.branchId) ? prev.branchId : defaultBranchId
-    }));
+    setNewStaffForm((prev) => {
+      const validBranchId = branches.some((b) => b.id === prev.branchId)
+        ? prev.branchId
+        : defaultBranchId;
+      return validBranchId === prev.branchId ? prev : { ...prev, branchId: validBranchId };
+    });
   }, [defaultBranchId, branches]);
 
   if (!isOpen) return null;

@@ -8955,41 +8955,66 @@ export async function fetchTransactionsFromSupabase(options?: {
     };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 8000;
+  const timeoutMs = options?.timeoutMs ?? 12000;
+  const PAGE_SIZE = 1000;
+  const allRows: Record<string, any>[] = [];
+  let from = 0;
+  let hasMore = true;
+
   try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({
-          data: null,
-          error: { message: `Timeout mengambil data dari tabel ${tableName}` }
-        });
-      }, timeoutMs);
-    });
+    while (hasMore) {
+      const to = from + PAGE_SIZE - 1;
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({
+            data: null,
+            error: { message: `Timeout mengambil data dari tabel ${tableName}` }
+          });
+        }, timeoutMs);
+      });
 
-    const queryPromise = client
-      .from(tableName)
-      .select('*')
-      .order('created_at', { ascending: false });
+      const queryPromise = client
+        .from(tableName)
+        .select('*')
+        .order('created_at', { ascending: false })
+        .range(from, to);
 
-    const result = await Promise.race([queryPromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
+      const result = await Promise.race([queryPromise, timeoutPromise]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
 
-    const { data, error } = result as {
-      data: any[] | null;
-      error: { message: string; code?: string } | null;
-    };
+      const { data, error } = result as {
+        data: any[] | null;
+        error: { message: string; code?: string } | null;
+      };
 
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      if (needsTableSetup) missingTablesInSession.add(tableName);
-      console.warn(`[Supabase Sales] Fetch error (${tableName}):`, error.message);
-      return { data: null, needsTableSetup, error: error.message };
+      if (error) {
+        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+        if (needsTableSetup) missingTablesInSession.add(tableName);
+        console.warn(`[Supabase Sales] Fetch error (${tableName} range ${from}-${to}):`, error.message);
+        return { data: null, needsTableSetup, error: error.message };
+      }
+
+      if (data && data.length > 0) {
+        allRows.push(...data);
+        if (data.length < PAGE_SIZE) {
+          hasMore = false;
+        } else {
+          from += PAGE_SIZE;
+        }
+      } else {
+        hasMore = false;
+      }
     }
 
-    const mapped = (data || [])
-      .map(supabaseRowToTransaction)
-      .filter((t) => !DEMO_TRANSACTION_IDS.has(t.id));
+    const uniqueMap = new Map<string, Transaction>();
+    for (const rawRow of allRows) {
+      const mapped = supabaseRowToTransaction(rawRow);
+      if (mapped.id && !DEMO_TRANSACTION_IDS.has(mapped.id) && !uniqueMap.has(mapped.id)) {
+        uniqueMap.set(mapped.id, mapped);
+      }
+    }
+    const mapped = Array.from(uniqueMap.values());
 
     if (mapped.length === 0) return { data: [], isEmpty: true };
     return { data: mapped };

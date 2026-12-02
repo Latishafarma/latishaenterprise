@@ -89,6 +89,33 @@ interface RMEReportsViewProps {
   currentBranchId?: string;
 }
 
+const RME_AREA_MARGIN = { top: 8, right: 12, left: -16, bottom: 0 };
+const RME_SMALL_AREA_MARGIN = { top: 6, right: 10, left: -18, bottom: 0 };
+const RME_VERT_BAR_MARGIN = { top: 4, right: 24, left: 10, bottom: 4 };
+const RME_VERT_BAR_MARGIN_SM = { top: 4, right: 20, left: 8, bottom: 4 };
+const RME_AXIS_TICK = { fontSize: 10, fill: '#475569' };
+const RME_Y_AXIS_CAT_TICK_SLATE = { fontSize: 10, fill: '#334155', fontWeight: 600 };
+const RME_Y_AXIS_CAT_TICK_DARK = { fontSize: 10, fill: '#1e293b', fontWeight: 600 };
+const RME_TOOLTIP_STYLE = { fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' };
+const RME_TOOLTIP_INDIGO_STYLE = { fontSize: 11, borderRadius: 12, borderColor: '#c7d2fe' };
+const RME_TOOLTIP_PURPLE_STYLE = { fontSize: 11, borderRadius: 12, borderColor: '#d8b4fe' };
+const RME_LEGEND_STYLE = { fontSize: 10 };
+const RME_BAR_RADIUS_TOP: [number, number, number, number] = [8, 8, 0, 0];
+const RME_BAR_RADIUS_TOP_SM: [number, number, number, number] = [6, 6, 0, 0];
+const RME_BAR_RADIUS_RIGHT: [number, number, number, number] = [0, 8, 8, 0];
+
+const fmtPasienKunjungan = (value: any) => [`${value} Pasien`, 'Kunjungan'];
+const fmtPasienJumlah = (value: any) => [`${value} Pasien`, 'Jumlah'];
+const fmtDoctorDilayani = (value: any) => [`${value} Pasien`, 'Dilayani'];
+const fmtKasusFrekuensi = (value: any) => [`${value} Kasus`, 'Frekuensi'];
+const fmtKasusOnly = (value: any) => [`${value} Kasus`, 'Kasus'];
+const fmtKasusJumlah = (value: any) => [`${value} Kasus`, 'Jumlah'];
+const fmtTesJumlah = (value: any) => [`${value} Tes`, 'Jumlah'];
+const fmtLabFrekuensi = (value: any) => [`${value}x diperiksa`, 'Frekuensi'];
+const fmtPayloadDate = (l: any, payload: any) => payload?.[0]?.payload?.date || l;
+const fmtPayloadFullName = (l: any, payload: any) => payload?.[0]?.payload?.fullName || l;
+const fmtPayloadFullLabel = (l: any, payload: any) => payload?.[0]?.payload?.fullLabel || l;
+
 export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
   rmeRecords,
   labRecords = [],
@@ -1103,8 +1130,8 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                   </div>
                 ) : (
                   <div className="w-full h-[220px]">
-                    <ResponsiveContainer width="100%" height={220}>
-                      <AreaChart data={kunjunganChartsData.dailyTrend} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                    <ResponsiveContainer width="100%" height={220} minWidth={0} debounce={80}>
+                      <AreaChart data={kunjunganChartsData.dailyTrend} margin={RME_AREA_MARGIN}>
                         <defs>
                           <linearGradient id="kunjunganAreaFill" x1="0" y1="0" x2="0" y2="1">
                             <stop offset="5%" stopColor="#0284c7" stopOpacity={0.35} />
@@ -1112,12 +1139,13 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                           </linearGradient>
                         </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
-                        <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                        <XAxis dataKey="label" tick={RME_AXIS_TICK} />
+                        <YAxis allowDecimals={false} tick={RME_AXIS_TICK} />
                         <Tooltip
-                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
-                          formatter={(value: any) => [`${value} Pasien`, 'Kunjungan']}
-                          labelFormatter={(l, payload) => payload?.[0]?.payload?.date || l}
+                          contentStyle={RME_TOOLTIP_STYLE}
+                          formatter={fmtPasienKunjungan}
+                          labelFormatter={fmtPayloadDate}
+                          isAnimationActive={false}
                         />
                         <Area
                           type="monotone"
@@ -1144,16 +1172,17 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                   </div>
                 ) : (
                   <div className="w-full h-[220px]">
-                    <ResponsiveContainer width="100%" height={220}>
-                      <BarChart data={kunjunganChartsData.ageGroups} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                    <ResponsiveContainer width="100%" height={220} minWidth={0} debounce={80}>
+                      <BarChart data={kunjunganChartsData.ageGroups} margin={RME_AREA_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
-                        <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                        <XAxis dataKey="label" tick={RME_AXIS_TICK} />
+                        <YAxis allowDecimals={false} tick={RME_AXIS_TICK} />
                         <Tooltip
-                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
-                          formatter={(value: any) => [`${value} Pasien`, 'Jumlah']}
+                          contentStyle={RME_TOOLTIP_STYLE}
+                          formatter={fmtPasienJumlah}
+                          isAnimationActive={false}
                         />
-                        <Bar dataKey="count" radius={[8, 8, 0, 0]} isAnimationActive={false}>
+                        <Bar dataKey="count" radius={RME_BAR_RADIUS_TOP} isAnimationActive={false}>
                           {kunjunganChartsData.ageGroups.map((entry, idx) => (
                             <Cell key={`age-cell-${idx}`} fill={entry.color} />
                           ))}
@@ -1172,21 +1201,22 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                   Sebaran Kunjungan per Dokter Pemeriksa
                 </h4>
                 <div className="w-full" style={{ height: Math.max(150, kunjunganChartsData.doctorBreakdown.length * 36 + 32) }}>
-                  <ResponsiveContainer width="100%" height={Math.max(150, kunjunganChartsData.doctorBreakdown.length * 36 + 32)}>
+                  <ResponsiveContainer width="100%" height={Math.max(150, kunjunganChartsData.doctorBreakdown.length * 36 + 32)} minWidth={0} debounce={80}>
                     <BarChart
                       layout="vertical"
                       data={kunjunganChartsData.doctorBreakdown}
-                      margin={{ top: 4, right: 24, left: 10, bottom: 4 }}
+                      margin={RME_VERT_BAR_MARGIN}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
-                      <YAxis type="category" dataKey="name" width={150} tick={{ fontSize: 10, fill: '#334155', fontWeight: 600 }} />
+                      <XAxis type="number" allowDecimals={false} tick={RME_AXIS_TICK} />
+                      <YAxis type="category" dataKey="name" width={150} tick={RME_Y_AXIS_CAT_TICK_SLATE} />
                       <Tooltip
-                        contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
-                        formatter={(value: any) => [`${value} Pasien`, 'Dilayani']}
-                        labelFormatter={(l, payload) => payload?.[0]?.payload?.fullName || l}
+                        contentStyle={RME_TOOLTIP_STYLE}
+                        formatter={fmtDoctorDilayani}
+                        labelFormatter={fmtPayloadFullName}
+                        isAnimationActive={false}
                       />
-                      <Bar dataKey="kunjungan" fill="#4f46e5" radius={[0, 8, 8, 0]} barSize={20} isAnimationActive={false} />
+                      <Bar dataKey="kunjungan" fill="#4f46e5" radius={RME_BAR_RADIUS_RIGHT} barSize={20} isAnimationActive={false} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -1252,21 +1282,22 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                   </div>
                 ) : (
                   <div className="w-full" style={{ height: Math.max(240, kasusChartsData.topDiagChart.length * 32 + 30) }}>
-                    <ResponsiveContainer width="100%" height={Math.max(240, kasusChartsData.topDiagChart.length * 32 + 30)}>
+                    <ResponsiveContainer width="100%" height={Math.max(240, kasusChartsData.topDiagChart.length * 32 + 30)} minWidth={0} debounce={80}>
                       <BarChart
                         layout="vertical"
                         data={kasusChartsData.topDiagChart}
-                        margin={{ top: 4, right: 20, left: 8, bottom: 4 }}
+                        margin={RME_VERT_BAR_MARGIN_SM}
                       >
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
-                        <YAxis type="category" dataKey="label" width={165} tick={{ fontSize: 10, fill: '#1e293b', fontWeight: 600 }} />
+                        <XAxis type="number" allowDecimals={false} tick={RME_AXIS_TICK} />
+                        <YAxis type="category" dataKey="label" width={165} tick={RME_Y_AXIS_CAT_TICK_DARK} />
                         <Tooltip
-                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#c7d2fe' }}
-                          formatter={(value: any) => [`${value} Kasus`, 'Frekuensi']}
-                          labelFormatter={(l, payload) => payload?.[0]?.payload?.fullLabel || l}
+                          contentStyle={RME_TOOLTIP_INDIGO_STYLE}
+                          formatter={fmtKasusFrekuensi}
+                          labelFormatter={fmtPayloadFullLabel}
+                          isAnimationActive={false}
                         />
-                        <Bar dataKey="kasus" fill="#4f46e5" radius={[0, 8, 8, 0]} barSize={18} isAnimationActive={false} />
+                        <Bar dataKey="kasus" fill="#4f46e5" radius={RME_BAR_RADIUS_RIGHT} barSize={18} isAnimationActive={false} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -1285,8 +1316,8 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                     </div>
                   ) : (
                     <div className="w-full h-[150px]">
-                      <ResponsiveContainer width="100%" height={150}>
-                        <AreaChart data={kasusChartsData.dailyTrend} margin={{ top: 6, right: 10, left: -18, bottom: 0 }}>
+                      <ResponsiveContainer width="100%" height={150} minWidth={0} debounce={80}>
+                        <AreaChart data={kasusChartsData.dailyTrend} margin={RME_SMALL_AREA_MARGIN}>
                           <defs>
                             <linearGradient id="kasusAreaFill" x1="0" y1="0" x2="0" y2="1">
                               <stop offset="5%" stopColor="#6366f1" stopOpacity={0.35} />
@@ -1294,12 +1325,13 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                             </linearGradient>
                           </defs>
                           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                          <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
-                          <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                          <XAxis dataKey="label" tick={RME_AXIS_TICK} />
+                          <YAxis allowDecimals={false} tick={RME_AXIS_TICK} />
                           <Tooltip
-                            contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
-                            formatter={(value: any) => [`${value} Kasus`, 'Kasus']}
-                            labelFormatter={(l, payload) => payload?.[0]?.payload?.date || l}
+                            contentStyle={RME_TOOLTIP_STYLE}
+                            formatter={fmtKasusOnly}
+                            labelFormatter={fmtPayloadDate}
+                            isAnimationActive={false}
                           />
                           <Area
                             type="monotone"
@@ -1326,7 +1358,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                     </div>
                   ) : (
                     <div className="w-full h-[165px]">
-                      <ResponsiveContainer width="100%" height={165}>
+                      <ResponsiveContainer width="100%" height={165} minWidth={0} debounce={80}>
                         <PieChart>
                           <Pie
                             data={kasusChartsData.ageDistribution}
@@ -1344,10 +1376,11 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                             ))}
                           </Pie>
                           <Tooltip
-                            contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
-                            formatter={(value: any) => [`${value} Kasus`, 'Jumlah']}
+                            contentStyle={RME_TOOLTIP_STYLE}
+                            formatter={fmtKasusJumlah}
+                            isAnimationActive={false}
                           />
-                          <Legend wrapperStyle={{ fontSize: 10 }} />
+                          <Legend wrapperStyle={RME_LEGEND_STYLE} />
                         </PieChart>
                       </ResponsiveContainer>
                     </div>
@@ -1455,18 +1488,19 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                   </div>
                 ) : (
                   <div className="w-full h-[220px]">
-                    <ResponsiveContainer width="100%" height={220}>
-                      <BarChart data={labChartsData.dailyTrend} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                    <ResponsiveContainer width="100%" height={220} minWidth={0} debounce={80}>
+                      <BarChart data={labChartsData.dailyTrend} margin={RME_AREA_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
-                        <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
+                        <XAxis dataKey="label" tick={RME_AXIS_TICK} />
+                        <YAxis allowDecimals={false} tick={RME_AXIS_TICK} />
                         <Tooltip
-                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#d8b4fe' }}
-                          labelFormatter={(l, payload) => payload?.[0]?.payload?.date || l}
+                          contentStyle={RME_TOOLTIP_PURPLE_STYLE}
+                          labelFormatter={fmtPayloadDate}
+                          isAnimationActive={false}
                         />
-                        <Legend wrapperStyle={{ fontSize: 10 }} />
-                        <Bar dataKey="kunjungan" name="Kunjungan Lab" fill="#7c3aed" radius={[6, 6, 0, 0]} isAnimationActive={false} />
-                        <Bar dataKey="parameter" name="Parameter Tes" fill="#0ea5e9" radius={[6, 6, 0, 0]} isAnimationActive={false} />
+                        <Legend wrapperStyle={RME_LEGEND_STYLE} />
+                        <Bar dataKey="kunjungan" name="Kunjungan Lab" fill="#7c3aed" radius={RME_BAR_RADIUS_TOP_SM} isAnimationActive={false} />
+                        <Bar dataKey="parameter" name="Parameter Tes" fill="#0ea5e9" radius={RME_BAR_RADIUS_TOP_SM} isAnimationActive={false} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -1484,7 +1518,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                   </div>
                 ) : (
                   <div className="w-full h-[220px]">
-                    <ResponsiveContainer width="100%" height={220}>
+                    <ResponsiveContainer width="100%" height={220} minWidth={0} debounce={80}>
                       <PieChart>
                         <Pie
                           data={labSummary.statusDistribution}
@@ -1502,10 +1536,11 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                           ))}
                         </Pie>
                         <Tooltip
-                          contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#cbd5e1' }}
-                          formatter={(value: any) => [`${value} Tes`, 'Jumlah']}
+                          contentStyle={RME_TOOLTIP_STYLE}
+                          formatter={fmtTesJumlah}
+                          isAnimationActive={false}
                         />
-                        <Legend wrapperStyle={{ fontSize: 10 }} />
+                        <Legend wrapperStyle={RME_LEGEND_STYLE} />
                       </PieChart>
                     </ResponsiveContainer>
                   </div>
@@ -1520,21 +1555,22 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                   Top Parameter Lab Paling Sering Diperiksa
                 </h4>
                 <div className="w-full" style={{ height: Math.max(180, labSummary.topParameters.length * 32 + 30) }}>
-                  <ResponsiveContainer width="100%" height={Math.max(180, labSummary.topParameters.length * 32 + 30)}>
+                  <ResponsiveContainer width="100%" height={Math.max(180, labSummary.topParameters.length * 32 + 30)} minWidth={0} debounce={80}>
                     <BarChart
                       layout="vertical"
                       data={labSummary.topParameters}
-                      margin={{ top: 4, right: 20, left: 8, bottom: 4 }}
+                      margin={RME_VERT_BAR_MARGIN_SM}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: '#475569' }} />
-                      <YAxis type="category" dataKey="name" width={160} tick={{ fontSize: 10, fill: '#1e293b', fontWeight: 600 }} />
+                      <XAxis type="number" allowDecimals={false} tick={RME_AXIS_TICK} />
+                      <YAxis type="category" dataKey="name" width={160} tick={RME_Y_AXIS_CAT_TICK_DARK} />
                       <Tooltip
-                        contentStyle={{ fontSize: 11, borderRadius: 12, borderColor: '#d8b4fe' }}
-                        formatter={(value: any) => [`${value}x diperiksa`, 'Frekuensi']}
-                        labelFormatter={(l, payload) => payload?.[0]?.payload?.fullName || l}
+                        contentStyle={RME_TOOLTIP_PURPLE_STYLE}
+                        formatter={fmtLabFrekuensi}
+                        labelFormatter={fmtPayloadFullName}
+                        isAnimationActive={false}
                       />
-                      <Bar dataKey="count" fill="#9333ea" radius={[0, 8, 8, 0]} barSize={18} isAnimationActive={false} />
+                      <Bar dataKey="count" fill="#9333ea" radius={RME_BAR_RADIUS_RIGHT} barSize={18} isAnimationActive={false} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>

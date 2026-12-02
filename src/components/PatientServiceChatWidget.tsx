@@ -322,9 +322,11 @@ export const PatientServiceChatWidget: React.FC<PatientServiceChatWidgetProps> =
     }, []);
 
     const markLiveSessionRead = useCallback((sessionId: string) => {
-      setLiveSessions((prev) =>
-        prev.map((s) => (s.sessionId === sessionId ? { ...s, unreadForStaff: 0 } : s))
-      );
+      setLiveSessions((prev) => {
+        const target = prev.find((s) => s.sessionId === sessionId);
+        if (!target || target.unreadForStaff === 0) return prev;
+        return prev.map((s) => (s.sessionId === sessionId ? { ...s, unreadForStaff: 0 } : s));
+      });
       if (staffWsRef.current && staffWsRef.current.readyState === WebSocket.OPEN) {
         staffWsRef.current.send(
           JSON.stringify({

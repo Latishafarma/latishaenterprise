@@ -58,6 +58,11 @@ import {
 import { PaginationControls } from './PaginationControls';
 import { RupiahInput } from './RupiahInput';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
+import {
+  buildActivePoByMedicineMap,
+  formatActivePoTooltip,
+  lookupMedicineActivePo
+} from '../utils/activePoHelper';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
 );
@@ -311,10 +316,12 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     'factual-usage' | 'active-low-stock' | 'all-low-stock'
   >('factual-usage');
   const [selectedSupplierFilter, setSelectedSupplierFilter] = useState<string>('SEMUA');
+  const [poStatusFilter, setPoStatusFilter] = useState<'SEMUA' | 'BELUM_DIPESAN' | 'SUDAH_DIPESAN'>('SEMUA');
   const [supplierRecMode, setSupplierRecMode] = useState<'cheapest' | 'last_purchased'>('cheapest');
   const [includeConsignmentInDefecta, setIncludeConsignmentInDefecta] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [checkedMedicineIds, setCheckedMedicineIds] = useState<Set<string>>(new Set());
+  const [allowDoubleOrderConfirm, setAllowDoubleOrderConfirm] = useState<boolean>(false);
   const [defectaScannerTarget, setDefectaScannerTarget] = useState<'defecta' | 'poModal' | null>(null);
 
   // Fallback local state if mounted standalone without App.tsx prop control
@@ -926,6 +933,30 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     };
   }, [modeMatchedDefecta]);
 
+  // Active PO index (Draft / Diajukan / Diproses / Dikirim — otomatis hilang saat PO Selesai / Dibatalkan)
+  const activePoIndex = useMemo(
+    () => buildActivePoByMedicineMap(purchaseOrders),
+    [purchaseOrders]
+  );
+
+  const activePoExcludingEditingIndex = useMemo(
+    () => buildActivePoByMedicineMap(purchaseOrders, editingOrderId),
+    [purchaseOrders, editingOrderId]
+  );
+
+  const defectaActivePoCounts = useMemo(() => {
+    let onOrder = 0;
+    for (const item of modeMatchedDefecta) {
+      if (lookupMedicineActivePo(activePoIndex, item.id, item.name)) {
+        onOrder += 1;
+      }
+    }
+    return {
+      onOrder,
+      notOrdered: Math.max(0, modeMatchedDefecta.length - onOrder)
+    };
+  }, [modeMatchedDefecta, activePoIndex]);
+
   // Filtered Defecta view
   const filteredDefecta = useMemo(() => {
     return modeMatchedDefecta.filter((item) => {
@@ -946,16 +977,24 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
           ? !item.resolvedSupplier
           : item.resolvedSupplier === selectedSupplierFilter;
 
-      return matchSearch && matchSup;
+      const isAlreadyOnPo = Boolean(lookupMedicineActivePo(activePoIndex, item.id, item.name));
+      const matchPoStatus =
+        poStatusFilter === 'SEMUA'
+          ? true
+          : poStatusFilter === 'SUDAH_DIPESAN'
+          ? isAlreadyOnPo
+          : !isAlreadyOnPo;
+
+      return matchSearch && matchSup && matchPoStatus;
     });
-  }, [modeMatchedDefecta, searchTerm, selectedSupplierFilter]);
+  }, [modeMatchedDefecta, searchTerm, selectedSupplierFilter, poStatusFilter, activePoIndex]);
 
   const [defectaPage, setDefectaPage] = useState(1);
   const [defectaPageSize, setDefectaPageSize] = useState<number>(25);
 
   useEffect(() => {
     setDefectaPage(1);
-  }, [searchTerm, selectedSupplierFilter, selectedPeriod, defectaFilterMode, supplierRecMode]);
+  }, [searchTerm, selectedSupplierFilter, poStatusFilter, selectedPeriod, defectaFilterMode, supplierRecMode]);
 
   useEffect(() => {
     if (
@@ -1140,12 +1179,31 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     });
   };
 
+  const selectableForBulkIds = useMemo(() => {
+    if (poStatusFilter === 'SUDAH_DIPESAN') {
+      return filteredDefecta.map((m) => m.id);
+    }
+    const notOrderedIds = filteredDefecta
+      .filter((m) => !lookupMedicineActivePo(activePoIndex, m.id, m.name))
+      .map((m) => m.id);
+    return notOrderedIds.length > 0 ? notOrderedIds : filteredDefecta.map((m) => m.id);
+  }, [filteredDefecta, poStatusFilter, activePoIndex]);
+
   const handleToggleSelectAll = () => {
-    if (checkedMedicineIds.size === filteredDefecta.length) {
+    const allSelected =
+      selectableForBulkIds.length > 0 &&
+      selectableForBulkIds.every((id) => checkedMedicineIds.has(id));
+    if (allSelected) {
       setCheckedMedicineIds(new Set());
     } else {
-      setCheckedMedicineIds(new Set(filteredDefecta.map((m) => m.id)));
+      setCheckedMedicineIds(new Set(selectableForBulkIds));
     }
+  };
+
+  const handleInspectActivePo = (poNumber: string) => {
+    setOrdersStatusFilter('SEMUA');
+    setOrdersSearch(poNumber);
+    setActiveTab('orders');
   };
 
   const resolveMedicineForm = (medicineId?: string, name?: string, fallbackForm?: string) => {
@@ -1162,6 +1220,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
   const handleOpenReOrderForm = (singleItem?: any) => {
     setEditingOrderId(null);
     setOrderFormError(null);
+    setAllowDoubleOrderConfirm(false);
 
     let itemsToOrder: any[] = [];
     let detectedSupplierName = '';
@@ -1233,6 +1292,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
   const handleOpenEditOrder = (po: PurchaseOrder) => {
     setEditingOrderId(po.id);
     setOrderFormError(null);
+    setAllowDoubleOrderConfirm(false);
     const hydratedItems = (po.items || []).map((it) => {
       const matched = medicines.find(
         (m) =>
@@ -1454,6 +1514,19 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
       return;
     }
 
+    const overlappingItems = orderForm.items.filter((it) =>
+      Boolean(lookupMedicineActivePo(activePoExcludingEditingIndex, it.medicineId, it.name))
+    );
+    if (overlappingItems.length > 0 && !allowDoubleOrderConfirm) {
+      setOrderFormError(
+        `Terdapat ${overlappingItems.length} produk yang sudah masuk di PO aktif lainnya (${overlappingItems
+          .slice(0, 2)
+          .map((it) => it.name)
+          .join(', ')}${overlappingItems.length > 2 ? ', dll.' : ''}). Hapus item tersebut atau centang konfirmasi double order di atas sebelum menyimpan.`
+      );
+      return;
+    }
+
     setIsSavingOrder(true);
     try {
       const orderDateObj = new Date(orderForm.date);
@@ -1659,6 +1732,41 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
     setIsMedicineSearchOpen(false);
     setMedicineSearchQuery('');
+  };
+
+  // Overlapping items in current PO form that already exist in another active PO
+  const overlappingActivePoItems = useMemo(() => {
+    return orderForm.items
+      .map((item, index) => {
+        const activePoInfo = lookupMedicineActivePo(
+          activePoExcludingEditingIndex,
+          item.medicineId,
+          item.name
+        );
+        return activePoInfo ? { item, index, activePoInfo } : null;
+      })
+      .filter(
+        (
+          entry
+        ): entry is {
+          item: PurchaseOrderItem;
+          index: number;
+          activePoInfo: NonNullable<ReturnType<typeof lookupMedicineActivePo>>;
+        } => entry !== null
+      );
+  }, [orderForm.items, activePoExcludingEditingIndex]);
+
+  const handleRemoveOverlappingOrderItems = () => {
+    const overlapMedIds = new Set(overlappingActivePoItems.map((e) => e.item.medicineId));
+    const overlapNames = new Set(overlappingActivePoItems.map((e) => e.item.name.toLowerCase()));
+    setOrderForm((prev) => ({
+      ...prev,
+      items: prev.items.filter(
+        (it) => !overlapMedIds.has(it.medicineId) && !overlapNames.has(it.name.toLowerCase())
+      )
+    }));
+    setAllowDoubleOrderConfirm(false);
+    setOrderFormError(null);
   };
 
   // Group items in Form by SP Group for preview
@@ -2076,6 +2184,27 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                 )}
               </select>
 
+              <select
+                value={poStatusFilter}
+                onChange={(e) => setPoStatusFilter(e.target.value as 'SEMUA' | 'BELUM_DIPESAN' | 'SUDAH_DIPESAN')}
+                className={`p-2 border rounded-xl text-xs font-bold outline-none ${
+                  poStatusFilter === 'SUDAH_DIPESAN'
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : poStatusFilter === 'BELUM_DIPESAN'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-white text-slate-800'
+                }`}
+                title="Filter status pemesanan untuk mencegah double order"
+              >
+                <option value="SEMUA">Semua Status PO ({modeMatchedDefecta.length})</option>
+                <option value="BELUM_DIPESAN">
+                  Belum Dipesan · Aman Order ({defectaActivePoCounts.notOrdered})
+                </option>
+                <option value="SUDAH_DIPESAN">
+                  Sudah Masuk PO Aktif ({defectaActivePoCounts.onOrder})
+                </option>
+              </select>
+
               {consignmentExcludedCount > 0 && (
                 <label
                   className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-bold cursor-pointer select-none transition ${
@@ -2131,10 +2260,17 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                     <th className="p-3 w-10 text-center">
                       <input
                         type="checkbox"
-                        checked={filteredDefecta.length > 0 && checkedMedicineIds.size === filteredDefecta.length}
+                        checked={
+                          selectableForBulkIds.length > 0 &&
+                          selectableForBulkIds.every((id) => checkedMedicineIds.has(id))
+                        }
                         onChange={handleToggleSelectAll}
                         className="rounded text-indigo-600 cursor-pointer w-4 h-4"
-                        title="Pilih Semua"
+                        title={
+                          poStatusFilter === 'SUDAH_DIPESAN'
+                            ? 'Pilih Semua Item'
+                            : 'Pilih Semua Obat Belum Dipesan (otomatis melewati item yang sudah masuk PO aktif)'
+                        }
                       />
                     </th>
                     <th className="p-3">Nama Obat &amp; Barcode</th>
@@ -2180,11 +2316,18 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                     paginatedDefecta.map((item) => {
                       const isChecked = checkedMedicineIds.has(item.id);
                       const groupMeta = getSPGroupMeta(item.spType);
+                      const activePoInfo = lookupMedicineActivePo(activePoIndex, item.id, item.name);
 
                       return (
                         <tr
                           key={item.id}
-                          className={`hover:bg-slate-50 transition-colors ${isChecked ? 'bg-indigo-50/40' : ''}`}
+                          className={`hover:bg-slate-50 transition-colors ${
+                            isChecked
+                              ? 'bg-indigo-50/40'
+                              : activePoInfo
+                              ? 'bg-amber-50/35'
+                              : ''
+                          }`}
                         >
                           <td className="p-3 text-center">
                             <input
@@ -2192,6 +2335,11 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                               checked={isChecked}
                               onChange={() => handleToggleCheck(item.id)}
                               className="rounded text-indigo-600 cursor-pointer w-4 h-4"
+                              title={
+                                activePoInfo
+                                  ? `Perhatian: sudah ada di ${activePoInfo.latest.poNumber} (${activePoInfo.latest.status})`
+                                  : 'Pilih untuk Re-Order'
+                              }
                             />
                           </td>
 
@@ -2206,6 +2354,20 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                               )}
                               {item.kekuatan && <span>· {item.kekuatan}</span>}
                             </div>
+                            {activePoInfo && (
+                              <button
+                                type="button"
+                                onClick={() => handleInspectActivePo(activePoInfo.latest.poNumber)}
+                                title={`${formatActivePoTooltip(activePoInfo)}\n\nKlik untuk membuka daftar PO terkait`}
+                                className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[10px] font-bold transition cursor-pointer"
+                              >
+                                <Clock className="w-3 h-3 text-amber-700 shrink-0" />
+                                <span>
+                                  Sudah Dipesan · +{activePoInfo.totalQtyBesar} {activePoInfo.primarySatuanBesar} ({activePoInfo.latest.poNumber}
+                                  {activePoInfo.poCount > 1 ? ` +${activePoInfo.poCount - 1} PO` : ` · ${activePoInfo.latest.status}`})
+                                </span>
+                              </button>
+                            )}
                           </td>
 
                           <td className="p-3 text-center whitespace-nowrap">
@@ -2297,11 +2459,28 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                           <td className="p-3 text-center whitespace-nowrap">
                             <button
                               onClick={() => handleOpenReOrderForm(item)}
-                              className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[10px] font-bold transition flex items-center gap-1 mx-auto cursor-pointer"
-                              title="Buat Pesanan Re-Order khusus item ini"
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition flex items-center gap-1 mx-auto cursor-pointer border ${
+                                activePoInfo
+                                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                              }`}
+                              title={
+                                activePoInfo
+                                  ? `Obat ini sudah ada di PO aktif (${activePoInfo.latest.poNumber}). Klik hanya jika ingin membuat pesanan tambahan.`
+                                  : 'Buat Pesanan Re-Order khusus item ini'
+                              }
                             >
-                              <Plus className="w-3 h-3" />
-                              <span>Re-Order</span>
+                              {activePoInfo ? (
+                                <>
+                                  <AlertTriangle className="w-3 h-3" />
+                                  <span>Order Lagi</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Plus className="w-3 h-3" />
+                                  <span>Re-Order</span>
+                                </>
+                              )}
                             </button>
                           </td>
                         </tr>
@@ -3097,6 +3276,55 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                     ))}
                 </datalist>
 
+                {overlappingActivePoItems.length > 0 && (
+                  <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl space-y-2 text-xs text-amber-950">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          <strong className="font-black text-amber-950 block">
+                            Peringatan Potensi Double Order ({overlappingActivePoItems.length} Produk Sudah Masuk PO Aktif)
+                          </strong>
+                          <span className="text-[11px] text-amber-800">
+                            Produk di bawah ini sudah dipesan pada Pesanan Pembelian lain yang masih berjalan (belum selesai/dibatalkan):
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRemoveOverlappingOrderItems}
+                        className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-[11px] font-bold transition cursor-pointer shrink-0"
+                      >
+                        Hapus {overlappingActivePoItems.length} Item Sudah Dipesan
+                      </button>
+                    </div>
+                    <div className="bg-white/80 border border-amber-200 rounded-xl p-2 max-h-28 overflow-y-auto divide-y divide-amber-100 text-[11px]">
+                      {overlappingActivePoItems.map(({ item, activePoInfo }) => (
+                        <div key={item.id || item.medicineId} className="py-1 flex flex-wrap items-center justify-between gap-2">
+                          <strong className="text-slate-900">{item.name}</strong>
+                          <span className="font-mono text-[10px] font-bold text-amber-900">
+                            {activePoInfo.latest.poNumber} ({activePoInfo.latest.status}) · {activePoInfo.latest.supplierName} · +{activePoInfo.totalQtyBesar} {activePoInfo.primarySatuanBesar}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <label className="flex items-center gap-2 pt-1 cursor-pointer select-none text-[11px] font-bold text-amber-950">
+                      <input
+                        type="checkbox"
+                        checked={allowDoubleOrderConfirm}
+                        onChange={(e) => {
+                          setAllowDoubleOrderConfirm(e.target.checked);
+                          if (e.target.checked) setOrderFormError(null);
+                        }}
+                        className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
+                      />
+                      <span>
+                        Saya mengerti &amp; tetap ingin memproses pesanan meski produk di atas sudah masuk PO aktif
+                      </span>
+                    </label>
+                  </div>
+                )}
+
                 <div className="border border-slate-200 rounded-2xl overflow-x-auto lg:overflow-x-visible shadow-xs">
                   <table className="w-full text-left text-[11px] border-collapse">
                     <thead className="bg-slate-100 font-bold uppercase text-[10px] text-slate-700">
@@ -3124,9 +3352,17 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                       ) : (
                         orderForm.items.map((it, idx) => {
                           const meta = getSPGroupMeta(it.spType);
+                          const overlapInfo = lookupMedicineActivePo(
+                            activePoExcludingEditingIndex,
+                            it.medicineId,
+                            it.name
+                          );
 
                           return (
-                            <tr key={it.id || idx} className="hover:bg-slate-50">
+                            <tr
+                              key={it.id || idx}
+                              className={`hover:bg-slate-50 ${overlapInfo ? 'bg-amber-50/50' : ''}`}
+                            >
                               <td className="px-1.5 py-2 text-center font-mono text-slate-400">{idx + 1}</td>
 
                               <td className="px-2 py-2">
@@ -3134,6 +3370,17 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                                 <span className="text-[10px] text-slate-400 font-mono">
                                   {it.kekuatan ? `${it.kekuatan} · ` : ''}({it.satuanBesar} isi {it.rasioKonversi} {it.satuanKecil})
                                 </span>
+                                {overlapInfo && (
+                                  <span
+                                    className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[9px] font-bold"
+                                    title={formatActivePoTooltip(overlapInfo)}
+                                  >
+                                    <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                    <span>
+                                      Sudah di {overlapInfo.latest.poNumber} (+{overlapInfo.totalQtyBesar} {overlapInfo.primarySatuanBesar} · {overlapInfo.latest.status})
+                                    </span>
+                                  </span>
+                                )}
                               </td>
 
                               <td className="px-1.5 py-2 text-center whitespace-nowrap">
@@ -3386,12 +3633,24 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                   .map((med) => {
                     const spType = detectSPGroup(med);
                     const meta = getSPGroupMeta(spType);
+                    const inCurrentForm = orderForm.items.some((i) => i.medicineId === med.id);
+                    const otherActivePo = lookupMedicineActivePo(
+                      activePoExcludingEditingIndex,
+                      med.id,
+                      med.name
+                    );
 
                     return (
                       <div
                         key={med.id}
                         onClick={() => handleAddMedicineToOrder(med)}
-                        className="p-2.5 hover:bg-slate-50 flex items-center justify-between cursor-pointer transition"
+                        className={`p-2.5 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer transition ${
+                          inCurrentForm
+                            ? 'bg-emerald-50/40'
+                            : otherActivePo
+                            ? 'bg-amber-50/40'
+                            : ''
+                        }`}
                       >
                         <div>
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -3399,12 +3658,26 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                             <span className="text-[10px] font-bold text-indigo-800 bg-indigo-50 px-1.5 py-0.2 rounded border border-indigo-200">
                               {med.form || 'Tablet'}
                             </span>
+                            {inCurrentForm && (
+                              <span className="text-[9px] font-bold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded border border-emerald-300">
+                                Sudah di Form Ini
+                              </span>
+                            )}
+                            {otherActivePo && (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[9px] font-bold text-amber-900 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-300"
+                                title={formatActivePoTooltip(otherActivePo)}
+                              >
+                                <Clock className="w-2.5 h-2.5" />
+                                PO Aktif: {otherActivePo.latest.poNumber} (+{otherActivePo.totalQtyBesar} {otherActivePo.primarySatuanBesar})
+                              </span>
+                            )}
                           </div>
                           <span className="text-[10px] text-slate-400 font-mono">
                             Stok: {med.stock} {med.unit} · {med.satuanBesar} isi {med.rasioKonversi} {med.satuanKecil}
                           </span>
                         </div>
-                        <span className={`px-2 py-0.5 rounded text-[9px] font-black border ${meta.badgeClass}`}>
+                        <span className={`px-2 py-0.5 rounded text-[9px] font-black border shrink-0 ${meta.badgeClass}`}>
                           {meta.code}
                         </span>
                       </div>

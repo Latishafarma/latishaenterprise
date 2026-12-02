@@ -211,13 +211,13 @@ export const Header: React.FC<HeaderProps> = React.memo(({
             <button
               type="button"
               onClick={onNavigateToPriorityOpname}
-              title={`${negativeStockPriorityCount} produk memiliki stok sistem minus (< 0). Klik untuk membuka daftar prioritas stok opname.`}
-              className="flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold bg-rose-100 hover:bg-rose-200 text-rose-950 border border-rose-400 transition-all shadow-xs cursor-pointer whitespace-nowrap"
+              aria-label={`Prioritas Stok Opname: ${negativeStockPriorityCount} produk stok minus`}
+              title={`Prioritas Stok Opname: ${negativeStockPriorityCount} produk memiliki stok sistem minus (< 0). Klik untuk membuka daftar prioritas opname.`}
+              className="relative inline-flex items-center justify-center w-9 h-9 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors cursor-pointer shrink-0"
             >
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 animate-pulse" />
-              <span className="hidden sm:inline">Prioritas Opname</span>
-              <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
-                {negativeStockPriorityCount}
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-white">
+                {negativeStockPriorityCount > 99 ? '99+' : negativeStockPriorityCount}
               </span>
             </button>
           )}

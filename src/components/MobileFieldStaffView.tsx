@@ -1921,38 +1921,6 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         )}
       </div>
 
-      {/* Clickable Priority Negative-Stock Opname Notification Banner (Mobile) */}
-      {priorityNegativeOpnameCount > 0 &&
-        mobileAttendanceGate.canAccessMobileOpname &&
-        !(mobileTab === 'stokopname' && statusFilter === 'PRIORITY_NEGATIVE') && (
-          <button
-            type="button"
-            onClick={() => {
-              setMobileTab('stokopname');
-              setStatusFilter('PRIORITY_NEGATIVE');
-              setOpnameSearch('');
-              setSelectedRack('ALL');
-              setOpnamePage(1);
-            }}
-            className="w-full bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2 text-left flex items-center justify-between gap-2 border-b border-rose-700 transition cursor-pointer shrink-0"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 text-amber-200 shrink-0 animate-pulse" />
-              <div className="min-w-0">
-                <p className="text-[11px] font-black leading-tight truncate">
-                  Prioritas Opname: {priorityNegativeOpnameCount} Produk Stok Minus
-                </p>
-                <p className="text-[10px] text-rose-100 truncate">
-                  Ketuk untuk langsung buka daftar stok sistem &lt; 0
-                </p>
-              </div>
-            </div>
-            <span className="px-2 py-0.5 rounded-lg bg-white text-rose-700 font-black text-[10px] shrink-0">
-              Opname &rarr;
-            </span>
-          </button>
-        )}
-
       {/* Success Notification Banner */}
       {postingSuccessMessage && (
         <div className="bg-emerald-600 text-white p-3 text-xs font-bold flex items-center justify-between shadow-md animate-fade-in shrink-0">

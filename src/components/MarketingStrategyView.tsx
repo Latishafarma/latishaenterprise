@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -56,6 +56,7 @@ import {
   RMERecord,
   SalesDiscount,
   SPGroupType,
+  StockMutation,
   Supplier,
   Transaction
 } from '../types';
@@ -72,10 +73,16 @@ import {
   evaluateCampaignImpact,
   toLocalDateString
 } from '../utils/marketingAnalytics';
+import {
+  getMedicinePrescriptionRequirement,
+  isAntibiotikRxDokter,
+  isNappzaRxAsli
+} from '../utils/medicineRegulation';
 import { SUPABASE_MARKETING_SQL_SCHEMA } from '../utils/supabaseClient';
 
 interface MarketingStrategyViewProps {
   transactions: Transaction[];
+  stockMutations?: StockMutation[];
   medicines: Medicine[];
   patients: Patient[];
   mitraList: Mitra[];
@@ -107,6 +114,7 @@ interface MarketingStrategyViewProps {
     error?: string;
     count?: number;
   }>;
+  onRefreshAnalyticsSources?: () => Promise<void>;
   onSaveDiscount: (d: SalesDiscount, isEdit: boolean) => void;
   onSavePromo: (p: PromoAd, isEdit: boolean) => void;
   onSavePurchaseOrder: (
@@ -178,6 +186,7 @@ const QUADRANT_META: Record<
 
 export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
   transactions,
+  stockMutations = [],
   medicines,
   patients,
   mitraList,
@@ -198,6 +207,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
   onSaveCampaign,
   onDeleteCampaign,
   onSyncCampaignsSupabase,
+  onRefreshAnalyticsSources,
   onSaveDiscount,
   onSavePromo,
   onSavePurchaseOrder,
@@ -218,6 +228,12 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
   const [selectedBranchId, setSelectedBranchId] = useState<string>(currentBranch?.id || 'ALL');
   const [selectedChannel, setSelectedChannel] = useState<MarketingChannelFilter>('ALL');
   const [nearEdWindowDays, setNearEdWindowDays] = useState<number>(90);
+
+  useEffect(() => {
+    if (currentBranch?.id && selectedBranchId !== 'ALL' && selectedBranchId !== currentBranch.id) {
+      setSelectedBranchId(currentBranch.id);
+    }
+  }, [currentBranch?.id]);
 
   // Sub-tab product filters & pagination
   const [productSearch, setProductSearch] = useState('');
@@ -282,6 +298,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
   const analytics = useMemo(() => {
     return computeMarketingAnalytics({
       transactions,
+      stockMutations,
       medicines,
       patients,
       mitraList,
@@ -303,6 +320,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
     });
   }, [
     transactions,
+    stockMutations,
     medicines,
     patients,
     mitraList,
@@ -618,12 +636,15 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
     const blockedRestrictedNames: string[] = [];
     for (const id of draftMedicineIds) {
       const m = medicines.find((med) => med.id === id);
-      if (m && (m.category === 'Obat Keras' || m.nappza !== 'Non-NAPPZA' && m.nappza)) {
-        // Double check via helper in case nappza is empty string
-        if (m.category === 'Obat Keras' || (m.nappza && m.nappza !== 'Non-NAPPZA')) {
-          blockedRestrictedNames.push(m.name);
-          continue;
-        }
+      if (
+        m &&
+        (m.category === 'Obat Keras' ||
+          getMedicinePrescriptionRequirement(m).requiresRx ||
+          isAntibiotikRxDokter(m) ||
+          isNappzaRxAsli(m))
+      ) {
+        blockedRestrictedNames.push(m.name);
+        continue;
       }
       validDiscountMedIds.push(id);
     }
@@ -882,6 +903,9 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
   const handleManualSync = async () => {
     setIsSyncingCloud(true);
     try {
+      if (onRefreshAnalyticsSources) {
+        await onRefreshAnalyticsSources().catch(() => {});
+      }
       const res = await onSyncCampaignsSupabase();
       if (res.isDemo) {
         showNotice('info', 'Mode Demo Sandbox aktif: data disimpan lokal tanpa menyentuh Supabase produksi.');
@@ -889,7 +913,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
         showNotice('error', 'Tabel strategi_marketing belum dibuat di Supabase. Buka tombol Skema SQL untuk menyalin query.');
         setShowSqlModal(true);
       } else if (res.success) {
-        showNotice('success', `Sinkronisasi Supabase Strategi Marketing berhasil (${res.count ?? marketingCampaigns.length} kampanye).`);
+        showNotice('success', `Sinkronisasi data penjualan, kartu stok & ${res.count ?? marketingCampaigns.length} kampanye Strategi Marketing berhasil.`);
       } else {
         showNotice('error', res.error || 'Gagal sinkronisasi Supabase.');
       }
@@ -1202,7 +1226,11 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
                 <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                   Sumber: {isDemoSandbox ? 'Mode Demo Sandbox Lokal' : 'Operasional Aktif (Lokal + Sinkronisasi Supabase)'} ·{' '}
                   {analytics.reliability.totalTransactionsRaw} transaksi mentah ({analytics.reliability.validTransactionsCount} valid, {analytics.reliability.excludedCancelledCount} batal, {analytics.reliability.excludedReturnedCount} retur) ·{' '}
-                  {analytics.reliability.productLineItemsCount} item produk + {analytics.reliability.serviceLineItemsCount} item jasa/lab
+                  {analytics.reliability.productLineItemsCount} item produk + {analytics.reliability.serviceLineItemsCount} item jasa/lab ·{' '}
+                  {analytics.reliability.totalStockMutationsChecked.toLocaleString('id-ID')} mutasi kartu stok diperiksa
+                  {analytics.reliability.reconciledSalesMutationsCount > 0
+                    ? ` (${analytics.reliability.reconciledSalesMutationsCount} mutasi jual direkonsiliasi)`
+                    : ''}
                 </p>
               </div>
               <span className="text-[11px] font-mono text-slate-600 bg-white border border-slate-200 px-2.5 py-1 rounded-lg tabular-nums">
@@ -1801,7 +1829,33 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
                           <div className="font-semibold text-slate-900">
                             {p.qtySoldSmall.toLocaleString('id-ID')} {p.unitSmall}
                           </div>
-                          <div className="text-[10px] text-slate-500">{p.txFrequency}x tx</div>
+                          <div className="text-[10px] text-slate-500">
+                            {p.txFrequency}x tx
+                            {p.salesReconciledFromMutationQty > 0 && (
+                              <span
+                                className="ml-1 text-sky-700 font-medium"
+                                title={`Termasuk ${p.salesReconciledFromMutationQty} ${p.unitSmall} yang direkonsiliasi dari mutasi Kartu Stok (PENJUALAN/RESEP_DOKTER)`}
+                              >
+                                (+{p.salesReconciledFromMutationQty} mutasi)
+                              </span>
+                            )}
+                          </div>
+                          {p.qtySoldSmall === 0 && p.lastSaleDate && (
+                            <div
+                              className="text-[10px] text-amber-700 mt-0.5"
+                              title="Produk pernah terjual di luar rentang tanggal yang dipilih — perluas periode untuk melihat riwayatnya"
+                            >
+                              Terakhir jual: {p.lastSaleDate}
+                            </div>
+                          )}
+                          {p.qtySoldSmall === 0 && !p.lastSaleDate && p.lastMutationDate && (
+                            <div
+                              className="text-[10px] text-slate-400 mt-0.5"
+                              title={`Tercatat mutasi non-penjualan di Kartu Stok (${p.lastMutationType || 'Mutasi'})`}
+                            >
+                              Mutasi {p.lastMutationType || 'Stok'}: {p.lastMutationDate}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-2.5 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                           {formatRp(p.revenue)}

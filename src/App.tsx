@@ -1804,6 +1804,7 @@ export default function App() {
   });
   const [isAlarmAudioMuted, setIsAlarmAudioMuted] = useState<boolean>(false);
   const [inspectTransactionId, setInspectTransactionId] = useState<string | null>(null);
+  const handleClearInspectTransaction = useCallback(() => setInspectTransactionId(null), []);
   const alarmChannelRef = React.useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
@@ -6555,7 +6556,9 @@ export default function App() {
       const nextRole = validRoles.some((r) => isOwnerAdminRole(r))
         ? 'APJ / Owner'
         : validRoles[0];
-      setActiveRole(nextRole);
+      if (nextRole && nextRole !== activeRole) {
+        setActiveRole(nextRole);
+      }
     }
 
     // Ensure activeTab is permitted for the current employee & role
@@ -16624,72 +16627,11 @@ export default function App() {
     [medicines]
   );
 
-  const negativeStockSignature = useMemo(
-    () => negativeStockMedicines.map((m) => `${m.id}:${Number(m.stock) || 0}`).join('|'),
-    [negativeStockMedicines]
-  );
-
-  const canAccessPriorityOpname =
-    isSuperAdminLoggedIn ||
-    allowedPermissions.includes('inv-stok-opname') ||
-    allowedPermissions.includes('mobile-lapangan');
-
   const [opnameInitialStatusFilter, setOpnameInitialStatusFilter] = useState<'ALL' | 'PRIORITY_NEGATIVE'>('ALL');
   const [opnamePriorityFilterTrigger, setOpnamePriorityFilterTrigger] = useState<number>(0);
   const [mobilePriorityFilterTrigger, setMobilePriorityFilterTrigger] = useState<number>(0);
-  const [dismissedNegativeBannerSignature, setDismissedNegativeBannerSignature] = useState<string>('');
-  const [negativeStockLiveToast, setNegativeStockLiveToast] = useState<{
-    newlyNegativeItems: { id: string; name: string; stock: number; unit: string }[];
-    totalNegativeCount: number;
-  } | null>(null);
-  const prevNegativeStockMapRef = useRef<Map<string, number> | null>(null);
-
-  useEffect(() => {
-    const currentMap = new Map<string, number>();
-    negativeStockMedicines.forEach((m) => {
-      currentMap.set(m.id, Number(m.stock) || 0);
-    });
-
-    if (negativeStockMedicines.length === 0) {
-      prevNegativeStockMapRef.current = currentMap;
-      setNegativeStockLiveToast(null);
-      return;
-    }
-
-    if (prevNegativeStockMapRef.current === null) {
-      // Establish baseline once medicines are loaded; Header & global banner immediately show existing items
-      if (medicines.length > 0) {
-        prevNegativeStockMapRef.current = currentMap;
-      }
-      return;
-    }
-
-    const prevMap = prevNegativeStockMapRef.current;
-    const newlyTriggered = negativeStockMedicines.filter((m) => {
-      const currStock = Number(m.stock) || 0;
-      const prevStock = prevMap.get(m.id);
-      // Trigger live notification whenever a product newly becomes < 0 OR drops deeper into negative
-      return prevStock === undefined || currStock < prevStock;
-    });
-
-    prevNegativeStockMapRef.current = currentMap;
-
-    if (newlyTriggered.length > 0 && isLoggedIn && canAccessPriorityOpname) {
-      setDismissedNegativeBannerSignature('');
-      setNegativeStockLiveToast({
-        newlyNegativeItems: newlyTriggered.slice(0, 3).map((m) => ({
-          id: m.id,
-          name: m.name,
-          stock: Number(m.stock) || 0,
-          unit: m.unit || 'pcs'
-        })),
-        totalNegativeCount: negativeStockMedicines.length
-      });
-    }
-  }, [medicines.length, negativeStockMedicines, isLoggedIn, canAccessPriorityOpname]);
 
   const handleNavigateToPriorityOpname = useCallback(() => {
-    setNegativeStockLiveToast(null);
     if (isMobileMode) {
       setMobileInitialTab('stokopname');
       setMobilePriorityFilterTrigger((prev) => prev + 1);
@@ -16808,6 +16750,7 @@ export default function App() {
           return ['medicines', 'promoDiscount', 'feeConfig'];
         case 'pos-riwayat':
           return ['transactions', 'medicines'];
+        case 'pos-mitra-orders':
         case 'pos-order-mitra':
           return ['mitra', 'medicines', 'promoDiscount'];
         case 'inv-stok':
@@ -16845,10 +16788,12 @@ export default function App() {
           return ['schedules'];
         case 'setup-mitra':
           return ['mitra'];
+        case 'setup-diskon-promo':
         case 'setup-promo':
           return ['promoDiscount', 'medicines'];
+        case 'sys-marketing':
         case 'marketing-strategi':
-          return ['marketing', 'promoDiscount', 'transactions', 'medicines'];
+          return ['marketing', 'promoDiscount', 'transactions', 'stockMutations', 'medicines', 'mitra', 'rme'];
         case 'setup-jasa':
           return ['feeConfig', 'feeLedger'];
         default:
@@ -18076,58 +18021,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Notifikasi Live Popup Real-Time Saat Ada Produk Baru Mengalami Stok Sistem Minus (< 0) */}
-      {canAccessPriorityOpname && negativeStockLiveToast && negativeStockMedicines.length > 0 && (
-        <div
-          role="alert"
-          aria-live="assertive"
-          className="no-print fixed bottom-4 right-4 z-50 max-w-md w-[calc(100vw-2rem)] animate-in fade-in slide-in-from-bottom-2"
-        >
-          <div className="rounded-2xl border-2 border-rose-400 bg-rose-950 text-white shadow-2xl p-3.5 flex items-start gap-3 text-xs">
-            <button
-              type="button"
-              onClick={handleNavigateToPriorityOpname}
-              className="flex-1 flex items-start gap-3 text-left cursor-pointer group min-w-0"
-            >
-              <div className="p-2 rounded-xl bg-rose-500/30 text-amber-300 shrink-0 border border-rose-400/50 animate-pulse">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 font-black text-[9px] uppercase tracking-wider">
-                    PRIORITAS STOK OPNAME
-                  </span>
-                  <span className="font-black text-xs text-white">
-                    Terdeteksi Stok Sistem Minus!
-                  </span>
-                </div>
-                <p className="text-[11px] text-rose-100 mt-1 leading-relaxed break-words">
-                  {negativeStockLiveToast.newlyNegativeItems
-                    .map((it) => `${it.name} (${it.stock} ${it.unit})`)
-                    .join(', ')}
-                  {negativeStockMedicines.length > negativeStockLiveToast.newlyNegativeItems.length
-                    ? ` · Total ${negativeStockMedicines.length} produk stok minus.`
-                    : '.'}
-                </p>
-                <div className="inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-xl bg-amber-300 group-hover:bg-amber-200 text-slate-950 font-black text-[11px] shadow-sm transition">
-                  <ClipboardCheck className="w-3.5 h-3.5" />
-                  <span>Klik untuk Buka Daftar Prioritas Opname</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </div>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNegativeStockLiveToast(null)}
-              className="p-1 rounded-lg text-rose-300 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
-              aria-label="Tutup notifikasi stok minus"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Main View Area */}
       <div className="flex flex-1 overflow-hidden min-w-0">
         {/* Sidebar Navigation (hidden in Mobile Mode or while Desktop Access is locked by Attendance Gate) */}
@@ -18195,71 +18088,6 @@ export default function App() {
               </div>
             </div>
           )}
-
-          {/* Global Clickable Notification Banner for Priority Negative-Stock Opname Products */}
-          {!isMobileMode &&
-            attendanceGate.canAccessDesktop &&
-            canAccessPriorityOpname &&
-            activeTab !== 'inv-stok-opname' &&
-            negativeStockMedicines.length > 0 &&
-            dismissedNegativeBannerSignature !== negativeStockSignature && (
-              <div
-                role="alert"
-                className="no-print print:hidden mb-4 p-3.5 rounded-2xl bg-gradient-to-r from-rose-50 via-red-50 to-amber-50 border-2 border-rose-400 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-              >
-                <button
-                  type="button"
-                  onClick={handleNavigateToPriorityOpname}
-                  className="flex items-start sm:items-center gap-2.5 text-left flex-1 min-w-0 cursor-pointer group"
-                >
-                  <span className="p-2 bg-rose-600 text-white rounded-xl shrink-0 shadow-xs animate-pulse">
-                    <AlertTriangle className="w-5 h-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white font-black text-[10px] uppercase tracking-wider">
-                        PRIORITAS STOK OPNAME
-                      </span>
-                      <p className="font-black text-rose-950 text-xs sm:text-sm group-hover:underline">
-                        {negativeStockMedicines.length} Produk Memiliki Stok Sistem Minus (&lt; 0) — Segera Lakukan Stok Opname
-                      </p>
-                    </div>
-                    <p className="text-[11px] text-rose-900 mt-0.5 break-words">
-                      Prioritas:{' '}
-                      <strong>
-                        {negativeStockMedicines
-                          .slice(0, 3)
-                          .map((m) => `${m.name} (${m.stock} ${m.unit})`)
-                          .join(', ')}
-                      </strong>
-                      {negativeStockMedicines.length > 3
-                        ? ` dan ${negativeStockMedicines.length - 3} produk lainnya`
-                        : ''}
-                      . Klik notifikasi ini untuk langsung menuju daftar produk prioritas opname.
-                    </p>
-                  </div>
-                </button>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleNavigateToPriorityOpname}
-                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-black text-xs inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition"
-                  >
-                    <ClipboardCheck className="w-4 h-4" />
-                    <span>Opname Prioritas</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDismissedNegativeBannerSignature(negativeStockSignature)}
-                    className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-100 cursor-pointer transition"
-                    title="Sembunyikan banner sementara (ikon notifikasi tetap aktif di header)"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            )}
 
           {/* Global User Alarm Banner when user has not done Stock Opname in the last 4 months (shown outside StockOpnameView since StockOpnameView renders its own detailed alarm) */}
           {!isMobileMode && attendanceGate.canAccessDesktop && activeTab !== 'inv-stok-opname' && currentUserOpnameAlarmInfo.shouldWarn && (
@@ -18950,7 +18778,7 @@ export default function App() {
                   needsTableSetup={transactionsNeedsTableSetup}
                   isDemoSandbox={isDemoActive}
                   inspectTransactionId={inspectTransactionId}
-                  onClearInspectTransaction={() => setInspectTransactionId(null)}
+                  onClearInspectTransaction={handleClearInspectTransaction}
                 />
               )}
 
@@ -18962,6 +18790,7 @@ export default function App() {
                   mitraList={mitraList}
                   opnameRecords={opnameRecords}
                   stockMutations={stockMutations}
+                  purchaseOrders={purchaseOrders}
                   activeRole={activeRole}
                   onSyncSupabase={handleSyncMedicinesSupabase}
                   needsTableSetup={medicinesNeedsTableSetup}
@@ -19505,6 +19334,7 @@ export default function App() {
               {activeTab === 'sys-marketing' && (
                 <MarketingStrategyView
                   transactions={transactions}
+                  stockMutations={stockMutations}
                   medicines={medicines}
                   patients={patients}
                   mitraList={mitraList}
@@ -19525,6 +19355,14 @@ export default function App() {
                   onSaveCampaign={handleSaveMarketingCampaign}
                   onDeleteCampaign={handleDeleteMarketingCampaign}
                   onSyncCampaignsSupabase={handleSyncMarketingCampaignsSupabase}
+                  onRefreshAnalyticsSources={async () => {
+                    await Promise.allSettled([
+                      handleSyncTransactionsSupabase(),
+                      handleSyncStockMutationsSupabase(),
+                      handleSyncMedicinesSupabase(),
+                      handleSyncPromoDiscountSupabase()
+                    ]);
+                  }}
                   onSaveDiscount={handleSaveDiscount}
                   onSavePromo={handleSavePromo}
                   onSavePurchaseOrder={handleSavePurchaseOrder}
