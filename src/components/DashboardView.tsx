@@ -80,29 +80,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const { pharmacyProfile } = useFacilityProfiles();
   const isOwnerAdmin = useIsOwnerAdmin();
   const [edFilter, setEdFilter] = useState<'all' | 'critical' | 'expired'>('all');
+  const [omzetPeriodFilter, setOmzetPeriodFilter] = useState<'harian' | 'mingguan' | 'bulanan'>('harian');
   const [revenueRangeDays, setRevenueRangeDays] = useState<7 | 14 | 30>(14);
   const [revenueChartMode, setRevenueChartMode] = useState<'bar' | 'area'>('bar');
 
-  const salesOnlyTransactions = React.useMemo(() => {
-    const deletedTrxIds = getDeletedIdsSet('transactions');
-    return transactions.filter(
-      (t) =>
-        t?.id &&
-        !deletedTrxIds.has(String(t.id).trim()) &&
-        !isOpeningReceivableTransaction(t) &&
-        t.status !== 'Dibatalkan' &&
-        t.status !== 'Diretur'
-    );
-  }, [transactions]);
-  const totalRevenue = salesOnlyTransactions.reduce((acc, t) => acc + t.total, 0);
-  const totalProfit = salesOnlyTransactions.reduce((acc, t) => acc + (t.profit || 0), 0);
-  const lowStockCount = medicines.filter((m) => m.stock <= m.minStock).length;
-  const pendingRx = prescriptions.filter((p) => p.status === 'Pending Skrining').length;
-  const totalAssetHpp = medicines.reduce((acc, m) => acc + m.stock * m.hpp, 0);
-
-  // =========================================================================
-  // MODUL 0: PERBANDINGAN PENDAPATAN HARIAN (REGULER vs KLINIK vs MITRA)
-  // =========================================================================
   const toLocalYMD = (d: Date): string => {
     const year = d.getFullYear();
     const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -126,6 +107,64 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return trimmed.split(' ')[0].split('T')[0];
   };
 
+  const salesOnlyTransactions = React.useMemo(() => {
+    const deletedTrxIds = getDeletedIdsSet('transactions');
+    return transactions.filter(
+      (t) =>
+        t?.id &&
+        !deletedTrxIds.has(String(t.id).trim()) &&
+        !isOpeningReceivableTransaction(t) &&
+        t.status !== 'Dibatalkan' &&
+        t.status !== 'Diretur'
+    );
+  }, [transactions]);
+
+  const filteredOmzetSummary = React.useMemo(() => {
+    const now = new Date();
+    const todayYMD = toLocalYMD(now);
+    const weekStartDate = new Date(now);
+    weekStartDate.setDate(weekStartDate.getDate() - 6);
+    const weekStartYMD = toLocalYMD(weekStartDate);
+    const monthStartYMD = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1));
+
+    const matched = salesOnlyTransactions.filter((t) => {
+      const trxYMD = normalizeDateToYMD(t.date);
+      if (!trxYMD) return false;
+      if (omzetPeriodFilter === 'harian') {
+        return trxYMD === todayYMD;
+      }
+      if (omzetPeriodFilter === 'mingguan') {
+        return trxYMD >= weekStartYMD && trxYMD <= todayYMD;
+      }
+      return trxYMD >= monthStartYMD && trxYMD <= todayYMD;
+    });
+
+    const revenue = matched.reduce((acc, t) => acc + (Number(t.total) || 0), 0);
+    const profit = matched.reduce((acc, t) => acc + (Number(t.profit) || 0), 0);
+    const profitMarginPct = revenue > 0 ? (profit / revenue) * 100 : 0;
+    const periodLabel =
+      omzetPeriodFilter === 'harian'
+        ? 'Hari Ini'
+        : omzetPeriodFilter === 'mingguan'
+        ? '7 Hari Terakhir'
+        : 'Bulan Ini';
+
+    return {
+      revenue,
+      profit,
+      profitMarginPct,
+      receiptCount: matched.length,
+      periodLabel
+    };
+  }, [salesOnlyTransactions, omzetPeriodFilter]);
+
+  const lowStockCount = medicines.filter((m) => m.stock <= m.minStock).length;
+  const pendingRx = prescriptions.filter((p) => p.status === 'Pending Skrining').length;
+  const totalAssetHpp = medicines.reduce((acc, m) => acc + m.stock * m.hpp, 0);
+
+  // =========================================================================
+  // MODUL 0: PERBANDINGAN PENDAPATAN HARIAN (REGULER vs KLINIK vs MITRA)
+  // =========================================================================
   const dailyRevenueComparison = React.useMemo(() => {
     const todayDate = new Date();
     const buckets: Array<{
@@ -611,15 +650,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         } gap-4 text-xs`}
       >
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-          <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-            Total Omzet Penjualan
-          </span>
-          <div className="font-mono font-black text-2xl text-slate-900 mt-1">
-            Rp {totalRevenue.toLocaleString('id-ID')}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
+              Total Omzet Penjualan
+            </span>
+            <select
+              aria-label="Filter periode total omzet penjualan"
+              value={omzetPeriodFilter}
+              onChange={(e) =>
+                setOmzetPeriodFilter(e.target.value as 'harian' | 'mingguan' | 'bulanan')
+              }
+              className="text-[11px] font-bold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg px-2 py-1 outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500 cursor-pointer transition"
+            >
+              <option value="harian">Harian</option>
+              <option value="mingguan">Mingguan</option>
+              <option value="bulanan">Bulanan</option>
+            </select>
           </div>
-          <span className="text-[11px] text-emerald-600 font-bold mt-1 block">
-            ✓ {salesOnlyTransactions.length} Struk Terbayar
-          </span>
+          <div className="font-mono font-black text-2xl text-slate-900 mt-1">
+            Rp {filteredOmzetSummary.revenue.toLocaleString('id-ID')}
+          </div>
+          <div className="flex items-center justify-between gap-2 mt-1">
+            <span className="text-[11px] text-emerald-600 font-bold">
+              ✓ {filteredOmzetSummary.receiptCount} Struk Terbayar
+            </span>
+            <span className="text-[10px] text-slate-400 font-semibold">
+              {filteredOmzetSummary.periodLabel}
+            </span>
+          </div>
         </div>
 
         {isOwnerAdmin && (
@@ -627,12 +685,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
               Estimasi Laba Kotor (Profit)
             </span>
-            <div className="font-mono font-black text-2xl text-emerald-600 mt-1">
-              Rp {totalProfit.toLocaleString('id-ID')}
+            <div className="flex items-baseline gap-2 flex-wrap mt-1">
+              <span
+                className={`font-mono font-black text-2xl ${
+                  filteredOmzetSummary.profit < 0 ? 'text-rose-600' : 'text-emerald-600'
+                }`}
+              >
+                Rp {filteredOmzetSummary.profit.toLocaleString('id-ID')}
+              </span>
+              <span
+                className={`font-mono text-xs font-bold ${
+                  filteredOmzetSummary.profit < 0 ? 'text-rose-600' : 'text-emerald-700'
+                }`}
+                title="Persentase Margin Laba Kotor terhadap Total Omzet pada periode terpilih"
+              >
+                ({filteredOmzetSummary.profitMarginPct.toLocaleString('id-ID', {
+                  minimumFractionDigits: 1,
+                  maximumFractionDigits: 1
+                })}%)
+              </span>
             </div>
-            <span className="text-[11px] text-slate-500 font-medium mt-1 block">
-              Margin Penjualan Farmasi
-            </span>
+            <div className="flex items-center justify-between gap-2 mt-1">
+              <span className="text-[11px] text-slate-500 font-medium">
+                Margin Penjualan Farmasi
+              </span>
+              <span className="text-[10px] text-slate-400 font-semibold">
+                {filteredOmzetSummary.periodLabel}
+              </span>
+            </div>
           </div>
         )}
 
