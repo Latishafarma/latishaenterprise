@@ -1302,7 +1302,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         statusResepConfigs[0]?.name ||
         'Tanpa Resep',
       kekuatan: '',
-      form: 'Tablet',
+      form: '',
       satuanBesar: '',
       satuanKecil: '',
       rasioKonversi: 1,

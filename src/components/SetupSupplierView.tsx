@@ -114,7 +114,7 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
     email: '',
     licenseNo: '',
     picName: '',
-    paymentTerm: '30 Hari'
+    paymentTerm: ''
   });
 
   const allTermOptions = useMemo(() => {
@@ -200,7 +200,7 @@ export const SetupSupplierView: React.FC<SetupSupplierViewProps> = ({
       email: '',
       licenseNo: '',
       picName: '',
-      paymentTerm: '30 Hari'
+      paymentTerm: ''
     });
     setShowModal(true);
   };

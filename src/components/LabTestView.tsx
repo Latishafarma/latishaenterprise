@@ -215,11 +215,11 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
   const [selectedRmId, setSelectedRmId] = useState('');
   const [customPatientName, setCustomPatientName] = useState('');
   const [customPatientNik, setCustomPatientNik] = useState('');
-  const [customPatientAge, setCustomPatientAge] = useState<number>(30);
+  const [customPatientAge, setCustomPatientAge] = useState<string>('');
   const [customPatientGender, setCustomPatientGender] = useState<'Laki-laki' | 'Perempuan'>('Laki-laki');
   const [examDate, setExamDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [examTime, setExamTime] = useState(() => new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
-  const [doctorName, setDoctorName] = useState(doctors[0]?.name || 'dr. Anis Prima Dewi');
+  const [doctorName, setDoctorName] = useState('');
   const [analystName, setAnalystName] = useState('');
   const [clinicalDiagnosis, setClinicalDiagnosis] = useState('');
   const [conclusion, setConclusion] = useState('');
@@ -428,7 +428,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setSelectedRmId('');
     setCustomPatientName('');
     setCustomPatientNik('');
-    setCustomPatientAge(30);
+    setCustomPatientAge('');
     setCustomPatientGender('Laki-laki');
     setIsManualPatientInput(false);
     setShowPatientAutocomplete(false);
@@ -437,7 +437,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setExamDate(new Date().toISOString().split('T')[0]);
     setExamTime(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
     
-    setDoctorName(doctors[0]?.name || 'dr. Anis Prima Dewi');
+    setDoctorName('');
     setAnalystName(''); // Bersihkan kolom petugas/analis ketika form baru
     setClinicalDiagnosis('');
     setConclusion('');
@@ -456,7 +456,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setSelectedRmId(rec.rmId);
     setCustomPatientName(rec.patientName);
     setCustomPatientNik(rec.nik || '');
-    setCustomPatientAge(rec.age || 30);
+    setCustomPatientAge(rec.age && rec.age > 0 ? String(rec.age) : '');
     const recGender: 'Laki-laki' | 'Perempuan' = rec.gender || 'Laki-laki';
     setCustomPatientGender(recGender);
     setExamDate(rec.date);
@@ -494,12 +494,13 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     if (p) {
       setCustomPatientName(p.name);
       setCustomPatientNik(p.nik);
-      setCustomPatientAge(p.age);
+      setCustomPatientAge(p.age && p.age > 0 ? String(p.age) : '');
       setCustomPatientGender(p.gender);
       updateTestItemsForGender(p.gender);
     } else {
       setCustomPatientName('');
       setCustomPatientNik('');
+      setCustomPatientAge('');
     }
   };
 
@@ -718,6 +719,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       return;
     }
 
+    const parsedAge = Math.max(0, parseInt(customPatientAge, 10) || 0);
+
     if (editingRecord) {
       // Update
       const updated: LabTestRecord = {
@@ -725,7 +728,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         rmId: selectedRmId || editingRecord.rmId,
         patientName: customPatientName,
         nik: customPatientNik,
-        age: customPatientAge,
+        age: parsedAge,
         gender: customPatientGender,
         date: examDate,
         time: examTime,
@@ -750,7 +753,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         rmId: selectedRmId || `RM-${Math.floor(100 + Math.random() * 900)}`,
         patientName: customPatientName,
         nik: customPatientNik,
-        age: customPatientAge,
+        age: parsedAge,
         gender: customPatientGender,
         date: examDate,
         time: examTime,
@@ -1262,7 +1265,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                               setSelectedRmId(p.id);
                               setCustomPatientName(p.name);
                               setCustomPatientNik(p.nik || '');
-                              setCustomPatientAge(p.age || 30);
+                              setCustomPatientAge(p.age && p.age > 0 ? String(p.age) : '');
                               setCustomPatientGender(p.gender);
                               updateTestItemsForGender(p.gender);
                               setShowPatientAutocomplete(false);
@@ -1300,8 +1303,9 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                     <label className="block font-bold text-slate-700 mb-1">Usia (Tahun)</label>
                     <input
                       type="number"
+                      placeholder="30"
                       value={customPatientAge}
-                      onChange={(e) => setCustomPatientAge(parseInt(e.target.value) || 0)}
+                      onChange={(e) => setCustomPatientAge(e.target.value)}
                       className="w-full p-2 border rounded-xl font-mono bg-white"
                     />
                   </div>
@@ -1348,6 +1352,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                       onChange={(e) => setDoctorName(e.target.value)}
                       className="w-full p-2 border rounded-xl bg-white"
                     >
+                      <option value="">-- Pilih Dokter Pengirim --</option>
                       {doctors.map((d) => (
                         <option key={d.id} value={d.name}>
                           {d.name}

@@ -11,7 +11,7 @@ import {
   CheckCircle2,
   Camera
 } from 'lucide-react';
-import { Patient, PatientQueue, Doctor, Staff, isClinicalSupportRole } from '../types';
+import { Patient, PatientQueue, Doctor, Staff } from '../types';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
 );
@@ -79,29 +79,22 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
     };
   }, [patientSearch]);
 
-  // Vital Signs
-  const [tdSistolik, setTdSistolik] = useState('120');
-  const [tdDiastolik, setTdDiastolik] = useState('80');
-  const [suhu, setSuhu] = useState('36.5');
-  const [nadi, setNadi] = useState('80');
-  const [spo2, setSpo2] = useState('98');
-  const [bb, setBb] = useState('65');
-  const [tb, setTb] = useState('165');
+  // Vital Signs (kosongkan semua isian bawaan untuk input baru)
+  const [tdSistolik, setTdSistolik] = useState('');
+  const [tdDiastolik, setTdDiastolik] = useState('');
+  const [suhu, setSuhu] = useState('');
+  const [nadi, setNadi] = useState('');
+  const [spo2, setSpo2] = useState('');
+  const [bb, setBb] = useState('');
+  const [tb, setTb] = useState('');
 
   const activeStaff = useMemo(() => {
     return staffList.filter((s) => s.status !== 'Non-Aktif');
   }, [staffList]);
 
-  const defaultNurse = useMemo(() => {
-    const nurse = activeStaff.find(
-      (s) => isClinicalSupportRole(s.role) || s.role === 'Kasir & Front Office'
-    );
-    return nurse?.name || activeStaff[0]?.name || '';
-  }, [activeStaff]);
-
-  const [selectedDoctorId, setSelectedDoctorId] = useState(doctors[0]?.id || 'DOC-001');
-  const [screeningStaffName, setScreeningStaffName] = useState(defaultNurse);
-  const [serviceType, setServiceType] = useState('Poli Umum');
+  const [selectedDoctorId, setSelectedDoctorId] = useState('');
+  const [screeningStaffName, setScreeningStaffName] = useState('');
+  const [serviceType, setServiceType] = useState('');
   const [complaint, setComplaint] = useState('');
 
   const filteredPatients = useMemo(() => {
@@ -305,10 +298,21 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
       alert('Pilih pasien dari daftar terlebih dahulu!');
       return;
     }
+    if (!serviceType) {
+      alert('Pilih layanan poli terlebih dahulu!');
+      return;
+    }
+    if (!selectedDoctorId) {
+      alert('Pilih dokter pemeriksa terlebih dahulu!');
+      return;
+    }
 
     const doctor = doctors.find((d) => d.id === selectedDoctorId);
     const nextNum = `A-${String(queue.length + 1).padStart(3, '0')}`;
     const currentTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const sis = tdSistolik.trim();
+    const dia = tdDiastolik.trim();
+    const resolvedTd = sis && dia ? `${sis}/${dia}` : sis || dia || '-';
 
     const newQueueItem: PatientQueue = {
       nomor: nextNum,
@@ -318,24 +322,38 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
       age: resolveSafePatientAge(selectedPatient),
       gender: selectedPatient.gender,
       vital: {
-        td: `${tdSistolik}/${tdDiastolik}`,
-        suhu: parseFloat(suhu) || 36.5,
-        nadi: parseInt(nadi) || 80,
-        spo2: parseInt(spo2) || 98,
-        bb: parseFloat(bb) || undefined,
-        tb: parseFloat(tb) || undefined
+        td: resolvedTd,
+        suhu: suhu.trim() ? parseFloat(suhu) || 0 : 0,
+        nadi: nadi.trim() ? parseInt(nadi, 10) || 0 : 0,
+        spo2: spo2.trim() ? parseInt(spo2, 10) || 0 : 0,
+        bb: bb.trim() ? parseFloat(bb) || undefined : undefined,
+        tb: tb.trim() ? parseFloat(tb) || undefined : undefined
       },
       status: 'Menunggu',
       doctorId: selectedDoctorId,
-      doctorName: doctor?.name || 'dr. Anis Prima Dewi',
+      doctorName: doctor?.name || '',
       checkinTime: currentTime,
       source: 'Pendaftaran Langsung (Walk-in)',
-      complaint: complaint || 'Konsultasi & Pemeriksaan Fisik',
+      complaint: complaint.trim(),
       serviceType,
       branchId: 'BR-01'
     };
 
     onAddToQueue(newQueueItem);
+    setPatientSearch('');
+    setSelectedPatientId('');
+    setSelectedPatientObj(null);
+    setTdSistolik('');
+    setTdDiastolik('');
+    setSuhu('');
+    setNadi('');
+    setSpo2('');
+    setBb('');
+    setTb('');
+    setServiceType('');
+    setSelectedDoctorId('');
+    setScreeningStaffName('');
+    setComplaint('');
     alert(`Pasien ${selectedPatient.name} berhasil check-in dengan nomor antrean ${nextNum}`);
     onNavigateToMonitor();
   };
@@ -475,13 +493,14 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Pilih Layanan Poli
+              Pilih Layanan Poli *
             </label>
             <select
               value={serviceType}
               onChange={(e) => setServiceType(e.target.value)}
               className="w-full p-2.5 border border-slate-300 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-sky-500 outline-none"
             >
+              <option value="">-- Pilih Layanan Poli --</option>
               <option value="Poli Umum">Poli Umum</option>
               <option value="Konseling Farmasi & Obat">Konseling Farmasi & Obat</option>
             </select>
@@ -489,13 +508,14 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Dokter Pemeriksa (Data Pegawai / DPJ)
+              Dokter Pemeriksa (Data Pegawai / DPJ) *
             </label>
             <select
               value={selectedDoctorId}
               onChange={(e) => setSelectedDoctorId(e.target.value)}
               className="w-full p-2.5 border border-slate-300 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-sky-500 outline-none"
             >
+              <option value="">-- Pilih Dokter Pemeriksa --</option>
               {doctors.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name} ({d.specialization})
@@ -510,10 +530,11 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
                 Petugas Skrining / Perawat (Data Pegawai)
               </label>
               <select
-                value={screeningStaffName || defaultNurse}
+                value={screeningStaffName}
                 onChange={(e) => setScreeningStaffName(e.target.value)}
                 className="w-full p-2.5 border border-slate-300 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-sky-500 outline-none"
               >
+                <option value="">-- Pilih Petugas Skrining --</option>
                 {activeStaff.map((st) => (
                   <option key={st.id} value={st.name}>
                     {st.name} ({st.role})
@@ -539,6 +560,7 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
               <div className="flex items-center gap-1">
                 <input
                   type="number"
+                  placeholder="120"
                   value={tdSistolik}
                   onChange={(e) => setTdSistolik(e.target.value)}
                   className="w-16 p-2 border rounded-xl bg-white font-mono font-bold text-center"
@@ -546,6 +568,7 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
                 <span className="font-bold text-slate-400">/</span>
                 <input
                   type="number"
+                  placeholder="80"
                   value={tdDiastolik}
                   onChange={(e) => setTdDiastolik(e.target.value)}
                   className="w-16 p-2 border rounded-xl bg-white font-mono font-bold text-center"
@@ -560,6 +583,7 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
               <input
                 type="number"
                 step="0.1"
+                placeholder="36.5"
                 value={suhu}
                 onChange={(e) => setSuhu(e.target.value)}
                 className="w-full p-2 border rounded-xl bg-white font-mono font-bold"
@@ -572,6 +596,7 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
               </label>
               <input
                 type="number"
+                placeholder="80"
                 value={nadi}
                 onChange={(e) => setNadi(e.target.value)}
                 className="w-full p-2 border rounded-xl bg-white font-mono font-bold"
@@ -584,6 +609,7 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
               </label>
               <input
                 type="number"
+                placeholder="98"
                 value={spo2}
                 onChange={(e) => setSpo2(e.target.value)}
                 className="w-full p-2 border rounded-xl bg-white font-mono font-bold"
@@ -599,6 +625,7 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
               <input
                 type="number"
                 step="0.1"
+                placeholder="65"
                 value={bb}
                 onChange={(e) => setBb(e.target.value)}
                 className="w-full p-2 border rounded-xl bg-white font-mono font-bold"
@@ -611,6 +638,7 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
               </label>
               <input
                 type="number"
+                placeholder="165"
                 value={tb}
                 onChange={(e) => setTb(e.target.value)}
                 className="w-full p-2 border rounded-xl bg-white font-mono font-bold"

@@ -439,8 +439,8 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     setEditingTariff(null);
     setFormError('');
     setFormName('');
-    setFormCategory('Poli Umum');
-    setFormPrice(50000);
+    setFormCategory('');
+    setFormPrice(0);
     setFormDesc('');
     setFormRecipients([
       {
@@ -448,7 +448,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         penerima_role: 'Dokter',
         wajib_pilih_petugas: true,
         tipe_fee: 'nominal',
-        nilai_fee: 20000
+        nilai_fee: 0
       }
     ]);
     setShowAddCategoryInput(false);
@@ -2415,11 +2415,13 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                 <label className="block font-bold text-slate-700 mb-1">Kategori Layanan *</label>
                 <div className="flex items-center gap-2">
                   <select
+                    required
                     value={formCategory}
                     onChange={(e) => setFormCategory(e.target.value)}
                     disabled={Boolean(editingTariff?.isSystem)}
                     className="flex-1 p-2.5 border rounded-xl bg-white font-bold text-slate-800 outline-none focus:ring-2 focus:ring-sky-500 disabled:bg-slate-100 disabled:text-slate-500"
                   >
+                    <option value="">-- Pilih Kategori Layanan --</option>
                     {availableCategories.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}

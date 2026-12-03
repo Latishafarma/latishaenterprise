@@ -236,12 +236,12 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   // Editable Vital Signs & Patient Data state for Column 1
   const [isEditingVital, setIsEditingVital] = useState(false);
   const [editedVital, setEditedVital] = useState<VitalSign>({
-    td: currentPatient?.vital.td || '120/80',
-    suhu: currentPatient?.vital.suhu || 36.5,
-    nadi: currentPatient?.vital.nadi || 80,
-    spo2: currentPatient?.vital.spo2 || 98,
-    bb: currentPatient?.vital.bb || 60,
-    tb: currentPatient?.vital.tb || 165
+    td: currentPatient?.vital.td && currentPatient.vital.td !== '-' ? currentPatient.vital.td : '',
+    suhu: currentPatient?.vital.suhu ?? 0,
+    nadi: currentPatient?.vital.nadi ?? 0,
+    spo2: currentPatient?.vital.spo2 ?? 0,
+    bb: currentPatient?.vital.bb,
+    tb: currentPatient?.vital.tb
   });
   const [editedComplaint, setEditedComplaint] = useState(currentPatient?.complaint || '');
   const [saveVitalToast, setSaveVitalToast] = useState<string | null>(null);
@@ -399,11 +399,12 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     const savedDraft = loadDoctorRmeDrafts()[key];
 
     if (savedDraft) {
+      const draftTd = savedDraft.editedVital?.td ?? currentPatient.vital.td ?? '';
       setEditedVital({
-        td: savedDraft.editedVital?.td || currentPatient.vital.td || '120/80',
-        suhu: savedDraft.editedVital?.suhu ?? currentPatient.vital.suhu ?? 36.5,
-        nadi: savedDraft.editedVital?.nadi ?? currentPatient.vital.nadi ?? 80,
-        spo2: savedDraft.editedVital?.spo2 ?? currentPatient.vital.spo2 ?? 98,
+        td: draftTd === '-' ? '' : draftTd,
+        suhu: savedDraft.editedVital?.suhu ?? currentPatient.vital.suhu ?? 0,
+        nadi: savedDraft.editedVital?.nadi ?? currentPatient.vital.nadi ?? 0,
+        spo2: savedDraft.editedVital?.spo2 ?? currentPatient.vital.spo2 ?? 0,
         bb: savedDraft.editedVital?.bb ?? currentPatient.vital.bb,
         tb: savedDraft.editedVital?.tb ?? currentPatient.vital.tb
       });
@@ -418,11 +419,12 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
         setSelectedStaffIds(savedDraft.selectedStaffIds);
       }
     } else {
+      const initialTd = currentPatient.vital.td ?? '';
       setEditedVital({
-        td: currentPatient.vital.td || '120/80',
-        suhu: currentPatient.vital.suhu || 36.5,
-        nadi: currentPatient.vital.nadi || 80,
-        spo2: currentPatient.vital.spo2 || 98,
+        td: initialTd === '-' ? '' : initialTd,
+        suhu: currentPatient.vital.suhu ?? 0,
+        nadi: currentPatient.vital.nadi ?? 0,
+        spo2: currentPatient.vital.spo2 ?? 0,
         bb: currentPatient.vital.bb,
         tb: currentPatient.vital.tb
       });
@@ -811,11 +813,23 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       gender: matchedPatient?.gender || currentPatient.gender,
       doctorName: activeDoctor.name,
       doctorId: activeDoctor.id,
-      vitalSign: editedVital,
-      soapS: soapS || editedComplaint || 'Pasien datang untuk pemeriksaan fisik rutin.',
-      soapO: soapO || `Keadaan umum baik, TD: ${editedVital.td}, Suhu: ${editedVital.suhu}°C`,
+      vitalSign: {
+        ...editedVital,
+        td: editedVital.td.trim() || '-'
+      },
+      soapS: soapS.trim() || editedComplaint.trim() || '',
+      soapO:
+        soapO.trim() ||
+        [
+          editedVital.td && editedVital.td !== '-' ? `TD: ${editedVital.td} mmHg` : '',
+          editedVital.suhu > 0 ? `Suhu: ${editedVital.suhu}°C` : '',
+          editedVital.nadi > 0 ? `Nadi: ${editedVital.nadi} bpm` : '',
+          editedVital.spo2 > 0 ? `SpO2: ${editedVital.spo2}%` : ''
+        ]
+          .filter(Boolean)
+          .join(', '),
       soapA: soapA.trim() || defaultAssessment,
-      soapP: soapP || 'Istirahat cukup, konsumsi air putih, minum obat sesuai anjuran.',
+      soapP: soapP.trim() || '',
       icdCode: joinedCodes,
       icdName: joinedNames,
       icdList: effectiveIcds,
@@ -1160,7 +1174,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                         <label className="text-[10px] font-bold text-slate-500 block mb-0.5">TD (mmHg)</label>
                         <input
                           type="text"
-                          value={editedVital.td}
+                          value={editedVital.td === '-' ? '' : editedVital.td}
                           onChange={(e) => setEditedVital({ ...editedVital, td: e.target.value })}
                           className="w-full p-1.5 border rounded-lg font-mono font-bold bg-white text-slate-900 outline-none focus:ring-1 focus:ring-sky-500"
                           placeholder="120/80"
@@ -1171,8 +1185,8 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                         <input
                           type="number"
                           step="0.1"
-                          value={editedVital.suhu}
-                          onChange={(e) => setEditedVital({ ...editedVital, suhu: parseFloat(e.target.value) || 36.5 })}
+                          value={editedVital.suhu > 0 ? editedVital.suhu : ''}
+                          onChange={(e) => setEditedVital({ ...editedVital, suhu: parseFloat(e.target.value) || 0 })}
                           className="w-full p-1.5 border rounded-lg font-mono font-bold bg-white text-slate-900 outline-none focus:ring-1 focus:ring-sky-500"
                           placeholder="36.5"
                         />
@@ -1181,8 +1195,8 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                         <label className="text-[10px] font-bold text-slate-500 block mb-0.5">Nadi (bpm)</label>
                         <input
                           type="number"
-                          value={editedVital.nadi}
-                          onChange={(e) => setEditedVital({ ...editedVital, nadi: parseInt(e.target.value) || 80 })}
+                          value={editedVital.nadi > 0 ? editedVital.nadi : ''}
+                          onChange={(e) => setEditedVital({ ...editedVital, nadi: parseInt(e.target.value, 10) || 0 })}
                           className="w-full p-1.5 border rounded-lg font-mono font-bold bg-white text-slate-900 outline-none focus:ring-1 focus:ring-sky-500"
                           placeholder="80"
                         />
@@ -1191,8 +1205,8 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                         <label className="text-[10px] font-bold text-slate-500 block mb-0.5">SpO2 (%)</label>
                         <input
                           type="number"
-                          value={editedVital.spo2}
-                          onChange={(e) => setEditedVital({ ...editedVital, spo2: parseInt(e.target.value) || 98 })}
+                          value={editedVital.spo2 > 0 ? editedVital.spo2 : ''}
+                          onChange={(e) => setEditedVital({ ...editedVital, spo2: parseInt(e.target.value, 10) || 0 })}
                           className="w-full p-1.5 border rounded-lg font-mono font-bold bg-white text-slate-900 outline-none focus:ring-1 focus:ring-sky-500"
                           placeholder="98"
                         />
@@ -1239,12 +1253,12 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                   </form>
                 ) : (
                   <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                    <div>TD: <strong className="text-slate-900">{editedVital.td} mmHg</strong></div>
-                    <div>Suhu: <strong className="text-slate-900">{editedVital.suhu}°C</strong></div>
-                    <div>Nadi: <strong className="text-slate-900">{editedVital.nadi} bpm</strong></div>
-                    <div>SpO2: <strong className="text-slate-900">{editedVital.spo2}%</strong></div>
-                    {editedVital.bb && <div>BB: <strong className="text-slate-900">{editedVital.bb} kg</strong></div>}
-                    {editedVital.tb && <div>TB: <strong className="text-slate-900">{editedVital.tb} cm</strong></div>}
+                    <div>TD: <strong className="text-slate-900">{editedVital.td && editedVital.td !== '-' ? `${editedVital.td} mmHg` : '-'}</strong></div>
+                    <div>Suhu: <strong className="text-slate-900">{editedVital.suhu > 0 ? `${editedVital.suhu}°C` : '-'}</strong></div>
+                    <div>Nadi: <strong className="text-slate-900">{editedVital.nadi > 0 ? `${editedVital.nadi} bpm` : '-'}</strong></div>
+                    <div>SpO2: <strong className="text-slate-900">{editedVital.spo2 > 0 ? `${editedVital.spo2}%` : '-'}</strong></div>
+                    {editedVital.bb ? <div>BB: <strong className="text-slate-900">{editedVital.bb} kg</strong></div> : null}
+                    {editedVital.tb ? <div>TB: <strong className="text-slate-900">{editedVital.tb} cm</strong></div> : null}
                   </div>
                 )}
               </div>

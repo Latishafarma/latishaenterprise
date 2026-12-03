@@ -345,10 +345,10 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
     const newItem: PrescriptionItem = {
       medicineId: med.id,
       name: med.name,
-      qty: 10,
+      qty: 0,
       unit: med.satuanKecil || med.unit || 'Tablet',
       price: med.sellPriceKlinik || med.sellPrice || 0,
-      dosage: '3x1 Tablet Sesudah Makan',
+      dosage: '',
       notes: ''
     };
     setPresItems((prev) => [...prev, newItem]);
@@ -1263,9 +1263,10 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
                         <input
                           type="number"
                           min="1"
-                          value={item.qty}
+                          placeholder="0"
+                          value={item.qty > 0 ? item.qty : ''}
                           onChange={(e) =>
-                            handleUpdatePresItem(idx, 'qty', parseInt(e.target.value, 10) || 1)
+                            handleUpdatePresItem(idx, 'qty', Math.max(0, parseInt(e.target.value, 10) || 0))
                           }
                           className="w-16 p-1 border rounded-lg font-mono text-center font-bold"
                         />

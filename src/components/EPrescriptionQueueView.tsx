@@ -145,7 +145,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
   const [activeTab, setActiveTab] = useState<'antrean' | 'riwayat'>('antrean');
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [selectedPres, setSelectedPres] = useState<EPrescription | null>(null);
-  const [rejectReason, setRejectReason] = useState('Dosis obat melebihi dosis lazim / potensi interaksi obat');
+  const [rejectReason, setRejectReason] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
 
   // State Database interaksi_obat (Supabase + Lokal 426 Data) & Hasil Interaction Checker (Non-AI)
@@ -309,8 +309,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
   const [extPatientAge, setExtPatientAge] = useState('');
   const [extPatientAddress, setExtPatientAddress] = useState('');
   const [extItems, setExtItems] = useState<ExternalRxDrugRow[]>([
-    { rowId: 'row-1', name: '', qty: 10, unit: 'Tab', dosage: '3x1 Sesudah Makan' },
-    { rowId: 'row-2', name: '', qty: 10, unit: 'Tab', dosage: '2x1 Sesudah Makan' }
+    { rowId: 'row-1', name: '', qty: 0, unit: '', dosage: '' }
   ]);
   const [extScreeningNotes, setExtScreeningNotes] = useState('');
   const [extInteractionLoading, setExtInteractionLoading] = useState(false);
@@ -339,8 +338,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     setExtPatientAge('');
     setExtPatientAddress('');
     setExtItems([
-      { rowId: `row-${Date.now()}-1`, name: '', qty: 10, unit: 'Tab', dosage: '3x1 Sesudah Makan' },
-      { rowId: `row-${Date.now()}-2`, name: '', qty: 10, unit: 'Tab', dosage: '2x1 Sesudah Makan' }
+      { rowId: `row-${Date.now()}-1`, name: '', qty: 0, unit: '', dosage: '' }
     ]);
     setExtScreeningNotes('');
     setExtInteractionResult(null);
@@ -360,9 +358,9 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       {
         rowId: `row-${Date.now()}-${prev.length + 1}`,
         name: '',
-        qty: 10,
-        unit: 'Tab',
-        dosage: '3x1 Sesudah Makan'
+        qty: 0,
+        unit: '',
+        dosage: ''
       }
     ]);
   };
@@ -1793,7 +1791,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                       <div className="bg-white p-2.5 rounded-xl border border-slate-200">
                         <span className="text-[10px] text-slate-500 font-bold block uppercase">Keluhan Utama</span>
                         <span className="font-bold text-slate-800 leading-tight block mt-0.5 truncate" title={rme?.soapS}>
-                          {rme?.soapS || 'Batuk, demam ringan'}
+                          {rme?.soapS || '-'}
                         </span>
                       </div>
 
@@ -1801,7 +1799,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                       <div className="bg-white p-2.5 rounded-xl border border-slate-200">
                         <span className="text-[10px] text-slate-500 font-bold block uppercase">Tanda Vital</span>
                         <div className="font-mono font-bold text-slate-900 text-[11px] mt-0.5">
-                          TD: {rme?.vitalSign?.td || '120/80'} | S: {rme?.vitalSign?.suhu || '36.5'}°C
+                          TD: {rme?.vitalSign?.td && rme.vitalSign.td !== '-' ? rme.vitalSign.td : '-'} | S: {rme?.vitalSign?.suhu && rme.vitalSign.suhu > 0 ? `${rme.vitalSign.suhu}°C` : '-'}
                         </div>
                       </div>
 
@@ -1824,11 +1822,11 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                     {isRmeExpanded && (
                       <div className="pt-2 border-t border-slate-200 text-xs grid grid-cols-1 md:grid-cols-2 gap-3 text-slate-700 animate-slide-in">
                         <div className="space-y-1 bg-white p-3 rounded-xl border">
-                          <p><strong>Pemeriksaan Fisik (Objektif):</strong> {rme?.soapO || 'Fauces hiperemis ringan, ronki (-), wheezing (-)'}</p>
-                          <p><strong>Rencana Terapi Dokter (Plan):</strong> {rme?.soapP || 'Edukasi istirahat dan hidrasi cukup.'}</p>
+                          <p><strong>Pemeriksaan Fisik (Objektif):</strong> {rme?.soapO || '-'}</p>
+                          <p><strong>Rencana Terapi Dokter (Plan):</strong> {rme?.soapP || '-'}</p>
                         </div>
                         <div className="space-y-1 bg-white p-3 rounded-xl border">
-                          <p><strong>Fisik Pasien:</strong> BB: {rme?.vitalSign?.bb || patient?.age ? '65 kg' : '-'}, TB: {rme?.vitalSign?.tb || '168 cm'}, SpO2: {rme?.vitalSign?.spo2 || '98'}%</p>
+                          <p><strong>Fisik Pasien:</strong> BB: {rme?.vitalSign?.bb ? `${rme.vitalSign.bb} kg` : '-'}, TB: {rme?.vitalSign?.tb ? `${rme.vitalSign.tb} cm` : '-'}, SpO2: {rme?.vitalSign?.spo2 && rme.vitalSign.spo2 > 0 ? `${rme.vitalSign.spo2}%` : '-'}</p>
                           <p><strong>Kategori Pasien:</strong> {patient?.category || 'Pasien Umum / Dewasa'}</p>
                         </div>
                       </div>
@@ -2115,6 +2113,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                       <button
                         onClick={() => {
                           setSelectedPres(rx);
+                          setRejectReason('');
                           setRejectModalOpen(true);
                         }}
                         className="px-4 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs transition border border-rose-200 cursor-pointer"
@@ -3261,12 +3260,13 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                             <input
                               type="number"
                               min={1}
-                              value={row.qty}
+                              placeholder="0"
+                              value={row.qty > 0 ? row.qty : ''}
                               onChange={(e) =>
                                 handleUpdateExtItemRow(
                                   row.rowId,
                                   'qty',
-                                  Math.max(1, parseInt(e.target.value, 10) || 1)
+                                  Math.max(0, parseInt(e.target.value, 10) || 0)
                                 )
                               }
                               className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-center text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"

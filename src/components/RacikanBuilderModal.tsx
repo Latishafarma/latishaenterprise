@@ -198,8 +198,8 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
   const [qty, setQty] = useState<number>(10);
   const [unit, setUnit] = useState('Bungkus');
   const [method, setMethod] = useState<'dtd' | 'non-dtd'>('dtd');
-  const [dosage, setDosage] = useState('3x1 Bungkus Sesudah Makan');
-  const [notes, setNotes] = useState('m.f. pulv. d.t.d. — gerus halus, bagi rata');
+  const [dosage, setDosage] = useState('');
+  const [notes, setNotes] = useState('');
   const [ingredients, setIngredients] = useState<DraftIngredientItem[]>([]);
   const [ingredientSearch, setIngredientSearch] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
@@ -311,7 +311,7 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       setQty(initialQty);
       setUnit(initialItem.unit || 'Bungkus');
       setMethod(initialItem.racikanMethod || 'dtd');
-      setDosage(initialItem.dosage || '3x1 Bungkus Sesudah Makan');
+      setDosage(initialItem.dosage || '');
       setNotes(initialItem.notes || '');
       setIngredients(mappedIngredients);
       setManualBudDate(rType === 'Sirup Racikan' ? initialItem.budDate || '' : '');
@@ -328,8 +328,8 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       setQty(10);
       setUnit('Bungkus');
       setMethod('dtd');
-      setDosage('3x1 Bungkus Sesudah Makan');
-      setNotes('m.f. pulv. d.t.d. — gerus halus, bagi rata');
+      setDosage('');
+      setNotes('');
       setIngredients([]);
       setManualBudDate('');
       setBudEnabled(true);
@@ -377,7 +377,6 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
     const meta = RACIKAN_TYPE_OPTIONS.find((o) => o.value === newType) || RACIKAN_TYPE_OPTIONS[0];
     setRacikanType(newType);
     setUnit(meta.defaultUnit);
-    setDosage(meta.defaultDosage);
     setCalcTab(newType === 'Sirup Racikan' ? 'sirup' : 'puyer');
     if (newType === 'Sirup Racikan') {
       if (qty > 5) {
@@ -389,20 +388,6 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
     } else {
       setBudEnabled(true);
       setPuyerCountInput(String(Math.max(1, qty)));
-    }
-    if (
-      !notes ||
-      RACIKAN_TYPE_OPTIONS.some((o) => notes.toLowerCase().includes(o.latinNote.toLowerCase()))
-    ) {
-      setNotes(
-        newType === 'Puyer'
-          ? 'm.f. pulv. d.t.d. — gerus halus, bagi rata'
-          : newType === 'Kapsul Racikan'
-          ? 'm.f. caps. d.t.d. — masukkan kapsul sama rata'
-          : newType === 'Salep Racikan'
-          ? 'm.f. ungt. u.e. — campur homogen dalam pot salep'
-          : 'm.f. potio — kocok dahulu sebelum dipakai'
-      );
     }
   };
 

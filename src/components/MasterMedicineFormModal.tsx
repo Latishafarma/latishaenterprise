@@ -224,7 +224,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     nappza: 'Non-NAPPZA',
     statusResep: 'Tanpa Resep',
     kekuatan: '',
-    form: 'Tablet',
+    form: '',
     satuanBesar: '',
     satuanKecil: '',
     rasioKonversi: 1,
@@ -307,7 +307,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
         latestConfigs[0]?.name ||
         'Tanpa Resep',
       kekuatan: '',
-      form: 'Tablet',
+      form: '',
       satuanBesar: '',
       satuanKecil: '',
       rasioKonversi: 1,

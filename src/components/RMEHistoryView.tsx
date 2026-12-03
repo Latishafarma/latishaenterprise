@@ -549,7 +549,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     setEditDate(rec.date);
     setEditTime(rec.time);
     setEditDoctorName(rec.doctorName);
-    setEditVital(rec.vitalSign || { td: '120/80', suhu: 36.5, nadi: 80, spo2: 98, bb: 60, tb: 165 });
+    setEditVital(rec.vitalSign || { td: '', suhu: 0, nadi: 0, spo2: 0, bb: undefined, tb: undefined });
     setEditSoapS(rec.soapS || '');
     setEditSoapO(rec.soapO || '');
     setEditSoapA(rec.soapA || '');
@@ -1171,9 +1171,9 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
                       {/* Tanda Vital */}
                       <td className="p-3 font-mono text-[11px]">
-                        <div>TD: <strong>{rec.vitalSign.td}</strong></div>
+                        <div>TD: <strong>{rec.vitalSign?.td && rec.vitalSign.td !== '-' ? rec.vitalSign.td : '-'}</strong></div>
                         <div className="text-[10px] text-slate-500">
-                          S: {rec.vitalSign.suhu}°C · N: {rec.vitalSign.nadi}
+                          S: {rec.vitalSign?.suhu && rec.vitalSign.suhu > 0 ? `${rec.vitalSign.suhu}°C` : '-'} · N: {rec.vitalSign?.nadi && rec.vitalSign.nadi > 0 ? rec.vitalSign.nadi : '-'}
                         </div>
                       </td>
 
@@ -2164,11 +2164,11 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
                   {/* Tanda Vital */}
                   <div className="border border-slate-200 p-3 rounded-xl bg-slate-50 font-mono text-xs flex flex-wrap gap-4 justify-between">
-                    <span>TD: <strong>{selectedRecord.vitalSign.td} mmHg</strong></span>
-                    <span>Suhu: <strong>{selectedRecord.vitalSign.suhu}°C</strong></span>
-                    <span>Nadi: <strong>{selectedRecord.vitalSign.nadi} bpm</strong></span>
-                    <span>SpO2: <strong>{selectedRecord.vitalSign.spo2}%</strong></span>
-                    {selectedRecord.vitalSign.bb && <span>BB: <strong>{selectedRecord.vitalSign.bb} kg</strong></span>}
+                    <span>TD: <strong>{selectedRecord.vitalSign?.td && selectedRecord.vitalSign.td !== '-' ? `${selectedRecord.vitalSign.td} mmHg` : '-'}</strong></span>
+                    <span>Suhu: <strong>{selectedRecord.vitalSign?.suhu && selectedRecord.vitalSign.suhu > 0 ? `${selectedRecord.vitalSign.suhu}°C` : '-'}</strong></span>
+                    <span>Nadi: <strong>{selectedRecord.vitalSign?.nadi && selectedRecord.vitalSign.nadi > 0 ? `${selectedRecord.vitalSign.nadi} bpm` : '-'}</strong></span>
+                    <span>SpO2: <strong>{selectedRecord.vitalSign?.spo2 && selectedRecord.vitalSign.spo2 > 0 ? `${selectedRecord.vitalSign.spo2}%` : '-'}</strong></span>
+                    {selectedRecord.vitalSign?.bb ? <span>BB: <strong>{selectedRecord.vitalSign.bb} kg</strong></span> : null}
                   </div>
 
                   {/* SOAP Breakdown */}

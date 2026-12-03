@@ -2088,11 +2088,11 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               )}
 
               <div className="border border-slate-200 p-3 rounded-xl bg-slate-50 font-mono text-xs flex flex-wrap gap-4 justify-between">
-                <span>TD: <strong>{record.vitalSign.td} mmHg</strong></span>
-                <span>Suhu: <strong>{record.vitalSign.suhu}°C</strong></span>
-                <span>Nadi: <strong>{record.vitalSign.nadi} bpm</strong></span>
-                <span>SpO2: <strong>{record.vitalSign.spo2}%</strong></span>
-                {record.vitalSign.bb && <span>BB: <strong>{record.vitalSign.bb} kg</strong></span>}
+                <span>TD: <strong>{record.vitalSign?.td && record.vitalSign.td !== '-' ? `${record.vitalSign.td} mmHg` : '-'}</strong></span>
+                <span>Suhu: <strong>{record.vitalSign?.suhu && record.vitalSign.suhu > 0 ? `${record.vitalSign.suhu}°C` : '-'}</strong></span>
+                <span>Nadi: <strong>{record.vitalSign?.nadi && record.vitalSign.nadi > 0 ? `${record.vitalSign.nadi} bpm` : '-'}</strong></span>
+                <span>SpO2: <strong>{record.vitalSign?.spo2 && record.vitalSign.spo2 > 0 ? `${record.vitalSign.spo2}%` : '-'}</strong></span>
+                {record.vitalSign?.bb ? <span>BB: <strong>{record.vitalSign.bb} kg</strong></span> : null}
               </div>
 
               <div className="space-y-3">
@@ -5357,7 +5357,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             <div>
               <span className="text-[10px] text-slate-500 font-bold block uppercase">Tanda Vital RME</span>
               <span className="font-mono font-bold text-slate-900">
-                TD: {rme?.vitalSign?.td || '120/80'} | S: {rme?.vitalSign?.suhu || '36.5'}°C
+                TD: {rme?.vitalSign?.td && rme.vitalSign.td !== '-' ? rme.vitalSign.td : '-'} | S: {rme?.vitalSign?.suhu && rme.vitalSign.suhu > 0 ? `${rme.vitalSign.suhu}°C` : '-'}
               </span>
             </div>
             <div>

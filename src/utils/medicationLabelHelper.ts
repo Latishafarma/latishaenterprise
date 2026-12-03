@@ -187,10 +187,6 @@ export function extractLabelTimingAndWarning(
     timingNote = 'Malam sebelum tidur';
   } else if (lowerCombined.includes('pagi')) {
     timingNote = 'Pagi hari';
-  } else if (routeType === 'dalam') {
-    timingNote = 'Sesudah makan';
-  } else {
-    timingNote = 'Oleskan / gunakan secukupnya pada area yang sakit';
   }
 
   const warnings: string[] = [];
@@ -251,7 +247,7 @@ export function buildMedicationLabelItems(
       matchedMed?.kelas
     );
 
-    const { timingNote, extraWarning } = extractLabelTimingAndWarning(
+    const { extraWarning } = extractLabelTimingAndWarning(
       item.name,
       item.unit,
       item.dosage,
@@ -261,6 +257,8 @@ export function buildMedicationLabelItems(
       matchedMed?.kelas,
       isRacikan
     );
+    // Biarkan kolom Waktu / Cara Pakai kosong saat Etiket pertama kali dibuka
+    const timingNote = '';
 
     // Resolve batch/ED (prefer first active batch sorted FEFO, fallback to medicine batchNo/expDate)
     let resolvedBatch = matchedMed?.batchNo || '';
@@ -292,7 +290,7 @@ export function buildMedicationLabelItems(
       name: item.name || 'Obat',
       qty: Number(item.qty) > 0 ? Number(item.qty) : 1,
       unit: item.unit || matchedMed?.unit || 'Tablet',
-      dosage: (item.dosage || '3x1').trim(),
+      dosage: (item.dosage || '').trim(),
       routeType,
       timingNote,
       extraWarning,

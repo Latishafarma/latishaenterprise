@@ -134,7 +134,7 @@ export const BranchSyncView: React.FC<BranchSyncViewProps> = ({
   const transferMedDropdownRef = useRef<HTMLDivElement | null>(null);
   const transferMedSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [transferQty, setTransferQty] = useState('');
-  const [transferNotes, setTransferNotes] = useState('Distribusi buffer stok antar cabang');
+  const [transferNotes, setTransferNotes] = useState('');
   const [transferStaff, setTransferStaff] = useState('');
 
   const resetTransferFormFields = () => {
@@ -143,6 +143,7 @@ export const BranchSyncView: React.FC<BranchSyncViewProps> = ({
     setTransferMedSearch('');
     setIsTransferMedOpen(false);
     setTransferQty('');
+    setTransferNotes('');
     setTransferStaff('');
   };
 
@@ -234,7 +235,7 @@ export const BranchSyncView: React.FC<BranchSyncViewProps> = ({
     setNewBranchName('');
     setNewBranchCode(autoCode);
     setNewBranchAddress('');
-    setNewBranchPhone('0821-');
+    setNewBranchPhone('');
     setIsNewCentral(false);
     setShowAddModal(true);
   };

@@ -90,7 +90,7 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
   const [form, setForm] = useState({
     nik: '',
     name: '',
-    birthDate: '1995-06-15',
+    birthDate: '',
     gender: 'Laki-laki' as 'Laki-laki' | 'Perempuan',
     phone: '',
     address: '',
@@ -98,7 +98,7 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
     appointmentSession: 'Full Day (Fleksibel) — 08:00 - 20:00 WIB',
     serviceType: 'Poli Umum (Pemeriksaan Dokter & Pengobatan)',
     complaint: '',
-    allergy: 'Tidak Ada'
+    allergy: ''
   });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -123,11 +123,11 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
           setForm((prev) => ({
             ...prev,
             name: '',
-            birthDate: '1995-06-15',
+            birthDate: '',
             gender: 'Laki-laki',
             phone: '',
             address: '',
-            allergy: 'Tidak Ada'
+            allergy: ''
           }));
         }
         return;
