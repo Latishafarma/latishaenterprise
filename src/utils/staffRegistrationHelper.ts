@@ -23,7 +23,8 @@ export const ROLE_PERMISSIONS_UPDATED_EVENT = 'latisha_role_permissions_updated'
 export const AVAILABLE_STAFF_ROLES: StaffRole[] = [
   'Apoteker',
   'Dokter',
-  'Perawat / Bidan',
+  'Perawat',
+  'Bidan',
   'Perawat / Nakes Lapangan',
   'Kasir & Front Office',
   'APJ / Owner'
@@ -42,6 +43,17 @@ export function normalizeRolePermissionsMap(
     mergedRaw[OWNER_ADMIN_ROLE] = mergedRaw['Super Admin / APJ'];
   }
   delete mergedRaw['Super Admin / APJ'];
+
+  const legacyCombinedPerms = raw && typeof raw === 'object' ? raw['Perawat / Bidan'] : undefined;
+  if (Array.isArray(legacyCombinedPerms)) {
+    if (!raw?.['Perawat']) {
+      mergedRaw['Perawat'] = legacyCombinedPerms;
+    }
+    if (!raw?.['Bidan']) {
+      mergedRaw['Bidan'] = legacyCombinedPerms;
+    }
+  }
+  delete mergedRaw['Perawat / Bidan'];
 
   const normalized: Record<string, string[]> = {};
   for (const [rawRoleKey, list] of Object.entries(mergedRaw)) {

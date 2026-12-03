@@ -93,8 +93,10 @@ export const PublicStaffRegistrationView: React.FC<PublicStaffRegistrationViewPr
 
   const isDoctorRole = selectedRole === 'Dokter';
   const isPharmacistRole = selectedRole === 'Apoteker';
-  const isNurseOrMidwifeRole =
-    selectedRole === 'Perawat / Bidan' || selectedRole === 'Perawat / Nakes Lapangan';
+  const isNurseRoleSelected =
+    selectedRole === 'Perawat' || selectedRole === 'Perawat / Nakes Lapangan';
+  const isMidwifeRoleSelected = selectedRole === 'Bidan';
+  const isNurseOrMidwifeRole = isNurseRoleSelected || isMidwifeRoleSelected;
 
   const handleCopyStaffId = async (idToCopy: string) => {
     try {
@@ -154,7 +156,9 @@ export const PublicStaffRegistrationView: React.FC<PublicStaffRegistrationViewPr
           }
         : {}),
       ...(finalRole === 'Dokter' ? { isDpj } : {}),
-      ...(finalRole === 'Perawat / Bidan' || finalRole === 'Perawat / Nakes Lapangan'
+      ...(finalRole === 'Perawat' ||
+      finalRole === 'Bidan' ||
+      finalRole === 'Perawat / Nakes Lapangan'
         ? { sipbNumber: sipbNumber.trim() || undefined }
         : {})
     };
@@ -438,11 +442,14 @@ export const PublicStaffRegistrationView: React.FC<PublicStaffRegistrationViewPr
                       </div>
                     </>
                   )}
-                  {(registeredStaff.role === 'Perawat / Bidan' ||
+                  {(registeredStaff.role === 'Perawat' ||
+                    registeredStaff.role === 'Bidan' ||
                     registeredStaff.role === 'Perawat / Nakes Lapangan') && (
                     <div className="sm:col-span-2">
                       <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                        No. SIPB / E-STR
+                        {registeredStaff.role === 'Bidan'
+                          ? 'No. SIPB / E-STR Bidan'
+                          : 'No. SIPP / E-STR Perawat'}
                       </span>
                       <span className="font-mono font-bold text-slate-800 mt-0.5 block">
                         {registeredStaff.sipbNumber || '-'}
@@ -758,11 +765,17 @@ export const PublicStaffRegistrationView: React.FC<PublicStaffRegistrationViewPr
               {isNurseOrMidwifeRole && (
                 <div className="p-4 rounded-2xl bg-sky-50/60 border border-sky-200">
                   <label className="block text-[10px] font-extrabold text-sky-950 uppercase mb-1">
-                    No. SIPB / E-STR
+                    {isMidwifeRoleSelected
+                      ? 'No. SIPB / E-STR Bidan'
+                      : 'No. SIPP / E-STR Perawat'}
                   </label>
                   <input
                     type="text"
-                    placeholder="Masukkan Nomor SIPB atau E-STR Bidan / Perawat"
+                    placeholder={
+                      isMidwifeRoleSelected
+                        ? 'Masukkan Nomor SIPB atau E-STR Bidan'
+                        : 'Masukkan Nomor SIPP atau E-STR Perawat'
+                    }
                     value={sipbNumber}
                     onChange={(e) => setSipbNumber(e.target.value)}
                     className="w-full min-h-[42px] px-3 py-2 border border-sky-300 rounded-xl font-mono text-xs font-bold bg-white focus:ring-2 focus:ring-sky-500 outline-none"

@@ -51,12 +51,26 @@ const CANONICAL_ROLE_META: Record<string, ServiceFeeRoleMeta> = {
     badgeClass: 'bg-teal-100 text-teal-800 border-teal-200',
     hint: 'Khusus staf Apoteker aktif (telaah/konseling/swamedikasi)'
   },
+  Perawat: {
+    value: 'Perawat',
+    label: 'Perawat',
+    shortLabel: 'Perawat',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    hint: 'Khusus staf dengan peran Perawat aktif'
+  },
+  Bidan: {
+    value: 'Bidan',
+    label: 'Bidan',
+    shortLabel: 'Bidan',
+    badgeClass: 'bg-pink-100 text-pink-800 border-pink-200',
+    hint: 'Khusus staf dengan peran Bidan aktif'
+  },
   'Perawat / Bidan': {
     value: 'Perawat / Bidan',
-    label: 'Perawat / Bidan',
+    label: 'Perawat / Bidan (Gabungan)',
     shortLabel: 'Perawat / Bidan',
     badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-    hint: 'Khusus staf dengan peran Perawat / Bidan aktif'
+    hint: 'Staf dengan peran Perawat atau Bidan aktif'
   },
   'Perawat / Nakes Lapangan': {
     value: 'Perawat / Nakes Lapangan',
@@ -126,11 +140,11 @@ export const normalizeServiceFeeRole = (raw?: string | null): ServiceFeeRole => 
     return 'non_petugas';
   }
   if (val === 'dokter' || val === 'doctor') return 'Dokter';
+  if (val === 'perawat') return 'Perawat';
+  if (val === 'bidan') return 'Bidan';
   if (
     val === 'perawat_bidan' ||
-    val === 'perawat / bidan' ||
-    val === 'perawat' ||
-    val === 'bidan'
+    val === 'perawat / bidan'
   ) {
     return 'Perawat / Bidan';
   }
@@ -209,7 +223,17 @@ export const inferDefaultServiceFeeRole = (tariff: {
   }
   if (
     id === 'JASA-PENUNJANG-MEDIS' ||
-    id === 'JASA-HOME-VISIT' ||
+    id === 'JASA-HOME-VISIT'
+  ) {
+    return 'Perawat / Bidan';
+  }
+  if (hay.includes('bidan') && !hay.includes('perawat')) {
+    return 'Bidan';
+  }
+  if (hay.includes('perawat') && !hay.includes('bidan')) {
+    return 'Perawat';
+  }
+  if (
     hay.includes('perawat') ||
     hay.includes('bidan') ||
     hay.includes('nakes') ||
@@ -220,9 +244,9 @@ export const inferDefaultServiceFeeRole = (tariff: {
     hay.includes('skrining') ||
     hay.includes('lab')
   ) {
-    return 'Perawat / Bidan';
+    return 'Perawat';
   }
-  return 'Perawat / Bidan';
+  return 'Perawat';
 };
 
 export interface ResolvedServiceFeeRecipientRule extends ServiceFeeRecipientRule {
@@ -487,13 +511,40 @@ export const staffMatchesServiceRole = (
     if (targetLow === 'dokter') {
       return normLow === 'dokter' || rLow.includes('dokter');
     }
+    if (targetLow === 'perawat') {
+      return (
+        normLow === 'perawat' ||
+        normLow === 'perawat / nakes lapangan' ||
+        rLow === 'perawat' ||
+        rLow === 'perawat / bidan' ||
+        rLow === 'perawat / nakes lapangan'
+      );
+    }
+    if (targetLow === 'bidan') {
+      return (
+        normLow === 'bidan' ||
+        rLow === 'bidan' ||
+        rLow === 'perawat / bidan'
+      );
+    }
     if (targetLow === 'perawat / bidan') {
-      return normLow === 'perawat / bidan' || rLow === 'perawat / bidan';
+      return (
+        normLow === 'perawat' ||
+        normLow === 'bidan' ||
+        normLow === 'perawat / bidan' ||
+        normLow === 'perawat / nakes lapangan' ||
+        rLow === 'perawat' ||
+        rLow === 'bidan' ||
+        rLow === 'perawat / bidan' ||
+        rLow === 'perawat / nakes lapangan'
+      );
     }
     if (targetLow === 'perawat / nakes lapangan') {
       return (
         normLow === 'perawat / nakes lapangan' ||
+        normLow === 'perawat' ||
         rLow === 'perawat / nakes lapangan' ||
+        rLow === 'perawat' ||
         rLow.includes('nakes lapangan')
       );
     }
@@ -838,7 +889,10 @@ export const buildFeeLedgerEntriesForTransaction = (
           ? 'JASA-DOKTER-UMUM'
           : penerimaRole === 'Apoteker'
           ? 'JASA-APOTEKER'
-          : penerimaRole === 'Perawat / Bidan' || penerimaRole === 'Perawat / Nakes Lapangan'
+          : penerimaRole === 'Perawat' ||
+            penerimaRole === 'Bidan' ||
+            penerimaRole === 'Perawat / Bidan' ||
+            penerimaRole === 'Perawat / Nakes Lapangan'
           ? 'JASA-PENUNJANG-MEDIS'
           : 'JASA-LAYANAN-PETUGAS';
       const feeAmt = Math.max(0, Math.round(Number(st.fee) || 0));

@@ -465,7 +465,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
           staffAssigned.push({
             staffId: 'STF-03',
             staffName: 'Ns. Siti Nurhaliza, S.Kep',
-            role: 'Perawat / Bidan',
+            role: 'Perawat',
             fee: rme.medicalSupportFee
           });
         }
@@ -577,7 +577,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         : [
             { id: 'STF-01', name: 'apt. Mardin, S.Farm', role: 'APJ / Owner', phone: '0812-3456-7890', status: 'Aktif', branchId: 'BR-01' },
             { id: 'STF-02', name: 'dr. Anis Prima Dewi', role: 'Dokter', phone: '0813-4567-8901', status: 'Aktif', branchId: 'BR-01' },
-            { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat / Bidan', phone: '0814-5678-9012', status: 'Aktif', branchId: 'BR-01' },
+            { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat', phone: '0814-5678-9012', status: 'Aktif', branchId: 'BR-01' },
             { id: 'STF-04', name: 'Rina Kartika, A.Md.Farm', role: 'Apoteker', phone: '0815-6789-0123', status: 'Aktif', branchId: 'BR-01' }
           ];
 
@@ -659,7 +659,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         : [
             { id: 'STF-01', name: 'apt. Mardin, S.Farm', role: 'APJ / Owner', phone: '0812-3456-7890', status: 'Aktif', branchId: 'BR-01' },
             { id: 'STF-02', name: 'dr. Anis Prima Dewi', role: 'Dokter', phone: '0813-4567-8901', status: 'Aktif', branchId: 'BR-01' },
-            { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat / Bidan', phone: '0814-5678-9012', status: 'Aktif', branchId: 'BR-01' },
+            { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat', phone: '0814-5678-9012', status: 'Aktif', branchId: 'BR-01' },
             { id: 'STF-04', name: 'Rina Kartika, A.Md.Farm', role: 'Apoteker', phone: '0815-6789-0123', status: 'Aktif', branchId: 'BR-01' }
           ];
 
@@ -818,6 +818,8 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   const isSupportFeeRole = (role?: string) => {
     const low = String(role || '').toLowerCase();
     return (
+      role === 'Perawat' ||
+      role === 'Bidan' ||
       role === 'Perawat / Bidan' ||
       role === 'Perawat / Nakes Lapangan' ||
       low.includes('perawat') ||

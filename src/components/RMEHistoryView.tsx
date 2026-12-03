@@ -28,7 +28,7 @@ import {
   Tag
 } from 'lucide-react';
 import { INITIAL_PATIENTS } from '../data/initialData';
-import { RMERecord, EPrescription, Staff, Medicine, ICD10Item, StaffFeeItem, PrescriptionItem, VitalSign, Patient, FeeConfig } from '../types';
+import { RMERecord, EPrescription, Staff, Medicine, ICD10Item, StaffFeeItem, PrescriptionItem, VitalSign, Patient, FeeConfig, isClinicalSupportRole } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
@@ -480,7 +480,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
         initialStaff.push({
           staffId: 'STF-03',
           staffName: 'Ns. Siti Nurhaliza, S.Kep',
-          role: 'Perawat / Bidan',
+          role: 'Perawat',
           fee: hasActiveFee ? supportFeeVal : 0
         });
       }
@@ -511,7 +511,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       if (staff.role === 'Dokter') {
         defaultFee = editDoctorFee || 20000;
         setEditDoctorName(staff.name);
-      } else if (staff.role === 'Perawat / Bidan' || staff.role === 'Perawat / Nakes Lapangan') defaultFee = editMedicalSupportFee || 5000;
+      } else if (isClinicalSupportRole(staff.role)) defaultFee = editMedicalSupportFee || 5000;
       else if (staff.role === 'Kasir & Front Office') defaultFee = editAdminFee || 1000;
 
       setEditAssignedStaff([
@@ -605,7 +605,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       if (item.role === 'Dokter') {
         return { ...item, fee: effectiveDoctorFee };
       }
-      if (item.role === 'Perawat / Bidan' || item.role === 'Perawat / Nakes Lapangan') {
+      if (isClinicalSupportRole(item.role)) {
         return { ...item, fee: effectiveSupportFee };
       }
       if (item.role === 'Kasir & Front Office') {
@@ -902,7 +902,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                                 {
                                   staffId: 'STF-03',
                                   staffName: 'Ns. Siti Nurhaliza, S.Kep',
-                                  role: 'Perawat / Bidan',
+                                  role: 'Perawat',
                                   fee: rec.medicalSupportFee
                                 }
                               ]
@@ -1183,10 +1183,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                                 prev.map((item) => {
                                   if (item.fee > 0) return item;
                                   if (item.role === 'Dokter') return { ...item, fee: restoredDoc };
-                                  if (
-                                    item.role === 'Perawat / Bidan' ||
-                                    item.role === 'Perawat / Nakes Lapangan'
-                                  ) {
+                                  if (isClinicalSupportRole(item.role)) {
                                     return { ...item, fee: restoredSupport };
                                   }
                                   if (item.role === 'Kasir & Front Office') {

@@ -25,7 +25,8 @@ import {
   StaffFeeItem,
   PrescriptionItem,
   VitalSign,
-  FeeConfig
+  FeeConfig,
+  isClinicalSupportRole
 } from '../types';
 import { useFacilityProfiles } from '../utils/facilityProfileHelper';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
@@ -300,7 +301,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
         fee = staffFeeEnabled ? doctorFee || 20000 : 0;
         setDoctorName(staff.name);
         setDoctorId(staff.id);
-      } else if (staff.role === 'Perawat / Bidan' || staff.role === 'Perawat / Nakes Lapangan') {
+      } else if (isClinicalSupportRole(staff.role)) {
         fee = staffFeeEnabled ? medicalSupportFee || 5000 : 0;
       } else if (staff.role === 'Kasir & Front Office') {
         fee = staffFeeEnabled ? adminFee || 1000 : 0;
@@ -414,7 +415,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
       if (item.role === 'Dokter') {
         return { ...item, fee: effectiveDoctorFee };
       }
-      if (item.role === 'Perawat / Bidan' || item.role === 'Perawat / Nakes Lapangan') {
+      if (isClinicalSupportRole(item.role)) {
         return { ...item, fee: effectiveSupportFee };
       }
       if (item.role === 'Kasir & Front Office') {

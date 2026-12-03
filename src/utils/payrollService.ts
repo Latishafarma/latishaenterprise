@@ -21,7 +21,8 @@ export const PAYROLL_ROLE_LIST: StaffRole[] = [
   'APJ / Owner',
   'Dokter',
   'Apoteker',
-  'Perawat / Bidan',
+  'Perawat',
+  'Bidan',
   'Kasir & Front Office'
 ];
 
@@ -37,7 +38,11 @@ export const normalizePayrollConfig = (raw?: Partial<PayrollOvertimeConfig> | nu
 
   PAYROLL_ROLE_LIST.forEach((role) => {
     const def = defaults.roleDefaults[role] || { baseSalary: 0, fixedAllowance: 0 };
-    const incoming = (rawRoles as Record<string, any>)[role];
+    const legacyFallback =
+      role === 'Perawat' || role === 'Bidan'
+        ? (rawRoles as Record<string, any>)['Perawat / Bidan']
+        : undefined;
+    const incoming = (rawRoles as Record<string, any>)[role] || legacyFallback;
     roleDefaults[role] = {
       baseSalary: toSafeMoney(incoming?.baseSalary, def.baseSalary),
       fixedAllowance: toSafeMoney(incoming?.fixedAllowance, def.fixedAllowance)

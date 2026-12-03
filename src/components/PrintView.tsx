@@ -3955,6 +3955,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       const isSupportFeeRole = (role?: string) => {
         const low = String(role || '').toLowerCase();
         return (
+          role === 'Perawat' ||
+          role === 'Bidan' ||
           role === 'Perawat / Bidan' ||
           role === 'Perawat / Nakes Lapangan' ||
           low.includes('perawat') ||

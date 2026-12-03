@@ -353,7 +353,8 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
       if (r === 'APJ / Owner') return 'Apoteker Penanggung Jawab (APJ)';
       if (r === 'Apoteker') return 'Apoteker';
       if (r === 'Dokter') return isDpj ? 'Dokter Penanggung Jawab (DPJ)' : 'Dokter';
-      if (r === 'Perawat / Bidan' || r === 'Perawat / Nakes Lapangan') return 'Perawat / Bidan';
+      if (r === 'Perawat' || r === 'Perawat / Nakes Lapangan' || r === 'Perawat / Bidan') return 'Perawat';
+      if (r === 'Bidan') return 'Bidan';
       return r;
     };
 

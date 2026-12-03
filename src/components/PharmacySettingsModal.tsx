@@ -142,7 +142,8 @@ const AVAILABLE_ROLES: StaffRole[] = [
   'APJ / Owner',
   'Dokter',
   'Apoteker',
-  'Perawat / Bidan',
+  'Perawat',
+  'Bidan',
   'Perawat / Nakes Lapangan',
   'Kasir & Front Office'
 ];
@@ -687,7 +688,9 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     const hasDoctor = stRoles.includes('Dokter');
     const hasPharmacist = stRoles.includes('Apoteker');
     const hasNurseOrMidwife =
-      stRoles.includes('Perawat / Bidan') || stRoles.includes('Perawat / Nakes Lapangan');
+      stRoles.includes('Perawat') ||
+      stRoles.includes('Bidan') ||
+      stRoles.includes('Perawat / Nakes Lapangan');
 
     const updated: Staff = {
       ...st,
@@ -921,7 +924,9 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     const hasDoctorRole = roles.includes('Dokter');
     const hasPharmacistRole = roles.includes('Apoteker');
     const hasNurseOrMidwifeRole =
-      roles.includes('Perawat / Bidan') || roles.includes('Perawat / Nakes Lapangan');
+      roles.includes('Perawat') ||
+      roles.includes('Bidan') ||
+      roles.includes('Perawat / Nakes Lapangan');
 
     const created: Staff = {
       id: generateNextStaffId(staffList),
@@ -2695,15 +2700,30 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
                         </div>
                       )}
 
-                      {(newStaffForm.roles.includes('Perawat / Bidan') ||
+                      {(newStaffForm.roles.includes('Perawat') ||
+                        newStaffForm.roles.includes('Bidan') ||
                         newStaffForm.roles.includes('Perawat / Nakes Lapangan')) && (
                         <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200">
                           <label className="block text-[10px] font-extrabold text-sky-950 uppercase mb-1">
-                            No. SIPB / E-STR (Bidan / Perawat)
+                            {newStaffForm.roles.includes('Bidan') &&
+                            !newStaffForm.roles.includes('Perawat') &&
+                            !newStaffForm.roles.includes('Perawat / Nakes Lapangan')
+                              ? 'No. SIPB / E-STR Bidan'
+                              : !newStaffForm.roles.includes('Bidan')
+                              ? 'No. SIPP / E-STR Perawat'
+                              : 'No. SIPB / SIPP / E-STR (Bidan / Perawat)'}
                           </label>
                           <input
                             type="text"
-                            placeholder="Masukkan Nomor SIPB atau E-STR Bidan / Perawat"
+                            placeholder={
+                              newStaffForm.roles.includes('Bidan') &&
+                              !newStaffForm.roles.includes('Perawat') &&
+                              !newStaffForm.roles.includes('Perawat / Nakes Lapangan')
+                                ? 'Masukkan Nomor SIPB atau E-STR Bidan'
+                                : !newStaffForm.roles.includes('Bidan')
+                                ? 'Masukkan Nomor SIPP atau E-STR Perawat'
+                                : 'Masukkan Nomor SIPB / SIPP atau E-STR Bidan / Perawat'
+                            }
                             value={newStaffForm.sipbNumber}
                             onChange={(e) =>
                               setNewStaffForm({ ...newStaffForm, sipbNumber: e.target.value })
@@ -3082,15 +3102,30 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
                                     )}
                                   </div>
                                 )}
-                                {(activeRoles.includes('Perawat / Bidan') ||
+                                {(activeRoles.includes('Perawat') ||
+                                  activeRoles.includes('Bidan') ||
                                   activeRoles.includes('Perawat / Nakes Lapangan')) && (
                                   <div className="p-3 bg-white rounded-xl border border-sky-200">
                                     <label className="block text-[10px] font-bold text-sky-900 uppercase mb-1">
-                                      No. SIPB / E-STR
+                                      {activeRoles.includes('Bidan') &&
+                                      !activeRoles.includes('Perawat') &&
+                                      !activeRoles.includes('Perawat / Nakes Lapangan')
+                                        ? 'No. SIPB / E-STR Bidan'
+                                        : !activeRoles.includes('Bidan')
+                                        ? 'No. SIPP / E-STR Perawat'
+                                        : 'No. SIPB / SIPP / E-STR'}
                                     </label>
                                     <input
                                       type="text"
-                                      placeholder="Nomor SIPB / E-STR"
+                                      placeholder={
+                                        activeRoles.includes('Bidan') &&
+                                        !activeRoles.includes('Perawat') &&
+                                        !activeRoles.includes('Perawat / Nakes Lapangan')
+                                          ? 'Nomor SIPB / E-STR Bidan'
+                                          : !activeRoles.includes('Bidan')
+                                          ? 'Nomor SIPP / E-STR Perawat'
+                                          : 'Nomor SIPB / SIPP / E-STR'
+                                      }
                                       value={editStaffForm.sipbNumber}
                                       onChange={(e) =>
                                         setEditStaffForm({

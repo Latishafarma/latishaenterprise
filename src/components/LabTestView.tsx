@@ -33,7 +33,8 @@ import {
   PharmacyProfile,
   DPJProfile,
   Staff,
-  Medicine
+  Medicine,
+  isClinicalSupportRole
 } from '../types';
 import {
   CLINICAL_STANDARDS,
@@ -205,10 +206,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
 
   const defaultAnalyst = useMemo(() => {
     const nurseOrAnalyst = activeStaffOptions.find(
-      (s) =>
-        s.role === 'Perawat / Bidan' ||
-        s.role === 'Perawat / Nakes Lapangan' ||
-        s.role === 'Apoteker'
+      (s) => isClinicalSupportRole(s.role) || s.role === 'Apoteker'
     );
     return nurseOrAnalyst?.name || activeStaffOptions[0]?.name || 'Analis Latisha Farma';
   }, [activeStaffOptions]);

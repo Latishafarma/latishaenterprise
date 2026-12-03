@@ -11,7 +11,7 @@ import {
   CheckCircle2,
   Camera
 } from 'lucide-react';
-import { Patient, PatientQueue, Doctor, Staff } from '../types';
+import { Patient, PatientQueue, Doctor, Staff, isClinicalSupportRole } from '../types';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
 );
@@ -93,10 +93,7 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
 
   const defaultNurse = useMemo(() => {
     const nurse = activeStaff.find(
-      (s) =>
-        s.role === 'Perawat / Bidan' ||
-        s.role === 'Perawat / Nakes Lapangan' ||
-        s.role === 'Kasir & Front Office'
+      (s) => isClinicalSupportRole(s.role) || s.role === 'Kasir & Front Office'
     );
     return nurse?.name || activeStaff[0]?.name || '';
   }, [activeStaff]);

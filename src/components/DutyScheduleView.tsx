@@ -34,7 +34,7 @@ import {
   Volume2,
   LogIn
 } from 'lucide-react';
-import { DutySchedule, ScheduleDay, Staff, StaffAttendanceRecord, isOwnerAdminRole } from '../types';
+import { DutySchedule, ScheduleDay, Staff, StaffAttendanceRecord, isOwnerAdminRole, normalizeStaffRole } from '../types';
 import {
   SUPABASE_SCHEDULES_SQL_SCHEMA,
   DEFAULT_SCHEDULE_TABLE,
@@ -680,7 +680,10 @@ export const DutyScheduleView: React.FC<DutyScheduleViewProps> = ({
   // Base filtered schedules (by role, unit, search)
   const baseFilteredSchedules = useMemo(() => {
     return schedules.filter((sch) => {
-      const matchRole = selectedRoleFilter === 'SEMUA' || sch.staffRole === selectedRoleFilter;
+      const matchRole =
+        selectedRoleFilter === 'SEMUA' ||
+        sch.staffRole === selectedRoleFilter ||
+        normalizeStaffRole(sch.staffRole, 'Dokter') === selectedRoleFilter;
       const matchUnit = selectedUnitFilter === 'SEMUA' || sch.serviceUnit === selectedUnitFilter;
       const q = searchQuery.toLowerCase().trim();
       const matchSearch =
@@ -1221,7 +1224,9 @@ export const DutyScheduleView: React.FC<DutyScheduleViewProps> = ({
               <option value="Dokter">Dokter</option>
               <option value="APJ / Owner">APJ / Owner</option>
               <option value="Apoteker">Apoteker / TTK</option>
-              <option value="Perawat / Bidan">Perawat / Bidan</option>
+              <option value="Perawat">Perawat</option>
+              <option value="Bidan">Bidan</option>
+              <option value="Perawat / Nakes Lapangan">Perawat / Nakes Lapangan</option>
               <option value="Kasir & Front Office">Kasir & Front Office</option>
             </select>
 

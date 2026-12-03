@@ -66,7 +66,8 @@ import {
   ServiceFeeType,
   CartServiceFeeAllocation,
   PaymentMethodConfig,
-  isOwnerAdminRole
+  isOwnerAdminRole,
+  isClinicalSupportRole
 } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import { findBestCartDiscount } from '../utils/discountHelper';
@@ -1423,7 +1424,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     if (staff.role === 'Apoteker' || isOwnerAdminRole(staff.role)) {
       return config.pharmacistFee || 10000;
     }
-    if (staff.role === 'Perawat / Bidan' || staff.role === 'Perawat / Nakes Lapangan') {
+    if (isClinicalSupportRole(staff.role)) {
       return config.medicalSupportFee || 5000;
     }
     if (staff.role === 'Kasir & Front Office') {
@@ -1441,7 +1442,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         : ([
             { id: 'STF-01', name: 'apt. Mardin, S.Farm', role: 'APJ / Owner' },
             { id: 'STF-02', name: 'dr. Anis Prima Dewi', role: 'Dokter' },
-            { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat / Bidan' },
+            { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat' },
             { id: 'STF-04', name: 'Rina Kartika, A.Md.Farm', role: 'Apoteker' }
           ] as Staff[]);
     const q = staffSearchQuery.trim().toLowerCase();

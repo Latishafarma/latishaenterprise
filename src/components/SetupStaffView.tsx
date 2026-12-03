@@ -35,7 +35,8 @@ const AVAILABLE_ROLES: StaffRole[] = [
   'APJ / Owner',
   'Dokter',
   'Apoteker',
-  'Perawat / Bidan',
+  'Perawat',
+  'Bidan',
   'Perawat / Nakes Lapangan',
   'Kasir & Front Office'
 ];
@@ -193,7 +194,7 @@ export const SetupStaffView: React.FC<SetupStaffViewProps> = ({
   };
 
   const handleOpenEdit = (staff: Staff) => {
-    const role = (staff.role === 'Perawat / Nakes Lapangan' ? 'Perawat / Bidan' : staff.role) as Staff['role'];
+    const role = normalizeStaffRole(staff.role, 'Apoteker');
     setEditingStaff({
       ...staff,
       role,
@@ -609,7 +610,9 @@ export const SetupStaffView: React.FC<SetupStaffViewProps> = ({
                     <option value="APJ / Owner">APJ / Owner</option>
                     <option value="Dokter">Dokter Pemeriksa</option>
                     <option value="Apoteker">Apoteker / Farmasi</option>
-                    <option value="Perawat / Bidan">Perawat / Bidan</option>
+                    <option value="Perawat">Perawat</option>
+                    <option value="Bidan">Bidan</option>
+                    <option value="Perawat / Nakes Lapangan">Perawat / Nakes Lapangan</option>
                     <option value="Kasir & Front Office">Kasir & Front Office</option>
                   </select>
                 </div>

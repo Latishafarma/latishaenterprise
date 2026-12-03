@@ -210,7 +210,7 @@ export const INITIAL_STAFF: Staff[] = [
   {
     id: 'STF-004',
     name: 'Ns. Ratna Sari, S.Kep',
-    role: 'Perawat / Bidan',
+    role: 'Perawat',
     phone: '0821-3344-9988',
     status: 'Aktif',
     branchId: 'BR-01'
@@ -462,7 +462,7 @@ export const INITIAL_DUTY_SCHEDULES: DutySchedule[] = [
     id: 'SCH-015',
     staffId: 'STF-004',
     staffName: 'Ns. Ratna Sari, S.Kep',
-    staffRole: 'Perawat / Bidan',
+    staffRole: 'Perawat',
     day: 'Senin',
     startTime: '08:00',
     endTime: '16:00',

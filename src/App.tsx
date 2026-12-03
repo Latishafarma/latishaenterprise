@@ -16359,16 +16359,21 @@ export default function App() {
     );
     setInspectTransactionId(null);
 
-    const chosenStaff =
-      (targetRole
-        ? nextStaff.find((s) => s.role === targetRole || s.roles?.includes(targetRole))
-        : null) || nextStaff[0];
+    const matchedTargetStaff = targetRole
+      ? nextStaff.find((s) => s.role === targetRole || s.roles?.includes(targetRole))
+      : nextStaff[0];
     const resolvedRole: StaffRole = normalizeStaffRole(
-      targetRole || chosenStaff?.role,
+      targetRole || matchedTargetStaff?.role,
       OWNER_ADMIN_ROLE
     );
-    const resolvedId = chosenStaff?.id || 'STF-001';
-    const resolvedName = chosenStaff?.name || 'apt. Mardin, S.Farm';
+    const resolvedId =
+      matchedTargetStaff?.id ||
+      (targetRole
+        ? `DEMO-${resolvedRole.toUpperCase().replace(/[^A-Z0-9]+/g, '-')}`
+        : 'STF-001');
+    const resolvedName =
+      matchedTargetStaff?.name ||
+      (targetRole ? `Simulasi ${resolvedRole}` : 'apt. Mardin, S.Farm');
 
     setActiveStaffId(resolvedId);
     setActiveRole(resolvedRole);
@@ -16410,14 +16415,22 @@ export default function App() {
   };
 
   const handleSwitchDemoRole = (nextRole: StaffRole) => {
-    const matchStaff =
-      staffList.find((s) => s.role === nextRole || s.roles?.includes(nextRole)) || staffList[0];
+    const matchStaff = staffList.find(
+      (s) => s.role === nextRole || s.roles?.includes(nextRole)
+    );
     if (matchStaff) {
       setActiveStaffId(matchStaff.id);
       setUserName(matchStaff.name);
+    } else {
+      setActiveStaffId(`DEMO-${nextRole.toUpperCase().replace(/[^A-Z0-9]+/g, '-')}`);
+      setUserName(`Simulasi ${nextRole}`);
     }
     setActiveRole(nextRole);
-    const nextPerms = resolveStaffEffectivePermissions(matchStaff, nextRole, rolePermissions);
+    const nextPerms = resolveStaffEffectivePermissions(
+      matchStaff || null,
+      nextRole,
+      rolePermissions
+    );
     if (!nextPerms.includes(activeTab)) {
       setActiveTab(nextPerms[0] || 'dashboard');
     }
@@ -17680,7 +17693,8 @@ export default function App() {
                 <option value="APJ / Owner">APJ / Owner</option>
                 <option value="Dokter">Dokter</option>
                 <option value="Apoteker">Apoteker</option>
-                <option value="Perawat / Bidan">Perawat / Bidan</option>
+                <option value="Perawat">Perawat</option>
+                <option value="Bidan">Bidan</option>
                 <option value="Kasir & Front Office">Kasir & Front Office</option>
               </select>
             </div>

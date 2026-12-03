@@ -602,7 +602,16 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
 
     // Seed with all active staff (matching role filter)
     for (const st of staffList) {
-      if (reportRoleFilter !== 'SEMUA' && st.role !== reportRoleFilter) continue;
+      const stMatchesRole =
+        reportRoleFilter === 'SEMUA' ||
+        st.role === reportRoleFilter ||
+        normalizeStaffRole(st.role, 'Apoteker') === reportRoleFilter ||
+        (Array.isArray(st.roles) &&
+          st.roles.some(
+            (r) =>
+              r === reportRoleFilter || normalizeStaffRole(r, 'Apoteker') === reportRoleFilter
+          ));
+      if (!stMatchesRole) continue;
       map.set(st.id, {
         staffId: st.id,
         staffName: st.name,
@@ -632,7 +641,11 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
 
     // Accumulate approved (or included) attendance metrics
     for (const rec of reportPeriodRecords) {
-      if (reportRoleFilter !== 'SEMUA' && rec.staffRole !== reportRoleFilter) continue;
+      const recMatchesRole =
+        reportRoleFilter === 'SEMUA' ||
+        rec.staffRole === reportRoleFilter ||
+        normalizeStaffRole(rec.staffRole, 'Apoteker') === reportRoleFilter;
+      if (!recMatchesRole) continue;
       let row = map.get(rec.staffId);
       if (!row) {
         row = {
@@ -1460,7 +1473,9 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                 <option value="APJ / Owner">APJ / Owner</option>
                 <option value="Dokter">Dokter</option>
                 <option value="Apoteker">Apoteker</option>
-                <option value="Perawat / Bidan">Perawat / Bidan</option>
+                <option value="Perawat">Perawat</option>
+                <option value="Bidan">Bidan</option>
+                <option value="Perawat / Nakes Lapangan">Perawat / Nakes Lapangan</option>
                 <option value="Kasir & Front Office">Kasir &amp; Front Office</option>
               </select>
 

@@ -45,7 +45,8 @@ import {
   DEFAULT_FEE_CONFIG,
   LabTestRecord,
   VitalSign,
-  isOwnerAdminRole
+  isOwnerAdminRole,
+  isClinicalSupportRole
 } from '../types';
 import {
   getSupabaseConfig,
@@ -140,9 +141,9 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
 
   // Multi-select Petugas (Data Pegawai) state
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>(() => {
-    // Default pre-select doctor and available nurse if any
+    // Default pre-select doctor and available nurse/midwife if any
     const docStaff = staffList.find((s) => s.role === 'Dokter' || s.name.toLowerCase().includes('dr.'));
-    const nurseStaff = staffList.find((s) => s.role === 'Perawat / Bidan' || s.role === 'Perawat / Nakes Lapangan');
+    const nurseStaff = staffList.find((s) => isClinicalSupportRole(s.role));
     const initial: string[] = [];
     if (docStaff) initial.push(docStaff.id);
     else if (staffList.length > 0) initial.push(staffList[0].id);
@@ -153,7 +154,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   useEffect(() => {
     if (selectedStaffIds.length === 0 && staffList.length > 0) {
       const docStaff = staffList.find((s) => s.role === 'Dokter' || s.name.toLowerCase().includes('dr.'));
-      const nurseStaff = staffList.find((s) => s.role === 'Perawat / Bidan' || s.role === 'Perawat / Nakes Lapangan');
+      const nurseStaff = staffList.find((s) => isClinicalSupportRole(s.role));
       const initial: string[] = [];
       if (docStaff) initial.push(docStaff.id);
       else initial.push(staffList[0].id);
@@ -171,7 +172,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     if (staff.role === 'Apoteker' || isOwnerAdminRole(staff.role)) {
       return config.pharmacistFee || 10000;
     }
-    if (staff.role === 'Perawat / Bidan' || staff.role === 'Perawat / Nakes Lapangan') {
+    if (isClinicalSupportRole(staff.role)) {
       return config.medicalSupportFee || 5000;
     }
     if (staff.role === 'Kasir & Front Office') {
@@ -1304,7 +1305,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                     : [
                         { id: 'STF-01', name: 'apt. Mardin, S.Farm', role: 'APJ / Owner' },
                         { id: 'STF-02', name: 'dr. Anis Prima Dewi', role: 'Dokter' },
-                        { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat / Bidan' },
+                        { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat' },
                         { id: 'STF-04', name: 'Rina Kartika, A.Md.Farm', role: 'Apoteker' }
                       ]
                   ).map((st) => {

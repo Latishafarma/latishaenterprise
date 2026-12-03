@@ -312,7 +312,8 @@ export type StaffRole =
   | 'APJ / Owner'
   | 'Dokter'
   | 'Apoteker'
-  | 'Perawat / Bidan'
+  | 'Perawat'
+  | 'Bidan'
   | 'Perawat / Nakes Lapangan'
   | 'Kasir & Front Office';
 
@@ -336,17 +337,57 @@ export const isOwnerAdminRole = (role?: string | null): boolean => {
   );
 };
 
+export const isNurseRole = (role?: string | null): boolean => {
+  const normalized = String(role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\/\s*/g, ' / ')
+    .replace(/\s+/g, ' ');
+  return (
+    normalized === 'perawat' ||
+    normalized === 'perawat / nakes lapangan' ||
+    normalized === 'perawat / bidan' ||
+    normalized === 'perawat_bidan'
+  );
+};
+
+export const isMidwifeRole = (role?: string | null): boolean => {
+  const normalized = String(role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\/\s*/g, ' / ')
+    .replace(/\s+/g, ' ');
+  return (
+    normalized === 'bidan' ||
+    normalized === 'perawat / bidan' ||
+    normalized === 'perawat_bidan'
+  );
+};
+
+export const isClinicalSupportRole = (role?: string | null): boolean =>
+  isNurseRole(role) || isMidwifeRole(role);
+
 export const normalizeStaffRole = (
   role?: string | null,
   fallback: StaffRole = 'Apoteker'
 ): StaffRole => {
   if (isOwnerAdminRole(role)) return 'APJ / Owner';
   const trimmed = String(role || '').trim();
+  const normalizedLow = trimmed
+    .toLowerCase()
+    .replace(/\s*\/\s*/g, ' / ')
+    .replace(/\s+/g, ' ');
+  if (normalizedLow === 'perawat') return 'Perawat';
+  if (normalizedLow === 'bidan') return 'Bidan';
+  if (normalizedLow === 'perawat / bidan' || normalizedLow === 'perawat_bidan') {
+    return 'Perawat';
+  }
   const validRoles: StaffRole[] = [
     'APJ / Owner',
     'Dokter',
     'Apoteker',
-    'Perawat / Bidan',
+    'Perawat',
+    'Bidan',
     'Perawat / Nakes Lapangan',
     'Kasir & Front Office'
   ];
@@ -381,7 +422,7 @@ export interface Staff {
   ptkpStatus?: PtkpStatus;
   taxCategory?: StaffTaxCategory;
   sipNumber?: string; // No. SIP (Dokter) atau No. SIP / SIPA (Apoteker)
-  sipbNumber?: string; // No. SIPB / E-STR (Bidan / Perawat)
+  sipbNumber?: string; // No. SIPB / SIPP / E-STR (Bidan / Perawat)
   estrNumber?: string; // No. E-STR (Dokter / Apoteker)
   isDpj?: boolean; // Checkbox Dokter Penanggung Jawab (khusus role Dokter)
   registeredAt?: string; // Timestamp pendaftaran mandiri pegawai
@@ -480,7 +521,19 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     'sys-satusehat',
     'sys-marketing'
   ],
-  'Perawat / Bidan': [
+  'Perawat': [
+    'dashboard',
+    'fo-antrean',
+    'fo-pasien',
+    'fo-checkin',
+    'fo-online',
+    'rme-cek-lab',
+    'rme-riwayat',
+    'rme-jadwal',
+    'inv-stok-opname',
+    'mobile-lapangan'
+  ],
+  'Bidan': [
     'dashboard',
     'fo-antrean',
     'fo-pasien',
@@ -791,6 +844,8 @@ export interface LabConsumedProduct {
 export type ServiceFeeRole =
   | StaffRole
   | 'dokter'
+  | 'perawat'
+  | 'bidan'
   | 'perawat_bidan'
   | 'apoteker'
   | 'non_petugas'
@@ -1077,7 +1132,8 @@ export const DEFAULT_PAYROLL_OVERTIME_CONFIG: PayrollOvertimeConfig = {
     'APJ / Owner': { baseSalary: 4500000, fixedAllowance: 500000 },
     Dokter: { baseSalary: 3500000, fixedAllowance: 500000 },
     Apoteker: { baseSalary: 3200000, fixedAllowance: 400000 },
-    'Perawat / Bidan': { baseSalary: 2500000, fixedAllowance: 300000 },
+    Perawat: { baseSalary: 2500000, fixedAllowance: 300000 },
+    Bidan: { baseSalary: 2500000, fixedAllowance: 300000 },
     'Kasir & Front Office': { baseSalary: 2200000, fixedAllowance: 250000 }
   },
   staffSalaries: [],
