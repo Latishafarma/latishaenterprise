@@ -10,6 +10,7 @@ import { getLocalMedicineInitialStockMeta, saveLocalMedicineInitialStockMeta } f
 import {
   decodeOpnameVerificationMetaFromNotes,
   encodeOpnameVerificationMetaIntoNotes,
+  isOpnameRecordPending,
   stripOpnameInternalMeta
 } from './opnameVerificationHelper';
 import { calculateSafeAgeFromBirthDate, isValidHumanAge } from './patientHelper';
@@ -8077,7 +8078,14 @@ export function mitraToSupabaseRow(m: Mitra): Record<string, any> {
   };
 }
 
-function stripMitraLicenseFileColumns(row: Record<string, any>): Record<string, any> {
+let mitraTableUsesLegacySchema = false;
+
+const MAX_INLINE_MITRA_META_FILE_CHARS = 900_000;
+
+function stripMitraLicenseFileColumns(
+  row: Record<string, any>,
+  options?: { omitLargeFileData?: boolean; fallbackFileUrl?: string }
+): Record<string, any> {
   const {
     license_file_url,
     license_file_name,
@@ -8093,7 +8101,16 @@ function stripMitraLicenseFileColumns(row: Record<string, any>): Record<string, 
 
   const { cleanAddress } = extractCleanAddressAndMeta(rest.alamat || '');
   const metaPayload: Record<string, any> = {};
-  if (license_file_url) metaPayload.licenseFileUrl = license_file_url;
+  const rawFileUrl = typeof license_file_url === 'string' ? license_file_url : '';
+  const shouldOmitRawData =
+    Boolean(options?.omitLargeFileData) ||
+    (rawFileUrl.startsWith('data:') && rawFileUrl.length > MAX_INLINE_MITRA_META_FILE_CHARS);
+
+  if (!shouldOmitRawData && rawFileUrl) {
+    metaPayload.licenseFileUrl = rawFileUrl;
+  } else if (options?.fallbackFileUrl) {
+    metaPayload.licenseFileUrl = options.fallbackFileUrl;
+  }
   if (license_file_name) metaPayload.licenseFileName = license_file_name;
   if (license_file_type) metaPayload.licenseFileType = license_file_type;
   if (license_uploaded_at) metaPayload.licenseUploadedAt = license_uploaded_at;
@@ -8110,6 +8127,23 @@ function stripMitraLicenseFileColumns(row: Record<string, any>): Record<string, 
       ? `${cleanAddress}\n${MITRA_META_START}${JSON.stringify(metaPayload)}${MITRA_META_END}`
       : cleanAddress
   };
+}
+
+function isMitraMissingExtendedColumnError(error: { message?: string; code?: string } | null): boolean {
+  if (!error) return false;
+  const msgLower = String(error.message || '').toLowerCase();
+  return (
+    msgLower.includes('license_file') ||
+    msgLower.includes('license_uploaded_at') ||
+    msgLower.includes('validation_status') ||
+    msgLower.includes('registration_source') ||
+    msgLower.includes('validated_') ||
+    msgLower.includes('rejection_reason') ||
+    msgLower.includes('does not exist') ||
+    msgLower.includes('schema cache') ||
+    error.code === 'PGRST204' ||
+    error.code === '42703'
+  );
 }
 
 export function supabaseRowToMitra(row: Record<string, any>): Mitra {
@@ -8353,10 +8387,13 @@ export async function verifyMitraLoginFromSupabase(
 
 export async function syncMitraToSupabase(
   mitra: Mitra,
-  timeoutMs = 8000
+  timeoutMs = 25000,
+  options?: { fallbackFileUrl?: string }
 ): Promise<{
   success: boolean;
   needsTableSetup?: boolean;
+  usedLegacyFallback?: boolean;
+  usedMetadataOnlyFallback?: boolean;
   isDemo?: boolean;
   error?: string;
 }> {
@@ -8375,53 +8412,68 @@ export async function syncMitraToSupabase(
 
   const { mitraTable } = getSupabaseConfig();
   const tableName = mitraTable || DEFAULT_MITRA_TABLE;
-  const row = mitraToSupabaseRow(mitra);
+  const fullRow = mitraToSupabaseRow(mitra);
+  const fallbackFileUrl =
+    options?.fallbackFileUrl ||
+    (mitra.licenseFileUrl ? `/api/mitra-registrations/${encodeURIComponent(mitra.id)}/file` : undefined);
 
-  try {
+  const runUpsertWithTimeout = async (
+    payloadRow: Record<string, any>,
+    ms: number
+  ): Promise<{ error: { message: string; code?: string } | null }> => {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) => {
       timeoutHandle = setTimeout(() => {
         resolve({ error: { message: `Timeout menyimpan data mitra ke ${tableName}` } });
-      }, timeoutMs);
+      }, ms);
     });
-
     const upsertPromise = client
       .from(tableName)
-      .upsert(row, { onConflict: 'id' })
+      .upsert(payloadRow, { onConflict: 'id' })
       .select('id')
       .limit(1);
-
     const result = await Promise.race([upsertPromise, timeoutPromise]);
     if (timeoutHandle) clearTimeout(timeoutHandle);
+    return result as { error: { message: string; code?: string } | null };
+  };
 
-    const { error } = result as { error: { message: string; code?: string } | null };
-    if (error) {
-      const msgLower = (error.message || '').toLowerCase();
-      if (
-        msgLower.includes('license_file') ||
-        msgLower.includes('license_uploaded_at') ||
-        msgLower.includes('validation_status') ||
-        msgLower.includes('registration_source') ||
-        msgLower.includes('validated_') ||
-        msgLower.includes('rejection_reason') ||
-        error.code === 'PGRST204' ||
-        error.code === '42703'
-      ) {
-        const retryRes = await client
-          .from(tableName)
-          .upsert(stripMitraLicenseFileColumns(row), { onConflict: 'id' })
-          .select('id')
-          .limit(1);
-        if (!retryRes.error) {
-          return { success: true };
-        }
+  try {
+    let lastError: { message: string; code?: string } | null = null;
+
+    // Tier 1: Full columns (skip directly to Tier 2 if we already know this Supabase table uses legacy columns)
+    if (!mitraTableUsesLegacySchema) {
+      const res1 = await runUpsertWithTimeout(fullRow, timeoutMs);
+      if (!res1.error) {
+        return { success: true };
       }
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      console.warn(`[Supabase Master Mitra] Upsert error (${tableName}):`, error.message);
-      return { success: false, needsTableSetup, error: error.message };
+      lastError = res1.error;
+      if (isMitraMissingExtendedColumnError(res1.error)) {
+        mitraTableUsesLegacySchema = true;
+      }
     }
 
-    return { success: true };
+    // Tier 2: Legacy columns + inline MITRA_META (auto-uses fallbackFileUrl if file > 900KB base64)
+    const legacyRow = stripMitraLicenseFileColumns(fullRow, { fallbackFileUrl });
+    const res2 = await runUpsertWithTimeout(legacyRow, timeoutMs);
+    if (!res2.error) {
+      return { success: true, usedLegacyFallback: true };
+    }
+    lastError = res2.error;
+
+    // Tier 3: Ultra-lightweight metadata-only fallback (guarantees registration NEVER drops on large PDF / slow mobile network)
+    const compactRow = stripMitraLicenseFileColumns(fullRow, {
+      omitLargeFileData: true,
+      fallbackFileUrl
+    });
+    const res3 = await runUpsertWithTimeout(compactRow, 15000);
+    if (!res3.error) {
+      return { success: true, usedLegacyFallback: true, usedMetadataOnlyFallback: true };
+    }
+    lastError = res3.error;
+
+    const needsTableSetup = isMissingTableOrRlsError(lastError.message, lastError.code);
+    console.warn(`[Supabase Master Mitra] Upsert error (${tableName}):`, lastError.message);
+    return { success: false, needsTableSetup, error: lastError.message };
   } catch (err: any) {
     console.warn('[Supabase Master Mitra] Upsert exception:', err);
     return { success: false, error: err?.message || String(err) };
@@ -8430,7 +8482,7 @@ export async function syncMitraToSupabase(
 
 export async function seedMitraToSupabase(
   mitraList: Mitra[],
-  timeoutMs = 8000
+  timeoutMs = 20000
 ): Promise<{
   success: boolean;
   count: number;
@@ -8454,49 +8506,68 @@ export async function seedMitraToSupabase(
 
   const { mitraTable } = getSupabaseConfig();
   const tableName = mitraTable || DEFAULT_MITRA_TABLE;
-  const rows = valid.map(mitraToSupabaseRow);
+  const fullRows = valid.map(mitraToSupabaseRow);
 
-  try {
+  const runBatchWithTimeout = async (
+    batchRows: Record<string, any>[]
+  ): Promise<{ error: { message: string; code?: string } | null }> => {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) => {
       timeoutHandle = setTimeout(() => {
         resolve({ error: { message: `Timeout menyemai data mitra ke ${tableName}` } });
       }, timeoutMs);
     });
-
-    const upsertPromise = client
-      .from(tableName)
-      .upsert(rows, { onConflict: 'id' });
-
+    const upsertPromise = client.from(tableName).upsert(batchRows, { onConflict: 'id' });
     const result = await Promise.race([upsertPromise, timeoutPromise]);
     if (timeoutHandle) clearTimeout(timeoutHandle);
+    return result as { error: { message: string; code?: string } | null };
+  };
 
-    const { error } = result as { error: { message: string; code?: string } | null };
-    if (error) {
-      const msgLower = (error.message || '').toLowerCase();
-      if (
-        msgLower.includes('license_file') ||
-        msgLower.includes('license_uploaded_at') ||
-        msgLower.includes('validation_status') ||
-        msgLower.includes('registration_source') ||
-        msgLower.includes('validated_') ||
-        msgLower.includes('rejection_reason') ||
-        error.code === 'PGRST204' ||
-        error.code === '42703'
-      ) {
-        const retryRes = await client
-          .from(tableName)
-          .upsert(rows.map(stripMitraLicenseFileColumns), { onConflict: 'id' });
-        if (!retryRes.error) {
-          return { success: true, count: rows.length };
-        }
+  try {
+    let lastError: { message: string; code?: string } | null = null;
+
+    if (!mitraTableUsesLegacySchema) {
+      const res1 = await runBatchWithTimeout(fullRows);
+      if (!res1.error) {
+        return { success: true, count: fullRows.length };
       }
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      console.warn(`[Supabase Master Mitra] Seed error (${tableName}):`, error.message);
-      return { success: false, count: 0, needsTableSetup, error: error.message };
+      lastError = res1.error;
+      if (isMitraMissingExtendedColumnError(res1.error)) {
+        mitraTableUsesLegacySchema = true;
+      }
     }
 
-    return { success: true, count: rows.length };
+    const legacyRows = fullRows.map((r) =>
+      stripMitraLicenseFileColumns(r, {
+        fallbackFileUrl: r.license_file_url
+          ? `/api/mitra-registrations/${encodeURIComponent(String(r.id || ''))}/file`
+          : undefined
+      })
+    );
+    const res2 = await runBatchWithTimeout(legacyRows);
+    if (!res2.error) {
+      return { success: true, count: legacyRows.length };
+    }
+    lastError = res2.error;
+
+    // Compact metadata-only fallback if batch payload too big
+    const compactRows = fullRows.map((r) =>
+      stripMitraLicenseFileColumns(r, {
+        omitLargeFileData: true,
+        fallbackFileUrl: r.license_file_url
+          ? `/api/mitra-registrations/${encodeURIComponent(String(r.id || ''))}/file`
+          : undefined
+      })
+    );
+    const res3 = await runBatchWithTimeout(compactRows);
+    if (!res3.error) {
+      return { success: true, count: compactRows.length };
+    }
+    lastError = res3.error;
+
+    const needsTableSetup = isMissingTableOrRlsError(lastError.message, lastError.code);
+    console.warn(`[Supabase Master Mitra] Seed error (${tableName}):`, lastError.message);
+    return { success: false, count: 0, needsTableSetup, error: lastError.message };
   } catch (err: any) {
     console.warn('[Supabase Master Mitra] Seed exception:', err);
     return { success: false, count: 0, error: err?.message || String(err) };
@@ -10794,11 +10865,12 @@ export async function fetchOpnameRecordsPaginatedFromSupabase(params: {
 
 export async function syncOpnameRecordToSupabase(
   rec: StockOpnameRecord,
-  timeoutMs = 8000
+  timeoutMs = 20000
 ): Promise<{
   success: boolean;
   needsTableSetup?: boolean;
   isDemo?: boolean;
+  skippedAlreadyExists?: boolean;
   error?: string;
 }> {
   if (isDemoMode()) return { success: false, isDemo: true };
@@ -10820,44 +10892,78 @@ export async function syncOpnameRecordToSupabase(
     };
   }
 
-  const row = opnameRecordToSupabaseRow(rec);
-  try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({ error: { message: `Timeout menyimpan riwayat opname ke ${tableName}` } });
-      }, timeoutMs);
-    });
+  const cleanId = String(rec.id).trim();
+  const isPendingWrite = isOpnameRecordPending(rec);
 
-    const upsertPromise = client
-      .from(tableName)
-      .upsert(row, { onConflict: 'id' })
-      .select('id')
-      .limit(1);
-
-    const result = await Promise.race([upsertPromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-
-    const { error } = result as { error: { message: string; code?: string } | null };
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      if (needsTableSetup) missingTablesInSession.add(tableName);
-      console.warn(`[Supabase Riwayat Opname] Upsert error (${tableName}):`, error.message);
-      return { success: false, needsTableSetup, error: error.message };
+  // Guard anti-regresi di sisi server: sebelum menulis ajuan PENDING_VERIFICATION,
+  // cek apakah ID ini sudah ada di Supabase (terutama jika sudah APPROVED/REJECTED oleh APJ).
+  // Jika sudah ada, JANGAN pernah menimpa balik menjadi PENDING_VERIFICATION!
+  if (isPendingWrite) {
+    try {
+      const { data: existingRows, error: checkErr } = await client
+        .from(tableName)
+        .select('id, notes')
+        .eq('id', cleanId)
+        .limit(1);
+      if (!checkErr && Array.isArray(existingRows) && existingRows.length > 0) {
+        return { success: true, skippedAlreadyExists: true };
+      }
+    } catch {
+      // Lanjutkan upsert normal jika pengecekan pre-check gagal jaringan
     }
-
-    return { success: true };
-  } catch (err: any) {
-    return { success: false, error: err?.message || String(err) };
   }
+
+  const row = opnameRecordToSupabaseRow(rec);
+  const maxAttempts = isPendingWrite ? 1 : 2; // Keputusan APJ (APPROVED/REJECTED) otomatis retry 1x jika timeout sesaat
+  let lastError: string | undefined;
+  let lastNeedsTableSetup = false;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({ error: { message: `Timeout menyimpan riwayat opname ke ${tableName}` } });
+        }, timeoutMs);
+      });
+
+      const upsertPromise = client
+        .from(tableName)
+        .upsert(row, { onConflict: 'id' })
+        .select('id')
+        .limit(1);
+
+      const result = await Promise.race([upsertPromise, timeoutPromise]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+
+      const { error } = result as { error: { message: string; code?: string } | null };
+      if (!error) {
+        return { success: true };
+      }
+
+      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+      if (needsTableSetup) {
+        missingTablesInSession.add(tableName);
+        lastNeedsTableSetup = true;
+        return { success: false, needsTableSetup: true, error: error.message };
+      }
+      lastError = error.message;
+      console.warn(`[Supabase Riwayat Opname] Upsert error (${tableName}, attempt ${attempt}/${maxAttempts}):`, error.message);
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+    }
+  }
+
+  return { success: false, needsTableSetup: lastNeedsTableSetup, error: lastError };
 }
 
 export async function seedOpnameRecordsToSupabase(
   records: StockOpnameRecord[],
-  timeoutMs = 10000
+  timeoutMs = 25000
 ): Promise<{
   success: boolean;
   count: number;
+  skippedCount?: number;
   needsTableSetup?: boolean;
   isDemo?: boolean;
   error?: string;
@@ -10881,7 +10987,50 @@ export async function seedOpnameRecordsToSupabase(
     };
   }
 
-  const rows = valid.map(opnameRecordToSupabaseRow);
+  // Guard anti-regresi batch: untuk semua record berstatus PENDING_VERIFICATION,
+  // periksa dulu di Supabase apakah ID-nya sudah ada (termasuk yang sudah APPROVED/REJECTED oleh APJ).
+  // Record PENDING yang sudah ada di cloud dilewati agar TIDAK PERNAH menimpa verifikasi APJ!
+  const pendingIds = valid
+    .filter((r) => isOpnameRecordPending(r))
+    .map((r) => String(r.id).trim())
+    .filter(Boolean);
+
+  const existingRemotePendingOrTerminalIds = new Set<string>();
+  if (pendingIds.length > 0) {
+    try {
+      for (let i = 0; i < pendingIds.length; i += 100) {
+        const chunk = pendingIds.slice(i, i + 100);
+        const { data: existingRows, error: checkErr } = await client
+          .from(tableName)
+          .select('id, notes')
+          .in('id', chunk);
+        if (!checkErr && Array.isArray(existingRows)) {
+          existingRows.forEach((row: any) => {
+            const rid = String(row?.id || '').trim();
+            if (rid) existingRemotePendingOrTerminalIds.add(rid);
+          });
+        }
+      }
+    } catch {
+      // Jika pre-check gagal, lanjutkan dengan aman untuk record non-pending saja;
+      // record pending akan tetap aman karena caller sudah memfilter terhadap remoteClean
+    }
+  }
+
+  const safeToUpload = valid.filter((r) => {
+    const cleanId = String(r.id).trim();
+    if (isOpnameRecordPending(r) && existingRemotePendingOrTerminalIds.has(cleanId)) {
+      return false;
+    }
+    return true;
+  });
+
+  const skippedCount = valid.length - safeToUpload.length;
+  if (safeToUpload.length === 0) {
+    return { success: true, count: 0, skippedCount };
+  }
+
+  const rows = safeToUpload.map(opnameRecordToSupabaseRow);
   try {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) => {
@@ -10898,12 +11047,12 @@ export async function seedOpnameRecordsToSupabase(
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
-      return { success: false, count: 0, needsTableSetup, error: error.message };
+      return { success: false, count: 0, skippedCount, needsTableSetup, error: error.message };
     }
 
-    return { success: true, count: rows.length };
+    return { success: true, count: rows.length, skippedCount };
   } catch (err: any) {
-    return { success: false, count: 0, error: err?.message || String(err) };
+    return { success: false, count: 0, skippedCount, error: err?.message || String(err) };
   }
 }
 

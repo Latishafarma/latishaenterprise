@@ -15,6 +15,7 @@ const FACILITY_PROFILE_FILE = path.resolve(__dirname, 'facility-profile.json');
 const PROMO_DISCOUNT_FILE = path.resolve(__dirname, 'promo-discount.json');
 const PATIENT_LIVE_CHAT_FILE = path.resolve(__dirname, 'patient-live-chat.json');
 const PUBLIC_CHAT_CONTEXT_FILE = path.resolve(__dirname, 'public-chat-context.json');
+const MITRA_REGISTRATIONS_FILE = path.resolve(__dirname, 'mitra-registrations.json');
 
 // Latisha Farma - Single-Tenant Server Configuration
 
@@ -276,6 +277,30 @@ function writeStoredPromoDiscountData(data: StoredPromoDiscountData) {
   }
 }
 
+function readStoredMitraRegistrations(): { items: any[]; updatedAt?: number } {
+  try {
+    if (fs.existsSync(MITRA_REGISTRATIONS_FILE)) {
+      const raw = fs.readFileSync(MITRA_REGISTRATIONS_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      return {
+        items: Array.isArray(parsed?.items) ? parsed.items : [],
+        updatedAt: parsed?.updatedAt
+      };
+    }
+  } catch (err) {
+    console.warn('Failed to read mitra-registrations.json:', err);
+  }
+  return { items: [] };
+}
+
+function writeStoredMitraRegistrations(data: { items: any[]; updatedAt?: number }) {
+  try {
+    fs.writeFileSync(MITRA_REGISTRATIONS_FILE, JSON.stringify(data), 'utf-8');
+  } catch (err) {
+    console.warn('Failed to write mitra-registrations.json:', err);
+  }
+}
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
@@ -285,6 +310,7 @@ async function startServer() {
   let memoryFacilityData: StoredFacilityData = readStoredFacilityData();
   let memoryPromoDiscountData: StoredPromoDiscountData = readStoredPromoDiscountData();
   let memoryPublicChatContext: StoredPublicChatContext = readStoredPublicChatContext();
+  let memoryMitraRegistrations: { items: any[]; updatedAt?: number } = readStoredMitraRegistrations();
   const getFacilityProfile = (): StoredFacilityData => memoryFacilityData;
   const getPromoData = (): StoredPromoDiscountData => memoryPromoDiscountData;
   const getPublicContext = (): StoredPublicChatContext => memoryPublicChatContext;
@@ -473,6 +499,117 @@ async function startServer() {
       res.json({ ok: true, updatedAt: nextPromo.updatedAt });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to save promo & discount data' });
+    }
+  });
+
+  // API Route: Portal Mitra Registration Backup Bridge (guarantees zero dropped registrations + large PDF file serving)
+  app.get('/api/mitra-registrations', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      items: Array.isArray(memoryMitraRegistrations.items) ? memoryMitraRegistrations.items : [],
+      updatedAt: memoryMitraRegistrations.updatedAt || Date.now()
+    });
+  });
+
+  app.post('/api/mitra-registrations', (req, res) => {
+    try {
+      const incoming = req.body?.mitra;
+      const cleanId = String(incoming?.id || '').trim();
+      const cleanName = String(incoming?.name || '').trim();
+      const cleanPhone = String(incoming?.phone || '').trim();
+      const cleanLicenseNo = String(incoming?.licenseNo || '').trim();
+      const cleanAddress = String(incoming?.address || '').trim();
+
+      if (!cleanId || !/^[A-Za-z0-9_-]{3,80}$/.test(cleanId)) {
+        return res.status(400).json({ ok: false, error: 'ID Mitra tidak valid.' });
+      }
+      if (!cleanName || !cleanPhone || !cleanLicenseNo || !cleanAddress) {
+        return res.status(400).json({ ok: false, error: 'Data wajib pendaftaran mitra belum lengkap.' });
+      }
+
+      const rawFileUrl = typeof incoming?.licenseFileUrl === 'string' ? incoming.licenseFileUrl.trim() : '';
+      if (rawFileUrl.length > 5_000_000) {
+        return res.status(413).json({ ok: false, error: 'Ukuran file izin melebihi batas maksimal server.' });
+      }
+
+      const sanitizedRecord = {
+        id: cleanId,
+        name: cleanName.slice(0, 255),
+        phone: cleanPhone.slice(0, 80),
+        licenseNo: cleanLicenseNo.slice(0, 150),
+        ...(rawFileUrl ? { licenseFileUrl: rawFileUrl } : {}),
+        ...(incoming?.licenseFileName ? { licenseFileName: String(incoming.licenseFileName).slice(0, 255) } : {}),
+        ...(incoming?.licenseFileType ? { licenseFileType: String(incoming.licenseFileType).slice(0, 100) } : {}),
+        ...(incoming?.licenseUploadedAt ? { licenseUploadedAt: String(incoming.licenseUploadedAt).slice(0, 60) } : {}),
+        address: cleanAddress.slice(0, 1000),
+        category: String(incoming?.category || 'Klinik Pratama').slice(0, 100),
+        picName: String(incoming?.picName || '').trim().slice(0, 255),
+        createdAt: String(incoming?.createdAt || new Date().toISOString().split('T')[0]).slice(0, 30),
+        validationStatus:
+          incoming?.validationStatus === 'Pending' ||
+          incoming?.validationStatus === 'Ditolak' ||
+          incoming?.validationStatus === 'Tervalidasi'
+            ? incoming.validationStatus
+            : 'Pending',
+        registrationSource: incoming?.registrationSource === 'PORTAL_MITRA' ? 'PORTAL_MITRA' : 'ADMIN',
+        ...(incoming?.validatedAt ? { validatedAt: String(incoming.validatedAt).slice(0, 60) } : {}),
+        ...(incoming?.validatedBy ? { validatedBy: String(incoming.validatedBy).slice(0, 150) } : {}),
+        ...(incoming?.rejectionReason ? { rejectionReason: String(incoming.rejectionReason).slice(0, 500) } : {})
+      };
+
+      const existingItems = Array.isArray(memoryMitraRegistrations.items) ? memoryMitraRegistrations.items : [];
+      const nextItems = [
+        sanitizedRecord,
+        ...existingItems.filter((item: any) => String(item?.id || '').trim() !== cleanId)
+      ].slice(0, 300);
+
+      memoryMitraRegistrations = { items: nextItems, updatedAt: Date.now() };
+      writeStoredMitraRegistrations(memoryMitraRegistrations);
+
+      const fileUrl = rawFileUrl ? `/api/mitra-registrations/${encodeURIComponent(cleanId)}/file` : undefined;
+      res.json({ ok: true, id: cleanId, fileUrl, updatedAt: memoryMitraRegistrations.updatedAt });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed to save mitra registration' });
+    }
+  });
+
+  app.get('/api/mitra-registrations/:id/file', (req, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const found = (memoryMitraRegistrations.items || []).find(
+        (item: any) => String(item?.id || '').trim() === targetId
+      );
+      const dataUrl = typeof found?.licenseFileUrl === 'string' ? found.licenseFileUrl : '';
+      if (!dataUrl || !dataUrl.startsWith('data:')) {
+        return res.status(404).send('File izin mitra tidak ditemukan.');
+      }
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1) return res.status(404).send('Format file tidak valid.');
+      const header = dataUrl.slice(0, commaIdx);
+      const base64 = dataUrl.slice(commaIdx + 1);
+      const mimeMatch = header.match(/data:([^;]+)/i);
+      const mime = mimeMatch?.[1] || found?.licenseFileType || 'application/octet-stream';
+      const allowedMimes = new Set(['application/pdf', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+      const safeMime = allowedMimes.has(mime.toLowerCase()) ? mime : 'application/octet-stream';
+      const buf = Buffer.from(base64, 'base64');
+      res.setHeader('Content-Type', safeMime);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.send(buf);
+    } catch {
+      res.status(500).send('Gagal memuat file izin mitra.');
+    }
+  });
+
+  app.delete('/api/mitra-registrations/:id', (req, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const existingItems = Array.isArray(memoryMitraRegistrations.items) ? memoryMitraRegistrations.items : [];
+      const nextItems = existingItems.filter((item: any) => String(item?.id || '').trim() !== targetId);
+      memoryMitraRegistrations = { items: nextItems, updatedAt: Date.now() };
+      writeStoredMitraRegistrations(memoryMitraRegistrations);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed to delete mitra registration' });
     }
   });
 

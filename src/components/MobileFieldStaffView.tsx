@@ -70,6 +70,7 @@ import {
   normalizeOpnameRefKey
 } from '../utils/opnameReportHelper';
 import {
+  buildPendingOpnameMedicineMap,
   detectHppAnomalies,
   isOpnameRecordApproved
 } from '../utils/opnameVerificationHelper';
@@ -873,6 +874,14 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
   // Gate every input/mutation handler by session active status & 10-item quota (applies to ALL officers incl. APJ/Owner)
   const canModifyMedicineInSession = (medId: string): boolean => {
+    if (!isOwnerAdmin && pendingOpnameMedicineMap[medId]) {
+      const pInfo = pendingOpnameMedicineMap[medId];
+      setMobileScanBanner({
+        type: 'warning',
+        text: `Obat ini sudah diajukan SO oleh ${pInfo.petugas} (${pInfo.date} ${pInfo.time}) dan sedang menunggu verifikasi APJ/Owner. Tidak perlu SO ulang.`
+      });
+      return false;
+    }
     if (effectiveSessionStatus === 'IDLE') {
       setMobileScanBanner({
         type: 'warning',
@@ -1313,7 +1322,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
     stockMutations
       .filter((m) => {
-        if (m.type !== 'STOK_OPNAME') return false;
+        if (m.type !== 'STOK_OPNAME' && m.type !== 'STOK_AWAL') return false;
         const refKey = normalizeOpnameRefKey(m.refNo);
         return !refKey || !cancelledRefsSet.has(refKey);
       })
@@ -1334,6 +1343,14 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
     return map;
   }, [opnameRecords, stockMutations, fourMonthsAgoStr]);
+
+  // Peta obat yang sudah diajukan SO dan sedang menunggu verifikasi APJ/Owner (mencegah SO ganda di Mobile)
+  const pendingOpnameMedicineMap = useMemo(() => {
+    return buildPendingOpnameMedicineMap(opnameRecords, {
+      deletedIdsSet: getDeletedIdsSet('opname_records'),
+      cancelledRefsSet: getCancelledOrDeletedOpnameRefsSet(stockMutations)
+    });
+  }, [opnameRecords, stockMutations]);
 
   const userOpnameStatus = useMemo(() => {
     const deletedIdsSet = getDeletedIdsSet('opname_records');
@@ -1432,7 +1449,9 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       const opnamedInLast4Months = Boolean(medHistory?.opnamedInLast4Months);
       const lastOpnameDate = medHistory?.lastOpnameDate || '';
       const lastOpnamePetugas = medHistory?.lastPetugas || '';
-      const isOpnamed4MonthsOrSession = hasCounted || opnamedInLast4Months;
+      const pendingVerificationInfo = pendingOpnameMedicineMap[med.id];
+      const hasPendingVerification = Boolean(pendingVerificationInfo);
+      const isOpnamed4MonthsOrSession = hasCounted || opnamedInLast4Months || hasPendingVerification;
 
       const rawParsedPhysical = hasCounted ? reconciliation.rawPhysicalTotal : systemStock;
       const parsedPhysical = hasCounted ? reconciliation.effectivePhysicalTotal : systemStock;
@@ -1498,6 +1517,8 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         liveSales,
         hasCounted,
         opnamedInLast4Months,
+        hasPendingVerification,
+        pendingVerificationInfo,
         isOpnamed4MonthsOrSession,
         lastOpnameDate,
         lastOpnamePetugas,
@@ -1525,7 +1546,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         status
       };
     });
-  }, [combinedMobileMedicines, mobileCounts, liveSalesMap, medicineOpnameHistoryMap]);
+  }, [combinedMobileMedicines, mobileCounts, liveSalesMap, medicineOpnameHistoryMap, pendingOpnameMedicineMap]);
 
   const priorityNegativeOpnameCount = useMemo(
     () => reconciledItems.filter((item) => (Number(item.systemStock) || 0) < 0).length,
@@ -1660,8 +1681,13 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     };
   }, [medicines.length, reconciledItems, remoteOpnameActivities]);
 
+  const isPostingMobileOpnameRef = useRef(false);
+
   // Execute Posting Opname from Mobile (with Multi-Batch, FEFO, HPP update, Case B Post-Count Auto-Sync & Session Reset)
   const handleExecutePostingOpname = () => {
+    if (isPostingMobileOpnameRef.current) return;
+    isPostingMobileOpnameRef.current = true;
+    try {
     if (!onApplyStockOpname) {
       setMobileScanBanner({
         type: 'warning',
@@ -1670,11 +1696,20 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       return;
     }
 
-    const countedItems = reconciledItems.filter((i) => i.hasCounted || i.hasHppModified);
+    const rawCountedItems = reconciledItems.filter((i) => i.hasCounted || i.hasHppModified);
+    const countedItems = isOwnerAdmin
+      ? rawCountedItems
+      : rawCountedItems.filter((i) => !pendingOpnameMedicineMap[i.id]);
+    const skippedPendingCount = rawCountedItems.length - countedItems.length;
+
     if (countedItems.length === 0) {
+      setShowPostingConfirmModal(false);
       setMobileScanBanner({
         type: 'warning',
-        text: 'Belum ada item obat yang dihitung, diubah HPP-nya, atau diubah Batch/ED-nya.'
+        text:
+          skippedPendingCount > 0
+            ? `${skippedPendingCount} obat yang dipilih sudah ada di antrean Verifikasi APJ/Owner sehingga tidak diajukan ganda.`
+            : 'Belum ada item obat yang dihitung, diubah HPP-nya, atau diubah Batch/ED-nya.'
       });
       return;
     }
@@ -1760,6 +1795,11 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     setTimeout(() => {
       setPostingSuccessMessage(null);
     }, 6000);
+    } finally {
+      window.setTimeout(() => {
+        isPostingMobileOpnameRef.current = false;
+      }, 1200);
+    }
   };
 
   // Barcode scan handler for Mobile Opname & Cek Stok (Camera & HID Physical Scanner)
@@ -2742,7 +2782,15 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                         {/* Status Badge */}
                         <div className="shrink-0">
                           {!isCounted ? (
-                            med.opnamedInLast4Months ? (
+                            med.hasPendingVerification ? (
+                              <span
+                                className="text-[10px] bg-violet-100 text-violet-900 border border-violet-300 px-2 py-0.5 rounded-full font-bold flex items-center gap-1"
+                                title={`Diajukan oleh ${med.pendingVerificationInfo?.petugas} (${med.pendingVerificationInfo?.time || med.pendingVerificationInfo?.date})`}
+                              >
+                                <Clock className="w-3 h-3" />
+                                Menunggu APJ
+                              </span>
+                            ) : med.opnamedInLast4Months ? (
                               <span className="text-[10px] bg-sky-100 text-sky-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
                                 <Check className="w-3 h-3" />
                                 Sudah Opname

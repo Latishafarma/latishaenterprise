@@ -74,9 +74,14 @@ import {
   saveLocalMedicineInitialStockMeta
 } from './utils/initialStockMeta';
 import {
-   getMedicineMasterHppBesar,
+  buildPendingOpnameMedicineMap,
+  getMedicineMasterHppBesar,
   isOpnameRecordApproved,
-  reconcilePendingItemAgainstLiveMedicine
+  isTerminalOpnameRecord,
+  mergeOpnameRecordsMonotonic,
+  reconcilePendingItemAgainstLiveMedicine,
+  resolveAuthoritativeOpnameRecord,
+  shouldSkipLocalOpnameUpload
 } from './utils/opnameVerificationHelper';
 import { syncStoredMedicationLabelWithPrescription } from './utils/medicationLabelHelper';
 
@@ -551,7 +556,13 @@ import {
   saveStaffListLocally
 } from './utils/staffRegistrationHelper';
 import { buildPortalUrl } from './utils/portalUrlHelper';
-import { cacheMitraLicenseFile, getCachedMitraLicenseFile } from './utils/mitraLicenseFile';
+import {
+  cacheMitraLicenseFile,
+  getCachedMitraLicenseFile,
+  saveMitraToServerBridge,
+  fetchMitraFromServerBridge,
+  deleteMitraFromServerBridge
+} from './utils/mitraLicenseFile';
 
 const stripTitles = (name: string): string => {
   return name
@@ -2511,7 +2522,13 @@ export default function App() {
           return next;
         });
       } else if (msg.type === 'MITRA_DELETE' && msg.id) {
-        setMitraList((prev) => prev.filter((m) => m.id !== msg.id));
+        const cleanDelId = String(msg.id).trim();
+        markIdsDeleted('mitra', [cleanDelId]);
+        setMitraList((prev) => {
+          const next = prev.filter((m) => m.id !== cleanDelId);
+          persistMitraListNow(next);
+          return next;
+        });
       }
     };
 
@@ -2705,9 +2722,14 @@ export default function App() {
             break;
           case 'latisha_stock_opname_records':
             if (Array.isArray(parsed)) {
-              opnameRecordsRef.current = parsed;
-              markSynced(parsed);
-              setOpnameRecords(parsed);
+              const deletedOpnSet = getDeletedIdsSet('opname_records');
+              const cleanIncoming = parsed.filter(
+                (r: StockOpnameRecord) => r?.id && !deletedOpnSet.has(String(r.id).trim())
+              );
+              const mergedOpn = mergeOpnameRecordsMonotonic(opnameRecordsRef.current, cleanIncoming);
+              opnameRecordsRef.current = mergedOpn;
+              markSynced(mergedOpn);
+              setOpnameRecords(mergedOpn);
             }
             break;
           case 'latisha_schedules':
@@ -4069,18 +4091,37 @@ export default function App() {
         const remoteClean = remoteAll.filter(
           (r) => r.id && !isDemoOpnameRecordId(r.id) && !deletedOpnameSet.has(String(r.id).trim())
         );
-        const remoteIds = new Set(remoteClean.map((r) => String(r.id).trim()));
+        const remoteById = new Map<string, StockOpnameRecord>();
+        remoteClean.forEach((r) => {
+          const cid = String(r.id).trim();
+          remoteById.set(cid, resolveAuthoritativeOpnameRecord(remoteById.get(cid), r));
+        });
         const syncedOnceBefore = hasCompletedInitialCloudSync('opname_records');
 
         const localValid = opnameRecordsRef.current.filter(
           (r) => r.id && !isDemoOpnameRecordId(r.id) && !deletedOpnameSet.has(String(r.id).trim())
         );
+
+        // Bersihkan antrean pendingSync lokal untuk ID yang sudah ada di cloud (terutama yang sudah
+        // APPROVED / REJECTED oleh APJ) agar tidak pernah di-upload ulang & menimpa verifikasi APJ!
+        const stalePendingIdsToClear: string[] = [];
         const localToUpload = localValid.filter((r) => {
           const cleanId = String(r.id).trim();
-          if (pendingSyncOpnameSet.has(cleanId)) return true;
-          if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
+          const remoteMatch = remoteById.get(cleanId);
+          if (pendingSyncOpnameSet.has(cleanId)) {
+            if (shouldSkipLocalOpnameUpload(r, remoteMatch)) {
+              stalePendingIdsToClear.push(cleanId);
+              return false;
+            }
+            return true;
+          }
+          if (!syncedOnceBefore && !remoteMatch) return true;
           return false;
         });
+
+        if (stalePendingIdsToClear.length > 0) {
+          confirmCloudSync('opname_records', stalePendingIdsToClear);
+        }
 
         if (localToUpload.length > 0) {
           seedOpnameRecordsToSupabase(localToUpload)
@@ -4095,12 +4136,17 @@ export default function App() {
             .catch(() => {});
         }
 
-        const map = new Map<string, StockOpnameRecord>();
-        remoteClean.forEach((r) => map.set(String(r.id).trim(), r));
+        const map = new Map<string, StockOpnameRecord>(remoteById);
         localToUpload.forEach((r) => {
           const cleanId = String(r.id).trim();
-          if (!map.has(cleanId) || pendingSyncOpnameSet.has(cleanId)) {
-            map.set(cleanId, r);
+          map.set(cleanId, resolveAuthoritativeOpnameRecord(map.get(cleanId), r));
+        });
+        // Pastikan status terminal lokal (APPROVED/REJECTED yang baru diverifikasi APJ) tidak pernah
+        // mundur jika response fetch sempat mendahului commit APJ.
+        localValid.forEach((r) => {
+          const cleanId = String(r.id).trim();
+          if (isTerminalOpnameRecord(r) && map.has(cleanId)) {
+            map.set(cleanId, resolveAuthoritativeOpnameRecord(map.get(cleanId), r));
           }
         });
         const authoritative = Array.from(map.values()).sort((a, b) =>
@@ -4116,33 +4162,29 @@ export default function App() {
           const activeClient = getSupabaseClient();
           if (activeClient) activeClient.removeChannel(opnameChannelRef.current);
         }
+        const applyRealtimeOpnameRecord = (incomingRec: StockOpnameRecord) => {
+          const cleanId = String(incomingRec?.id || '').trim();
+          if (!cleanId || isDemoMode() || isDemoOpnameRecordId(cleanId)) return;
+          if (getDeletedIdsSet('opname_records').has(cleanId)) return;
+          // Begitu status terminal (APPROVED/REJECTED) diterima dari Supabase, hapus ID dari pendingSyncSet
+          // agar perangkat petugas tidak pernah mengirim ulang salinan PENDING_VERIFICATION lama.
+          if (isTerminalOpnameRecord(incomingRec)) {
+            confirmCloudSync('opname_records', [cleanId]);
+          }
+          setOpnameRecords((prev) => {
+            const existing = prev.find((r) => String(r.id).trim() === cleanId);
+            const resolved = resolveAuthoritativeOpnameRecord(existing, incomingRec);
+            const next = (existing
+              ? prev.map((r) => (String(r.id).trim() === cleanId ? resolved : r))
+              : [resolved, ...prev]
+            ).sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+            persistOpnameNow(next);
+            return next;
+          });
+        };
         opnameChannel = subscribeOpnameRecordsRealtime(
-          (newRec) => {
-            const cleanId = String(newRec?.id || '').trim();
-            if (!cleanId || isDemoMode() || isDemoOpnameRecordId(cleanId)) return;
-            if (getDeletedIdsSet('opname_records').has(cleanId)) return;
-            setOpnameRecords((prev) => {
-              const next = (prev.some((r) => String(r.id).trim() === cleanId)
-                ? prev.map((r) => (String(r.id).trim() === cleanId ? newRec : r))
-                : [newRec, ...prev]
-              ).sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
-              persistOpnameNow(next);
-              return next;
-            });
-          },
-          (updatedRec) => {
-            const cleanId = String(updatedRec?.id || '').trim();
-            if (!cleanId || isDemoMode() || isDemoOpnameRecordId(cleanId)) return;
-            if (getDeletedIdsSet('opname_records').has(cleanId)) return;
-            setOpnameRecords((prev) => {
-              const next = (prev.some((r) => String(r.id).trim() === cleanId)
-                ? prev.map((r) => (String(r.id).trim() === cleanId ? updatedRec : r))
-                : [updatedRec, ...prev]
-              ).sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
-              persistOpnameNow(next);
-              return next;
-            });
-          },
+          applyRealtimeOpnameRecord,
+          applyRealtimeOpnameRecord,
           (delId) => {
             const cleanId = String(delId || '').trim();
             if (!cleanId || isDemoMode()) return;
@@ -4958,7 +5000,10 @@ export default function App() {
           if (delRes.success) confirmCloudDeletes('mitra', [delId]);
         }
       }
-      const res = await fetchMitraFromSupabase();
+      const [res, bridgeItems] = await Promise.all([
+        fetchMitraFromSupabase(),
+        fetchMitraFromServerBridge()
+      ]);
       if (cancelledMitraEffect) return;
       if (!res.error && res.data !== null) {
         const deletedSet = getDeletedIdsSet('mitra');
@@ -4984,6 +5029,12 @@ export default function App() {
         const remoteClean = remoteAll.filter(
           (m) => m.id && !demoMitraIds.includes(m.id) && !deletedSet.has(String(m.id).trim())
         );
+        const bridgeClean: Mitra[] = (Array.isArray(bridgeItems) ? bridgeItems : []).filter(
+          (m: any) => m?.id && !demoMitraIds.includes(String(m.id)) && !deletedSet.has(String(m.id).trim())
+        );
+        const bridgeMap = new Map<string, Mitra>();
+        bridgeClean.forEach((m) => bridgeMap.set(String(m.id).trim(), m));
+
         const remoteIds = new Set(remoteClean.map((m) => String(m.id).trim()));
         const localValid = mitraListRef.current.filter(
           (m) => m.id && !demoMitraIds.includes(m.id) && !deletedSet.has(String(m.id).trim())
@@ -4991,19 +5042,24 @@ export default function App() {
         const localMitraMap = new Map<string, Mitra>();
         localValid.forEach((m) => localMitraMap.set(String(m.id).trim(), m));
 
+        const bridgeOnlyToUpload = bridgeClean.filter((m) => !remoteIds.has(String(m.id).trim()));
         const localToUpload = localValid.filter((m) => {
           const cleanId = String(m.id).trim();
           if (pendingSyncSet.has(cleanId)) return true;
           if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
           return false;
         });
-        if (localToUpload.length > 0 && !isDemoMode()) {
-          seedMitraToSupabase(localToUpload)
+        const allToUpload = [
+          ...localToUpload,
+          ...bridgeOnlyToUpload.filter((bm) => !localToUpload.some((lm) => lm.id === bm.id))
+        ];
+        if (allToUpload.length > 0 && !isDemoMode()) {
+          seedMitraToSupabase(allToUpload)
             .then((seedRes) => {
               if (seedRes.success) {
                 confirmCloudSync(
                   'mitra',
-                  localToUpload.map((m) => String(m.id).trim())
+                  allToUpload.map((m) => String(m.id).trim())
                 );
               }
             })
@@ -5013,12 +5069,17 @@ export default function App() {
         remoteClean.forEach((m) => {
           const cleanId = String(m.id).trim();
           const localMatch = localMitraMap.get(cleanId);
+          const bridgeMatch = bridgeMap.get(cleanId);
           const cached = getCachedMitraLicenseFile(cleanId);
-          const resolvedUrl = m.licenseFileUrl || localMatch?.licenseFileUrl || cached?.dataUrl;
-          const resolvedName = m.licenseFileName || localMatch?.licenseFileName || cached?.fileName;
-          const resolvedType = m.licenseFileType || localMatch?.licenseFileType || cached?.fileType;
-          const resolvedUploadedAt = m.licenseUploadedAt || localMatch?.licenseUploadedAt || cached?.uploadedAt;
-          if (resolvedUrl) {
+          const resolvedUrl =
+            m.licenseFileUrl || bridgeMatch?.licenseFileUrl || localMatch?.licenseFileUrl || cached?.dataUrl;
+          const resolvedName =
+            m.licenseFileName || bridgeMatch?.licenseFileName || localMatch?.licenseFileName || cached?.fileName;
+          const resolvedType =
+            m.licenseFileType || bridgeMatch?.licenseFileType || localMatch?.licenseFileType || cached?.fileType;
+          const resolvedUploadedAt =
+            m.licenseUploadedAt || bridgeMatch?.licenseUploadedAt || localMatch?.licenseUploadedAt || cached?.uploadedAt;
+          if (resolvedUrl && resolvedUrl.startsWith('data:')) {
             cacheMitraLicenseFile(cleanId, {
               dataUrl: resolvedUrl,
               fileName: resolvedName || 'izin-fasilitas',
@@ -5032,12 +5093,16 @@ export default function App() {
             licenseFileName: resolvedName,
             licenseFileType: resolvedType,
             licenseUploadedAt: resolvedUploadedAt,
-            validationStatus: m.validationStatus || localMatch?.validationStatus,
-            registrationSource: m.registrationSource || localMatch?.registrationSource,
-            validatedAt: m.validatedAt || localMatch?.validatedAt,
-            validatedBy: m.validatedBy || localMatch?.validatedBy,
-            rejectionReason: m.rejectionReason ?? localMatch?.rejectionReason
+            validationStatus: m.validationStatus || bridgeMatch?.validationStatus || localMatch?.validationStatus,
+            registrationSource: m.registrationSource || bridgeMatch?.registrationSource || localMatch?.registrationSource,
+            validatedAt: m.validatedAt || bridgeMatch?.validatedAt || localMatch?.validatedAt,
+            validatedBy: m.validatedBy || bridgeMatch?.validatedBy || localMatch?.validatedBy,
+            rejectionReason: m.rejectionReason ?? bridgeMatch?.rejectionReason ?? localMatch?.rejectionReason
           });
+        });
+        bridgeOnlyToUpload.forEach((m) => {
+          const cleanId = String(m.id).trim();
+          if (!map.has(cleanId)) map.set(cleanId, m);
         });
         localToUpload.forEach((m) => {
           const cleanId = String(m.id).trim();
@@ -5047,6 +5112,23 @@ export default function App() {
         setMitraList(authoritative);
         persistMitraListNow(authoritative);
         markInitialCloudSyncCompleted('mitra');
+      } else if (Array.isArray(bridgeItems) && bridgeItems.length > 0) {
+        const deletedSet = getDeletedIdsSet('mitra');
+        const bridgeClean: Mitra[] = bridgeItems.filter(
+          (m: any) => m?.id && !demoMitraIds.includes(String(m.id)) && !deletedSet.has(String(m.id).trim())
+        );
+        if (bridgeClean.length > 0) {
+          setMitraList((prev) => {
+            const merged = new Map<string, Mitra>();
+            prev.forEach((m) => merged.set(m.id, m));
+            bridgeClean.forEach((m) => {
+              if (!merged.has(m.id)) merged.set(m.id, m);
+            });
+            const next = Array.from(merged.values());
+            persistMitraListNow(next);
+            return next;
+          });
+        }
       }
     })();
 
@@ -12332,8 +12414,8 @@ export default function App() {
   };
 
   // Handlers: Mitra
-  const handleAddMitra = (m: Mitra) => {
-    if (m.id && m.licenseFileUrl) {
+  const handleAddMitra = (m: Mitra, options?: { alreadySyncedToCloud?: boolean }) => {
+    if (m.id && m.licenseFileUrl && m.licenseFileUrl.startsWith('data:')) {
       cacheMitraLicenseFile(m.id, {
         dataUrl: m.licenseFileUrl,
         fileName: m.licenseFileName || 'izin-fasilitas',
@@ -12361,9 +12443,12 @@ export default function App() {
         bc.close();
       }
     } catch {}
-    if (!isDemoActive && !isDemoMode()) {
+    if (!isDemoActive && !isDemoMode() && !options?.alreadySyncedToCloud) {
       markIdsPendingSync('mitra', [m.id]);
-      syncMitraToSupabase(m)
+      saveMitraToServerBridge(m)
+        .then((bridgeRes) =>
+          syncMitraToSupabase(m, 25000, { fallbackFileUrl: bridgeRes.fileUrl })
+        )
         .then((res) => {
           if (res.success) confirmCloudSync('mitra', [m.id]);
         })
@@ -12372,7 +12457,7 @@ export default function App() {
   };
 
   const handleUpdateMitra = (m: Mitra) => {
-    if (m.id && m.licenseFileUrl) {
+    if (m.id && m.licenseFileUrl && m.licenseFileUrl.startsWith('data:')) {
       cacheMitraLicenseFile(m.id, {
         dataUrl: m.licenseFileUrl,
         fileName: m.licenseFileName || 'izin-fasilitas',
@@ -12395,7 +12480,10 @@ export default function App() {
     } catch {}
     if (!isDemoActive && !isDemoMode()) {
       markIdsPendingSync('mitra', [m.id]);
-      syncMitraToSupabase(m)
+      saveMitraToServerBridge(m)
+        .then((bridgeRes) =>
+          syncMitraToSupabase(m, 25000, { fallbackFileUrl: bridgeRes.fileUrl })
+        )
         .then((res) => {
           if (res.success) confirmCloudSync('mitra', [m.id]);
         })
@@ -12414,7 +12502,15 @@ export default function App() {
       return next;
     });
     addAuditLog('Setup Mitra', `Hapus faskes mitra: ${found?.name || cleanId}`);
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel(getDemoBroadcastChannelName('latisha_mitra_channel'));
+        bc.postMessage({ type: 'MITRA_DELETE', id: cleanId });
+        bc.close();
+      }
+    } catch {}
     if (!isDemoActive && !isDemoMode()) {
+      deleteMitraFromServerBridge(cleanId).catch(() => {});
       deleteMitraFromSupabase(cleanId)
         .then((res) => {
           if (res.success) confirmCloudDeletes('mitra', [cleanId]);
@@ -12443,12 +12539,16 @@ export default function App() {
     const pendingDeleteIds = getPendingDeleteIds('mitra');
     if (pendingDeleteIds.length > 0) {
       for (const delId of pendingDeleteIds) {
+        deleteMitraFromServerBridge(delId).catch(() => {});
         const dRes = await deleteMitraFromSupabase(delId).catch(() => ({ success: false }));
         if (dRes.success) confirmCloudDeletes('mitra', [delId]);
       }
     }
 
-    const res = await fetchMitraFromSupabase();
+    const [res, bridgeItems] = await Promise.all([
+      fetchMitraFromSupabase(),
+      fetchMitraFromServerBridge()
+    ]);
     if (res.error) {
       return {
         success: false,
@@ -12466,29 +12566,41 @@ export default function App() {
     const stubbornIds = remoteAll.filter((m) => m.id && deletedSet.has(m.id)).map((m) => m.id);
     if (stubbornIds.length > 0) {
       await Promise.all(
-        stubbornIds.map((sid) =>
-          deleteMitraFromSupabase(sid)
+        stubbornIds.map((sid) => {
+          deleteMitraFromServerBridge(sid).catch(() => {});
+          return deleteMitraFromSupabase(sid)
             .then((dRes) => {
               if (dRes.success) confirmCloudDeletes('mitra', [sid]);
             })
-            .catch(() => {})
-        )
+            .catch(() => {});
+        })
       );
     }
 
     const remoteClean = remoteAll.filter(
       (m) => m.id && !demoMitraIds.includes(m.id) && !deletedSet.has(m.id)
     );
+    const bridgeClean: Mitra[] = (Array.isArray(bridgeItems) ? bridgeItems : []).filter(
+      (m: any) => m?.id && !demoMitraIds.includes(String(m.id)) && !deletedSet.has(String(m.id).trim())
+    );
+    const bridgeMap = new Map<string, Mitra>();
+    bridgeClean.forEach((m) => bridgeMap.set(String(m.id).trim(), m));
+
     const remoteIds = new Set(remoteClean.map((m) => m.id));
     const localValid = mitraListRef.current.filter(
       (m) => m.id && !demoMitraIds.includes(m.id) && !deletedSet.has(m.id)
     );
+    const bridgeOnlyToUpload = bridgeClean.filter((m) => !remoteIds.has(String(m.id).trim()));
     const localToUpload = localValid.filter(
       (m) => pendingSyncSet.has(m.id) || (!syncedOnceBefore && !remoteIds.has(m.id))
     );
+    const allToUpload = [
+      ...localToUpload,
+      ...bridgeOnlyToUpload.filter((bm) => !localToUpload.some((lm) => lm.id === bm.id))
+    ];
 
-    if (localToUpload.length > 0) {
-      const seedRes = await seedMitraToSupabase(localToUpload);
+    if (allToUpload.length > 0) {
+      const seedRes = await seedMitraToSupabase(allToUpload);
       if (!seedRes.success && seedRes.error) {
         return {
           success: false,
@@ -12497,7 +12609,7 @@ export default function App() {
         };
       }
       if (seedRes.success) {
-        confirmCloudSync('mitra', localToUpload.map((m) => m.id));
+        confirmCloudSync('mitra', allToUpload.map((m) => m.id));
       }
     }
 
@@ -12507,12 +12619,17 @@ export default function App() {
     const mergedMap = new Map<string, Mitra>();
     remoteClean.forEach((m) => {
       const localMatch = localMitraMap.get(m.id);
+      const bridgeMatch = bridgeMap.get(m.id);
       const cached = getCachedMitraLicenseFile(m.id);
-      const resolvedUrl = m.licenseFileUrl || localMatch?.licenseFileUrl || cached?.dataUrl;
-      const resolvedName = m.licenseFileName || localMatch?.licenseFileName || cached?.fileName;
-      const resolvedType = m.licenseFileType || localMatch?.licenseFileType || cached?.fileType;
-      const resolvedUploadedAt = m.licenseUploadedAt || localMatch?.licenseUploadedAt || cached?.uploadedAt;
-      if (resolvedUrl) {
+      const resolvedUrl =
+        m.licenseFileUrl || bridgeMatch?.licenseFileUrl || localMatch?.licenseFileUrl || cached?.dataUrl;
+      const resolvedName =
+        m.licenseFileName || bridgeMatch?.licenseFileName || localMatch?.licenseFileName || cached?.fileName;
+      const resolvedType =
+        m.licenseFileType || bridgeMatch?.licenseFileType || localMatch?.licenseFileType || cached?.fileType;
+      const resolvedUploadedAt =
+        m.licenseUploadedAt || bridgeMatch?.licenseUploadedAt || localMatch?.licenseUploadedAt || cached?.uploadedAt;
+      if (resolvedUrl && resolvedUrl.startsWith('data:')) {
         cacheMitraLicenseFile(m.id, {
           dataUrl: resolvedUrl,
           fileName: resolvedName || 'izin-fasilitas',
@@ -12526,12 +12643,15 @@ export default function App() {
         licenseFileName: resolvedName,
         licenseFileType: resolvedType,
         licenseUploadedAt: resolvedUploadedAt,
-        validationStatus: m.validationStatus || localMatch?.validationStatus,
-        registrationSource: m.registrationSource || localMatch?.registrationSource,
-        validatedAt: m.validatedAt || localMatch?.validatedAt,
-        validatedBy: m.validatedBy || localMatch?.validatedBy,
-        rejectionReason: m.rejectionReason ?? localMatch?.rejectionReason
+        validationStatus: m.validationStatus || bridgeMatch?.validationStatus || localMatch?.validationStatus,
+        registrationSource: m.registrationSource || bridgeMatch?.registrationSource || localMatch?.registrationSource,
+        validatedAt: m.validatedAt || bridgeMatch?.validatedAt || localMatch?.validatedAt,
+        validatedBy: m.validatedBy || bridgeMatch?.validatedBy || localMatch?.validatedBy,
+        rejectionReason: m.rejectionReason ?? bridgeMatch?.rejectionReason ?? localMatch?.rejectionReason
       });
+    });
+    bridgeOnlyToUpload.forEach((m) => {
+      if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
     });
     localToUpload.forEach((m) => {
       if (!mergedMap.has(m.id) || pendingSyncSet.has(m.id)) mergedMap.set(m.id, m);
@@ -13310,7 +13430,9 @@ export default function App() {
     getDeletedOpnameRefsSet().forEach((rn) => collectRefSuffix(rn));
     let nextRefSeq = opnameRecordsRef.current.length + 1;
     while (usedRefSuffixes.has(nextRefSeq)) nextRefSeq += 1;
-    const refNo = `${refPrefix}${String(nextRefSeq).padStart(2, '0')}`;
+    const refNonce = Math.random().toString(36).slice(2, 4).toUpperCase();
+    const refNo = `${refPrefix}${String(nextRefSeq).padStart(2, '0')}-${refNonce}`;
+    const uniqueOpnameId = `OPN-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const newMutations: StockMutation[] = [];
     const opnameItems: StockOpnameItemRecord[] = [];
     const baseMedicines = medicinesRef.current.length > 0 ? medicinesRef.current : medicines;
@@ -13325,7 +13447,22 @@ export default function App() {
     // sampai diverifikasi & disetujui oleh APJ/Owner).
     // =========================================================================
     if (!isApjOwner) {
-      const pendingItems: StockOpnameItemRecord[] = adjustments.map((adj) => {
+      // Guard anti-duplikat: abaikan item obat yang SUDAH memiliki ajuan PENDING_VERIFICATION aktif
+      // agar tidak muncul pengajuan ganda untuk obat yang sama di antrean verifikasi APJ.
+      const activePendingMedMap = buildPendingOpnameMedicineMap(opnameRecordsRef.current, {
+        deletedIdsSet: getDeletedIdsSet('opname_records'),
+        cancelledRefsSet: getCancelledOrDeletedOpnameRefsSet(stockMutationsRef.current)
+      });
+      const deduplicatedAdjustments = adjustments.filter((adj) => !activePendingMedMap[adj.medicineId]);
+      if (deduplicatedAdjustments.length === 0) {
+        addAuditLog(
+          'Stok Opname (Cegah Duplikat)',
+          `Ajuan Stok Opname oleh ${opnameOfficer} dilewati otomatis karena seluruh item obat (${adjustments.length} item) sudah berada dalam antrean Verifikasi APJ/Owner.`
+        );
+        return;
+      }
+
+      const pendingItems: StockOpnameItemRecord[] = deduplicatedAdjustments.map((adj) => {
         const med = baseMedicines.find((m) => m.id === adj.medicineId);
         const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
         const liveSystemStock = med
@@ -13411,7 +13548,7 @@ export default function App() {
         : `[Jenis: ${opnameKindLabel}] ${baseNotes}`;
 
       const pendingRecord: StockOpnameRecord = {
-        id: `OPN-${Date.now().toString().slice(-6)}`,
+        id: uniqueOpnameId,
         refNo,
         date: today,
         time: `${time} WIB`,
@@ -13879,7 +14016,7 @@ export default function App() {
       : `[Jenis: ${opnameKindLabel}] ${baseNotes}`;
 
     const newOpnameRecord: StockOpnameRecord = {
-      id: `OPN-${Date.now().toString().slice(-6)}`,
+      id: uniqueOpnameId,
       refNo,
       date: today,
       time: `${time} WIB`,
@@ -14348,12 +14485,17 @@ export default function App() {
 
     if (!isDemoActive && !isDemoMode()) {
       markIdsPendingSync('opname_records', [approvedRecord.id]);
-      syncOpnameRecordToSupabase(approvedRecord)
-        .then((res) => {
-          if (res.needsTableSetup) setOpnameRecordsNeedsTableSetup(true);
-          if (res.success) confirmCloudSync('opname_records', [approvedRecord.id]);
-        })
-        .catch((err) => console.warn('Supabase approved opname record sync error:', err));
+      try {
+        const syncRes = await syncOpnameRecordToSupabase(approvedRecord, 20000);
+        if (syncRes.needsTableSetup) setOpnameRecordsNeedsTableSetup(true);
+        if (syncRes.success) {
+          confirmCloudSync('opname_records', [approvedRecord.id]);
+        } else {
+          console.warn('Supabase approved opname record sync warning:', syncRes.error);
+        }
+      } catch (err) {
+        console.warn('Supabase approved opname record sync error:', err);
+      }
     }
 
     const hppUpdatedCount = finalApprovedItems.filter((i) => i.hppUpdated).length;
@@ -14411,12 +14553,17 @@ export default function App() {
 
     if (!isDemoActive && !isDemoMode()) {
       markIdsPendingSync('opname_records', [rejectedRecord.id]);
-      syncOpnameRecordToSupabase(rejectedRecord)
-        .then((res) => {
-          if (res.needsTableSetup) setOpnameRecordsNeedsTableSetup(true);
-          if (res.success) confirmCloudSync('opname_records', [rejectedRecord.id]);
-        })
-        .catch((err) => console.warn('Supabase rejected opname record sync error:', err));
+      try {
+        const syncRes = await syncOpnameRecordToSupabase(rejectedRecord, 20000);
+        if (syncRes.needsTableSetup) setOpnameRecordsNeedsTableSetup(true);
+        if (syncRes.success) {
+          confirmCloudSync('opname_records', [rejectedRecord.id]);
+        } else {
+          console.warn('Supabase rejected opname record sync warning:', syncRes.error);
+        }
+      } catch (err) {
+        console.warn('Supabase rejected opname record sync error:', err);
+      }
     }
 
     addAuditLog(
@@ -16097,19 +16244,35 @@ export default function App() {
     const remoteClean = remoteAll.filter(
       (r) => r.id && !isDemoOpnameRecordId(r.id) && !deletedSet.has(String(r.id).trim())
     );
-    const remoteIds = new Set(remoteClean.map((r) => String(r.id).trim()));
+    const remoteById = new Map<string, StockOpnameRecord>();
+    remoteClean.forEach((r) => {
+      const cid = String(r.id).trim();
+      remoteById.set(cid, resolveAuthoritativeOpnameRecord(remoteById.get(cid), r));
+    });
     const syncedOnceBefore = hasCompletedInitialCloudSync('opname_records');
 
-    // 4. Only upload local records that are genuinely pending sync (or pre-initial-sync migration), never deleted rows
+    // 4. Only upload local records that are genuinely pending sync AND won't regress remote APPROVED/REJECTED rows
     const localValid = opnameRecordsRef.current.filter(
       (r) => r.id && !isDemoOpnameRecordId(r.id) && !deletedSet.has(String(r.id).trim())
     );
+    const stalePendingIdsToClear: string[] = [];
     const localToUpload = localValid.filter((r) => {
       const cleanId = String(r.id).trim();
-      if (pendingSyncSet.has(cleanId)) return true;
-      if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
+      const remoteMatch = remoteById.get(cleanId);
+      if (pendingSyncSet.has(cleanId)) {
+        if (shouldSkipLocalOpnameUpload(r, remoteMatch)) {
+          stalePendingIdsToClear.push(cleanId);
+          return false;
+        }
+        return true;
+      }
+      if (!syncedOnceBefore && !remoteMatch) return true;
       return false;
     });
+
+    if (stalePendingIdsToClear.length > 0) {
+      confirmCloudSync('opname_records', stalePendingIdsToClear);
+    }
 
     let seedError: string | undefined;
     if (localToUpload.length > 0) {
@@ -16132,13 +16295,16 @@ export default function App() {
       }
     }
 
-    // 5. Authoritative merge: remote rows + genuinely unsynced local rows (never deleted rows)
-    const mergedMap = new Map<string, StockOpnameRecord>();
-    remoteClean.forEach((r) => mergedMap.set(String(r.id).trim(), r));
+    // 5. Authoritative monotonic merge: APPROVED/REJECTED can NEVER regress back to PENDING_VERIFICATION
+    const mergedMap = new Map<string, StockOpnameRecord>(remoteById);
     localToUpload.forEach((r) => {
       const cleanId = String(r.id).trim();
-      if (!mergedMap.has(cleanId) || pendingSyncSet.has(cleanId)) {
-        mergedMap.set(cleanId, r);
+      mergedMap.set(cleanId, resolveAuthoritativeOpnameRecord(mergedMap.get(cleanId), r));
+    });
+    localValid.forEach((r) => {
+      const cleanId = String(r.id).trim();
+      if (isTerminalOpnameRecord(r) && mergedMap.has(cleanId)) {
+        mergedMap.set(cleanId, resolveAuthoritativeOpnameRecord(mergedMap.get(cleanId), r));
       }
     });
     const merged = Array.from(mergedMap.values()).sort((a, b) =>
@@ -16150,33 +16316,27 @@ export default function App() {
 
     // Ensure Realtime subscription is active once table is verified
     if (!opnameChannelRef.current) {
+      const applyRealtimeOpnameRecord = (incomingRec: StockOpnameRecord) => {
+        const cleanId = String(incomingRec?.id || '').trim();
+        if (!cleanId || isDemoMode() || isDemoOpnameRecordId(cleanId)) return;
+        if (getDeletedIdsSet('opname_records').has(cleanId)) return;
+        if (isTerminalOpnameRecord(incomingRec)) {
+          confirmCloudSync('opname_records', [cleanId]);
+        }
+        setOpnameRecords((prev) => {
+          const existing = prev.find((r) => String(r.id).trim() === cleanId);
+          const resolved = resolveAuthoritativeOpnameRecord(existing, incomingRec);
+          const next = (existing
+            ? prev.map((r) => (String(r.id).trim() === cleanId ? resolved : r))
+            : [resolved, ...prev]
+          ).sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+          persistOpnameNow(next);
+          return next;
+        });
+      };
       opnameChannelRef.current = subscribeOpnameRecordsRealtime(
-        (newRec) => {
-          const cleanId = String(newRec?.id || '').trim();
-          if (!cleanId || isDemoMode() || isDemoOpnameRecordId(cleanId)) return;
-          if (getDeletedIdsSet('opname_records').has(cleanId)) return;
-          setOpnameRecords((prev) => {
-            const next = (prev.some((r) => String(r.id).trim() === cleanId)
-              ? prev.map((r) => (String(r.id).trim() === cleanId ? newRec : r))
-              : [newRec, ...prev]
-            ).sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
-            persistOpnameNow(next);
-            return next;
-          });
-        },
-        (updatedRec) => {
-          const cleanId = String(updatedRec?.id || '').trim();
-          if (!cleanId || isDemoMode() || isDemoOpnameRecordId(cleanId)) return;
-          if (getDeletedIdsSet('opname_records').has(cleanId)) return;
-          setOpnameRecords((prev) => {
-            const next = (prev.some((r) => String(r.id).trim() === cleanId)
-              ? prev.map((r) => (String(r.id).trim() === cleanId ? updatedRec : r))
-              : [updatedRec, ...prev]
-            ).sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
-            persistOpnameNow(next);
-            return next;
-          });
-        },
+        applyRealtimeOpnameRecord,
+        applyRealtimeOpnameRecord,
         (delId) => {
           const cleanId = String(delId || '').trim();
           if (!cleanId || isDemoMode()) return;
@@ -18022,7 +18182,7 @@ export default function App() {
       if (document.visibilityState === 'hidden') return;
       const domains = getDomainsForActiveTab(activeTab);
       runSilentDomainSync(
-        Array.from(new Set([...domains, 'facilityProfiles', 'staff', 'patientsFrontOffice'])),
+        Array.from(new Set([...domains, 'facilityProfiles', 'staff', 'patientsFrontOffice', 'mitra'])),
         15000
       );
     };
@@ -18048,7 +18208,8 @@ export default function App() {
         'medicines',
         'transactions',
         'patientsFrontOffice',
-        'rme'
+        'rme',
+        'mitra'
       ];
       runSilentDomainSync(Array.from(new Set([...activeDomains, ...coreDomains])), 22000);
     }, 25000);
@@ -18173,7 +18334,7 @@ export default function App() {
           initialMedicines={medicines}
           initialPromos={promoAds}
           initialDiscounts={salesDiscounts}
-          onRegisterMitra={handleAddMitra}
+          onRegisterMitra={(m) => handleAddMitra(m, { alreadySyncedToCloud: true })}
           onOrderSubmitted={(newOrd) => {
             setMitraOrders((prev) => {
               if (prev.some((o) => o.id === newOrd.id)) return prev;

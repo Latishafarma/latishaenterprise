@@ -30,7 +30,9 @@ import {
   XCircle,
   Bell,
   ExternalLink,
-  Globe
+  Globe,
+  AlertTriangle,
+  Layers
 } from 'lucide-react';
 import { Mitra, MitraValidationStatus } from '../types';
 import {
@@ -47,6 +49,12 @@ import {
   getCachedMitraLicenseFile,
   createLicensePreviewObjectUrl
 } from '../utils/mitraLicenseFile';
+import {
+  detectDuplicateMitraGroups,
+  findDuplicateMitra,
+  normalizeMitraPhone,
+  DuplicateMitraGroup
+} from '../utils/mitraDedupeHelper';
 
 interface SetupMitraViewProps {
   mitraList: Mitra[];
@@ -212,6 +220,73 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
     [enrichedMitraList]
   );
 
+  const duplicateGroups = useMemo(
+    () => detectDuplicateMitraGroups(enrichedMitraList),
+    [enrichedMitraList]
+  );
+
+  const totalDuplicateRows = useMemo(
+    () => duplicateGroups.reduce((sum, g) => sum + g.duplicates.length, 0),
+    [duplicateGroups]
+  );
+
+  const handleMergeDuplicateGroup = (group: DuplicateMitraGroup) => {
+    const primaryChanged =
+      group.mergedPrimary.phone !== group.primary.phone ||
+      group.mergedPrimary.picName !== group.primary.picName ||
+      group.mergedPrimary.address !== group.primary.address ||
+      group.mergedPrimary.licenseFileUrl !== group.primary.licenseFileUrl;
+
+    if (primaryChanged) {
+      if (group.mergedPrimary.licenseFileUrl?.startsWith('data:')) {
+        cacheMitraLicenseFile(group.mergedPrimary.id, {
+          dataUrl: group.mergedPrimary.licenseFileUrl,
+          fileName: group.mergedPrimary.licenseFileName || 'izin-fasilitas',
+          fileType: group.mergedPrimary.licenseFileType || '',
+          uploadedAt: group.mergedPrimary.licenseUploadedAt || new Date().toISOString()
+        });
+      }
+      onUpdateMitra(group.mergedPrimary);
+    }
+
+    const removedIds = group.duplicates.map((d) => d.id);
+    removedIds.forEach((dupId) => onDeleteMitra(dupId));
+
+    setSyncToast({
+      type: 'success',
+      message: isDemoSandbox
+        ? `Duplikat "${group.mergedPrimary.name}" dibersihkan (${removedIds.join(', ')} dihapus, ID utama ${group.mergedPrimary.id} dipertahankan).`
+        : `Duplikat "${group.mergedPrimary.name}" berhasil dibersihkan secara lokal & di Supabase (${removedIds.join(', ')} dihapus, ID utama ${group.mergedPrimary.id} dipertahankan).`
+    });
+  };
+
+  const handleMergeAllDuplicates = () => {
+    if (duplicateGroups.length === 0) return;
+    let totalRemoved = 0;
+    duplicateGroups.forEach((group) => {
+      const primaryChanged =
+        group.mergedPrimary.phone !== group.primary.phone ||
+        group.mergedPrimary.picName !== group.primary.picName ||
+        group.mergedPrimary.address !== group.primary.address ||
+        group.mergedPrimary.licenseFileUrl !== group.primary.licenseFileUrl;
+
+      if (primaryChanged) {
+        onUpdateMitra(group.mergedPrimary);
+      }
+      group.duplicates.forEach((dup) => {
+        onDeleteMitra(dup.id);
+        totalRemoved += 1;
+      });
+    });
+
+    setSyncToast({
+      type: 'success',
+      message: isDemoSandbox
+        ? `${totalRemoved} entri mitra duplikat berhasil dibersihkan dari Mode Demo.`
+        : `${totalRemoved} entri mitra duplikat berhasil dibersihkan & disinkronkan ke Supabase.`
+    });
+  };
+
   const statusCounts = useMemo(() => {
     let pending = 0;
     let validated = 0;
@@ -375,13 +450,35 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
       return;
     }
 
+    const duplicateHit = findDuplicateMitra(
+      {
+        phone: formData.phone,
+        licenseNo: formData.licenseNo,
+        excludeId: editingMitra?.id
+      },
+      enrichedMitraList
+    );
+    if (duplicateHit) {
+      const fieldLabel =
+        duplicateHit.reason === 'both'
+          ? 'No. Telepon dan No. Izin'
+          : duplicateHit.reason === 'phone'
+            ? 'No. Telepon'
+            : 'No. Izin Fasilitas';
+      setFormError(
+        `${fieldLabel} sudah digunakan oleh Mitra "${duplicateHit.match.name}" (${duplicateHit.match.id}). Edit data yang sudah ada agar tidak terjadi duplikasi.`
+      );
+      return;
+    }
+
     setFormError('');
     const nowIso = new Date().toISOString();
+    const normalizedPhone = normalizeMitraPhone(formData.phone) || formData.phone.trim();
     if (editingMitra) {
       const updated: Mitra = {
         ...editingMitra,
         name: formData.name.trim(),
-        phone: formData.phone.trim(),
+        phone: normalizedPhone,
         licenseNo: formData.licenseNo.trim(),
         licenseFileUrl: formData.licenseFileUrl,
         licenseFileName: formData.licenseFileName || 'izin-fasilitas',
@@ -418,7 +515,7 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
       const newMitra: Mitra = {
         id: `MTR-${String(Date.now()).slice(-4)}${randTwo}`,
         name: formData.name.trim(),
-        phone: formData.phone.trim(),
+        phone: normalizedPhone,
         licenseNo: formData.licenseNo.trim(),
         licenseFileUrl: formData.licenseFileUrl,
         licenseFileName: formData.licenseFileName || 'izin-fasilitas',
@@ -582,6 +679,101 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Deteksi & Pembersihan Data Mitra Duplikat */}
+      {duplicateGroups.length > 0 && (
+        <div className="bg-rose-50/90 border-2 border-rose-300 rounded-2xl p-4 shadow-sm space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start sm:items-center gap-2.5">
+              <div className="p-2.5 rounded-xl bg-rose-600 text-white shrink-0 shadow-xs">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-black text-rose-950">
+                    Terdeteksi {totalDuplicateRows} Data Mitra Duplikat ({duplicateGroups.length} Faskes)
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider">
+                    No. Telepon / No. Izin Sama
+                  </span>
+                </div>
+                <p className="text-xs text-rose-900 mt-0.5">
+                  Sistem otomatis memilih data paling lengkap &amp; sudah tervalidasi sebagai data utama. Klik tombol di bawah untuk menghapus entri ganda di aplikasi &amp; Supabase sekaligus.
+                </p>
+              </div>
+            </div>
+            {duplicateGroups.length > 1 && (
+              <button
+                type="button"
+                onClick={handleMergeAllDuplicates}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shrink-0 inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Bersihkan Semua Duplikat ({totalDuplicateRows})</span>
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            {duplicateGroups.map((group) => {
+              const reasonText =
+                group.reasons.includes('phone') && group.reasons.includes('license')
+                  ? 'No. Telepon & No. Izin identik'
+                  : group.reasons.includes('phone')
+                    ? 'No. Telepon identik'
+                    : 'No. Izin identik';
+
+              return (
+                <div
+                  key={group.groupKey}
+                  className="bg-white rounded-xl p-3.5 border border-rose-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-black text-slate-900 text-xs">
+                        {group.mergedPrimary.name}
+                      </span>
+                      {group.mergedPrimary.picName && (
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          · PIC: {group.mergedPrimary.picName}
+                        </span>
+                      )}
+                      <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                        {group.allRecords.length} entri · {reasonText}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                        Dipertahankan: <span className="font-mono">{group.primary.id}</span> ({getEffectiveStatus(group.primary)})
+                      </span>
+                      {group.duplicates.map((dup) => (
+                        <span
+                          key={dup.id}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-medium"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Dihapus: <span className="font-mono font-bold line-through">{dup.id}</span> ({getEffectiveStatus(dup)} · {dup.name})
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleMergeDuplicateGroup(group)}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shrink-0 inline-flex items-center justify-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Gabungkan &amp; Hapus {group.duplicates.length} Duplikat</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Notifikasi & Antrean Validasi Pendaftaran Mitra dari Portal Mitra */}
       {pendingMitraList.length > 0 && (

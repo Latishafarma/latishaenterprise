@@ -486,3 +486,178 @@ export function decodeOpnameVerificationMetaFromNotes(rawNotes?: string): {
     return { cleanNotes };
   }
 }
+
+/**
+ * Status terminal berarti dokumen SO sudah memiliki keputusan final APJ/Owner
+ * (`APPROVED` atau `REJECTED`, termasuk arsip legacy tanpa metadata status).
+ * Status terminal TIDAK BOLEH PERNAH diturunkan kembali menjadi `PENDING_VERIFICATION`.
+ */
+export function isTerminalOpnameRecord(
+  rec: Pick<StockOpnameRecord, 'approvalStatus'> | null | undefined
+): boolean {
+  if (!rec) return false;
+  return !isOpnameRecordPending(rec);
+}
+
+/**
+ * Resolusi monotonik antar dua salinan dokumen Stok Opname dengan ID yang sama.
+ * Menjamin status `APPROVED` / `REJECTED` tidak pernah tertimpa balik menjadi
+ * `PENDING_VERIFICATION` oleh cache lokal / `pendingSyncSet` / event Realtime / tab lama.
+ */
+export function resolveAuthoritativeOpnameRecord(
+  existing: StockOpnameRecord | undefined,
+  incoming: StockOpnameRecord
+): StockOpnameRecord {
+  if (!existing) return incoming;
+
+  const existingPending = isOpnameRecordPending(existing);
+  const incomingPending = isOpnameRecordPending(incoming);
+
+  // Guard utama anti-regresi: keputusan final APJ tidak boleh pernah mundur ke PENDING_VERIFICATION
+  if (!existingPending && incomingPending) {
+    return existing;
+  }
+  if (existingPending && !incomingPending) {
+    return incoming;
+  }
+
+  // Keduanya terminal (APPROVED / REJECTED)
+  if (!existingPending && !incomingPending) {
+    const existingApproved = isOpnameRecordApproved(existing);
+    const incomingApproved = isOpnameRecordApproved(incoming);
+    if (existingApproved && !incomingApproved) {
+      return existing;
+    }
+    if (!existingApproved && incomingApproved) {
+      return incoming;
+    }
+    const existingHasVerifMeta = Boolean(existing.verifiedBy || existing.verifiedAt);
+    const incomingHasVerifMeta = Boolean(incoming.verifiedBy || incoming.verifiedAt);
+    if (existingHasVerifMeta && !incomingHasVerifMeta) {
+      return existing;
+    }
+    return incoming;
+  }
+
+  // Keduanya masih PENDING_VERIFICATION: pertahankan yang lebih baru
+  const existingSub = String(existing.submittedAtIso || '');
+  const incomingSub = String(incoming.submittedAtIso || '');
+  if (existingSub && incomingSub && existingSub > incomingSub) {
+    return existing;
+  }
+  return incoming;
+}
+
+/**
+ * Menentukan apakah record lokal yang masih tercatat di `pendingSyncSet`
+ * harus DILEWATI saat upload ke Supabase (dan langsung dihapus dari antrean pending sync)
+ * agar tidak menimpa status `APPROVED` / `REJECTED` di cloud atau meng-upsert ulang
+ * ajuan `PENDING_VERIFICATION` yang sebenarnya sudah mendarat di Supabase.
+ */
+export function shouldSkipLocalOpnameUpload(
+  localRec: StockOpnameRecord,
+  remoteRec: StockOpnameRecord | undefined
+): boolean {
+  if (!remoteRec) return false;
+
+  const localPending = isOpnameRecordPending(localRec);
+  const remotePending = isOpnameRecordPending(remoteRec);
+
+  // Jika lokal masih PENDING_VERIFICATION dan di Supabase sudah ada (baik sudah APPROVED/REJECTED
+  // maupun sudah tercatat sebagai PENDING_VERIFICATION), JANGAN pernah upsert ulang!
+  if (localPending) {
+    return true;
+  }
+
+  // Jika lokal sudah terminal (APPROVED/REJECTED) dan remote juga sudah terminal dengan status sama
+  // dan metadata verifikasi sudah lengkap, tidak perlu upload ulang.
+  if (!remotePending && localRec.approvalStatus === remoteRec.approvalStatus) {
+    const remoteHasVerif = Boolean(remoteRec.verifiedBy || remoteRec.verifiedAt);
+    const localHasVerif = Boolean(localRec.verifiedBy || localRec.verifiedAt);
+    if (remoteHasVerif || !localHasVerif) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Menggabungkan dua daftar `StockOpnameRecord` secara monotonik tanpa pernah
+ * menurunkan status `APPROVED`/`REJECTED` kembali menjadi `PENDING_VERIFICATION`.
+ */
+export function mergeOpnameRecordsMonotonic(
+  baseRecords: StockOpnameRecord[],
+  incomingRecords: StockOpnameRecord[]
+): StockOpnameRecord[] {
+  const map = new Map<string, StockOpnameRecord>();
+  (baseRecords || []).forEach((rec) => {
+    const cleanId = String(rec?.id || '').trim();
+    if (!cleanId) return;
+    const prev = map.get(cleanId);
+    map.set(cleanId, resolveAuthoritativeOpnameRecord(prev, rec));
+  });
+  (incomingRecords || []).forEach((rec) => {
+    const cleanId = String(rec?.id || '').trim();
+    if (!cleanId) return;
+    const prev = map.get(cleanId);
+    map.set(cleanId, resolveAuthoritativeOpnameRecord(prev, rec));
+  });
+  return Array.from(map.values()).sort((a, b) =>
+    `${b.date || ''} ${b.time || ''}`.localeCompare(`${a.date || ''} ${a.time || ''}`)
+  );
+}
+
+export interface PendingOpnameMedicineInfo {
+  recordId: string;
+  refNo: string;
+  petugas: string;
+  date: string;
+  time: string;
+  physicalStock: number;
+}
+
+/**
+ * Membangun peta `medicineId -> info ajuan PENDING_VERIFICATION aktif` sehingga
+ * petugas (Desktop & Mobile) langsung melihat obat yang sudah di-SO & sedang
+ * menunggu verifikasi APJ, dan tidak melakukan SO ganda pada obat yang sama.
+ */
+export function buildPendingOpnameMedicineMap(
+  opnameRecords: StockOpnameRecord[] = [],
+  options?: {
+    deletedIdsSet?: Set<string>;
+    cancelledRefsSet?: Set<string>;
+  }
+): Record<string, PendingOpnameMedicineInfo> {
+  const map: Record<string, PendingOpnameMedicineInfo> = {};
+  const deletedIdsSet = options?.deletedIdsSet;
+  const cancelledRefsSet = options?.cancelledRefsSet;
+
+  (opnameRecords || []).forEach((rec) => {
+    if (!rec?.id || !isOpnameRecordPending(rec)) return;
+    const cleanId = String(rec.id).trim();
+    if (deletedIdsSet?.has(cleanId)) return;
+    const refKey = String(rec.refNo || '').trim().toUpperCase();
+    if (refKey && cancelledRefsSet?.has(refKey)) return;
+
+    const stamp = `${rec.date || ''} ${rec.time || ''}`;
+    (rec.items || []).forEach((it) => {
+      if (!it?.medicineId) return;
+      const existing = map[it.medicineId];
+      const existingStamp = existing ? `${existing.date} ${existing.time}` : '';
+      if (!existing || stamp >= existingStamp) {
+        map[it.medicineId] = {
+          recordId: cleanId,
+          refNo: rec.refNo || cleanId,
+          petugas: rec.petugas || '-',
+          date: rec.date || '',
+          time: rec.time || '',
+          physicalStock: Math.max(0, Math.round(Number(it.physicalStock) || 0))
+        };
+      }
+    });
+  });
+
+  return map;
+}
+

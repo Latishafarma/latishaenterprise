@@ -184,7 +184,7 @@ export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicen
         });
       };
       img.onload = () => {
-        const maxDim = 1350;
+        const maxDim = 1150;
         let width = img.width;
         let height = img.height;
         if (width > maxDim || height > maxDim) {
@@ -212,7 +212,11 @@ export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicen
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
-        const compressed = canvas.toDataURL('image/jpeg', 0.8);
+        let compressed = canvas.toDataURL('image/jpeg', 0.72);
+        // Adaptive step-down if image is still heavy (> 260 KB base64) for reliable mobile upload
+        if (compressed.length > 260_000) {
+          compressed = canvas.toDataURL('image/jpeg', 0.56);
+        }
         resolve({
           dataUrl: compressed,
           fileName: file.name,
@@ -225,3 +229,67 @@ export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicen
     reader.readAsDataURL(file);
   });
 };
+
+/**
+ * Backup server-bridge untuk registrasi Mitra Portal & file izin fasilitas.
+ * Menjamin pendaftaran dari HP pelanggan tetap masuk ke aplikasi utama meskipun
+ * skema tabel Supabase lama atau file PDF terlalu besar untuk kolom teks.
+ */
+export const saveMitraToServerBridge = async (
+  mitra: Record<string, any>
+): Promise<{ ok: boolean; fileUrl?: string; error?: string }> => {
+  if (typeof window === 'undefined' || !mitra?.id) {
+    return { ok: false, error: 'Invalid mitra payload' };
+  }
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 20000) : undefined;
+    const res = await fetch('/api/mitra-registrations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mitra }),
+      signal: controller?.signal
+    });
+    if (timer) window.clearTimeout(timer);
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      return { ok: false, error: errData?.error || `HTTP ${res.status}` };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: Boolean(data?.ok),
+      fileUrl: typeof data?.fileUrl === 'string' ? data.fileUrl : undefined
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Gagal menghubungi server bridge' };
+  }
+};
+
+export const fetchMitraFromServerBridge = async (): Promise<any[]> => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 8000) : undefined;
+    const res = await fetch('/api/mitra-registrations', {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller?.signal
+    });
+    if (timer) window.clearTimeout(timer);
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    return Array.isArray(data?.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+};
+
+export const deleteMitraFromServerBridge = async (id: string): Promise<void> => {
+  if (typeof window === 'undefined' || !id) return;
+  try {
+    await fetch(`/api/mitra-registrations/${encodeURIComponent(id.trim())}`, {
+      method: 'DELETE'
+    });
+  } catch {}
+};
+

@@ -114,8 +114,14 @@ import {
   isPdfLicenseFile,
   cacheMitraLicenseFile,
   getCachedMitraLicenseFile,
-  createLicensePreviewObjectUrl
+  createLicensePreviewObjectUrl,
+  saveMitraToServerBridge,
+  fetchMitraFromServerBridge
 } from '../utils/mitraLicenseFile';
+import {
+  findDuplicateMitra,
+  normalizeMitraPhone
+} from '../utils/mitraDedupeHelper';
 
 interface PublicMitraPortalViewProps {
   onBackToAdmin?: () => void;
@@ -826,6 +832,15 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
           setVerifiedMitraSession((curr) =>
             curr && curr.id === msg.mitra.id ? { ...curr, ...msg.mitra } : curr
           );
+        } else if (msg.type === 'MITRA_DELETE' && msg.id) {
+          const delId = String(msg.id).trim();
+          setRegisteredMitraList((prev) => {
+            const next = prev.filter((m) => m.id !== delId);
+            try {
+              demoSetItem('latisha_mitra', JSON.stringify(next));
+            } catch {}
+            return next;
+          });
         }
       };
 
@@ -1462,41 +1477,102 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     setJadiMitraError('');
     setIsSavingMitra(true);
 
-    const randTwo = Math.floor(10 + Math.random() * 90);
-    const targetId =
-      isRevisingMitraDoc && verifiedMitraRecord
-        ? verifiedMitraRecord.id
-        : `MTR-${String(Date.now()).slice(-4)}${randTwo}`;
-    const newMitra: Mitra = {
-      id: targetId,
-      name: mitraFormData.name.trim(),
-      phone: mitraFormData.phone.trim(),
-      licenseNo: mitraFormData.licenseNo.trim(),
-      licenseFileUrl: mitraFormData.licenseFileUrl,
-      licenseFileName: mitraFormData.licenseFileName || 'izin-fasilitas',
-      licenseFileType:
-        mitraFormData.licenseFileType ||
-        (isPdfLicenseFile(
-          mitraFormData.licenseFileUrl,
-          mitraFormData.licenseFileType,
-          mitraFormData.licenseFileName
-        )
-          ? 'application/pdf'
-          : 'image/jpeg'),
-      licenseUploadedAt: mitraFormData.licenseUploadedAt || new Date().toISOString(),
-      address: mitraFormData.address.trim(),
-      category: mitraFormData.category,
-      picName: mitraFormData.picName.trim(),
-      createdAt:
-        isRevisingMitraDoc && verifiedMitraRecord
-          ? verifiedMitraRecord.createdAt
-          : new Date().toISOString().split('T')[0],
-      validationStatus: 'Pending',
-      registrationSource: 'PORTAL_MITRA',
-      rejectionReason: undefined
-    };
-
     try {
+      let effectiveRevising = isRevisingMitraDoc;
+      let reusedMitraRecord: Mitra | null =
+        isRevisingMitraDoc && verifiedMitraRecord ? verifiedMitraRecord : null;
+
+      // Cek duplikat berdasarkan No. Telepon (ternormalisasi) atau No. Izin sebelum membuat ID baru
+      if (!effectiveRevising) {
+        const poolMap = new Map<string, Mitra>();
+        registeredMitraList.forEach((m) => {
+          if (m?.id) poolMap.set(m.id.trim(), m);
+        });
+        if (!demoActive) {
+          const [sbFetchRes, bridgeItems] = await Promise.all([
+            fetchMitraFromSupabase().catch(() => ({ data: [] as Mitra[] })),
+            fetchMitraFromServerBridge().catch(() => [] as any[])
+          ]);
+          (Array.isArray(bridgeItems) ? bridgeItems : []).forEach((m: any) => {
+            if (m?.id) poolMap.set(String(m.id).trim(), m as Mitra);
+          });
+          (Array.isArray(sbFetchRes?.data) ? sbFetchRes.data : []).forEach((m) => {
+            if (m?.id) poolMap.set(m.id.trim(), m);
+          });
+        }
+
+        const dupCheck = findDuplicateMitra(
+          {
+            phone: mitraFormData.phone,
+            licenseNo: mitraFormData.licenseNo
+          },
+          Array.from(poolMap.values())
+        );
+
+        if (dupCheck) {
+          const matched = dupCheck.match;
+          const matchFieldLabel =
+            dupCheck.reason === 'both'
+              ? 'No. Telepon dan No. Izin Fasilitas'
+              : dupCheck.reason === 'phone'
+                ? 'No. Telepon'
+                : 'No. Izin Fasilitas';
+          const status = matched.validationStatus || 'Tervalidasi';
+
+          if (status === 'Tervalidasi') {
+            setJadiMitraError(
+              `${matchFieldLabel} sudah terdaftar & Tervalidasi atas nama "${matched.name}" (ID Mitra: ${matched.id}). Anda tidak perlu mendaftar ulang — silakan tutup form ini lalu masuk menggunakan ID Mitra tersebut.`
+            );
+            return;
+          }
+          if (status === 'Pending') {
+            setJadiMitraError(
+              `Pendaftaran dengan ${matchFieldLabel} yang sama sudah tercatat atas nama "${matched.name}" (ID Mitra: ${matched.id}) dan sedang menunggu validasi APJ/Admin Apotek. Mohon tunggu persetujuan tanpa mendaftar ulang.`
+            );
+            return;
+          }
+          // Jika status sebelumnya Ditolak, pakai ulang ID yang sama agar tidak menjadi data ganda
+          effectiveRevising = true;
+          reusedMitraRecord = matched;
+        }
+      }
+
+      const randTwo = Math.floor(10 + Math.random() * 90);
+      const targetId =
+        effectiveRevising && reusedMitraRecord
+          ? reusedMitraRecord.id
+          : `MTR-${String(Date.now()).slice(-4)}${randTwo}`;
+      const cleanNormalizedPhone =
+        normalizeMitraPhone(mitraFormData.phone) || mitraFormData.phone.trim();
+      const newMitra: Mitra = {
+        id: targetId,
+        name: mitraFormData.name.trim(),
+        phone: cleanNormalizedPhone,
+        licenseNo: mitraFormData.licenseNo.trim(),
+        licenseFileUrl: mitraFormData.licenseFileUrl,
+        licenseFileName: mitraFormData.licenseFileName || 'izin-fasilitas',
+        licenseFileType:
+          mitraFormData.licenseFileType ||
+          (isPdfLicenseFile(
+            mitraFormData.licenseFileUrl,
+            mitraFormData.licenseFileType,
+            mitraFormData.licenseFileName
+          )
+            ? 'application/pdf'
+            : 'image/jpeg'),
+        licenseUploadedAt: mitraFormData.licenseUploadedAt || new Date().toISOString(),
+        address: mitraFormData.address.trim(),
+        category: mitraFormData.category,
+        picName: mitraFormData.picName.trim(),
+        createdAt:
+          effectiveRevising && reusedMitraRecord
+            ? reusedMitraRecord.createdAt
+            : new Date().toISOString().split('T')[0],
+        validationStatus: 'Pending',
+        registrationSource: 'PORTAL_MITRA',
+        rejectionReason: undefined
+      };
+
       // 0. Cache license file locally by Mitra ID so preview is guaranteed across tabs
       cacheMitraLicenseFile(newMitra.id, {
         dataUrl: newMitra.licenseFileUrl,
@@ -1505,7 +1581,36 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
         uploadedAt: newMitra.licenseUploadedAt
       });
 
-      // 1. Update local state & localStorage (latisha_mitra)
+      // 1. Kirim ke Server Bridge & Supabase Cloud secara terverifikasi (anti gagal diam-diam)
+      let syncedToCloud = demoActive;
+      let savedToBridge = demoActive;
+      let syncFailureMsg = '';
+
+      if (!demoActive) {
+        const bridgeRes = await saveMitraToServerBridge(newMitra);
+        savedToBridge = bridgeRes.ok;
+
+        const sbRes = await syncMitraToSupabase(newMitra, 25000, {
+          fallbackFileUrl: bridgeRes.fileUrl
+        });
+        syncedToCloud = Boolean(sbRes.success);
+
+        if (!syncedToCloud && !savedToBridge) {
+          syncFailureMsg =
+            sbRes.error ||
+            bridgeRes.error ||
+            'Koneksi internet terputus atau server belum merespons.';
+        }
+      }
+
+      if (!demoActive && !syncedToCloud && !savedToBridge) {
+        setJadiMitraError(
+          `Pendaftaran gagal terkirim ke sistem Apotek (${syncFailureMsg}). Pastikan koneksi internet stabil lalu klik tombol daftar kembali.`
+        );
+        return;
+      }
+
+      // 2. Update local state & localStorage (latisha_mitra) setelah terkonfirmasi tersimpan
       setRegisteredMitraList((prev) => {
         const updated = [newMitra, ...prev.filter((m) => m.id !== newMitra.id)];
         try {
@@ -1514,29 +1619,26 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
         return updated;
       });
 
-      // 2. Notify parent main app state if mounted inside App.tsx AND sync to Supabase
+      // 3. Notify parent main app state if mounted inside App.tsx (tanpa upload ganda)
       if (onRegisterMitra) {
         onRegisterMitra(newMitra);
       }
-      if (!demoActive) {
-        await syncMitraToSupabase(newMitra);
-      }
 
-      // 3. Broadcast to any open main app tab
+      // 4. Broadcast to any open main app tab
       if (typeof BroadcastChannel !== 'undefined') {
         try {
           const mitraBc = new BroadcastChannel(
             getDemoBroadcastChannelName('latisha_mitra_channel')
           );
           mitraBc.postMessage({
-            type: isRevisingMitraDoc ? 'MITRA_UPDATE' : 'MITRA_ADD',
+            type: effectiveRevising ? 'MITRA_UPDATE' : 'MITRA_ADD',
             mitra: newMitra
           });
           mitraBc.close();
         } catch {}
       }
 
-      // 4. Auto-login newly registered Mitra strictly in this tab's session & show ID Mitra
+      // 5. Auto-login newly registered Mitra strictly in this tab's session & show ID Mitra
       setVerifiedMitraSession(newMitra);
       setSelectedMitraId(newMitra.id);
       setMitraName(newMitra.name);
@@ -1561,9 +1663,9 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       setShowJadiMitraModal(false);
       setIsRevisingMitraDoc(false);
       setJadiMitraSuccessToast(
-        isRevisingMitraDoc
+        effectiveRevising
           ? `Berkas izin Mitra "${newMitra.name}" (${newMitra.id}) berhasil diperbarui & dikirim ulang untuk divalidasi Admin Apotek!`
-          : `Pendaftaran Mitra "${newMitra.name}" berhasil dikirim (ID Mitra: ${newMitra.id})! Menunggu validasi dokumen izin oleh Admin / APJ Apotek.`
+          : `Pendaftaran Mitra "${newMitra.name}" berhasil terkirim ke sistem Apotek (ID Mitra: ${newMitra.id})! Menunggu validasi dokumen izin oleh Admin / APJ Apotek.`
       );
       setTimeout(() => setJadiMitraSuccessToast(''), 9000);
     } finally {

@@ -98,6 +98,7 @@ import {
   normalizeOpnameRefKey
 } from '../utils/opnameReportHelper';
 import {
+  buildPendingOpnameMedicineMap,
   detectHppAnomalies,
   isOpnameRecordApproved,
   isOpnameRecordPending,
@@ -549,7 +550,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     const cancelledRefsSet = getCancelledOrDeletedOpnameRefsSet(stockMutations);
     stockMutations
       .filter((m) => {
-        if (m.type !== 'STOK_OPNAME') return false;
+        if (m.type !== 'STOK_OPNAME' && m.type !== 'STOK_AWAL') return false;
         const refKey = normalizeOpnameRefKey(m.refNo);
         return !refKey || !cancelledRefsSet.has(refKey);
       })
@@ -570,6 +571,15 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
     return map;
   }, [allOpnameHistory, stockMutations, fourMonthsAgoStr]);
+
+  // Peta obat yang sudah diajukan SO dan sedang menunggu verifikasi APJ/Owner (mencegah SO berulang/ganda)
+  const pendingOpnameMedicineMap = useMemo(() => {
+    void historyRefreshTick;
+    return buildPendingOpnameMedicineMap(opnameRecords, {
+      deletedIdsSet: getDeletedIdsSet('opname_records'),
+      cancelledRefsSet: getCancelledOrDeletedOpnameRefsSet(stockMutations)
+    });
+  }, [opnameRecords, stockMutations, historyRefreshTick]);
 
   const userOpnameStatus = useMemo(() => {
     const normalizeOfficer = (name: string) =>
@@ -1092,7 +1102,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       const opnamedInLast4Months = Boolean(medHistory?.opnamedInLast4Months);
       const lastOpnameDate = medHistory?.lastOpnameDate || '';
       const lastOpnamePetugas = medHistory?.lastPetugas || '';
-      const isOpnamed4MonthsOrSession = hasCounted || opnamedInLast4Months;
+      const pendingVerificationInfo = pendingOpnameMedicineMap[med.id];
+      const hasPendingVerification = Boolean(pendingVerificationInfo);
+      const isOpnamed4MonthsOrSession = hasCounted || opnamedInLast4Months || hasPendingVerification;
 
       const rawParsedPhysical = hasCounted ? reconciled.rawPhysicalTotal : systemStock;
       const parsedPhysical = hasCounted ? reconciled.effectivePhysicalTotal : systemStock;
@@ -1165,6 +1177,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         liveSales,
         hasCounted,
         opnamedInLast4Months,
+        hasPendingVerification,
+        pendingVerificationInfo,
         isOpnamed4MonthsOrSession,
         lastOpnameDate,
         lastOpnamePetugas,
@@ -1196,7 +1210,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         notes: countState?.notes || ''
       };
     },
-    [counts, liveSalesMap, medicineOpnameHistoryMap, transactions]
+    [counts, liveSalesMap, medicineOpnameHistoryMap, pendingOpnameMedicineMap, transactions]
   );
 
   // Reconcile ONLY items currently in session `counts` (fast O(counted) instead of O(all 2,257+))
@@ -1220,11 +1234,12 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
   const opnamedOrCountedIds = useMemo(() => {
     const set = new Set<string>(fourMonthOpnamedIds);
+    Object.keys(pendingOpnameMedicineMap).forEach((id) => set.add(id));
     for (const r of countedReconciledItems) {
       if (r.hasCounted) set.add(r.id);
     }
     return Array.from(set);
-  }, [fourMonthOpnamedIds, countedReconciledItems]);
+  }, [fourMonthOpnamedIds, pendingOpnameMedicineMap, countedReconciledItems]);
 
   const matchSessionIds = useMemo(
     () => countedReconciledItems.filter((r) => r.status === 'MATCH').map((r) => r.id),
@@ -1436,7 +1451,8 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         const hasSessionCount = Boolean(
           counts[med.id] && (counts[med.id].physicalStock !== '' || counts[med.id].batchModified)
         );
-        const isCounted4M = hasSessionCount || fourMonthSet.has(med.id);
+        const isCounted4M =
+          hasSessionCount || fourMonthSet.has(med.id) || Boolean(pendingOpnameMedicineMap[med.id]);
         return statusFilter === 'COUNTED' ? isCounted4M : !isCounted4M;
       }
       if (statusFilter === 'MATCH' || statusFilter === 'DISCREPANCY') {
@@ -1455,6 +1471,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     ownershipFilter,
     statusFilter,
     fourMonthOpnamedIds,
+    pendingOpnameMedicineMap,
     counts,
     remoteOpnameActivities,
     reconcileMedicineItem
@@ -1820,6 +1837,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
 
   // Gate every input/mutation handler by session active status & 10-item quota (applies to ALL officers incl. APJ/Owner)
   const canModifyMedicineInSession = (medId: string): boolean => {
+    if (!isOwnerAdmin && pendingOpnameMedicineMap[medId]) {
+      const pInfo = pendingOpnameMedicineMap[medId];
+      setSyncToast({
+        type: 'warning',
+        message: `Obat ini sudah diajukan SO oleh ${pInfo.petugas} (${pInfo.date} ${pInfo.time}) dan sedang menunggu verifikasi APJ/Owner. Tidak perlu SO ulang.`
+      });
+      return false;
+    }
     if (effectiveSessionStatus === 'IDLE') {
       setSyncToast({
         type: 'warning',
@@ -2206,6 +2231,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     const nowTimeLabel = new Date().toLocaleTimeString('id-ID');
 
     const candidates = filteredList.filter((item) => {
+      if (!isOwnerAdmin && item.hasPendingVerification) return false;
       const isLockedByOther =
         (remoteOpnameActivities[item.id]?.length || 0) > 0 && !overriddenLocks[item.id];
       if (isLockedByOther) {
@@ -2345,11 +2371,20 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     await processBarcodeScan(scannedBarcode);
   };
 
+  const isSubmittingOpnameRef = useRef(false);
+
   // Apply Reconciliation to System (Applies ALL counted/modified items across all pages with Case B auto-sync!)
   const handleExecuteApplyOpname = () => {
-    const adjustments = countedReconciledItems
-      .filter((r) => r.hasCounted || r.hasHppModified)
-      .map((r) => {
+    if (isSubmittingOpnameRef.current) return;
+    isSubmittingOpnameRef.current = true;
+    try {
+    const rawCounted = countedReconciledItems.filter((r) => r.hasCounted || r.hasHppModified);
+    const eligibleCounted = isOwnerAdmin
+      ? rawCounted
+      : rawCounted.filter((r) => !pendingOpnameMedicineMap[r.id]);
+    const skippedPendingCount = rawCounted.length - eligibleCounted.length;
+
+    const adjustments = eligibleCounted.map((r) => {
         const finalBatchPayload = r.batchEntries.map((b) => {
           const pStock = b.effectivePhysical;
           return {
@@ -2416,7 +2451,10 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       setShowConfirmModal(false);
       setSyncToast({
         type: 'warning',
-        message: 'Belum ada obat yang diisi hasil hitung fisik, perubahan HPP, atau perubahan Batch/ED.'
+        message:
+          skippedPendingCount > 0
+            ? `${skippedPendingCount} obat yang dipilih sudah ada di antrean Verifikasi APJ/Owner sehingga tidak diajukan ganda.`
+            : 'Belum ada obat yang diisi hasil hitung fisik, perubahan HPP, atau perubahan Batch/ED.'
       });
       return;
     }
@@ -2446,6 +2484,11 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     setTimeout(() => {
       setShowSuccessToast(false);
     }, 4000);
+    } finally {
+      window.setTimeout(() => {
+        isSubmittingOpnameRef.current = false;
+      }, 1200);
+    }
   };
 
   return (
@@ -4761,6 +4804,15 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                                     </span>
                                     <span className="block text-[9px] text-orange-800 font-semibold">
                                       Oleh: {remoteActivitiesForItem[0]?.staffName}
+                                    </span>
+                                  </div>
+                                ) : item.hasPendingVerification ? (
+                                  <div className="space-y-0.5">
+                                    <span className="px-2 py-0.5 bg-violet-100 text-violet-900 border border-violet-300 rounded-full inline-flex items-center gap-1 text-[10px] font-bold">
+                                      <Clock className="w-3 h-3 text-violet-700" /> Menunggu Verifikasi APJ
+                                    </span>
+                                    <span className="block text-[9px] text-violet-700 font-normal">
+                                      Oleh: {item.pendingVerificationInfo?.petugas} ({item.pendingVerificationInfo?.time || item.pendingVerificationInfo?.date})
                                     </span>
                                   </div>
                                 ) : item.opnamedInLast4Months ? (
