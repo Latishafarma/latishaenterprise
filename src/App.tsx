@@ -148,6 +148,14 @@ import {
   syncConsignmentSettlementToSupabase
 } from './utils/consignmentService';
 import type { ConsignmentSettlementPayload } from './components/ConsignmentView';
+import type { RmeUpdateSyncResult } from './components/RMEHistoryView';
+import {
+  resolveSafePatientAge,
+  resolveValidNik,
+  isValidHumanAge,
+  findMatchingPatient,
+  isPlaceholderNik
+} from './utils/patientHelper';
 import { INITIAL_INTERAKSI_OBAT } from './data/drugInteractions';
 import { RoleAccessProvider } from './utils/roleAccess';
 import {
@@ -6844,31 +6852,59 @@ export default function App() {
     }
   };
 
-  // Handler: Update RME Record & Auto-Sync Antrean E-Resep & Skrining Standar Apoteker
-  const handleUpdateRME = (updatedRecord: RMERecord) => {
+  // Handler: Update RME Record & Auto-Sync Antrean E-Resep, POS Kasir, Faktur Penjualan & Ledger
+  const handleUpdateRME = (updatedRecord: RMERecord): RmeUpdateSyncResult => {
     const prevRecord = rmeRecordsRef.current.find((rec) => rec.id === updatedRecord.id);
 
+    const matchedPatient = findMatchingPatient(
+      patients,
+      updatedRecord.rmId,
+      updatedRecord.patientName,
+      updatedRecord.nik
+    );
+    const sanitizedAge = isValidHumanAge(updatedRecord.age) && Number(updatedRecord.age) > 0
+      ? Math.round(Number(updatedRecord.age))
+      : resolveSafePatientAge(matchedPatient, prevRecord?.age);
+    const sanitizedNik = isPlaceholderNik(updatedRecord.nik)
+      ? resolveValidNik(matchedPatient?.nik, updatedRecord.nik)
+      : updatedRecord.nik;
+    const sanitizedGender: 'Laki-laki' | 'Perempuan' =
+      updatedRecord.gender === 'Perempuan' ||
+      (!updatedRecord.gender && matchedPatient?.gender === 'Perempuan')
+        ? 'Perempuan'
+        : 'Laki-laki';
+
+    const finalRecord: RMERecord = {
+      ...updatedRecord,
+      age: sanitizedAge,
+      nik: sanitizedNik,
+      gender: sanitizedGender
+    };
+
     setRmeRecords((prev) => {
-      const next = prev.map((rec) => (rec.id === updatedRecord.id ? updatedRecord : rec));
+      const next = prev.map((rec) => (rec.id === finalRecord.id ? finalRecord : rec));
       persistRmeNow(next);
       return next;
     });
 
-    const nextItems = updatedRecord.prescription ? [...updatedRecord.prescription] : [];
-    const nextTimestamp = `${updatedRecord.date} ${updatedRecord.time}`.trim();
+    const nextItems = finalRecord.prescription ? [...finalRecord.prescription] : [];
+    const nextTimestamp = `${finalRecord.date} ${finalRecord.time}`.trim();
 
     let rxToSync: EPrescription | null = null;
     let rxIdToDelete: string | null = null;
+    let linkedRxId: string | null = null;
+    let processedPosTrxIdFromRx: string | null = null;
 
-    let matchedIdx = prescriptions.findIndex((rx) => rx.rmeRecordId === updatedRecord.id);
+    const currentPrescriptions = prescriptionsRef.current;
+    let matchedIdx = currentPrescriptions.findIndex((rx) => rx.rmeRecordId === finalRecord.id);
     if (matchedIdx === -1 && prevRecord) {
       const prevTs = `${prevRecord.date} ${prevRecord.time}`.trim();
-      matchedIdx = prescriptions.findIndex(
+      matchedIdx = currentPrescriptions.findIndex(
         (rx) => rx.rmId === prevRecord.rmId && rx.timestamp.trim() === prevTs
       );
     }
     if (matchedIdx === -1 && prevRecord) {
-      matchedIdx = prescriptions.findIndex(
+      matchedIdx = currentPrescriptions.findIndex(
         (rx) =>
           rx.rmId === prevRecord.rmId &&
           rx.timestamp.startsWith(prevRecord.date) &&
@@ -6876,13 +6912,17 @@ export default function App() {
       );
     }
     if (matchedIdx === -1 && prevRecord) {
-      matchedIdx = prescriptions.findIndex(
+      matchedIdx = currentPrescriptions.findIndex(
         (rx) => rx.rmId === prevRecord.rmId && rx.timestamp.startsWith(prevRecord.date)
       );
     }
 
     if (matchedIdx !== -1) {
-      const target = prescriptions[matchedIdx];
+      const target = currentPrescriptions[matchedIdx];
+      linkedRxId = target.id;
+      processedPosTrxIdFromRx =
+        target.screeningChecks?.posQueueMeta?.processedPosTrxId || null;
+
       if (nextItems.length === 0 && target.status === 'Pending Skrining') {
         rxIdToDelete = target.id;
         markIdsDeleted('prescriptions', [target.id]);
@@ -6895,14 +6935,14 @@ export default function App() {
         const revertedFromReject = target.status === 'Ditolak' && nextItems.length > 0;
         const updatedRx: EPrescription = {
           ...target,
-          rmeRecordId: updatedRecord.id,
-          rmId: updatedRecord.rmId,
-          patientName: updatedRecord.patientName,
-          doctorName: updatedRecord.doctorName,
+          rmeRecordId: finalRecord.id,
+          rmId: finalRecord.rmId,
+          patientName: finalRecord.patientName,
+          doctorName: finalRecord.doctorName,
           items: nextItems,
-          assignedStaff: updatedRecord.assignedStaff ? [...updatedRecord.assignedStaff] : target.assignedStaff,
+          assignedStaff: finalRecord.assignedStaff ? [...finalRecord.assignedStaff] : target.assignedStaff,
           timestamp: nextTimestamp || target.timestamp,
-          branchId: updatedRecord.branchId || target.branchId,
+          branchId: finalRecord.branchId || target.branchId,
           status: revertedFromReject ? 'Pending Skrining' : target.status,
           screeningNotes: revertedFromReject
             ? 'Diperbarui dari Edit e-RME — menunggu skrining ulang apoteker.'
@@ -6922,22 +6962,23 @@ export default function App() {
       // Jika RME sebelumnya belum memiliki E-Resep dan sekarang ditambahkan obat, otomatis buat antrean E-Resep baru
       const newRx: EPrescription = {
         id: `RX-${Date.now().toString().slice(-4)}`,
-        rmeRecordId: updatedRecord.id,
-        rmId: updatedRecord.rmId,
-        patientName: updatedRecord.patientName,
-        doctorName: updatedRecord.doctorName,
+        rmeRecordId: finalRecord.id,
+        rmId: finalRecord.rmId,
+        patientName: finalRecord.patientName,
+        doctorName: finalRecord.doctorName,
         items: nextItems,
         status: 'Pending Skrining',
         timestamp: nextTimestamp || new Date().toLocaleString('id-ID'),
-        assignedStaff: updatedRecord.assignedStaff ? [...updatedRecord.assignedStaff] : [],
+        assignedStaff: finalRecord.assignedStaff ? [...finalRecord.assignedStaff] : [],
         screeningChecks: {
           admin: { namaDokter: true, sip: true, tglResep: true, paraf: true },
           farmasetik: { bentukSediaan: true, dosis: true, stabilitas: true, kompatibilitas: true },
           klinis: { tepatDosis: true, tepatWaktu: true, kontraIndikasi: true, interaksi: true }
         },
-        branchId: updatedRecord.branchId || 'BR-01'
+        branchId: finalRecord.branchId || 'BR-01'
       };
       rxToSync = newRx;
+      linkedRxId = newRx.id;
       setPrescriptions((prev) => {
         const next = [newRx, ...prev];
         persistPrescriptionsNow(next);
@@ -6967,19 +7008,298 @@ export default function App() {
       }
     }
 
+    // Auto-sync Riwayat Penjualan terkait (baik POS Kasir maupun Faktur Penjualan)
+    const normalizeTrxYmd = (rawDate?: string): string => {
+      if (!rawDate) return '';
+      const trimmed = rawDate.trim();
+      const iso = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (iso) {
+        return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+      }
+      const dmy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+      if (dmy) {
+        return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+      }
+      return trimmed.split(' ')[0].split('T')[0];
+    };
+
+    const normText = (s?: string): string =>
+      String(s || '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const replaceTrxDatePreservingTime = (existingDate: string, newYmd: string): string => {
+      if (!newYmd) return existingDate;
+      const commaIdx = existingDate.indexOf(',');
+      if (commaIdx !== -1 && /^\d{1,2}\/\d{1,2}\/\d{4}/.test(existingDate)) {
+        const [y, m, d] = newYmd.split('-');
+        return `${Number(d)}/${Number(m)}/${y}${existingDate.slice(commaIdx)}`;
+      }
+      return newYmd;
+    };
+
+    const prevRmNorm = normText(prevRecord?.rmId);
+    const prevNameNorm = normText(prevRecord?.patientName);
+    const prevDoctorNorm = normText(prevRecord?.doctorName);
+    const prevDateYmd = normalizeTrxYmd(prevRecord?.date);
+    const nextDateYmd = normalizeTrxYmd(finalRecord.date);
+    const isGenericPrevName =
+      !prevNameNorm ||
+      prevNameNorm === 'reguler' ||
+      prevNameNorm === 'pelanggan umum' ||
+      prevNameNorm === 'umum' ||
+      prevNameNorm === '-';
+
+    const patientChanged =
+      Boolean(prevRecord) &&
+      (normText(prevRecord?.patientName) !== normText(finalRecord.patientName) ||
+        normText(prevRecord?.rmId) !== normText(finalRecord.rmId));
+    const doctorChanged =
+      Boolean(prevRecord) &&
+      normText(prevRecord?.doctorName) !== normText(finalRecord.doctorName);
+    const dateChanged = Boolean(prevDateYmd && nextDateYmd && prevDateYmd !== nextDateYmd);
+
+    const updatedTransactionsMap = new Map<string, Transaction>();
+    const updatedPosIds: string[] = [];
+    const updatedFakturIds: string[] = [];
+
+    transactionsRef.current.forEach((trx) => {
+      if (String(trx.type || '').toUpperCase() === 'PIUTANG_AWAL') return;
+      const trxTypeUpper = String(trx.type || 'REGULER').trim().toUpperCase();
+      const trxRmNorm = normText(trx.rmId);
+      const trxCustNorm = normText(trx.customerName);
+      const trxDescLower = (trx.description || '').toLowerCase();
+      const trxYmd = normalizeTrxYmd(trx.date);
+
+      const matchesProcessedId = Boolean(processedPosTrxIdFromRx && trx.id === processedPosTrxIdFromRx);
+      const matchesRxRef = Boolean(
+        linkedRxId &&
+          (trxDescLower.includes(`#${linkedRxId.toLowerCase()}`) ||
+            (trx.items || []).some((it) => it.prescriptionId === linkedRxId))
+      );
+      const matchesRmeRef =
+        trxDescLower.includes(`#${finalRecord.id.toLowerCase()}`) ||
+        trxDescLower.includes(finalRecord.id.toLowerCase());
+      const matchesRmAndDate = Boolean(
+        prevRmNorm &&
+          trxRmNorm === prevRmNorm &&
+          (!prevDateYmd || !trxYmd || trxYmd === prevDateYmd)
+      );
+      const matchesSameDayFallback = Boolean(
+        !trxRmNorm &&
+          prevNameNorm &&
+          !isGenericPrevName &&
+          trxCustNorm === prevNameNorm &&
+          prevDateYmd &&
+          trxYmd === prevDateYmd &&
+          (trxTypeUpper === 'KLINIK' ||
+            trxTypeUpper === 'FAKTUR_PENJUALAN' ||
+            trxTypeUpper === 'MITRA' ||
+            trxDescLower.includes('resep') ||
+            (prevDoctorNorm && normText(trx.doctorName) === prevDoctorNorm))
+      );
+
+      if (
+        !matchesProcessedId &&
+        !matchesRxRef &&
+        !matchesRmeRef &&
+        !matchesRmAndDate &&
+        !matchesSameDayFallback
+      ) {
+        return;
+      }
+
+      const nextCustomerName = finalRecord.patientName || trx.customerName;
+      const nextRmId = finalRecord.rmId || trx.rmId;
+      const nextAddress =
+        matchedPatient?.address && (patientChanged || !trx.customerAddress)
+          ? matchedPatient.address
+          : trx.customerAddress;
+      const nextPhone =
+        matchedPatient?.phone && (patientChanged || !trx.customerPhone)
+          ? matchedPatient.phone
+          : trx.customerPhone;
+      const nextDoctorName =
+        doctorChanged || !trx.doctorName || trx.doctorName === 'Internal'
+          ? finalRecord.doctorName || trx.doctorName
+          : trx.doctorName;
+      const nextDate =
+        dateChanged && trxYmd === prevDateYmd
+          ? replaceTrxDatePreservingTime(trx.date, nextDateYmd)
+          : trx.date;
+
+      let nextDescription = trx.description || '';
+      if (prevRecord?.patientName && prevRecord.patientName !== nextCustomerName) {
+        const escapedPrevName = prevRecord.patientName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        nextDescription = nextDescription.replace(
+          new RegExp(escapedPrevName, 'gi'),
+          nextCustomerName
+        );
+      }
+      if (prevRecord?.rmId && nextRmId && prevRecord.rmId !== nextRmId) {
+        const escapedPrevRm = prevRecord.rmId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        nextDescription = nextDescription.replace(new RegExp(escapedPrevRm, 'gi'), nextRmId);
+      }
+
+      const hasChange =
+        trx.customerName !== nextCustomerName ||
+        (trx.rmId || '') !== (nextRmId || '') ||
+        (trx.customerAddress || '') !== (nextAddress || '') ||
+        (trx.customerPhone || '') !== (nextPhone || '') ||
+        (trx.doctorName || '') !== (nextDoctorName || '') ||
+        trx.date !== nextDate ||
+        (trx.description || '') !== nextDescription;
+
+      if (!hasChange) return;
+
+      const updatedTrx: Transaction = {
+        ...trx,
+        rmId: nextRmId || undefined,
+        customerName: nextCustomerName,
+        customerAddress: nextAddress,
+        customerPhone: nextPhone,
+        doctorName: nextDoctorName,
+        date: nextDate,
+        description: nextDescription
+      };
+
+      updatedTransactionsMap.set(trx.id, updatedTrx);
+      if (trxTypeUpper === 'FAKTUR_PENJUALAN') {
+        updatedFakturIds.push(trx.id);
+      } else {
+        updatedPosIds.push(trx.id);
+      }
+    });
+
+    if (updatedTransactionsMap.size > 0) {
+      setTransactions((prev) => {
+        const next = prev.map((t) => updatedTransactionsMap.get(t.id) || t);
+        persistTransactionsNow(next);
+        return next;
+      });
+
+      const changedTrxIds = Array.from(updatedTransactionsMap.keys());
+      const nowIso = new Date().toISOString();
+
+      // Sinkronkan customer_name / transaction_date pada ledger fee petugas terkait
+      const updatedFeeRows: StaffFeeLedgerEntry[] = [];
+      setFeeLedger((prev) => {
+        let changed = false;
+        const next = prev.map((entry) => {
+          const syncedTrx = updatedTransactionsMap.get(entry.transaction_id);
+          if (!syncedTrx) return entry;
+          const nextLedgerDate = normalizeTrxYmd(syncedTrx.date) || entry.transaction_date;
+          if (
+            entry.customer_name === syncedTrx.customerName &&
+            entry.transaction_date === nextLedgerDate
+          ) {
+            return entry;
+          }
+          changed = true;
+          const patched: StaffFeeLedgerEntry = {
+            ...entry,
+            customer_name: syncedTrx.customerName,
+            transaction_date: nextLedgerDate,
+            updated_at: nowIso
+          };
+          updatedFeeRows.push(patched);
+          return patched;
+        });
+        if (changed) persistFeeLedgerNow(next);
+        return changed ? next : prev;
+      });
+
+      // Sinkronkan customerName pada ledger konsinyasi terkait (jika ada)
+      const updatedConsEntries: ConsignmentSaleLedgerEntry[] = [];
+      setConsignmentSalesLedger((prev) => {
+        let changed = false;
+        const next = prev.map((entry) => {
+          const syncedTrx = updatedTransactionsMap.get(entry.transactionId);
+          if (!syncedTrx) return entry;
+          if (entry.customerName === syncedTrx.customerName) return entry;
+          changed = true;
+          const patched: ConsignmentSaleLedgerEntry = {
+            ...entry,
+            customerName: syncedTrx.customerName,
+            updatedAt: nowIso
+          };
+          updatedConsEntries.push(patched);
+          return patched;
+        });
+        if (changed) saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, next);
+        return changed ? next : prev;
+      });
+
+      if (!isDemoActive && !isDemoMode()) {
+        markIdsPendingSync('transactions', changedTrxIds);
+        updatedTransactionsMap.forEach((trx) => {
+          syncTransactionToSupabase(trx)
+            .then((res) => {
+              if (res.needsTableSetup) setTransactionsNeedsTableSetup(true);
+              if (res.success) confirmCloudSync('transactions', [trx.id]);
+            })
+            .catch((err) => console.warn('Supabase linked sales sync error:', err));
+        });
+
+        if (updatedFeeRows.length > 0) {
+          upsertFeeLedgerEntriesToSupabase(updatedFeeRows)
+            .then((res) => {
+              if (res.needsTableSetup) setFeeLedgerNeedsTableSetup(true);
+            })
+            .catch((err) => console.warn('Supabase linked fee ledger sync error:', err));
+        }
+        if (updatedConsEntries.length > 0) {
+          syncConsignmentLedgerEntriesToSupabase(updatedConsEntries).catch((err) =>
+            console.warn('Supabase linked consignment sync error:', err)
+          );
+        }
+      }
+    }
+
+    // Sinkronkan antrean aktif jika pasien masih ada di antrean hari ini
+    setQueue((prev) => {
+      let changed = false;
+      const next = prev.map((q) => {
+        const matchesQueue =
+          (prevRmNorm && normText(q.rmId) === prevRmNorm) ||
+          (prevNameNorm && normText(q.name) === prevNameNorm && q.status !== 'Selesai');
+        if (!matchesQueue) return q;
+        changed = true;
+        return {
+          ...q,
+          rmId: finalRecord.rmId || q.rmId,
+          name: finalRecord.patientName || q.name,
+          nik: finalRecord.nik || q.nik,
+          age: finalRecord.age || q.age,
+          gender: finalRecord.gender || q.gender
+        };
+      });
+      return changed ? next : prev;
+    });
+
     if (!isDemoActive && !isDemoMode()) {
-      markIdsPendingSync('rme_records', [updatedRecord.id]);
-      syncRmeToSupabase(updatedRecord)
+      markIdsPendingSync('rme_records', [finalRecord.id]);
+      syncRmeToSupabase(finalRecord)
         .then((res) => {
           if (res.needsTableSetup) setRmeNeedsTableSetup(true);
-          if (res.success) confirmCloudSync('rme_records', [updatedRecord.id]);
+          if (res.success) confirmCloudSync('rme_records', [finalRecord.id]);
         })
         .catch((err) => console.warn('Supabase RME update error:', err));
     }
+
+    const syncedSummaryParts: string[] = [];
+    if (updatedPosIds.length > 0) syncedSummaryParts.push(`POS Kasir (${updatedPosIds.join(', ')})`);
+    if (updatedFakturIds.length > 0) syncedSummaryParts.push(`Faktur Penjualan (${updatedFakturIds.join(', ')})`);
+
     addAuditLog(
       'RME Dokter',
-      `Catatan RME & penugasan pasien ${updatedRecord.patientName} (${updatedRecord.rmId}) diperbarui dan disinkronkan ke Antrean E-Resep.`
+      `Catatan RME & penugasan pasien ${finalRecord.patientName} (${finalRecord.rmId}) diperbarui dan disinkronkan ke Antrean E-Resep${
+        syncedSummaryParts.length > 0 ? ` serta Riwayat Penjualan [${syncedSummaryParts.join('; ')}]` : ''
+      }.`
     );
+
+    return { updatedPosIds, updatedFakturIds };
   };
 
   // Handler: Delete Single RME Record (Tombstone + Immediate Local Persist + Cloud Delete)
@@ -11082,7 +11402,8 @@ export default function App() {
       nomor: nextNum,
       rmId: patient.id,
       name: patient.name,
-      age: patient.age,
+      nik: patient.nik || undefined,
+      age: resolveSafePatientAge(patient),
       gender: patient.gender,
       vital: { td: '120/80', suhu: 36.5, nadi: 80, spo2: 98 },
       status: 'Menunggu',
@@ -18496,7 +18817,8 @@ export default function App() {
                       nomor: nextNum,
                       rmId: p.id,
                       name: p.name,
-                      age: p.age,
+                      nik: p.nik || undefined,
+                      age: resolveSafePatientAge(p),
                       gender: p.gender,
                       vital: { td: '120/80', suhu: 36.5, nadi: 80, spo2: 98 },
                       status: 'Menunggu',
@@ -18864,6 +19186,7 @@ export default function App() {
                   staffList={staffList}
                   userName={userName}
                   mitraList={mitraList}
+                  patients={patients}
                   rmeRecords={rmeRecords}
                   prescriptions={prescriptions}
                   activeRole={activeRole}

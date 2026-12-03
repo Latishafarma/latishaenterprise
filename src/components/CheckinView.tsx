@@ -22,6 +22,7 @@ import {
   deduplicatePatients
 } from '../utils/supabaseClient';
 import { isDemoMode } from '../utils/demoSandbox';
+import { resolveSafePatientAge } from '../utils/patientHelper';
 
 interface CheckinViewProps {
   patients: Patient[];
@@ -313,7 +314,8 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
       nomor: nextNum,
       rmId: selectedPatient.id,
       name: selectedPatient.name,
-      age: selectedPatient.age,
+      nik: selectedPatient.nik || undefined,
+      age: resolveSafePatientAge(selectedPatient),
       gender: selectedPatient.gender,
       vital: {
         td: `${tdSistolik}/${tdDiastolik}`,

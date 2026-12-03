@@ -58,6 +58,7 @@ import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import { openPrintWindow } from '../utils/printHelper';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { RacikanBuilderModal } from './RacikanBuilderModal';
+import { resolveSafePatientAge, resolveValidNik } from '../utils/patientHelper';
 
 const DOCTOR_RME_DRAFTS_KEY = 'latisha_doctor_rme_drafts_v1';
 
@@ -796,15 +797,18 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     const joinedNames = effectiveIcds.map((i) => i.name).join('; ');
     const defaultAssessment = formatIcdsToAssessment(effectiveIcds);
 
+    const resolvedNik = resolveValidNik(matchedPatient?.nik, currentPatient.nik);
+    const resolvedAge = resolveSafePatientAge(matchedPatient, currentPatient.age);
+
     const newRecord: RMERecord = {
       id: recordId,
       date: today,
       time: timeNow,
       rmId: currentPatient.rmId,
       patientName: currentPatient.name,
-      nik: (currentPatient as any).nik || '1601000000000000',
-      age: currentPatient.age,
-      gender: currentPatient.gender,
+      nik: resolvedNik,
+      age: resolvedAge,
+      gender: matchedPatient?.gender || currentPatient.gender,
       doctorName: activeDoctor.name,
       doctorId: activeDoctor.id,
       vitalSign: editedVital,

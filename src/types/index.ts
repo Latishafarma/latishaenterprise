@@ -241,6 +241,7 @@ export interface PatientQueue {
   nomor: string; // A-001, A-002
   rmId: string;
   name: string;
+  nik?: string;
   age: number;
   gender: 'Laki-laki' | 'Perempuan';
   vital: VitalSign;

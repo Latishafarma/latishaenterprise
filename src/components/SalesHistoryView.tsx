@@ -41,6 +41,7 @@ import {
   Branch,
   Staff,
   Mitra,
+  Patient,
   RMERecord,
   EPrescription,
   isOwnerAdminRole
@@ -78,6 +79,7 @@ interface SalesHistoryViewProps {
   staffList?: Staff[];
   userName: string;
   mitraList?: Mitra[];
+  patients?: Patient[];
   rmeRecords?: RMERecord[];
   prescriptions?: EPrescription[];
   activeRole?: string;
@@ -154,6 +156,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   staffList = [],
   userName,
   mitraList = [],
+  patients = [],
   rmeRecords = [],
   prescriptions = [],
   activeRole = 'APJ / Owner',
@@ -604,6 +607,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     customerAddress: '',
     customerPhone: '',
     customerLicense: '',
+    rmId: '',
     paymentMethod: preferredInvoicePaymentValue,
     usePpn: false,
     shippingFee: 0,
@@ -662,8 +666,24 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             (m.phone || '').toLowerCase().includes(q) ||
             (m.licenseNo || '').toLowerCase().includes(q)
         );
-    return matched.slice(0, 50);
+    return matched.slice(0, 30);
   }, [mitraList, mitraSearchQuery]);
+
+  const filteredPatientInvoiceOptions = useMemo(() => {
+    const q = mitraSearchQuery.trim().toLowerCase();
+    if (!q && mitraList.length > 0) return patients.slice(0, 10);
+    const matched = !q
+      ? patients
+      : patients.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            (p.noRm || '').toLowerCase().includes(q) ||
+            p.id.toLowerCase().includes(q) ||
+            (p.phone || '').toLowerCase().includes(q) ||
+            (p.nik || '').toLowerCase().includes(q)
+        );
+    return matched.slice(0, 20);
+  }, [patients, mitraList.length, mitraSearchQuery]);
 
   const filteredMedicineOptions = useMemo(() => {
     const q = medSearchQuery.trim().toLowerCase();
@@ -1102,6 +1122,17 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     }
 
     const resolvedCustomerName = invoiceForm.customerName.trim() || 'Reguler';
+    const isMitraMatch = mitraNameSet.has(normalizePersonName(resolvedCustomerName));
+    const matchedPatientForInvoice =
+      !isMitraMatch && !invoiceForm.rmId
+        ? patients.find(
+            (p) => normalizePersonName(p.name) === normalizePersonName(resolvedCustomerName)
+          )
+        : undefined;
+    const resolvedInvoiceRmId =
+      (invoiceForm.rmId || '').trim() ||
+      (matchedPatientForInvoice ? matchedPatientForInvoice.noRm || matchedPatientForInvoice.id : '') ||
+      undefined;
 
     const cartItems: CartItem[] = invoiceItems.map((it) => ({
       id: it.medicineId,
@@ -1128,6 +1159,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       customerName: resolvedCustomerName,
       customerAddress: invoiceForm.customerAddress,
       customerPhone: invoiceForm.customerPhone,
+      rmId: resolvedInvoiceRmId,
       dueDate: invoiceForm.dueDate,
       term: invoiceForm.term,
       usePpn: invoiceForm.usePpn,
@@ -1190,6 +1222,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       customerAddress: '',
       customerPhone: '',
       customerLicense: '',
+      rmId: '',
       paymentMethod: preferredInvoicePaymentValue,
       usePpn: false,
       shippingFee: 0,
@@ -2146,9 +2179,9 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     <Building className="w-4 h-4 text-indigo-500" />
                     Identitas Pelanggan / Fasilitas Kesehatan Pemesan
                   </h4>
-                  <div className="relative w-full sm:w-72" ref={mitraDropdownRef}>
+                  <div className="relative w-full sm:w-80" ref={mitraDropdownRef}>
                     <div className="flex items-center gap-1.5">
-                      <span className="text-slate-500 font-bold shrink-0 text-xs">Pilih Mitra:</span>
+                      <span className="text-slate-500 font-bold shrink-0 text-xs">Mitra / Pasien:</span>
                       <div className="relative flex-1">
                         <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
                         <input
@@ -2159,7 +2192,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                             setShowMitraDropdown(true);
                           }}
                           onFocus={() => setShowMitraDropdown(true)}
-                          placeholder="Ketik cari nama mitra / klinik..."
+                          placeholder="Cari Mitra / Nama Pasien / RM..."
                           className="w-full pl-8 pr-6 py-1.5 border border-slate-300 rounded-lg text-xs font-medium bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                         />
                         {mitraSearchQuery && (
@@ -2178,39 +2211,71 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     </div>
 
                     {showMitraDropdown && (
-                      <div className="absolute z-50 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-52 overflow-y-auto divide-y divide-slate-100 custom-scrollbar">
-                        {filteredMitraOptions.length === 0 ? (
+                      <div className="absolute z-50 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto divide-y divide-slate-100 custom-scrollbar">
+                        {filteredMitraOptions.length === 0 && filteredPatientInvoiceOptions.length === 0 ? (
                           <div className="p-3 text-center text-slate-400 italic text-[11px]">
-                            Mitra tidak ditemukan. Silakan ketik manual pada kolom di bawah.
+                            Mitra / Pasien tidak ditemukan. Silakan ketik manual pada kolom di bawah.
                           </div>
                         ) : (
-                          filteredMitraOptions.map((m) => (
-                            <div
-                              key={m.id}
-                              onClick={() => {
-                                setInvoiceForm((prev) => ({
-                                  ...prev,
-                                  customerName: m.name,
-                                  customerPhone: m.phone || '',
-                                  customerLicense: m.licenseNo || '',
-                                  customerAddress: m.address || ''
-                                }));
-                                setMitraSearchQuery(m.name);
-                                setShowMitraDropdown(false);
-                              }}
-                              className="p-2.5 hover:bg-indigo-50 cursor-pointer transition-colors"
-                            >
-                              <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
-                                <span>{m.name}</span>
-                                <span className="text-[9px] font-mono px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded font-bold shrink-0">
-                                  {m.category || 'Mitra'}
-                                </span>
+                          <>
+                            {filteredMitraOptions.map((m) => (
+                              <div
+                                key={m.id}
+                                onClick={() => {
+                                  setInvoiceForm((prev) => ({
+                                    ...prev,
+                                    customerName: m.name,
+                                    customerPhone: m.phone || '',
+                                    customerLicense: m.licenseNo || '',
+                                    customerAddress: m.address || '',
+                                    rmId: ''
+                                  }));
+                                  setMitraSearchQuery(m.name);
+                                  setShowMitraDropdown(false);
+                                }}
+                                className="p-2.5 hover:bg-indigo-50 cursor-pointer transition-colors"
+                              >
+                                <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                                  <span>{m.name}</span>
+                                  <span className="text-[9px] font-mono px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded font-bold shrink-0">
+                                    {m.category || 'Mitra'}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                                  {m.address || '-'} · {m.phone || '-'}
+                                </div>
                               </div>
-                              <div className="text-[10px] text-slate-500 mt-0.5 truncate">
-                                {m.address || '-'} · {m.phone || '-'}
+                            ))}
+                            {filteredPatientInvoiceOptions.map((p) => (
+                              <div
+                                key={`PAT-${p.id}`}
+                                onClick={() => {
+                                  const resolvedRm = p.noRm || p.id;
+                                  setInvoiceForm((prev) => ({
+                                    ...prev,
+                                    customerName: p.name,
+                                    customerPhone: p.phone || '',
+                                    customerLicense: '',
+                                    customerAddress: p.address || '',
+                                    rmId: resolvedRm
+                                  }));
+                                  setMitraSearchQuery(`${p.name} (${resolvedRm})`);
+                                  setShowMitraDropdown(false);
+                                }}
+                                className="p-2.5 hover:bg-sky-50 cursor-pointer transition-colors"
+                              >
+                                <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                                  <span>{p.name}</span>
+                                  <span className="text-[9px] font-mono px-1.5 py-0.5 bg-sky-100 text-sky-700 rounded font-bold shrink-0">
+                                    Pasien · {p.noRm || p.id}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                                  {p.address || '-'} · {p.phone || '-'}
+                                </div>
                               </div>
-                            </div>
-                          ))
+                            ))}
+                          </>
                         )}
                       </div>
                     )}
@@ -2219,13 +2284,22 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Nama Faskes / Apotek / Pembeli *</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Nama Faskes / Apotek / Pembeli *
+                      {invoiceForm.rmId && (
+                        <span className="ml-1.5 text-[9px] font-mono text-sky-700 bg-sky-100 px-1.5 py-0.5 rounded">
+                          {invoiceForm.rmId}
+                        </span>
+                      )}
+                    </label>
                     <input
                       type="text"
                       required
                       placeholder="e.g. Klinik Harapan Sehat / dr. Ahmad"
                       value={invoiceForm.customerName}
-                      onChange={(e) => setInvoiceForm({ ...invoiceForm, customerName: e.target.value })}
+                      onChange={(e) =>
+                        setInvoiceForm({ ...invoiceForm, customerName: e.target.value, rmId: '' })
+                      }
                       className="w-full p-2 border rounded-lg font-bold bg-white focus:ring-1 focus:ring-indigo-500"
                     />
                   </div>

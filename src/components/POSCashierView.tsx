@@ -216,6 +216,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   const { pharmacyProfile } = useFacilityProfiles();
   const [posJalur, setPosJalur] = useState<'REGULER' | 'KLINIK' | 'MITRA'>('REGULER');
   const [customer, setCustomer] = useState('');
+  const [selectedCustomerRmId, setSelectedCustomerRmId] = useState('');
   const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
   const [remoteCustomerPatients, setRemoteCustomerPatients] = useState<Patient[]>([]);
   const customerDropdownRef = useRef<HTMLDivElement>(null);
@@ -1550,6 +1551,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
     setPosJalur(activePrescription.isExternalRx ? 'REGULER' : 'KLINIK');
     setCustomer(activePrescription.patientName || 'Pasien Klinik');
+    setSelectedCustomerRmId(activePrescription.rmId || '');
     setDoctor(activePrescription.doctorName || 'dr. Anis Prima Dewi');
     setDescription(`E-Resep #${activePrescription.id}`);
 
@@ -2053,12 +2055,40 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       };
     });
 
+    const matchedPosPatient =
+      posJalur !== 'MITRA'
+        ? [...patients, ...remoteCustomerPatients].find((p) => {
+            if (selectedCustomerRmId) {
+              return (
+                p.id === selectedCustomerRmId ||
+                p.noRm === selectedCustomerRmId
+              );
+            }
+            if (activePrescription?.rmId) {
+              return (
+                p.id === activePrescription.rmId ||
+                p.noRm === activePrescription.rmId
+              );
+            }
+            return (
+              p.name.trim().toLowerCase() === resolvedCustomerName.toLowerCase()
+            );
+          })
+        : undefined;
+    const resolvedRmId =
+      activePrescription?.rmId ||
+      selectedCustomerRmId ||
+      (posJalur !== 'MITRA' ? matchedPosPatient?.noRm || matchedPosPatient?.id || '' : '');
+
     const newTrx: Transaction = {
       id: newTrxId,
       date: nowTime,
       type: posJalur,
       kasir: currentCashierName,
       customerName: resolvedCustomerName,
+      customerAddress: matchedPosPatient?.address || undefined,
+      customerPhone: matchedPosPatient?.phone || undefined,
+      rmId: resolvedRmId || undefined,
       doctorName: doctor,
       dueDate: isTempo ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] : undefined,
       term: isTempo ? 'Tempo 30 Hari' : undefined,
@@ -2257,6 +2287,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setPosJalur('REGULER');
     setCart([]);
     setCustomer('');
+    setSelectedCustomerRmId('');
     setDoctor('Internal');
     setAssignedStaff([]);
     onClearActivePrescription();
@@ -2664,6 +2695,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   setPosJalur('REGULER');
                   setCart([]);
                   setCustomer('');
+                  setSelectedCustomerRmId('');
                   setDoctor('Internal');
                   setAssignedStaff([]);
                   setDescription('');
@@ -2690,6 +2722,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 value={customer}
                 onChange={(e) => {
                   setCustomer(e.target.value);
+                  setSelectedCustomerRmId('');
                   setShowCustomerDropdown(true);
                 }}
                 onFocus={() => {
@@ -2709,6 +2742,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                         key={c.id}
                         onClick={() => {
                           setCustomer(c.name);
+                          setSelectedCustomerRmId(
+                            posJalur === 'MITRA' ? '' : (c as Patient).noRm || c.id || ''
+                          );
                           setShowCustomerDropdown(false);
                         }}
                         className="p-2.5 hover:bg-sky-50 cursor-pointer transition-colors"

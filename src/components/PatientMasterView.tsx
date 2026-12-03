@@ -32,6 +32,7 @@ import {
 } from '../utils/supabaseClient';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import { PaginationControls, DEFAULT_PAGE_SIZE_OPTIONS } from './PaginationControls';
+import { calculateSafeAgeFromBirthDate } from '../utils/patientHelper';
 
 interface PatientMasterViewProps {
   patients: Patient[];
@@ -329,11 +330,15 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
       return;
     }
 
-    const birthYear = formData.birthDate
-      ? new Date(formData.birthDate).getFullYear()
-      : new Date().getFullYear();
-    const currentYear = new Date().getFullYear();
-    const calculatedAge = isNaN(birthYear) ? 0 : Math.max(0, currentYear - birthYear);
+    let calculatedAge = 0;
+    if (formData.birthDate) {
+      const safeAge = calculateSafeAgeFromBirthDate(formData.birthDate);
+      if (safeAge === null) {
+        setFormError('Tanggal lahir tidak valid (tahun lahir harus antara 1900 sampai tahun berjalan).');
+        return;
+      }
+      calculatedAge = safeAge;
+    }
 
     setIsSaving(true);
     setFormError(null);

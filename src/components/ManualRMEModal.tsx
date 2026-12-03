@@ -447,7 +447,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
       rmId: cleanRm,
       patientName: cleanName,
       nik: nik.trim(),
-      age: Math.max(0, parseInt(age, 10) || 0),
+      age: Math.min(120, Math.max(0, parseInt(age, 10) || 0)),
       gender,
       doctorName: assignedDoctor ? assignedDoctor.staffName : cleanDoctor,
       doctorId: assignedDoctor ? assignedDoctor.staffId : doctorId || 'STF-02',

@@ -12,6 +12,7 @@ import {
   encodeOpnameVerificationMetaIntoNotes,
   stripOpnameInternalMeta
 } from './opnameVerificationHelper';
+import { calculateSafeAgeFromBirthDate, isValidHumanAge } from './patientHelper';
 
 import { CashierShiftSession, CashDenominationItem, CASH_DENOMINATIONS_LIST } from '../types';
 
@@ -742,15 +743,11 @@ function stripMissingOptionalPatientColsFromError(
 
 // Convert from Supabase row to local Patient format (handles column name variations)
 export function supabaseRowToPatient(row: Record<string, any>): Patient {
-  const currentYear = new Date().getFullYear();
   const birthDateStr = row.tanggal_lahir || row.tgl_lahir || row.birth_date || row.birthdate || '';
-  let calculatedAge = 0;
-  if (birthDateStr) {
-    const bYear = new Date(birthDateStr).getFullYear();
-    if (!isNaN(bYear)) {
-      calculatedAge = Math.max(0, currentYear - bYear);
-    }
-  }
+  const birthDateAge = calculateSafeAgeFromBirthDate(birthDateStr);
+  const rawAgeNum = Number(row.age);
+  const safeRowAge = isValidHumanAge(rawAgeNum) ? Math.round(rawAgeNum) : 0;
+  const calculatedAge = birthDateAge !== null ? birthDateAge : safeRowAge;
 
   const rawDbId =
     row.id !== null && row.id !== undefined && String(row.id) !== ''
@@ -777,7 +774,7 @@ export function supabaseRowToPatient(row: Record<string, any>): Patient {
     nik: row.nik || '',
     name: row.nama_lengkap || row.nama || row.name || 'Tanpa Nama',
     husbandName: rawHusband !== undefined ? String(rawHusband || '') : undefined,
-    age: row.age || calculatedAge,
+    age: calculatedAge,
     gender: isFemale ? 'Perempuan' : 'Laki-laki',
     birthDate: birthDateStr,
     phone: row.kontak || row.phone || row.no_hp || row.no_telepon || row.hp || row.whatsapp || '',
@@ -2070,14 +2067,8 @@ export async function checkOrRegisterPatientSupabase(
   input: PatientRegistrationInput
 ): Promise<CheckAndRegisterResult> {
   const cleanNik = input.nik.trim();
-  const currentYear = new Date().getFullYear();
-  let calculatedAge = 25;
-  if (input.birthDate) {
-    const bYear = new Date(input.birthDate).getFullYear();
-    if (!isNaN(bYear)) {
-      calculatedAge = Math.max(0, currentYear - bYear);
-    }
-  }
+  const safeBirthAge = calculateSafeAgeFromBirthDate(input.birthDate);
+  const calculatedAge = safeBirthAge !== null ? safeBirthAge : 25;
 
   // 1. Pengecekan Otomatis (Duplicate Check) di Supabase (skip saat Mode Demo)
   if (!isDemoMode()) {

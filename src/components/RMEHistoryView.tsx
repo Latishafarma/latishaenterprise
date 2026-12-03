@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useDeferredValue } from 'react';
 import {
   FolderOpen,
   Search,
@@ -32,10 +32,24 @@ import { RMERecord, EPrescription, Staff, Medicine, ICD10Item, StaffFeeItem, Pre
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
-import { SUPABASE_RME_SQL_SCHEMA, fetchRmeFromSupabase, isDemoRmeId } from '../utils/supabaseClient';
+import {
+  SUPABASE_RME_SQL_SCHEMA,
+  fetchRmeFromSupabase,
+  isDemoRmeId,
+  checkPatientInSupabase,
+  getSupabaseConfig,
+  deduplicatePatients
+} from '../utils/supabaseClient';
 import { getDeletedIdsSet } from '../utils/deletionRegistry';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
-import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
+import { demoGetItem, demoSetItem, isDemoMode } from '../utils/demoSandbox';
+import {
+  resolveSafePatientAge,
+  resolveValidNik,
+  isValidHumanAge,
+  isPlaceholderNik,
+  findMatchingPatient
+} from '../utils/patientHelper';
 import { MedicationLabelConfigurator } from './MedicationLabelConfigurator';
 import { ManualRMEModal, ManualRmeSubmitResult } from './ManualRMEModal';
 import {
@@ -139,6 +153,11 @@ interface RmeCloudResult {
   error?: string;
 }
 
+export interface RmeUpdateSyncResult {
+  updatedPosIds?: string[];
+  updatedFakturIds?: string[];
+}
+
 interface RMEHistoryViewProps {
   rmeRecords: RMERecord[];
   patients?: Patient[];
@@ -149,7 +168,7 @@ interface RMEHistoryViewProps {
   feeConfig?: FeeConfig;
   onToggleStaffFeeEnabled?: (enabled: boolean) => void | Promise<any>;
   onAddRecord?: (record: RMERecord, prescription?: EPrescription) => Promise<ManualRmeSubmitResult> | void;
-  onUpdateRecord?: (record: RMERecord) => void;
+  onUpdateRecord?: (record: RMERecord) => RmeUpdateSyncResult | Promise<RmeUpdateSyncResult | void> | void;
   onDeleteRecord?: (id: string) => void | Promise<RmeCloudResult | void>;
   onBulkDeleteRecords?: (ids: string[]) => void | Promise<RmeCloudResult | void>;
   onSyncRmeFromSupabase?: (records: RMERecord[]) => void;
@@ -230,9 +249,19 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
   const [editingRecord, setEditingRecord] = useState<RMERecord | null>(null);
   const [editPatientName, setEditPatientName] = useState('');
   const [editRmId, setEditRmId] = useState('');
+  const [editAge, setEditAge] = useState<number>(0);
+  const [editGender, setEditGender] = useState<'Laki-laki' | 'Perempuan'>('Laki-laki');
+  const [editNik, setEditNik] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
   const [editDoctorName, setEditDoctorName] = useState('');
+  const [editPatientAnomalyNote, setEditPatientAnomalyNote] = useState<string | null>(null);
+  const [isEditPatientDropdownOpen, setIsEditPatientDropdownOpen] = useState(false);
+  const [highlightedEditPatientIdx, setHighlightedEditPatientIdx] = useState(0);
+  const [remoteEditPatients, setRemoteEditPatients] = useState<Patient[]>([]);
+  const [isSearchingEditPatients, setIsSearchingEditPatients] = useState(false);
+  const editPatientDropdownRef = useRef<HTMLDivElement | null>(null);
+  const deferredEditPatientQuery = useDeferredValue(editPatientName);
   const [editVital, setEditVital] = useState<VitalSign>({
     td: '120/80',
     suhu: 36.5,
@@ -264,13 +293,77 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (medDropdownRef.current && !medDropdownRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (medDropdownRef.current && !medDropdownRef.current.contains(target)) {
         setIsMedDropdownOpen(false);
+      }
+      if (editPatientDropdownRef.current && !editPatientDropdownRef.current.contains(target)) {
+        setIsEditPatientDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // Debounced remote patient search on Supabase Master Pasien when editing RME
+  useEffect(() => {
+    if (!editingRecord || !isEditPatientDropdownOpen) return;
+    const q = deferredEditPatientQuery.trim();
+    if (q.length < 2 || isDemoSandbox || isDemoMode()) {
+      setRemoteEditPatients([]);
+      setIsSearchingEditPatients(false);
+      return;
+    }
+    const cfg = getSupabaseConfig();
+    if (!cfg.url || !cfg.key) return;
+
+    let cancelled = false;
+    setIsSearchingEditPatients(true);
+    const timer = window.setTimeout(() => {
+      checkPatientInSupabase({ query: q })
+        .then((res) => {
+          if (cancelled) return;
+          const matches = res.matches || (res.patient ? [res.patient] : []);
+          setRemoteEditPatients(matches);
+        })
+        .catch(() => {
+          if (!cancelled) setRemoteEditPatients([]);
+        })
+        .finally(() => {
+          if (!cancelled) setIsSearchingEditPatients(false);
+        });
+    }, 260);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [editingRecord, isEditPatientDropdownOpen, deferredEditPatientQuery, isDemoSandbox]);
+
+  const combinedEditPatientPool = useMemo(
+    () => deduplicatePatients([...(patients || []), ...remoteEditPatients]),
+    [patients, remoteEditPatients]
+  );
+
+  const filteredEditPatients = useMemo(() => {
+    const q = deferredEditPatientQuery.trim().toLowerCase();
+    if (!q) return combinedEditPatientPool.slice(0, 25);
+    const matches: Patient[] = [];
+    for (let i = 0; i < combinedEditPatientPool.length; i++) {
+      const p = combinedEditPatientPool[i];
+      if (
+        p.name.toLowerCase().includes(q) ||
+        (p.noRm || '').toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        (p.nik || '').toLowerCase().includes(q) ||
+        (p.phone || '').toLowerCase().includes(q)
+      ) {
+        matches.push(p);
+        if (matches.length >= 25) break;
+      }
+    }
+    return matches;
+  }, [combinedEditPatientPool, deferredEditPatientQuery]);
 
   const selectedMedObj = medicines.find((m) => m.id === selectedNewMedId);
   const selectedMedDisplay = selectedMedObj
@@ -420,9 +513,39 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
   // Open Edit Modal
   const handleOpenEdit = (rec: RMERecord) => {
+    const matchedPat = findMatchingPatient(patients, rec.rmId, rec.patientName, rec.nik);
+    const hasInvalidAge = !isValidHumanAge(rec.age) || Number(rec.age) <= 0;
+    const hasPlaceholderNik = isPlaceholderNik(rec.nik);
+    const resolvedAge =
+      !hasInvalidAge && Number(rec.age) > 0
+        ? Math.round(Number(rec.age))
+        : resolveSafePatientAge(matchedPat, 0);
+    const resolvedNik = resolveValidNik(rec.nik, matchedPat?.nik);
+    const resolvedGender: 'Laki-laki' | 'Perempuan' =
+      (matchedPat?.gender || rec.gender) === 'Perempuan' ? 'Perempuan' : 'Laki-laki';
+
+    const anomalyReasons: string[] = [];
+    if (!isValidHumanAge(rec.age)) {
+      anomalyReasons.push(
+        `Usia tercatat sebelumnya tidak valid (${rec.age} thn)${
+          resolvedAge > 0 ? ` — otomatis disesuaikan ke ${resolvedAge} thn dari Master Pasien` : ''
+        }`
+      );
+    }
+    if (hasPlaceholderNik && matchedPat?.nik && !isPlaceholderNik(matchedPat.nik)) {
+      anomalyReasons.push(`NIK placeholder diganti dengan NIK Master Pasien (${matchedPat.nik})`);
+    }
+    setEditPatientAnomalyNote(anomalyReasons.length > 0 ? anomalyReasons.join('. ') : null);
+
     setEditingRecord(rec);
     setEditPatientName(rec.patientName);
     setEditRmId(rec.rmId);
+    setEditAge(resolvedAge);
+    setEditGender(resolvedGender);
+    setEditNik(resolvedNik);
+    setIsEditPatientDropdownOpen(false);
+    setHighlightedEditPatientIdx(0);
+    setRemoteEditPatients([]);
     setEditDate(rec.date);
     setEditTime(rec.time);
     setEditDoctorName(rec.doctorName);
@@ -565,10 +688,41 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     );
   };
 
+  const handleSelectEditPatient = (p: Patient) => {
+    const resolvedRm = p.noRm || p.id;
+    const safeAge = resolveSafePatientAge(p);
+    const safeNik = resolveValidNik(p.nik, '');
+    setEditPatientName(p.name);
+    setEditRmId(resolvedRm);
+    setEditAge(safeAge);
+    setEditGender(p.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki');
+    setEditNik(safeNik);
+    setEditPatientAnomalyNote(null);
+    setIsEditPatientDropdownOpen(false);
+    setHighlightedEditPatientIdx(0);
+  };
+
   // Save Edit Form
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingRecord) return;
+
+    const cleanPatientName = editPatientName.trim() || editingRecord.patientName;
+    const cleanRmId = editRmId.trim() || editingRecord.rmId;
+    const matchedPat = findMatchingPatient(
+      combinedEditPatientPool,
+      cleanRmId,
+      cleanPatientName,
+      editNik
+    );
+
+    const finalAge =
+      isValidHumanAge(editAge) && Number(editAge) > 0
+        ? Math.round(Number(editAge))
+        : resolveSafePatientAge(matchedPat, editingRecord.age);
+    const finalGender: 'Laki-laki' | 'Perempuan' =
+      editGender === 'Perempuan' ? 'Perempuan' : 'Laki-laki';
+    const finalNik = resolveValidNik(editNik, matchedPat?.nik);
 
     const assignedDoctor = editAssignedStaff.find((s) => s.role === 'Dokter');
     const syncedDoctorName = assignedDoctor ? assignedDoctor.staffName : editDoctorName;
@@ -616,8 +770,11 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
     const updatedRecord: RMERecord = {
       ...editingRecord,
-      patientName: editPatientName,
-      rmId: editRmId,
+      patientName: cleanPatientName,
+      rmId: cleanRmId,
+      age: finalAge,
+      gender: finalGender,
+      nik: finalNik,
       date: editDate,
       time: editTime,
       doctorName: syncedDoctorName,
@@ -633,10 +790,26 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       adminFee: effectiveAdminFee
     };
 
-    if (onUpdateRecord) {
-      onUpdateRecord(updatedRecord);
-    }
+    const syncResult = onUpdateRecord ? await Promise.resolve(onUpdateRecord(updatedRecord)) : undefined;
     setEditingRecord(null);
+    setIsEditPatientDropdownOpen(false);
+
+    if (syncResult && (syncResult.updatedPosIds?.length || syncResult.updatedFakturIds?.length)) {
+      const posCount = syncResult.updatedPosIds?.length || 0;
+      const fakturCount = syncResult.updatedFakturIds?.length || 0;
+      const parts: string[] = [];
+      if (posCount > 0) parts.push(`${posCount} transaksi POS Kasir (${syncResult.updatedPosIds!.join(', ')})`);
+      if (fakturCount > 0) parts.push(`${fakturCount} Faktur Penjualan (${syncResult.updatedFakturIds!.join(', ')})`);
+      setSyncRmeNotice({
+        type: 'success',
+        message: `Catatan RME ${updatedRecord.patientName} (${updatedRecord.rmId}) diperbarui & otomatis disesuaikan pada ${parts.join(' dan ')}.`
+      });
+    } else {
+      setSyncRmeNotice({
+        type: 'success',
+        message: `Catatan RME ${updatedRecord.patientName} (${updatedRecord.rmId}) berhasil diperbarui.`
+      });
+    }
   };
 
   return (
@@ -965,6 +1138,14 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                         <strong className="text-slate-900 block">{rec.patientName}</strong>
                         <span className="text-[10px] font-mono text-sky-700 font-bold block">
                           {rec.rmId} · {rec.gender}, {rec.age} thn
+                          {!isValidHumanAge(rec.age) && (
+                            <span
+                              title="Usia tidak wajar — klik Edit untuk menyesuaikan otomatis dari Master Pasien"
+                              className="ml-1.5 inline-flex items-center px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-bold"
+                            >
+                              Periksa Usia
+                            </span>
+                          )}
                         </span>
                       </td>
 
@@ -1103,15 +1284,90 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                   1. Informasi Pasien & Kunjungan
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 mb-1">Nama Pasien</label>
+                  <div className="relative" ref={editPatientDropdownRef}>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                      Nama Pasien (Cari Otomatis)
+                    </label>
                     <input
                       type="text"
                       value={editPatientName}
-                      onChange={(e) => setEditPatientName(e.target.value)}
+                      onFocus={() => setIsEditPatientDropdownOpen(true)}
+                      onChange={(e) => {
+                        setEditPatientName(e.target.value);
+                        setIsEditPatientDropdownOpen(true);
+                        setHighlightedEditPatientIdx(0);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!isEditPatientDropdownOpen) {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setIsEditPatientDropdownOpen(true);
+                          }
+                          return;
+                        }
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setHighlightedEditPatientIdx((prev) =>
+                            Math.min(prev + 1, Math.max(0, filteredEditPatients.length - 1))
+                          );
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setHighlightedEditPatientIdx((prev) => Math.max(prev - 1, 0));
+                        } else if (e.key === 'Enter' && filteredEditPatients[highlightedEditPatientIdx]) {
+                          e.preventDefault();
+                          handleSelectEditPatient(filteredEditPatients[highlightedEditPatientIdx]);
+                        } else if (e.key === 'Escape') {
+                          setIsEditPatientDropdownOpen(false);
+                        }
+                      }}
+                      placeholder="Ketik nama / No. RM / NIK..."
+                      autoComplete="off"
                       required
                       className="w-full p-2 border rounded-xl font-bold bg-white text-slate-900"
                     />
+                    {isEditPatientDropdownOpen && (
+                      <div className="absolute z-50 left-0 sm:min-w-[360px] right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-60 overflow-y-auto divide-y divide-slate-100">
+                        {isSearchingEditPatients && (
+                          <div className="px-3 py-1.5 bg-sky-50 text-[10px] font-semibold text-sky-700">
+                            Mencari pasien di Master Pasien Supabase...
+                          </div>
+                        )}
+                        {filteredEditPatients.length === 0 ? (
+                          <div className="p-3 text-center text-[11px] text-slate-400 italic">
+                            Pasien tidak ditemukan di daftar. Anda tetap dapat mengetik manual.
+                          </div>
+                        ) : (
+                          filteredEditPatients.map((p, idx) => {
+                            const pRm = p.noRm || p.id;
+                            const pAge = resolveSafePatientAge(p);
+                            const isActive = idx === highlightedEditPatientIdx;
+                            return (
+                              <button
+                                key={p.dbId || p.id}
+                                type="button"
+                                onMouseEnter={() => setHighlightedEditPatientIdx(idx)}
+                                onClick={() => handleSelectEditPatient(p)}
+                                className={`w-full text-left px-3 py-2 transition flex items-start justify-between gap-2 cursor-pointer ${
+                                  isActive ? 'bg-sky-50' : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-extrabold text-[11px] text-slate-900 truncate">
+                                    {p.name}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {p.gender} · {pAge} thn · NIK: {p.nik || '-'}
+                                  </div>
+                                </div>
+                                <span className="shrink-0 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">
+                                  {pRm}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-1">No. Rekam Medis (RM)</label>
@@ -1144,6 +1400,55 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                     />
                   </div>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">Usia Pasien (Thn)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={120}
+                      value={editAge}
+                      onChange={(e) => setEditAge(Math.max(0, Math.min(120, parseInt(e.target.value, 10) || 0)))}
+                      className="w-full p-2 border rounded-xl font-mono font-bold bg-white text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">Jenis Kelamin</label>
+                    <select
+                      value={editGender}
+                      onChange={(e) => setEditGender(e.target.value === 'Perempuan' ? 'Perempuan' : 'Laki-laki')}
+                      className="w-full p-2 border rounded-xl font-bold bg-white text-slate-900"
+                    >
+                      <option value="Laki-laki">Laki-laki</option>
+                      <option value="Perempuan">Perempuan</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">NIK Pasien</label>
+                    <input
+                      type="text"
+                      value={editNik}
+                      onChange={(e) => setEditNik(e.target.value)}
+                      placeholder="16 digit NIK"
+                      className="w-full p-2 border rounded-xl font-mono font-bold bg-white text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                {editPatientAnomalyNote && (
+                  <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{editPatientAnomalyNote}. Klik Simpan untuk menerapkan koreksi ke RME & Riwayat Penjualan.</span>
+                  </div>
+                )}
+
+                <p className="text-[10px] text-slate-500 flex items-center gap-1.5">
+                  <RefreshCw className="w-3 h-3 text-sky-600 shrink-0" />
+                  <span>
+                    Perubahan identitas pasien / No. RM / dokter otomatis disinkronkan ke Antrean E-Resep serta Riwayat Penjualan (POS Kasir & Faktur Penjualan).
+                  </span>
+                </p>
               </div>
 
               {/* Section 2: Petugas yang Bertugas (Multi-Petugas Form RME) */}
