@@ -218,6 +218,7 @@ const FeeSettingsView = lazy(() => import('./components/FeeSettingsView').then((
 const SetupMitraView = lazy(() => import('./components/SetupMitraView').then((m) => ({ default: m.SetupMitraView })));
 const SetupSupplierView = lazy(() => import('./components/SetupSupplierView').then((m) => ({ default: m.SetupSupplierView })));
 const DiscountPromoView = lazy(() => import('./components/DiscountPromoView').then((m) => ({ default: m.DiscountPromoView })));
+const SetupPaymentMethodsView = lazy(() => import('./components/SetupPaymentMethodsView').then((m) => ({ default: m.SetupPaymentMethodsView })));
 const AuditTrailView = lazy(() => import('./components/AuditTrailView').then((m) => ({ default: m.AuditTrailView })));
 const MobileFieldStaffView = lazy(() => import('./components/MobileFieldStaffView').then((m) => ({ default: m.MobileFieldStaffView })));
 const AttendanceAccessGateView = lazy(() => import('./components/AttendanceAccessGateView').then((m) => ({ default: m.AttendanceAccessGateView })));
@@ -431,6 +432,7 @@ import {
   applyDeltaAcrossBatchesFEFO,
   reverseOpnameItemOnMedicine
 } from './utils/opnameReconciliation';
+import { reconcileTransactionsWithMedicinesHppGuard } from './utils/hppConversionGuard';
 import {
   getDeletedIdsSet,
   getPendingDeleteIds,
@@ -7317,7 +7319,22 @@ export default function App() {
             .reduce((s, rc) => s + (Number(rc.qty) || 0) * (Number(i.qty) || 1), 0);
           return sum + matchedRacikQty;
         }, 0);
-        const totalOut = directOut + labOut + racikanOut;
+        const eresepOut = enrichedTrx.items.reduce((sum, i) => {
+          if (!i.prescriptionConsumedProducts || i.prescriptionConsumedProducts.length === 0) return sum;
+          const matchedEresepQty = i.prescriptionConsumedProducts
+            .filter((pc) => pc.medicineId === m.id)
+            .reduce((s, pc) => {
+              const mult =
+                pc.unit &&
+                m.satuanBesar &&
+                pc.unit.trim().toLowerCase() === m.satuanBesar.trim().toLowerCase()
+                  ? Math.max(1, Number(m.rasioKonversi) || 1)
+                  : 1;
+              return s + (Number(pc.qty) || 0) * (Number(i.qty) || 1) * mult;
+            }, 0);
+          return sum + matchedEresepQty;
+        }, 0);
+        const totalOut = directOut + labOut + racikanOut + eresepOut;
         if (totalOut > 0) {
           const pref = preferredByMedId.get(m.id);
           const updated = pref?.batchNo
@@ -8604,6 +8621,34 @@ export default function App() {
           });
           return;
         }
+        if (
+          it.isEresepSummary ||
+          it.id.startsWith('ERESEP-') ||
+          (it.prescriptionConsumedProducts && it.prescriptionConsumedProducts.length > 0)
+        ) {
+          (it.prescriptionConsumedProducts || []).forEach((pc) => {
+            if (!pc.medicineId) return;
+            const matchedMed = workingMeds.find((wm) => wm.id === pc.medicineId);
+            const mult =
+              matchedMed &&
+              pc.unit &&
+              matchedMed.satuanBesar &&
+              pc.unit.trim().toLowerCase() === matchedMed.satuanBesar.trim().toLowerCase()
+                ? Math.max(1, Number(matchedMed.rasioKonversi) || 1)
+                : 1;
+            const qtyRx = Math.max(0, Number(pc.qty) || 0) * Math.max(1, Number(it.qty) || 1) * mult;
+            if (qtyRx <= 0) return;
+            restoreOneItem(
+              pc.medicineId,
+              pc.medicineName || 'Obat E-Resep',
+              qtyRx,
+              undefined,
+              undefined,
+              `Pengembalian Stok Obat ${it.name} dari Hapus Penjualan #${trx.id}`
+            );
+          });
+          return;
+        }
         if (it.id.startsWith('JASA-')) return;
         restoreOneItem(it.id, it.name, Number(it.qty) || 0, it.batchNo, it.expDate);
       });
@@ -9252,6 +9297,34 @@ export default function App() {
             undefined,
             undefined,
             `${actionType === 'Batal' ? 'Pembatalan' : 'Retur'} Bahan Racikan "${it.name}" #${refNo}: ${reason}`
+          );
+        });
+        return;
+      }
+      if (
+        it.isEresepSummary ||
+        it.id.startsWith('ERESEP-') ||
+        (it.prescriptionConsumedProducts && it.prescriptionConsumedProducts.length > 0)
+      ) {
+        (it.prescriptionConsumedProducts || []).forEach((pc) => {
+          if (!pc.medicineId) return;
+          const matchedMed = workingMeds.find((wm) => wm.id === pc.medicineId);
+          const mult =
+            matchedMed &&
+            pc.unit &&
+            matchedMed.satuanBesar &&
+            pc.unit.trim().toLowerCase() === matchedMed.satuanBesar.trim().toLowerCase()
+              ? Math.max(1, Number(matchedMed.rasioKonversi) || 1)
+              : 1;
+          const qtyRx = Math.max(0, Number(pc.qty) || 0) * Math.max(1, Number(it.qty) || 1) * mult;
+          if (qtyRx <= 0) return;
+          restoreLine(
+            pc.medicineId,
+            pc.medicineName || 'Obat E-Resep',
+            qtyRx,
+            undefined,
+            undefined,
+            `${actionType === 'Batal' ? 'Pembatalan' : 'Retur'} Obat ${it.name} #${refNo}: ${reason}`
           );
         });
         return;
@@ -15910,6 +15983,9 @@ export default function App() {
           ...facRes.data.pharmacy,
           ...(Array.isArray(facRes.data.pharmacy.edAlertThresholds)
             ? { edAlertThresholds: facRes.data.pharmacy.edAlertThresholds }
+            : {}),
+          ...(Array.isArray(facRes.data.pharmacy.paymentMethods)
+            ? { paymentMethods: facRes.data.pharmacy.paymentMethods }
             : {})
         };
         demoSetItem('latisha_pharmacy_profile', JSON.stringify(mergedPharm));
@@ -16791,6 +16867,8 @@ export default function App() {
         case 'setup-diskon-promo':
         case 'setup-promo':
           return ['promoDiscount', 'medicines'];
+        case 'setup-metode-pembayaran':
+          return [];
         case 'sys-marketing':
         case 'marketing-strategi':
           return ['marketing', 'promoDiscount', 'transactions', 'stockMutations', 'medicines', 'mitra', 'rme'];
@@ -18768,6 +18846,8 @@ export default function App() {
                   medicines={medicines}
                   onRestockFromCancelOrReturn={handleRestockFromCancelOrReturn}
                   currentBranch={currentBranch}
+                  branches={branches}
+                  staffList={staffList}
                   userName={userName}
                   mitraList={mitraList}
                   rmeRecords={rmeRecords}
@@ -18857,6 +18937,47 @@ export default function App() {
                         ) || 0;
                     }
 
+                    // Otomatis hitung ulang HPP & profit transaksi terdampak jika rasio konversi / HPP / satuan diperbarui
+                    let reconciledTransactionsCount = 0;
+                    const ratioOrHppChanged =
+                      !prevMed ||
+                      Math.max(1, Number(prevMed.rasioKonversi) || 1) !==
+                        Math.max(1, Number(mergedMed.rasioKonversi) || 1) ||
+                      Math.round(Number(prevMed.hpp) || 0) !==
+                        Math.round(Number(mergedMed.hpp) || 0) ||
+                      Math.round(Number(prevMed.hnaBesar) || 0) !==
+                        Math.round(Number(mergedMed.hnaBesar) || 0) ||
+                      String(prevMed.satuanBesar || '').trim().toLowerCase() !==
+                        String(mergedMed.satuanBesar || '').trim().toLowerCase() ||
+                      String(prevMed.satuanKecil || '').trim().toLowerCase() !==
+                        String(mergedMed.satuanKecil || '').trim().toLowerCase();
+
+                    if (ratioOrHppChanged || Math.max(1, Number(mergedMed.rasioKonversi) || 1) > 1) {
+                      const { changedTransactions, reconciledList } =
+                        reconcileTransactionsWithMedicinesHppGuard(
+                          transactionsRef.current,
+                          nextMedsList
+                        );
+                      if (changedTransactions.length > 0) {
+                        reconciledTransactionsCount = changedTransactions.length;
+                        persistTransactionsNow(reconciledList);
+                        setTransactions(reconciledList);
+                        if (!isDemoMode()) {
+                          Promise.all(
+                            changedTransactions.map((trx) =>
+                              syncTransactionToSupabase(trx).catch((err) => {
+                                console.warn('Auto-reconcile transaction sync error:', trx.id, err);
+                              })
+                            )
+                          ).catch(() => {});
+                        }
+                        addAuditLog(
+                          'Master Obat',
+                          `Rekonsiliasi otomatis HPP & profit pada ${changedTransactions.length} transaksi terkait ${mergedMed.name}`
+                        );
+                      }
+                    }
+
                     saveLocalMedicineConsignmentMeta(mergedMed.id, {
                       ownershipType: mergedMed.ownershipType || 'MILIK_SENDIRI',
                       consignorId: mergedMed.consignorId,
@@ -18873,7 +18994,7 @@ export default function App() {
                       return { success: false, error: err?.message || String(err) };
                     });
                     addAuditLog('Master Obat', `Update master obat ${mergedMed.name} (${mergedMed.id})`);
-                    return { ...res, syncedPendingOrdersCount };
+                    return { ...res, syncedPendingOrdersCount, reconciledTransactionsCount };
                   }}
                   onDeleteMedicine={(id) => {
                     setMedicines((prev) => prev.filter((m) => m.id !== id));
@@ -19410,6 +19531,13 @@ export default function App() {
                   needsTableSetup={promoDiscountNeedsTableSetup}
                   isDemoSandbox={isDemoActive}
                   onOpenPortalPreview={() => setShowMitraPortal(true)}
+                />
+              )}
+
+              {activeTab === 'setup-metode-pembayaran' && (
+                <SetupPaymentMethodsView
+                  isDemoSandbox={isDemoActive}
+                  onAuditLog={addAuditLog}
                 />
               )}
 

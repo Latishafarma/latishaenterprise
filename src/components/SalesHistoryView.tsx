@@ -30,7 +30,8 @@ import {
   CheckCircle2,
   Copy,
   Check,
-  ArrowRightLeft
+  ArrowRightLeft,
+  Package
 } from 'lucide-react';
 import {
   Transaction,
@@ -38,12 +39,18 @@ import {
   StockMutation,
   CartItem,
   Branch,
+  Staff,
   Mitra,
   RMERecord,
   EPrescription,
   isOwnerAdminRole
 } from '../types';
+import { SalesPerItemTab } from './SalesPerItemTab';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
+import {
+  getInvoicePaymentMethods,
+  formatInvoicePaymentLabel
+} from '../utils/paymentMethodHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
 import {
@@ -67,6 +74,8 @@ interface SalesHistoryViewProps {
   medicines: Medicine[];
   onRestockFromCancelOrReturn: (items: CartItem[], reason: string, refNo: string, type: 'Batal' | 'Retur') => void;
   currentBranch: Branch;
+  branches?: Branch[];
+  staffList?: Staff[];
   userName: string;
   mitraList?: Mitra[];
   rmeRecords?: RMERecord[];
@@ -141,6 +150,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   medicines,
   onRestockFromCancelOrReturn,
   currentBranch,
+  branches = [],
+  staffList = [],
   userName,
   mitraList = [],
   rmeRecords = [],
@@ -155,7 +166,34 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 }) => {
   const { pharmacyProfile, apjProfile } = useFacilityProfiles();
   const pharmacyFullAddress = formatPharmacyAddress(pharmacyProfile);
+  const invoicePaymentMethods = useMemo(
+    () => getInvoicePaymentMethods(pharmacyProfile),
+    [pharmacyProfile]
+  );
+  const invoicePaymentOptions = useMemo(() => {
+    const seen = new Set<string>();
+    return invoicePaymentMethods
+      .map((m) => {
+        const value = formatInvoicePaymentLabel(m);
+        return {
+          method: m,
+          value
+        };
+      })
+      .filter((entry) => {
+        if (!entry.value || seen.has(entry.value)) return false;
+        seen.add(entry.value);
+        return true;
+      });
+  }, [invoicePaymentMethods]);
+  const preferredInvoicePaymentValue = useMemo(() => {
+    const preferred =
+      invoicePaymentOptions.find((o) => o.method.category === 'TRANSFER') ||
+      invoicePaymentOptions[0];
+    return preferred?.value || 'Transfer Bank';
+  }, [invoicePaymentOptions]);
   const isSuperAdmin = isOwnerAdminRole(activeRole);
+  const [activeSubTab, setActiveSubTab] = useState<'riwayat' | 'per-item'>('riwayat');
   const [selectedTrxIds, setSelectedTrxIds] = useState<string[]>([]);
   const [confirmDeleteModalOpen, setConfirmDeleteModalOpen] = useState(false);
   const [isDeletingTrx, setIsDeletingTrx] = useState(false);
@@ -533,6 +571,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
   useEffect(() => {
     if (!inspectTransactionId) return;
+    setActiveSubTab('riwayat');
     setDateFilterPreset('all');
     setStatusFilter('all');
     setTypeFilter('all');
@@ -565,11 +604,22 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     customerAddress: '',
     customerPhone: '',
     customerLicense: '',
-    paymentMethod: 'Transfer Bank',
+    paymentMethod: preferredInvoicePaymentValue,
     usePpn: false,
     shippingFee: 0,
     description: ''
   });
+
+  useEffect(() => {
+    if (invoicePaymentOptions.length === 0) return;
+    const exists = invoicePaymentOptions.some((o) => o.value === invoiceForm.paymentMethod);
+    if (!exists) {
+      setInvoiceForm((prev) => ({
+        ...prev,
+        paymentMethod: preferredInvoicePaymentValue
+      }));
+    }
+  }, [invoicePaymentOptions, invoiceForm.paymentMethod, preferredInvoicePaymentValue]);
 
   const [manualTotalDiscountMode, setManualTotalDiscountMode] = useState(false);
   const [manualDiscountType, setManualDiscountType] = useState<'nominal' | 'percent'>('nominal');
@@ -1140,7 +1190,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       customerAddress: '',
       customerPhone: '',
       customerLicense: '',
-      paymentMethod: 'Transfer Bank',
+      paymentMethod: preferredInvoicePaymentValue,
       usePpn: false,
       shippingFee: 0,
       description: ''
@@ -1259,7 +1309,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
               <FileText className="w-5 h-5" />
             </span>
             <h1 className="text-lg sm:text-xl font-black text-slate-800 tracking-tight">
-              Riwayat &amp; Faktur Penjualan
+              Penjualan
             </h1>
             {isDemoSandbox ? (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
@@ -1388,6 +1438,45 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         </div>
       )}
 
+      {/* Sub-Tabs Navigation: Riwayat & Faktur Penjualan vs Penjualan Per Item */}
+      <div className="bg-white p-1.5 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('riwayat')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            activeSubTab === 'riwayat'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>Riwayat &amp; Faktur Penjualan</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('per-item')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            activeSubTab === 'per-item'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Package className="w-3.5 h-3.5" />
+          <span>Penjualan Per Item</span>
+        </button>
+      </div>
+
+      {activeSubTab === 'per-item' ? (
+        <SalesPerItemTab
+          transactions={transactions}
+          medicines={medicines}
+          branches={branches}
+          currentBranch={currentBranch}
+          staffList={staffList}
+          isSuperAdmin={isSuperAdmin}
+        />
+      ) : (
+        <>
       {/* KPI Stats Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
@@ -1867,6 +1956,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
           itemLabel="transaksi"
         />
       </div>
+        </>
+      )}
 
       {/* MODAL 1: + Faktur Penjualan (PBF / Mitra) */}
       {showNewInvoiceModal && (
@@ -1977,9 +2068,15 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     onChange={(e) => setInvoiceForm({ ...invoiceForm, paymentMethod: e.target.value })}
                     className="w-full p-2 border rounded-lg font-bold bg-white focus:ring-1 focus:ring-indigo-500"
                   >
-                    <option value="Cash / Tunai">Cash / Tunai</option>
-                    <option value="Transfer Bank">Transfer Bank</option>
-                    <option value="QRIS">QRIS</option>
+                    {invoicePaymentOptions.map((opt) => (
+                      <option key={opt.method.id} value={opt.value}>
+                        {opt.value}
+                        {opt.method.subLabel &&
+                        opt.method.subLabel.toLowerCase() !== opt.value.toLowerCase()
+                          ? ` (${opt.method.subLabel})`
+                          : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1995,14 +2092,51 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                   </label>
                 </div>
 
-                <div className="md:col-span-3 p-2.5 bg-white rounded-xl border border-slate-300 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-slate-600 font-bold uppercase text-[10px] tracking-wider">
-                    Rekening Resmi:
-                  </span>
-                  <div className="font-mono font-bold text-slate-900 text-xs">
-                    SEABANK 9015-5031-5849 a/n Mardin, BRI 7704-0101-3765-531 a/n Mardin
-                  </div>
-                </div>
+                {(() => {
+                  const selectedOpt = invoicePaymentOptions.find(
+                    (o) => o.value === invoiceForm.paymentMethod
+                  );
+                  const selectedAccountParts = selectedOpt
+                    ? [
+                        selectedOpt.method.bankName,
+                        selectedOpt.method.accountNumber,
+                        selectedOpt.method.accountHolder
+                          ? `a/n ${selectedOpt.method.accountHolder}`
+                          : ''
+                      ]
+                        .filter(Boolean)
+                        .join(' ')
+                    : '';
+                  const transferAccounts = invoicePaymentMethods
+                    .filter((m) => m.bankName || m.accountNumber)
+                    .map((m) =>
+                      [
+                        m.bankName || m.name,
+                        m.accountNumber,
+                        m.accountHolder ? `a/n ${m.accountHolder}` : ''
+                      ]
+                        .filter(Boolean)
+                        .join(' ')
+                    )
+                    .filter(Boolean);
+                  const accountDisplay =
+                    selectedAccountParts ||
+                    (transferAccounts.length > 0
+                      ? transferAccounts.join(', ')
+                      : 'SEABANK 9015-5031-5849 a/n Mardin, BRI 7704-0101-3765-531 a/n Mardin');
+
+                  return (
+                    <div className="md:col-span-3 p-2.5 bg-white rounded-xl border border-slate-300 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600 font-bold uppercase text-[10px] tracking-wider">
+                        {selectedAccountParts ? 'Info Pembayaran Dipilih:' : 'Rekening Resmi:'}
+                      </span>
+                      <div className="font-mono font-bold text-slate-900 text-xs">
+                        {accountDisplay}
+                        {selectedOpt?.method.notes ? ` · ${selectedOpt.method.notes}` : ''}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Customer / Ordering Party Information */}
@@ -2854,6 +2988,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                               <span className="text-slate-500">Syarat Pembayaran:</span>
                               <strong>{selectedTrxForPrint.term || 'Tunai / COD'}</strong>
                             </div>
+                            {selectedTrxForPrint.paymentMethod && (
+                              <div className="flex justify-between">
+                                <span className="text-slate-500">Metode Bayar:</span>
+                                <strong>{selectedTrxForPrint.paymentMethod}</strong>
+                              </div>
+                            )}
                             <div className="flex justify-between">
                               <span className="text-slate-500">Petugas / Kasir:</span>
                               <strong>{selectedTrxForPrint.kasir}</strong>
@@ -2995,7 +3135,29 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                             <div className="text-[10px] text-slate-500 space-y-0.5">
                               <p><strong>Ketentuan Faktur:</strong></p>
                               <p>1. Barang yang sudah diterima dalam kondisi baik tidak dapat dikembalikan tanpa persetujuan.</p>
-                              <p>2. Pembayaran via transfer harap ke Rekening Resmi: <strong>SEABANK 9015-5031-5849 a/n Mardin, BRI 7704-0101-3765-531 a/n Mardin</strong>.</p>
+                              <p>
+                                2. Pembayaran via transfer harap ke Rekening Resmi:{' '}
+                                <strong>
+                                  {(() => {
+                                    const accounts = invoicePaymentMethods
+                                      .filter((m) => m.bankName || m.accountNumber)
+                                      .map((m) =>
+                                        [
+                                          m.bankName || m.name,
+                                          m.accountNumber,
+                                          m.accountHolder ? `a/n ${m.accountHolder}` : ''
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' ')
+                                      )
+                                      .filter(Boolean);
+                                    return accounts.length > 0
+                                      ? accounts.join(', ')
+                                      : 'SEABANK 9015-5031-5849 a/n Mardin, BRI 7704-0101-3765-531 a/n Mardin';
+                                  })()}
+                                </strong>
+                                .
+                              </p>
                             </div>
                           </div>
 

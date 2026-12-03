@@ -6998,7 +6998,8 @@ export function facilityProfilesToSupabaseRow(bundle: {
         ? { branchLocations: pharmacy.branchLocations }
         : {}),
       allowPosZeroOrNegativeStock: Boolean(pharmacy.allowPosZeroOrNegativeStock),
-      edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : []
+      edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : [],
+      ...(Array.isArray(pharmacy.paymentMethods) ? { paymentMethods: pharmacy.paymentMethods } : {})
     },
     apj_nama: apj.name || '',
     apj_sipa: apj.sipa || '',
@@ -7116,6 +7117,9 @@ export function supabaseRowToFacilityProfiles(row: Record<string, any>): Facilit
       : {}),
     ...(Array.isArray(pharmJson?.edAlertThresholds)
       ? { edAlertThresholds: pharmJson.edAlertThresholds }
+      : {}),
+    ...(Array.isArray(pharmJson?.paymentMethods)
+      ? { paymentMethods: pharmJson.paymentMethods }
       : {})
   };
 

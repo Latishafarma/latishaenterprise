@@ -410,7 +410,7 @@ export const SYSTEM_PERMISSIONS: PermissionItem[] = [
   { id: 'pos-kasir', label: 'Form POS Kasir Multi-Tier', category: '3. Farmasi & Kasir POS' },
   { id: 'pos-resep', label: 'Antrean E-Resep & Skrining', category: '3. Farmasi & Kasir POS' },
   { id: 'pos-mitra-orders', label: 'Pesanan Penjualan Mitra', category: '3. Farmasi & Kasir POS' },
-  { id: 'pos-riwayat', label: 'Riwayat & Faktur Penjualan', category: '3. Farmasi & Kasir POS' },
+  { id: 'pos-riwayat', label: 'Penjualan', category: '3. Farmasi & Kasir POS' },
   { id: 'inv-master', label: 'Master Obat & Harga Bertingkat', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-kelola-produk', label: 'Kelola Produk (ED & Mendekati ED)', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-kartu-stok', label: 'Mutasi & Kartu Stok Digital', category: '4. Inventaris & Logistik Pusat' },
@@ -433,6 +433,7 @@ export const SYSTEM_PERMISSIONS: PermissionItem[] = [
   { id: 'setup-mitra', label: 'Mitra (Fasilitas Kesehatan)', category: '7. Setup & Pengaturan' },
   { id: 'setup-supplier', label: 'Supplier (Distributor & PBF)', category: '7. Setup & Pengaturan' },
   { id: 'setup-diskon-promo', label: 'Manajemen Diskon & Promo', category: '7. Setup & Pengaturan' },
+  { id: 'setup-metode-pembayaran', label: 'Metode Pembayaran', category: '7. Setup & Pengaturan' },
   { id: 'setup-database', label: 'Export & Import Database', category: '7. Setup & Pengaturan' },
   { id: 'mobile-lapangan', label: 'Mode Mobile Lapangan (Nakes / Opname)', category: '7. Setup & Pengaturan' },
   {
@@ -868,6 +869,9 @@ export interface CartItem {
   racikanPackQty?: number;
   racikanPackUnit?: string;
   racikanConsumedProducts?: LabConsumedProduct[];
+  isEresepSummary?: boolean;
+  prescriptionId?: string;
+  prescriptionConsumedProducts?: LabConsumedProduct[];
   // Jasa & Fee Petugas Snapshot Fields (POS Multi-Tier & Ledger)
   penerima_role?: ServiceFeeRole;
   wajib_pilih_petugas?: boolean;
@@ -1427,6 +1431,33 @@ export interface PharmacyProfile {
   branchLocations?: Record<string, { latitude: number; longitude: number; radiusMeters?: number }>;
   allowPosZeroOrNegativeStock?: boolean;
   edAlertThresholds?: EdAlertThreshold[];
+  paymentMethods?: PaymentMethodConfig[];
+}
+
+export type PaymentMethodCategory =
+  | 'TUNAI'
+  | 'TRANSFER'
+  | 'QRIS'
+  | 'KARTU'
+  | 'EWALLET'
+  | 'TEMPO'
+  | 'LAINNYA';
+
+export interface PaymentMethodConfig {
+  id: string;
+  name: string;
+  code?: string;
+  category: PaymentMethodCategory;
+  subLabel?: string;
+  bankName?: string;
+  accountNumber?: string;
+  accountHolder?: string;
+  adminFeePercent?: number;
+  availableInPos: boolean;
+  availableInInvoice: boolean;
+  isActive: boolean;
+  sortOrder?: number;
+  notes?: string;
 }
 
 export interface EdAlertThreshold {

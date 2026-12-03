@@ -799,8 +799,16 @@ export function computeMarketingAnalytics(params: {
           }
           continue;
         }
-        if (item.isRacikan && Array.isArray(item.racikanConsumedProducts) && item.racikanConsumedProducts.length > 0) {
-          for (const rc of item.racikanConsumedProducts) {
+        const packedConsumedAll =
+          item.isRacikan && Array.isArray(item.racikanConsumedProducts) && item.racikanConsumedProducts.length > 0
+            ? item.racikanConsumedProducts
+            : (item.isEresepSummary || itemId.toUpperCase().startsWith('ERESEP-')) &&
+              Array.isArray(item.prescriptionConsumedProducts) &&
+              item.prescriptionConsumedProducts.length > 0
+            ? item.prescriptionConsumedProducts
+            : null;
+        if (packedConsumedAll) {
+          for (const rc of packedConsumedAll) {
             const med = resolveMed(rc.medicineId, rc.medicineName);
             const k = med?.id || `NAME:${normalizeMedNameKey(rc.medicineName)}`;
             recordAllTimeSaleDate(k, ymd);
@@ -1053,12 +1061,18 @@ export function computeMarketingAnalytics(params: {
         continue;
       }
 
-      // 2. Racikan item: unpack consumed medicine ingredients so every ingredient medicine records its movement & margin
-      if (
+      // 2. Racikan & Ringkasan E-Resep POS item: unpack consumed medicine ingredients so every ingredient medicine records its movement & margin
+      const packedConsumedPeriod =
         item.isRacikan &&
         Array.isArray(item.racikanConsumedProducts) &&
         item.racikanConsumedProducts.length > 0
-      ) {
+          ? item.racikanConsumedProducts
+          : (item.isEresepSummary || itemId.toUpperCase().startsWith('ERESEP-')) &&
+            Array.isArray(item.prescriptionConsumedProducts) &&
+            item.prescriptionConsumedProducts.length > 0
+          ? item.prescriptionConsumedProducts
+          : null;
+      if (packedConsumedPeriod) {
         productLineItemsCount += 1;
         const packMult = Math.max(1, Number(item.qty) || 1);
         const racikanRev = Math.max(
@@ -1067,10 +1081,18 @@ export function computeMarketingAnalytics(params: {
         );
         trxItemsRevenueSum += racikanRev;
 
-        const ingredientEntries = item.racikanConsumedProducts
+        const ingredientEntries = packedConsumedPeriod
           .map((rc) => {
             const med = resolveMed(rc.medicineId, rc.medicineName);
-            const qtySmall = Math.max(0, Number(rc.qty) || 0) * packMult;
+            const unitMult =
+              med &&
+              rc.unit &&
+              med.satuanBesar &&
+              rc.unit.trim().toLowerCase() === med.satuanBesar.trim().toLowerCase()
+                ? Math.max(1, Number(med.rasioKonversi) || 1)
+                : 1;
+            const rawQty = Math.max(0, Number(rc.qty) || 0) * packMult;
+            const qtySmall = rawQty * unitMult;
             const unitSell =
               Number(rc.unitPrice) || Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0;
             const unitHpp = Math.max(0, Number(rc.hpp) || Number(med?.hpp) || 0);
@@ -1078,8 +1100,8 @@ export function computeMarketingAnalytics(params: {
               rc,
               med,
               qtySmall,
-              weight: Math.max(0, unitSell * qtySmall),
-              lineCogs: unitHpp * qtySmall,
+              weight: Math.max(0, unitSell * rawQty),
+              lineCogs: unitHpp * rawQty,
               hasValidCogs: unitHpp > 0,
               unitSell
             };
@@ -2450,9 +2472,17 @@ export function evaluateCampaignImpact(params: {
             continue;
           }
           if (isServiceFeeLineItem(item)) continue;
-          if (item.isRacikan && Array.isArray(item.racikanConsumedProducts) && item.racikanConsumedProducts.length > 0) {
+          const packedConsumedCampaign =
+            item.isRacikan && Array.isArray(item.racikanConsumedProducts) && item.racikanConsumedProducts.length > 0
+              ? item.racikanConsumedProducts
+              : (item.isEresepSummary || itemId.toUpperCase().startsWith('ERESEP-')) &&
+                Array.isArray(item.prescriptionConsumedProducts) &&
+                item.prescriptionConsumedProducts.length > 0
+              ? item.prescriptionConsumedProducts
+              : null;
+          if (packedConsumedCampaign) {
             const packMult = Math.max(1, Number(item.qty) || 1);
-            for (const rc of item.racikanConsumedProducts) {
+            for (const rc of packedConsumedCampaign) {
               const med = medById.get(rc.medicineId) || medByNormName.get(normalizeMedNameKey(rc.medicineName));
               trxCogs += Math.max(0, Number(rc.hpp) || Number(med?.hpp) || 0) * Math.max(0, Number(rc.qty) || 0) * packMult;
             }

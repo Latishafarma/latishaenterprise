@@ -14,7 +14,8 @@ import {
   RotateCcw,
   Palette,
   Camera,
-  ScanBarcode
+  ScanBarcode,
+  AlertTriangle
 } from 'lucide-react';
 import {
   ConsignorPartyType,
@@ -51,6 +52,7 @@ import {
   isMedicineFormColumnMissingInSupabase
 } from '../utils/supabaseClient';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
+import { detectMasterMedicineRatioIssue } from '../utils/hppConversionGuard';
 
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
@@ -775,6 +777,20 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     const hnaVal = Number(form.hnaBesar) || 0;
     const hppBesarVal = Math.max(0, Number(form.hppBesar) || Math.round(hnaVal * 1.11));
     const hppKecilVal = Math.max(0, Number(form.hppKecil) || Math.round(hppBesarVal / ratioVal));
+
+    const ratioGuard = detectMasterMedicineRatioIssue({
+      name: form.name,
+      satuanBesar: form.satuanBesar,
+      satuanKecil: form.satuanKecil,
+      rasioKonversi: ratioVal,
+      hppBesar: hppBesarVal,
+      hppKecil: hppKecilVal,
+      sellPriceReguler: Number(form.sellPriceReguler) || 0
+    });
+    if (ratioGuard.isBlockingError) {
+      showBanner('error', ratioGuard.message);
+      return;
+    }
 
     const rawBatches =
       form.batches && form.batches.length > 0
@@ -1643,6 +1659,41 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                   />
                 </div>
               </div>
+              {(() => {
+                const ratioValidation = detectMasterMedicineRatioIssue({
+                  name: form.name,
+                  satuanBesar: form.satuanBesar,
+                  satuanKecil: form.satuanKecil,
+                  rasioKonversi: Math.max(1, Number(form.rasioKonversi) || 1),
+                  hppBesar: Number(form.hppBesar) || 0,
+                  hppKecil: Number(form.hppKecil) || 0,
+                  sellPriceReguler: Number(form.sellPriceReguler) || 0
+                });
+                if (!ratioValidation.isWarning) return null;
+                return (
+                  <div
+                    className={`p-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                      ratioValidation.isBlockingError
+                        ? 'bg-rose-50 border-rose-300 text-rose-800'
+                        : 'bg-amber-50 border-amber-300 text-amber-900'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span className="font-semibold leading-snug">{ratioValidation.message}</span>
+                    </div>
+                    {ratioValidation.suggestedRatio && (
+                      <button
+                        type="button"
+                        onClick={() => updateRasio(ratioValidation.suggestedRatio!.ratio)}
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[10px] shrink-0 cursor-pointer transition"
+                      >
+                        Terapkan Rasio {ratioValidation.suggestedRatio.ratio}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Pricing & Markup */}

@@ -619,6 +619,24 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
           });
           return;
         }
+        if (
+          (it.isEresepSummary || itemId.startsWith('ERESEP-')) &&
+          Array.isArray(it.prescriptionConsumedProducts) &&
+          it.prescriptionConsumedProducts.length > 0
+        ) {
+          it.prescriptionConsumedProducts.forEach((pc) => {
+            const totalRxQty = (Number(pc.qty) || 0) * Math.max(1, Number(it.qty) || 1);
+            addUsage(pc.medicineId, pc.medicineName, totalRxQty, trx.id);
+          });
+          return;
+        }
+        if (it.isRacikan && Array.isArray(it.racikanConsumedProducts) && it.racikanConsumedProducts.length > 0) {
+          it.racikanConsumedProducts.forEach((rc) => {
+            const totalRacikQty = (Number(rc.qty) || 0) * Math.max(1, Number(it.qty) || 1);
+            addUsage(rc.medicineId, rc.medicineName, totalRacikQty, trx.id);
+          });
+          return;
+        }
         addUsage(itemId, it.name, it.qty, trx.id);
       });
     });

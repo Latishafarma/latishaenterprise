@@ -34,7 +34,8 @@ import {
   BadgePercent,
   Megaphone,
   Calculator,
-  BookOpen
+  BookOpen,
+  Wallet
 } from 'lucide-react';
 import { isOwnerAdminRole } from '../types';
 
@@ -131,6 +132,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     canAccess('setup-mitra') ||
     canAccess('setup-supplier') ||
     canAccess('setup-diskon-promo') ||
+    canAccess('setup-metode-pembayaran') ||
     canAccess('setup-database');
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -150,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'pos-kasir', title: 'Form POS Kasir Multi-Tier', group: 'Farmasi & Kasir POS', perm: 'pos-kasir', icon: Receipt },
     { id: 'pos-resep', title: 'Antrean E-Resep & Skrining Apoteker', group: 'Farmasi & Kasir POS', perm: 'pos-resep', icon: FileCheck2 },
     { id: 'pos-mitra-orders', title: 'Pesanan Penjualan Mitra', group: 'Farmasi & Kasir POS', perm: 'pos-mitra-orders', icon: ShoppingBag },
-    { id: 'pos-riwayat', title: 'Riwayat & Faktur Penjualan', group: 'Farmasi & Kasir POS', perm: 'pos-riwayat', icon: FileText },
+    { id: 'pos-riwayat', title: 'Penjualan', group: 'Farmasi & Kasir POS', perm: 'pos-riwayat', icon: FileText },
     { id: 'inv-master', title: 'Master Obat & Harga Bertingkat', group: 'Inventaris & Logistik Pusat', perm: 'inv-master', icon: Boxes },
     { id: 'inv-kelola-produk', title: 'Kelola Produk (ED & Mendekati ED)', group: 'Inventaris & Logistik Pusat', perm: 'inv-kelola-produk', icon: CalendarClock },
     { id: 'inv-kartu-stok', title: 'Mutasi & Kartu Stok Digital', group: 'Inventaris & Logistik Pusat', perm: 'inv-kartu-stok', icon: ClipboardList },
@@ -171,6 +173,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'setup-mitra', title: 'Mitra (Fasilitas Kesehatan)', group: 'Setup', perm: 'setup-mitra', icon: Handshake },
     { id: 'setup-supplier', title: 'Supplier (Distributor & PBF)', group: 'Setup', perm: 'setup-supplier', icon: Building2 },
     { id: 'setup-diskon-promo', title: 'Manajemen Diskon & Promo', group: 'Setup', perm: 'setup-diskon-promo', icon: BadgePercent },
+    { id: 'setup-metode-pembayaran', title: 'Metode Pembayaran', group: 'Setup', perm: 'setup-metode-pembayaran', icon: Wallet },
     { id: 'setup-database', title: 'Export & Import Database', group: 'Setup', perm: 'setup-database', icon: Database },
   ];
 
@@ -526,7 +529,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     }`}
                   >
                     <FileText className="w-4 h-4 text-indigo-400" />
-                    <span>Riwayat & Faktur Penjualan</span>
+                    <span>Penjualan</span>
                   </button>
                 )}
               </div>
@@ -857,6 +860,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   >
                     <BadgePercent className="w-4 h-4 text-rose-400" />
                     <span>Manajemen Diskon & Promo</span>
+                  </button>
+                )}
+
+                {canAccess('setup-metode-pembayaran') && (
+                  <button
+                    onClick={() => handleSelectTab('setup-metode-pembayaran')}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors ${
+                      activeTab === 'setup-metode-pembayaran'
+                        ? 'bg-slate-800 text-white font-bold'
+                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <Wallet className="w-4 h-4 text-indigo-400" />
+                    <span>Metode Pembayaran</span>
                   </button>
                 )}
 

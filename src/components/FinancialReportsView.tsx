@@ -79,6 +79,10 @@ import {
 } from '../utils/serviceFeeHelper';
 import { getDeletedIdsSet } from '../utils/deletionRegistry';
 import {
+  reconcileOpnameRecordWithMedicineHppGuard,
+  reconcileTransactionsWithMedicinesHppGuard
+} from '../utils/hppConversionGuard';
+import {
   ACCOUNTING_ENTRIES_STORAGE_KEY,
   ACCOUNTING_ENTRIES_UPDATED_EVENT,
   computeAutoNonModalRevenues,
@@ -289,14 +293,15 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   // 1. Financial Calculations from Active Transactions (exclude deleted/cancelled/returned & opening receivables)
   const filteredTransactions = useMemo(() => {
     const deletedTrxIds = getDeletedIdsSet('transactions');
-    return transactions.filter((t) => {
+    const activeInRange = transactions.filter((t) => {
       if (!t?.id || deletedTrxIds.has(String(t.id).trim())) return false;
       if (isOpeningReceivableTransaction(t)) return false;
       if (t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
       const d = normalizeDateToYMD(t.date);
       return (!startDate || d >= startDate) && (!endDate || d <= endDate);
     });
-  }, [transactions, startDate, endDate]);
+    return reconcileTransactionsWithMedicinesHppGuard(activeInRange, medicines).reconciledList;
+  }, [transactions, medicines, startDate, endDate]);
 
   const totalOmzet = filteredTransactions.reduce((acc, t) => acc + t.total, 0);
   const totalHpp = filteredTransactions.reduce((acc, t) => acc + t.hppTotal, 0);
@@ -887,11 +892,20 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   }, [opnameRecords, stockMutations, medicines, pharmacyProfile.name]);
 
   const filteredOpnameRecords = useMemo(() => {
-    return allOpnameRecords.filter((rec) => {
-      const d = normalizeDateToYMD(rec.date);
-      return (!startDate || d >= startDate) && (!endDate || d <= endDate);
+    const medById = new Map<string, Medicine>();
+    const medByName = new Map<string, Medicine>();
+    medicines.forEach((m) => {
+      if (m?.id) medById.set(m.id, m);
+      const nKey = String(m?.name || '').trim().toLowerCase();
+      if (nKey && !medByName.has(nKey)) medByName.set(nKey, m);
     });
-  }, [allOpnameRecords, startDate, endDate]);
+    return allOpnameRecords
+      .filter((rec) => {
+        const d = normalizeDateToYMD(rec.date);
+        return (!startDate || d >= startDate) && (!endDate || d <= endDate);
+      })
+      .map((rec) => reconcileOpnameRecordWithMedicineHppGuard(rec, medById, medByName).record);
+  }, [allOpnameRecords, medicines, startDate, endDate]);
 
   const totalOpnameSurplus = useMemo(() => {
     return filteredOpnameRecords.reduce((acc, r) => acc + r.totalSurplusNominal, 0);

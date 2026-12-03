@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import {
   TrendingUp,
-  Boxes,
-  Users,
   FileCheck2,
   AlertTriangle,
   Receipt,
@@ -16,13 +14,11 @@ import {
   AlertCircle,
   Clock,
   RotateCcw,
-  Tag,
-  Sparkles,
   ExternalLink,
   BookOpen,
   CheckCircle2,
-  Calendar,
-  BarChart3
+  BarChart3,
+  Award
 } from 'lucide-react';
 import {
   BarChart,
@@ -55,6 +51,11 @@ import {
 import { isOpeningReceivableTransaction } from '../utils/supabaseClient';
 import { getDeletedIdsSet } from '../utils/deletionRegistry';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
+import {
+  reconcileTransactionsWithMedicinesHppGuard,
+  isBigUnitForMedicine,
+  resolveGuardedTransactionItemUnitHpp
+} from '../utils/hppConversionGuard';
 
 interface DashboardViewProps {
   transactions: Transaction[];
@@ -181,6 +182,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [omzetPeriodFilter, setOmzetPeriodFilter] = useState<'harian' | 'mingguan' | 'bulanan'>('harian');
   const [revenueRangeDays, setRevenueRangeDays] = useState<7 | 14 | 30>(14);
   const [revenueChartMode, setRevenueChartMode] = useState<'bar' | 'area'>('bar');
+  const [bestSellerPeriod, setBestSellerPeriod] = useState<'today' | '7d' | '30d' | 'month' | 'all'>('all');
+  const [bestSellerSortBy, setBestSellerSortBy] = useState<'qty' | 'revenue'>('qty');
 
   const toLocalYMD = (d: Date): string => {
     const year = d.getFullYear();
@@ -207,7 +210,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const salesOnlyTransactions = React.useMemo(() => {
     const deletedTrxIds = getDeletedIdsSet('transactions');
-    return transactions.filter(
+    const active = transactions.filter(
       (t) =>
         t?.id &&
         !deletedTrxIds.has(String(t.id).trim()) &&
@@ -215,7 +218,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         t.status !== 'Dibatalkan' &&
         t.status !== 'Diretur'
     );
-  }, [transactions]);
+    return reconcileTransactionsWithMedicinesHppGuard(active, medicines).reconciledList;
+  }, [transactions, medicines]);
 
   const filteredOmzetSummary = React.useMemo(() => {
     const now = new Date();
@@ -259,6 +263,299 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const lowStockCount = medicines.filter((m) => m.stock <= m.minStock).length;
   const pendingRx = prescriptions.filter((p) => p.status === 'Pending Skrining').length;
   const totalAssetHpp = medicines.reduce((acc, m) => acc + m.stock * m.hpp, 0);
+
+  // =========================================================================
+  // MODUL: DAFTAR OBAT TERLARIS (DARI TRANSAKSI AKTIF, E-RESEP & RACIKAN)
+  // =========================================================================
+  const bestSellingMedicines = React.useMemo(() => {
+    const now = new Date();
+    const todayYMD = toLocalYMD(now);
+    const sevenDaysDate = new Date(now);
+    sevenDaysDate.setDate(sevenDaysDate.getDate() - 6);
+    const sevenDaysYMD = toLocalYMD(sevenDaysDate);
+    const thirtyDaysDate = new Date(now);
+    thirtyDaysDate.setDate(thirtyDaysDate.getDate() - 29);
+    const thirtyDaysYMD = toLocalYMD(thirtyDaysDate);
+    const monthStartYMD = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1));
+
+    const medById = new Map<string, Medicine>();
+    const medByName = new Map<string, Medicine>();
+    medicines.forEach((m) => {
+      if (m?.id) medById.set(String(m.id).trim(), m);
+      const normName = String(m?.name || '').trim().toLowerCase();
+      if (normName && !medByName.has(normName)) medByName.set(normName, m);
+    });
+
+    interface BestSellerAcc {
+      key: string;
+      med?: Medicine;
+      name: string;
+      barcode: string;
+      category: string;
+      unitLabel: string;
+      qtySoldSmall: number;
+      totalRevenue: number;
+      totalHpp: number;
+      trxIds: Set<string>;
+    }
+
+    const accMap = new Map<string, BestSellerAcc>();
+
+    const isServiceOrFeeItem = (id: string, name: string): boolean => {
+      const upperId = id.toUpperCase();
+      if (
+        upperId.startsWith('JASA-') ||
+        upperId.startsWith('LAB-FEE-') ||
+        upperId.startsWith('ADMIN-FEE')
+      ) {
+        return true;
+      }
+      return /^(biaya|jasa|tarif)\s+(dokter|konsultasi|tindakan|admin|penunjang|perawat|apoteker|lab|visit)/i.test(
+        name.trim()
+      );
+    };
+
+    const addMedicineStat = (params: {
+      trxId: string;
+      rawId: string;
+      rawName: string;
+      rawQty: number;
+      rawUnit?: string;
+      revenue: number;
+      lineHpp: number;
+      med?: Medicine;
+    }) => {
+      const { trxId, rawId, rawName, rawQty, rawUnit, revenue, lineHpp, med } = params;
+      if (rawQty <= 0) return;
+
+      const resolvedMed =
+        med ||
+        (rawId ? medById.get(rawId) : undefined) ||
+        medByName.get(rawName.trim().toLowerCase());
+
+      const ratio = Math.max(1, Number(resolvedMed?.rasioKonversi) || 1);
+      const isBig = isBigUnitForMedicine(resolvedMed, rawUnit);
+      const qtySmall = isBig ? rawQty * ratio : rawQty;
+      const unitLabel =
+        String(resolvedMed?.satuanKecil || resolvedMed?.unit || rawUnit || 'Pcs').trim() || 'Pcs';
+
+      const displayName = resolvedMed?.name || rawName;
+      const key = resolvedMed?.id
+        ? `MED::${resolvedMed.id}`
+        : rawId
+        ? `ID::${rawId}`
+        : `NAME::${displayName.trim().toLowerCase()}`;
+
+      let existing = accMap.get(key);
+      if (!existing) {
+        existing = {
+          key,
+          med: resolvedMed,
+          name: displayName,
+          barcode: resolvedMed?.barcode || '-',
+          category: resolvedMed?.category || 'Obat & Alkes',
+          unitLabel,
+          qtySoldSmall: 0,
+          totalRevenue: 0,
+          totalHpp: 0,
+          trxIds: new Set<string>()
+        };
+        accMap.set(key, existing);
+      }
+
+      existing.qtySoldSmall += qtySmall;
+      existing.totalRevenue += revenue;
+      existing.totalHpp += lineHpp;
+      existing.trxIds.add(trxId);
+    };
+
+    salesOnlyTransactions.forEach((trx) => {
+      if (bestSellerPeriod !== 'all') {
+        const trxYMD = normalizeDateToYMD(trx.date);
+        if (!trxYMD) return;
+        if (bestSellerPeriod === 'today' && trxYMD !== todayYMD) return;
+        if (bestSellerPeriod === '7d' && (trxYMD < sevenDaysYMD || trxYMD > todayYMD)) return;
+        if (bestSellerPeriod === '30d' && (trxYMD < thirtyDaysYMD || trxYMD > todayYMD)) return;
+        if (bestSellerPeriod === 'month' && (trxYMD < monthStartYMD || trxYMD > todayYMD)) return;
+      }
+
+      const items = Array.isArray(trx.items) ? trx.items : [];
+      if (items.length === 0) return;
+
+      const trxType = String(trx.type || 'REGULER').trim().toUpperCase();
+      const rawItemsSubtotalSum = items.reduce((sum, it) => {
+        const sub = Number(it.subtotal);
+        if (Number.isFinite(sub) && sub >= 0) return sum + sub;
+        return (
+          sum +
+          Math.max(
+            0,
+            (Number(it.price) || 0) * (Number(it.qty) || 0) +
+              (Number(it.tuslah) || 0) -
+              (Number(it.discount) || 0)
+          )
+        );
+      }, 0);
+
+      const headerDiscount = Math.max(0, Number(trx.discount) || 0);
+      const effectiveGlobalDiscount =
+        trxType === 'FAKTUR_PENJUALAN'
+          ? Math.max(0, rawItemsSubtotalSum - (Number(trx.dpp ?? trx.subtotal) || 0))
+          : headerDiscount;
+
+      items.forEach((it) => {
+        const qty = Number(it.qty) || 0;
+        if (qty <= 0) return;
+
+        const cleanId = String(it.id || '').trim();
+        const rawName = String(it.name || 'Item Tanpa Nama').trim();
+        if (isServiceOrFeeItem(cleanId, rawName)) return;
+
+        const rawItemSub = Number.isFinite(Number(it.subtotal))
+          ? Math.max(0, Number(it.subtotal))
+          : Math.max(
+              0,
+              (Number(it.price) || 0) * qty + (Number(it.tuslah) || 0) - (Number(it.discount) || 0)
+            );
+        const allocatedDisc =
+          effectiveGlobalDiscount > 0 && rawItemsSubtotalSum > 0
+            ? (rawItemSub / rawItemsSubtotalSum) *
+              Math.min(effectiveGlobalDiscount, rawItemsSubtotalSum)
+            : 0;
+        const netItemValue = Math.max(0, rawItemSub - allocatedDisc);
+
+        const packedList =
+          (it.isEresepSummary || cleanId.toUpperCase().startsWith('ERESEP-')) &&
+          Array.isArray(it.prescriptionConsumedProducts) &&
+          it.prescriptionConsumedProducts.length > 0
+            ? it.prescriptionConsumedProducts
+            : it.isRacikan &&
+              Array.isArray(it.racikanConsumedProducts) &&
+              it.racikanConsumedProducts.length > 0
+            ? it.racikanConsumedProducts
+            : null;
+
+        if (packedList) {
+          const entries = packedList
+            .map((pc) => {
+              const pId = String(pc.medicineId || '').trim();
+              const pName = String(pc.medicineName || 'Obat').trim();
+              const pMed =
+                (pId ? medById.get(pId) : undefined) || medByName.get(pName.toLowerCase());
+              const pUnit =
+                String(pc.unit || pMed?.satuanKecil || pMed?.unit || 'Pcs').trim() || 'Pcs';
+              const pQty = Math.max(0, Number(pc.qty) || 0) * qty;
+              const pPrice = Math.max(
+                0,
+                Math.round(
+                  Number(pc.unitPrice) || Number(pMed?.sellPriceKlinik) || Number(pMed?.sellPrice) || 0
+                )
+              );
+              const weight = pPrice * pQty;
+              const pUnitHpp = pMed
+                ? resolveGuardedTransactionItemUnitHpp(
+                    {
+                      id: pMed.id,
+                      name: pName,
+                      qty: pQty,
+                      unit: pUnit,
+                      tuslah: 0,
+                      price: pPrice,
+                      discount: 0,
+                      subtotal: weight,
+                      hpp: Number(pc.hpp) || 0
+                    },
+                    pMed,
+                    pUnit
+                  )
+                : Math.max(0, Number(pc.hpp) || 0);
+              return { pId, pName, pUnit, pQty, weight, pUnitHpp, pMed };
+            })
+            .filter((e) => e.pQty > 0);
+
+          if (entries.length > 0) {
+            const totalWeight = entries.reduce((sum, e) => sum + e.weight, 0);
+            const equalVal = netItemValue / entries.length;
+            entries.forEach((e) => {
+              const allocVal = totalWeight > 0 ? (netItemValue * e.weight) / totalWeight : equalVal;
+              addMedicineStat({
+                trxId: trx.id,
+                rawId: e.pId,
+                rawName: e.pName,
+                rawQty: e.pQty,
+                rawUnit: e.pUnit,
+                revenue: allocVal,
+                lineHpp: Math.max(0, e.pUnitHpp) * e.pQty,
+                med: e.pMed
+              });
+            });
+          }
+          return;
+        }
+
+        if (
+          cleanId.toUpperCase().startsWith('RACIKAN-') ||
+          cleanId.toUpperCase().startsWith('ERESEP-')
+        ) {
+          return;
+        }
+
+        const med =
+          (cleanId ? medById.get(cleanId) : undefined) || medByName.get(rawName.toLowerCase());
+        const unitHpp = resolveGuardedTransactionItemUnitHpp(it, med, it.unit);
+        addMedicineStat({
+          trxId: trx.id,
+          rawId: cleanId,
+          rawName,
+          rawQty: qty,
+          rawUnit: it.unit,
+          revenue: netItemValue,
+          lineHpp: Math.max(0, unitHpp) * qty,
+          med
+        });
+      });
+    });
+
+    const allRows = Array.from(accMap.values()).map((acc) => {
+      const totalRevenue = Math.round(acc.totalRevenue);
+      const totalHpp = Math.round(acc.totalHpp);
+      const grossProfit = totalRevenue - totalHpp;
+      const marginPct = totalRevenue > 0 ? (grossProfit / totalRevenue) * 100 : 0;
+      return {
+        key: acc.key,
+        med: acc.med,
+        name: acc.name,
+        barcode: acc.barcode,
+        category: acc.category,
+        unitLabel: acc.unitLabel,
+        qtySoldSmall: Number(acc.qtySoldSmall.toFixed(2)),
+        txCount: acc.trxIds.size,
+        totalRevenue,
+        totalHpp,
+        grossProfit,
+        marginPct,
+        currentStock: acc.med ? Number(acc.med.stock) || 0 : null,
+        minStock: acc.med ? Number(acc.med.minStock) || 0 : 0
+      };
+    });
+
+    allRows.sort((a, b) => {
+      if (bestSellerSortBy === 'revenue') {
+        return b.totalRevenue - a.totalRevenue || b.qtySoldSmall - a.qtySoldSmall;
+      }
+      return b.qtySoldSmall - a.qtySoldSmall || b.totalRevenue - a.totalRevenue;
+    });
+
+    const totalQtyAll = allRows.reduce((s, r) => s + r.qtySoldSmall, 0);
+    const totalRevenueAll = allRows.reduce((s, r) => s + r.totalRevenue, 0);
+
+    return {
+      topItems: allRows.slice(0, 10),
+      totalUniqueCount: allRows.length,
+      totalQtyAll,
+      totalRevenueAll
+    };
+  }, [salesOnlyTransactions, medicines, bestSellerPeriod, bestSellerSortBy]);
 
   // =========================================================================
   // MODUL 0: PERBANDINGAN PENDAPATAN HARIAN (REGULER vs KLINIK vs MITRA)
@@ -625,38 +922,117 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Welcome Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-sky-950 to-slate-900 text-white p-6 rounded-3xl border border-slate-800 shadow-md flex flex-wrap justify-between items-center gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-            <span className="text-xs font-mono font-bold text-sky-400 uppercase tracking-widest">
-              Sistem Terpadu Aktif
-            </span>
+      {/* Welcome Banner + Sidebar Atas Modul Pelayanan & Navigasi Cepat */}
+      <div className="bg-gradient-to-r from-slate-900 via-sky-950 to-slate-900 text-white p-5 sm:p-6 rounded-3xl border border-slate-800 shadow-md space-y-4">
+        <div className="flex flex-wrap justify-between items-center gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+              <span className="text-xs font-mono font-bold text-sky-400 uppercase tracking-widest">
+                Sistem Terpadu Aktif
+              </span>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white mt-1">
+              Dashboard Manajemen {pharmacyProfile.name?.trim() || 'Apotek & Klinik Latisha Farma'}
+            </h2>
+            <p className="text-xs text-slate-300 mt-0.5">
+              Lokasi Aktif: <strong className="text-white">{currentBranch.name}</strong> · Sinkronisasi Real-Time Multi-Cabang Berjalan Normal
+            </p>
           </div>
-          <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white mt-1">
-            Dashboard Manajemen {pharmacyProfile.name?.trim() || 'Apotek & Klinik Latisha Farma'}
-          </h2>
-          <p className="text-xs text-slate-300 mt-0.5">
-            Lokasi Aktif: <strong className="text-white">{currentBranch.name}</strong> · Sinkronisasi Real-Time Multi-Cabang Berjalan Normal
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => onNavigateTab('fo-antrean')}
-            className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5 cursor-pointer"
-          >
-            <Volume2 className="w-4 h-4" />
-            <span>Layar Antrean Suara</span>
-          </button>
-          <button
-            onClick={() => onNavigateTab('pos-kasir')}
-            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5 cursor-pointer"
-          >
-            <Receipt className="w-4 h-4" />
-            <span>Kasir POS Farmasi</span>
-          </button>
+        {/* Modul Pelayanan & Navigasi Cepat sejajar dengan tombol Kasir POS Farmasi */}
+        <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="Modul Pelayanan & Navigasi Cepat">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('rme-pemeriksaan')}
+              title="Ruang Periksa Dokter — Input SOAP, ICD-10 & e-resep otomatis"
+              className="px-3 py-2 bg-white/10 hover:bg-sky-500/25 text-white border border-white/15 hover:border-sky-400/50 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Stethoscope className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <span>Ruang Dokter</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('pos-resep')}
+              title="Antrean E-Resep & Skrining — Skrining klinis & teruskan ke kasir POS"
+              className="px-3 py-2 bg-white/10 hover:bg-amber-500/25 text-white border border-white/15 hover:border-amber-400/50 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <FileCheck2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>Antrean E-Resep</span>
+              {pendingRx > 0 && (
+                <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 font-mono font-black text-[10px] rounded-full leading-none tabular-nums">
+                  {pendingRx}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('fo-online')}
+              title="Pendaftaran Online — Verifikasi booking pasien mandiri"
+              className="px-3 py-2 bg-white/10 hover:bg-indigo-500/25 text-white border border-white/15 hover:border-indigo-400/50 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Globe className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+              <span>Pendaftaran Online</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('inv-defecta')}
+              title={`Defecta & Re-Order — ${lowStockCount} obat di bawah buffer min`}
+              className="px-3 py-2 bg-white/10 hover:bg-orange-500/25 text-white border border-white/15 hover:border-orange-400/50 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-orange-300 shrink-0" />
+              <span>Defecta</span>
+              {lowStockCount > 0 && (
+                <span className="px-1.5 py-0.5 bg-orange-400 text-slate-950 font-mono font-black text-[10px] rounded-full leading-none tabular-nums">
+                  {lowStockCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('keuangan-labarugi')}
+              title="Laba Rugi Otomatis — Laporan keuangan terintegrasi HPP"
+              className="px-3 py-2 bg-white/10 hover:bg-emerald-500/25 text-white border border-white/15 hover:border-emerald-400/50 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span>Laba Rugi</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('sys-cabang')}
+              title="Multi-Cabang & Transfer — Matriks stok & sync cabang"
+              className="px-3 py-2 bg-white/10 hover:bg-cyan-500/25 text-white border border-white/15 hover:border-cyan-400/50 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Building2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              <span>Multi-Cabang</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('fo-antrean')}
+              className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Volume2 className="w-4 h-4 shrink-0" />
+              <span>Layar Antrean Suara</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('pos-kasir')}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Receipt className="w-4 h-4 shrink-0" />
+              <span>Kasir POS Farmasi</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1264,8 +1640,261 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
+      {/* Middle Row: Daftar Obat Terlaris & Peringatan Stok Rendah (Defecta) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Daftar Obat Terlaris (8 cols) */}
+        <div className="lg:col-span-8 bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="p-1.5 bg-amber-50 text-amber-700 rounded-lg border border-amber-200">
+                  <Award className="w-4 h-4 text-amber-600" />
+                </span>
+                <h3 className="font-extrabold text-sm sm:text-base text-slate-900 tracking-tight">
+                  Daftar Obat Terlaris
+                </h3>
+                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-mono font-bold text-[10px] tabular-nums">
+                  Top {bestSellingMedicines.topItems.length}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Peringkat penjualan obat terbanyak dari transaksi POS reguler, e-resep klinik, racikan, dan faktur aktif.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <select
+                aria-label="Filter periode daftar obat terlaris"
+                value={bestSellerPeriod}
+                onChange={(e) =>
+                  setBestSellerPeriod(e.target.value as 'today' | '7d' | '30d' | 'month' | 'all')
+                }
+                className="text-xs font-bold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1.5 outline-none focus:border-sky-500 cursor-pointer transition"
+              >
+                <option value="all">Semua Periode</option>
+                <option value="today">Hari Ini</option>
+                <option value="7d">7 Hari Terakhir</option>
+                <option value="30d">30 Hari Terakhir</option>
+                <option value="month">Bulan Ini</option>
+              </select>
+
+              <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-xl border border-slate-200 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setBestSellerSortBy('qty')}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
+                    bestSellerSortBy === 'qty'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Qty Terbanyak
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBestSellerSortBy('revenue')}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
+                    bestSellerSortBy === 'revenue'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Omzet Tertinggi
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {bestSellingMedicines.topItems.length === 0 ? (
+            <div className="py-10 px-6 text-center bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5">
+              <Award className="w-9 h-9 mx-auto text-slate-300" />
+              <p className="font-bold text-slate-700 text-xs">
+                Belum ada penjualan obat tercatat pada periode ini.
+              </p>
+              <p className="text-[11px] text-slate-500 max-w-md mx-auto">
+                Data daftar obat terlaris otomatis terisi setelah ada transaksi penjualan obat yang selesai di Kasir POS atau Faktur Penjualan.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('pos-kasir')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>Buka Kasir POS</span>
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-slate-200">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-slate-50 text-slate-600 uppercase font-extrabold text-[10px] tracking-wider border-b border-slate-200">
+                  <tr>
+                    <th className="py-2.5 px-3 text-center w-10">#</th>
+                    <th className="py-2.5 px-3">Nama Obat &amp; Kategori</th>
+                    <th className="py-2.5 px-3 text-right">Terjual</th>
+                    <th className="py-2.5 px-3 text-right">Transaksi</th>
+                    <th className="py-2.5 px-3 text-right">Total Omzet</th>
+                    {isOwnerAdmin && <th className="py-2.5 px-3 text-right">Estimasi Laba</th>}
+                    <th className="py-2.5 px-3 text-right">Sisa Stok</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {bestSellingMedicines.topItems.map((row, index) => {
+                    const rank = index + 1;
+                    const isLowStock = row.currentStock !== null && row.currentStock <= row.minStock;
+                    const rankBadgeClass =
+                      rank === 1
+                        ? 'bg-amber-400 text-slate-950'
+                        : rank === 2
+                        ? 'bg-slate-300 text-slate-900'
+                        : rank === 3
+                        ? 'bg-orange-200 text-orange-950'
+                        : 'bg-slate-100 text-slate-600';
+
+                    return (
+                      <tr key={row.key} className="hover:bg-slate-50/80 transition">
+                        <td className="py-2.5 px-3 text-center">
+                          <span
+                            className={`inline-flex items-center justify-center w-6 h-6 rounded-lg font-mono font-black text-[11px] tabular-nums ${rankBadgeClass}`}
+                          >
+                            {rank}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-slate-900 leading-snug">{row.name}</div>
+                          <div className="flex items-center gap-2 mt-0.5">
+                            {row.med?.category ? (
+                              <MedicineCategorySymbol category={row.med.category} size="sm" />
+                            ) : (
+                              <span className="text-[10px] text-slate-500">{row.category}</span>
+                            )}
+                            {row.barcode && row.barcode !== '-' && (
+                              <span className="text-[10px] font-mono text-slate-400">
+                                {row.barcode}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          <strong className="text-slate-900 text-xs">
+                            {row.qtySoldSmall.toLocaleString('id-ID')}
+                          </strong>{' '}
+                          <span className="text-[11px] text-slate-500">{row.unitLabel}</span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          {row.txCount} trx
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                          Rp {row.totalRevenue.toLocaleString('id-ID')}
+                        </td>
+                        {isOwnerAdmin && (
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                            <span
+                              className={`font-bold ${
+                                row.grossProfit < 0 ? 'text-rose-600' : 'text-emerald-700'
+                              }`}
+                            >
+                              Rp {row.grossProfit.toLocaleString('id-ID')}
+                            </span>
+                            <span className="block text-[10px] text-slate-400">
+                              {row.marginPct.toFixed(1)}%
+                            </span>
+                          </td>
+                        )}
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {row.currentStock !== null ? (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md font-bold text-[11px] ${
+                                isLowStock
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              }`}
+                            >
+                              {row.currentStock.toLocaleString('id-ID')} {row.med?.unit || row.unitLabel}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-[11px]">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span className="font-mono tabular-nums">
+              Menampilkan {bestSellingMedicines.topItems.length} dari {bestSellingMedicines.totalUniqueCount} produk terjual · Total{' '}
+              <strong className="text-slate-700">
+                {bestSellingMedicines.totalQtyAll.toLocaleString('id-ID')}
+              </strong>{' '}
+              unit
+            </span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onNavigateTab('inv-master')}
+                className="text-slate-700 hover:text-sky-700 font-bold inline-flex items-center gap-1 cursor-pointer transition"
+              >
+                <span>Master Obat</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('pos-riwayat')}
+                className="text-sky-700 hover:text-sky-900 font-bold inline-flex items-center gap-1 cursor-pointer transition"
+              >
+                <span>Laporan Penjualan</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Warnings & FEFO Monitoring (4 cols) */}
+        <div className="lg:col-span-4 bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+            <h4 className="font-extrabold text-xs text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-rose-500" />
+              Peringatan Stok Rendah (Defecta)
+            </h4>
+            <span className="text-[10px] font-mono font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
+              {lowStockCount} Item Menipis
+            </span>
+          </div>
+
+          <div className="space-y-2.5 max-h-[380px] overflow-y-auto custom-scrollbar text-xs">
+            {lowStockCount === 0 ? (
+              <p className="text-slate-400 italic text-center py-8">
+                Semua stok obat dalam kondisi aman di atas buffer minimum.
+              </p>
+            ) : (
+              medicines
+                .filter((m) => m.stock <= m.minStock)
+                .map((m) => (
+                  <div
+                    key={m.id}
+                    className="p-3 bg-rose-50/70 border border-rose-200 rounded-xl flex justify-between items-center"
+                  >
+                    <div>
+                      <strong className="text-rose-900 block font-bold">{m.name}</strong>
+                      <span className="text-[10px] text-slate-600">
+                        Sisa: <strong className="text-rose-700 font-mono">{m.stock} {m.unit}</strong> (Buffer Min: {m.minStock})
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 bg-rose-200 text-rose-800 rounded font-black text-[9px]">
+                      DEFECTA
+                    </span>
+                  </div>
+                ))
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* ========================================================================= */}
-      {/* FITUR 2: DIAGRAM BATANG TREN DRP BULAN INI (RECHARTS)                     */}
+      {/* POSISI PALING BAWAH: DIAGRAM BATANG TREN INTERAKSI OBAT (DRPs) BULAN INI   */}
       {/* ========================================================================= */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-5">
         <div className="flex flex-wrap justify-between items-start border-b border-slate-200 pb-4 gap-3">
@@ -1409,170 +2038,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>BPOM PIONAS</span>
               <ExternalLink className="w-2.5 h-2.5" />
             </a>
-          </div>
-        </div>
-      </div>
-
-      {/* Middle Row: Quick Navigation & Alerts */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Quick Nav Cards (8 cols) */}
-        <div className="lg:col-span-8 bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
-          <div className="flex justify-between items-center border-b border-slate-200 pb-3">
-            <h3 className="font-extrabold text-sm text-slate-900 uppercase tracking-wide">
-              Modul Pelayanan & Navigasi Cepat
-            </h3>
-            <span className="text-xs text-slate-400 font-medium">Akses langsung fitur utama</span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div
-              onClick={() => onNavigateTab('rme-pemeriksaan')}
-              className="p-4 bg-sky-50/70 hover:bg-sky-100/70 rounded-2xl border border-sky-200 cursor-pointer transition-all space-y-2 group"
-            >
-              <div className="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center font-bold">
-                <Stethoscope className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="font-extrabold text-slate-900 text-xs group-hover:text-sky-800">
-                  Ruang Periksa Dokter
-                </h4>
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  Input SOAP, ICD-10 & e-resep otomatis
-                </p>
-              </div>
-            </div>
-
-            <div
-              onClick={() => onNavigateTab('pos-resep')}
-              className="p-4 bg-amber-50/70 hover:bg-amber-100/70 rounded-2xl border border-amber-200 cursor-pointer transition-all space-y-2 group"
-            >
-              <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center font-bold">
-                <FileCheck2 className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center justify-between">
-                  <h4 className="font-extrabold text-slate-900 text-xs group-hover:text-amber-800">
-                    Antrean E-Resep & Skrining
-                  </h4>
-                  {pendingRx > 0 && (
-                    <span className="px-1.5 py-0.2 bg-amber-500 text-slate-950 font-black text-[9px] rounded-full">
-                      {pendingRx}
-                    </span>
-                  )}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  Skrining klinis & teruskan ke kasir POS
-                </p>
-              </div>
-            </div>
-
-            <div
-              onClick={() => onNavigateTab('fo-online')}
-              className="p-4 bg-indigo-50/70 hover:bg-indigo-100/70 rounded-2xl border border-indigo-200 cursor-pointer transition-all space-y-2 group"
-            >
-              <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold">
-                <Globe className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="font-extrabold text-slate-900 text-xs group-hover:text-indigo-800">
-                  Pendaftaran Online
-                </h4>
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  Verifikasi booking pasien mandiri
-                </p>
-              </div>
-            </div>
-
-            <div
-              onClick={() => onNavigateTab('inv-defecta')}
-              className="p-4 bg-orange-50/70 hover:bg-orange-100/70 rounded-2xl border border-orange-200 cursor-pointer transition-all space-y-2 group"
-            >
-              <div className="w-9 h-9 rounded-xl bg-orange-500 text-white flex items-center justify-center font-bold">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="font-extrabold text-slate-900 text-xs group-hover:text-orange-800">
-                  Defecta & Re-Order
-                </h4>
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  {lowStockCount} obat di bawah buffer min
-                </p>
-              </div>
-            </div>
-
-            <div
-              onClick={() => onNavigateTab('keuangan-labarugi')}
-              className="p-4 bg-emerald-50/70 hover:bg-emerald-100/70 rounded-2xl border border-emerald-200 cursor-pointer transition-all space-y-2 group"
-            >
-              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold">
-                <TrendingUp className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="font-extrabold text-slate-900 text-xs group-hover:text-emerald-800">
-                  Laba Rugi Otomatis
-                </h4>
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  Laporan keuangan terintegrasi HPP
-                </p>
-              </div>
-            </div>
-
-            <div
-              onClick={() => onNavigateTab('sys-cabang')}
-              className="p-4 bg-cyan-50/70 hover:bg-cyan-100/70 rounded-2xl border border-cyan-200 cursor-pointer transition-all space-y-2 group"
-            >
-              <div className="w-9 h-9 rounded-xl bg-cyan-600 text-white flex items-center justify-center font-bold">
-                <Building2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="font-extrabold text-slate-900 text-xs group-hover:text-cyan-800">
-                  Multi-Cabang & Transfer
-                </h4>
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  Matriks stok & sync 4 cabang
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Warnings & FEFO Monitoring (4 cols) */}
-        <div className="lg:col-span-4 bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-            <h4 className="font-extrabold text-xs text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-rose-500" />
-              Peringatan Stok Rendah (Defecta)
-            </h4>
-            <span className="text-[10px] font-mono font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
-              {lowStockCount} Item Menipis
-            </span>
-          </div>
-
-          <div className="space-y-2.5 max-h-[300px] overflow-y-auto custom-scrollbar text-xs">
-            {lowStockCount === 0 ? (
-              <p className="text-slate-400 italic text-center py-8">
-                Semua stok obat dalam kondisi aman di atas buffer minimum.
-              </p>
-            ) : (
-              medicines
-                .filter((m) => m.stock <= m.minStock)
-                .map((m) => (
-                  <div
-                    key={m.id}
-                    className="p-3 bg-rose-50/70 border border-rose-200 rounded-xl flex justify-between items-center"
-                  >
-                    <div>
-                      <strong className="text-rose-900 block font-bold">{m.name}</strong>
-                      <span className="text-[10px] text-slate-600">
-                        Sisa: <strong className="text-rose-700 font-mono">{m.stock} {m.unit}</strong> (Buffer Min: {m.minStock})
-                      </span>
-                    </div>
-                    <span className="px-2 py-0.5 bg-rose-200 text-rose-800 rounded font-black text-[9px]">
-                      DEFECTA
-                    </span>
-                  </div>
-                ))
-            )}
           </div>
         </div>
       </div>

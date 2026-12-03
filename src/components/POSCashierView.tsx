@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useDeferredValue, lazy, Su
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import { summarizeTransactionForDocument } from '../utils/transactionPrintHelper';
 import { computeConsignmentSaleSplit } from '../utils/consignmentService';
+import { resolveMedicineItemUnitHpp } from '../utils/hppConversionGuard';
 import {
   Receipt,
   Search,
@@ -64,12 +65,19 @@ import {
   ServiceFeeRole,
   ServiceFeeType,
   CartServiceFeeAllocation,
+  PaymentMethodConfig,
   isOwnerAdminRole
 } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import { findBestCartDiscount } from '../utils/discountHelper';
 import { RupiahInput } from './RupiahInput';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
+import {
+  getPosPaymentMethods,
+  isTempoPaymentMethodConfig,
+  formatTransactionPaymentLabel,
+  PAYMENT_METHOD_CATEGORY_META
+} from '../utils/paymentMethodHelper';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
@@ -743,7 +751,11 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               it.productUnitPrice !== undefined && it.productUnitPrice > 0
                 ? it.productUnitPrice
                 : Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0,
-            hpp: med?.hpp || 0
+            hpp: resolveMedicineItemUnitHpp(
+              med,
+              it.productUnit || med?.satuanKecil || med?.unit || 'Pcs',
+              0
+            )
           });
         }
       });
@@ -779,11 +791,50 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setCart((prev) => [...prev, ...newLabCartItems]);
   };
 
+  const posPaymentMethods = useMemo(
+    () => getPosPaymentMethods(pharmacyProfile),
+    [pharmacyProfile]
+  );
+
   const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState('Tunai');
-  const [subMethod, setSubMethod] = useState('Tunai (Cash)');
+  const [selectedPaymentMethodId, setSelectedPaymentMethodId] = useState<string>(
+    () => getPosPaymentMethods(pharmacyProfile)[0]?.id || 'PM-TUNAI'
+  );
+  const [paymentMethod, setPaymentMethod] = useState(
+    () => getPosPaymentMethods(pharmacyProfile)[0]?.name || 'Tunai'
+  );
+  const [subMethod, setSubMethod] = useState(
+    () => getPosPaymentMethods(pharmacyProfile)[0]?.subLabel || 'Tunai (Cash)'
+  );
   const [payAmount, setPayAmount] = useState(0);
   const [lastFinishedTrx, setLastFinishedTrx] = useState<Transaction | null>(null);
+
+  const selectedPaymentMethodConfig = useMemo<PaymentMethodConfig | undefined>(() => {
+    return (
+      posPaymentMethods.find((m) => m.id === selectedPaymentMethodId) ||
+      posPaymentMethods.find((m) => m.name === paymentMethod) ||
+      posPaymentMethods[0]
+    );
+  }, [posPaymentMethods, selectedPaymentMethodId, paymentMethod]);
+
+  useEffect(() => {
+    if (posPaymentMethods.length === 0) return;
+    const matched = posPaymentMethods.find((m) => m.id === selectedPaymentMethodId);
+    if (!matched) {
+      const first = posPaymentMethods[0];
+      setSelectedPaymentMethodId(first.id);
+      setPaymentMethod(first.name);
+      setSubMethod(first.subLabel || first.name);
+      return;
+    }
+    const nextSub = matched.subLabel || matched.name;
+    if (paymentMethod !== matched.name) {
+      setPaymentMethod(matched.name);
+    }
+    if (subMethod !== nextSub) {
+      setSubMethod(nextSub);
+    }
+  }, [posPaymentMethods, selectedPaymentMethodId, paymentMethod, subMethod]);
 
   const handlePrintReceipt = () => {
     if (lastFinishedTrx) {
@@ -952,7 +1003,17 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         }, 0);
       return sum + matched;
     }, 0);
-    return directQty + racikanQty;
+    const erepQty = cartList.reduce((sum, c) => {
+      if (!c.prescriptionConsumedProducts || c.prescriptionConsumedProducts.length === 0) return sum;
+      const matched = c.prescriptionConsumedProducts
+        .filter((pc) => pc.medicineId === medId)
+        .reduce((s, pc) => {
+          const mult = med ? getMedUnitMultiplier(med, pc.unit) : 1;
+          return s + Math.max(0, Number(pc.qty) || 0) * Math.max(1, Number(c.qty) || 1) * mult;
+        }, 0);
+      return sum + matched;
+    }, 0);
+    return directQty + racikanQty + erepQty;
   };
 
   const validatePosStockForAdd = (
@@ -1006,6 +1067,22 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           const prev = requestedByMed.get(med.id);
           requestedByMed.set(med.id, {
             name: med.name || rc.medicineName,
+            requested: (prev?.requested || 0) + addUnits
+          });
+        });
+        return;
+      }
+      if (item.prescriptionConsumedProducts && item.prescriptionConsumedProducts.length > 0) {
+        item.prescriptionConsumedProducts.forEach((pc) => {
+          const med = posMedPoolMap.get(pc.medicineId);
+          if (!med) return;
+          const addUnits =
+            Math.max(0, Number(pc.qty) || 0) *
+            Math.max(1, Number(item.qty) || 1) *
+            getMedUnitMultiplier(med, pc.unit);
+          const prev = requestedByMed.get(med.id);
+          requestedByMed.set(med.id, {
+            name: med.name || pc.medicineName,
             requested: (prev?.requested || 0) + addUnits
           });
         });
@@ -1488,14 +1565,29 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
     const priceTier = activePrescription.isExternalRx ? 'Harga Jual 1' : 'Harga Jual 2';
 
-    const loadedCart: CartItem[] = activePrescription.items.flatMap((it, itemIdx) => {
-      if (it.isRacikan || (it.racikanIngredients && it.racikanIngredients.length > 0)) {
-        const racikanLabel =
-          (it.racikanName || '').trim() ||
-          (it.name || '').replace(/\s*\[.*\]\s*$/, '').trim() ||
-          it.racikanType ||
-          'Puyer Racikan';
+    const consumedMap = new Map<string, LabConsumedProduct>();
+    const appendConsumedProduct = (entry: LabConsumedProduct) => {
+      const cleanQty = Math.max(0, Number(entry.qty) || 0);
+      if (cleanQty <= 0) return;
+      const unitKey = String(entry.unit || 'Pcs').trim().toLowerCase();
+      const mapKey = `${entry.medicineId}::${unitKey}`;
+      const existing = consumedMap.get(mapKey);
+      if (existing) {
+        existing.qty += cleanQty;
+      } else {
+        consumedMap.set(mapKey, {
+          ...entry,
+          qty: cleanQty
+        });
+      }
+    };
 
+    let totalRxPrice = 0;
+    let totalRxTuslah = 0;
+    let totalRxHpp = 0;
+
+    (activePrescription.items || []).forEach((it, itemIdx) => {
+      if (it.isRacikan || (it.racikanIngredients && it.racikanIngredients.length > 0)) {
         const consumedIngredients: LabConsumedProduct[] = (it.racikanIngredients || []).map(
           (ing, ingIdx) => {
             const med = medsPool.find(
@@ -1511,7 +1603,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 ? resolvePrice(med, priceTier, targetUnit)
                 : 0;
             const ingQty = Number(ing.totalQty) > 0 ? Number(ing.totalQty) : 1;
-            const unitHpp = ing.hpp ?? med?.hpp ?? 0;
+            const unitHpp = med
+              ? resolveMedicineItemUnitHpp(med, targetUnit, Number(ing.hpp) || 0)
+              : Number(ing.hpp) || 0;
 
             return {
               medicineId: med?.id || ing.medicineId || `EXT-RACIK-${itemIdx}-${ingIdx}`,
@@ -1523,6 +1617,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             };
           }
         );
+
+        consumedIngredients.forEach((rc) => appendConsumedProduct(rc));
 
         const totalIngredientsPrice =
           consumedIngredients.length > 0
@@ -1539,31 +1635,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           0
         );
 
-        const packQty = Math.max(1, Math.round(Number(it.qty) || 1));
-        const packUnit = (it.unit || 'Bungkus').trim();
-
-        return [
-          {
-            id:
-              it.medicineId && it.medicineId.startsWith('RACIKAN-')
-                ? it.medicineId
-                : `RACIKAN-${activePrescription.id}-${itemIdx + 1}`,
-            name: racikanLabel,
-            qty: 1,
-            unit: `${packQty} ${packUnit}`,
-            tuslah: 0,
-            price: totalIngredientsPrice,
-            discount: 0,
-            subtotal: totalIngredientsPrice,
-            hpp: totalIngredientsHpp,
-            isRacikan: true,
-            racikanType: it.racikanType || 'Puyer',
-            racikanPackQty: packQty,
-            racikanPackUnit: packUnit,
-            racikanConsumedProducts:
-              consumedIngredients.length > 0 ? consumedIngredients : undefined
-          }
-        ];
+        totalRxPrice += totalIngredientsPrice;
+        totalRxHpp += totalIngredientsHpp;
+        return;
       }
 
       const med = medsPool.find(
@@ -1576,21 +1650,40 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       const targetUnit = it.unit || med?.satuanKecil || med?.unit || 'Strip';
       const p = med ? resolvePrice(med, priceTier, targetUnit) : Number(it.price) || 0;
       const itemQty = Math.max(1, Number(it.qty) || 1);
+      const unitHpp = resolveMedicineItemUnitHpp(med, targetUnit, 0);
 
-      return [
-        {
-          id: med?.id || it.medicineId || `EXT-MED-${itemIdx + 1}`,
-          name: it.name,
-          qty: itemQty,
-          unit: targetUnit,
-          tuslah: 1000, // standard tuslah per prescription item
-          price: p,
-          discount: 0,
-          subtotal: p * itemQty + 1000,
-          hpp: med?.hpp || 0
-        }
-      ];
+      appendConsumedProduct({
+        medicineId: med?.id || it.medicineId || `EXT-MED-${itemIdx + 1}`,
+        medicineName: med?.name || it.name,
+        qty: itemQty,
+        unit: targetUnit,
+        unitPrice: p,
+        hpp: unitHpp
+      });
+
+      totalRxPrice += p * itemQty;
+      totalRxTuslah += 1000;
+      totalRxHpp += unitHpp * itemQty;
     });
+
+    const consumedProducts = Array.from(consumedMap.values());
+
+    const loadedCart: CartItem[] = [
+      {
+        id: `ERESEP-${activePrescription.id}`,
+        name: `E-Resep #${activePrescription.id}`,
+        qty: 1,
+        unit: 'Resep',
+        tuslah: totalRxTuslah,
+        price: totalRxPrice,
+        discount: 0,
+        subtotal: totalRxPrice + totalRxTuslah,
+        hpp: Math.round(totalRxHpp),
+        isEresepSummary: true,
+        prescriptionId: activePrescription.id,
+        prescriptionConsumedProducts: consumedProducts.length > 0 ? consumedProducts : undefined
+      }
+    ];
 
     if (isSameRxUpdated) {
       // Pertahankan item Jasa Layanan / Biaya Lab yang sudah dipilih kasir saat resep yang sama diperbarui
@@ -1694,7 +1787,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           price: resolvedUnitPrice,
           discount: 0,
           subtotal: resolvedUnitPrice,
-          hpp: exactFound!.hpp || 2000
+          hpp: resolveMedicineItemUnitHpp(exactFound, targetUnit, 2000)
         };
         return [...prevCart, newItem];
       });
@@ -1785,7 +1878,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       price: finalPrice,
       discount: Number(itemDiscount) || 0,
       subtotal: Math.max(0, finalPrice * requestedQty + Number(tuslah) - Number(itemDiscount)),
-      hpp: med.hpp || 2000
+      hpp: resolveMedicineItemUnitHpp(med, fallbackUnit, 2000)
     };
 
     setCart((prev) => [...prev, newItem]);
@@ -1862,8 +1955,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       return;
     }
 
-    const isTempo = paymentMethod === 'Tempo / Piutang';
-    if (payAmount < grandTotal && paymentMethod !== 'Kredit / Debit' && !isTempo) {
+    const isTempo = isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod);
+    const isCardMethod = selectedPaymentMethodConfig?.category === 'KARTU';
+    if (payAmount < grandTotal && !isCardMethod && !isTempo) {
       setCheckoutValidationError('Nominal uang bayar kurang dari total belanja!');
       return;
     }
@@ -1981,7 +2075,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       change: isTempo ? 0 : change,
       hppTotal,
       profit,
-      paymentMethod: isTempo ? 'Tempo / Piutang Pasien' : `${paymentMethod} (${subMethod})`,
+      paymentMethod: formatTransactionPaymentLabel(selectedPaymentMethodConfig, paymentMethod),
       description,
       items: enrichedCartItems,
       branchId
@@ -2112,6 +2206,47 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         });
       });
 
+    // 4. Mutasi stok otomatis untuk seluruh obat penyusun E-Resep yang diringkas menjadi 1 baris No. E-Resep di tabel POS
+    cart
+      .filter(
+        (c) =>
+          (c.isEresepSummary || c.id.startsWith('ERESEP-')) &&
+          c.prescriptionConsumedProducts &&
+          c.prescriptionConsumedProducts.length > 0
+      )
+      .forEach((c) => {
+        (c.prescriptionConsumedProducts || []).forEach((pc) => {
+          const med = medicines.find((m) => m.id === pc.medicineId);
+          if (!med) return;
+          const deductQty =
+            Math.max(0, Number(pc.qty) || 0) *
+            Math.max(1, Number(c.qty) || 1) *
+            getMedUnitMultiplier(med, pc.unit);
+          if (deductQty <= 0) return;
+          newMutations.push({
+            id: `MUT-ERX-${Date.now()}-${Math.random().toString().slice(2, 6)}`,
+            date: today,
+            time: nowClock,
+            medicineId: med.id,
+            medicineName: pc.medicineName || med.name,
+            refNo: newTrxId,
+            type: posJalur === 'KLINIK' ? 'RESEP_DOKTER' : 'PENJUALAN',
+            inQty: 0,
+            outQty: deductQty,
+            balance: getNextBalance(med.id, deductQty),
+            ket: `Obat ${c.name} (${resolvedCustomerName})`,
+            petugas: currentCashierName,
+            branchId,
+            hpp:
+              resolveMedicineItemUnitHpp(
+                med,
+                med.satuanKecil || med.unit || pc.unit,
+                pc.hpp || med.hpp || 0
+              ) * deductQty
+          });
+        });
+      });
+
     onSaveTransaction(newTrx, newMutations);
     setLastFinishedTrx(newTrx);
 
@@ -2129,6 +2264,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setOverallDiscount(0);
     setPosVoucherCode('');
     setServiceCharge(0);
+    setChargeCC(0);
+    const defaultPosPm = posPaymentMethods[0];
+    if (defaultPosPm) {
+      setSelectedPaymentMethodId(defaultPosPm.id);
+      setPaymentMethod(defaultPosPm.name);
+      setSubMethod(defaultPosPm.subLabel || defaultPosPm.name);
+    }
     setDescription('');
     setShowPaymentModal(false);
   };
@@ -3227,6 +3369,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 const { totalServiceFee, facilityShare } = isJasa
                   ? calculateFacilityShareForCartItem(item)
                   : { totalServiceFee: 0, facilityShare: 0 };
+                const isEresepSummaryItem = Boolean(item.isEresepSummary || item.id.startsWith('ERESEP-'));
                 const isStockBlocked =
                   !isJasa &&
                   !item.id.startsWith('LAB-FEE-') &&
@@ -3235,9 +3378,14 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       item.racikanConsumedProducts?.some((rc) =>
                         insufficientStockIdSet.has(rc.medicineId)
                       )
+                    ) ||
+                    Boolean(
+                      item.prescriptionConsumedProducts?.some((pc) =>
+                        insufficientStockIdSet.has(pc.medicineId)
+                      )
                     ));
                 const matchedMedInCart =
-                  !isJasa && !item.id.startsWith('LAB-FEE-') && !item.isRacikan
+                  !isJasa && !item.id.startsWith('LAB-FEE-') && !item.isRacikan && !isEresepSummaryItem
                     ? posMedPoolMap.get(item.id)
                     : undefined;
 
@@ -3251,14 +3399,19 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                     <td className="p-2.5 border-r font-bold text-slate-900">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span>{item.name}</span>
+                        {isEresepSummaryItem && (
+                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
+                            E-Resep
+                          </span>
+                        )}
                         {item.isRacikan && (
                           <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
                             {item.racikanType || 'Puyer'}
                           </span>
                         )}
-                        {isStockBlocked && item.isRacikan && (
+                        {isStockBlocked && (item.isRacikan || isEresepSummaryItem) && (
                           <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-700 border border-rose-200 shrink-0">
-                            Stok Bahan Kurang · Diblokir
+                            Stok Bahan/Obat Kurang · Diblokir
                           </span>
                         )}
                         {isStockBlocked && matchedMedInCart && (
@@ -3549,7 +3702,24 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 return;
               }
               setCheckoutValidationError(null);
-              setPayAmount(grandTotal);
+              const activePm = selectedPaymentMethodConfig || posPaymentMethods[0];
+              const feePct = Math.max(0, Number(activePm?.adminFeePercent) || 0);
+              const computedAdminFee =
+                feePct > 0
+                  ? Math.round((totalAfterDiscount + Number(serviceCharge)) * (feePct / 100))
+                  : 0;
+              setChargeCC(computedAdminFee);
+              const beforeRoundingPreview = totalAfterDiscount + Number(serviceCharge) + computedAdminFee;
+              const roundingPreview =
+                beforeRoundingPreview > 0 && beforeRoundingPreview % 1000 !== 0
+                  ? Math.ceil(beforeRoundingPreview / 1000) * 1000 - beforeRoundingPreview
+                  : 0;
+              const previewGrandTotal = beforeRoundingPreview + roundingPreview;
+              if (isTempoPaymentMethodConfig(activePm, activePm?.name)) {
+                setPayAmount(0);
+              } else {
+                setPayAmount(previewGrandTotal);
+              }
               setShowPaymentModal(true);
             }}
             disabled={cart.length === 0 || !activeShift}
@@ -3589,27 +3759,102 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             <div className="p-6 space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1.5">Metode Pembayaran</label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {['Tunai', 'Kredit / Debit', 'Digital QRIS', 'Tempo / Piutang'].map((m) => (
-                    <button
-                      key={m}
-                      onClick={() => {
-                        setPaymentMethod(m);
-                        setSubMethod(m);
-                        if (m === 'Tempo / Piutang') {
-                          setPayAmount(0);
-                        }
-                      }}
-                      className={`py-2 px-3 rounded-xl font-bold border transition text-center ${
-                        paymentMethod === m
-                          ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
-                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                  {posPaymentMethods.map((m) => {
+                    const isSelected = selectedPaymentMethodConfig?.id === m.id;
+                    const catMeta = PAYMENT_METHOD_CATEGORY_META[m.category] || PAYMENT_METHOD_CATEGORY_META.LAINNYA;
+                    return (
+                      <button
+                        type="button"
+                        key={m.id}
+                        onClick={() => {
+                          const wasTempo = isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod);
+                          const willBeTempo = isTempoPaymentMethodConfig(m, m.name);
+                          setSelectedPaymentMethodId(m.id);
+                          setPaymentMethod(m.name);
+                          setSubMethod(m.subLabel || m.name);
+                          const feePct = Math.max(0, Number(m.adminFeePercent) || 0);
+                          const computedFee =
+                            feePct > 0
+                              ? Math.round((totalAfterDiscount + Number(serviceCharge)) * (feePct / 100))
+                              : 0;
+                          setChargeCC(computedFee);
+                          const beforeRound = totalAfterDiscount + Number(serviceCharge) + computedFee;
+                          const roundAmt =
+                            beforeRound > 0 && beforeRound % 1000 !== 0
+                              ? Math.ceil(beforeRound / 1000) * 1000 - beforeRound
+                              : 0;
+                          const nextGrandTotal = beforeRound + roundAmt;
+                          if (willBeTempo) {
+                            setPayAmount(0);
+                          } else if (wasTempo || payAmount === 0 || payAmount === grandTotal || computedFee !== Number(chargeCC)) {
+                            setPayAmount(nextGrandTotal);
+                          }
+                        }}
+                        className={`py-2 px-3 rounded-xl font-bold border transition text-left ${
+                          isSelected
+                            ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                            : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate">{m.name}</span>
+                          {Number(m.adminFeePercent) > 0 && (
+                            <span
+                              className={`text-[9px] px-1.5 py-0.5 rounded font-mono shrink-0 ${
+                                isSelected ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'
+                              }`}
+                            >
+                              +{m.adminFeePercent}%
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`text-[10px] font-medium truncate mt-0.5 ${
+                            isSelected ? 'text-sky-100' : 'text-slate-500'
+                          }`}
+                        >
+                          {m.bankName || m.subLabel || catMeta.shortLabel}
+                        </p>
+                      </button>
+                    );
+                  })}
                 </div>
+
+                {selectedPaymentMethodConfig &&
+                  (selectedPaymentMethodConfig.bankName ||
+                    selectedPaymentMethodConfig.accountNumber ||
+                    selectedPaymentMethodConfig.notes ||
+                    Number(selectedPaymentMethodConfig.adminFeePercent) > 0) && (
+                    <div className="mt-2 px-3 py-2 rounded-xl bg-sky-50 border border-sky-200 text-[11px] text-sky-900 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        {(selectedPaymentMethodConfig.bankName || selectedPaymentMethodConfig.accountNumber) && (
+                          <p className="font-bold">
+                            Rekening / Akun:{' '}
+                            <span className="font-mono">
+                              {[
+                                selectedPaymentMethodConfig.bankName,
+                                selectedPaymentMethodConfig.accountNumber,
+                                selectedPaymentMethodConfig.accountHolder
+                                  ? `a/n ${selectedPaymentMethodConfig.accountHolder}`
+                                  : ''
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          </p>
+                        )}
+                        {selectedPaymentMethodConfig.notes && (
+                          <p className="text-[10px] text-sky-800">{selectedPaymentMethodConfig.notes}</p>
+                        )}
+                      </div>
+                      {Number(selectedPaymentMethodConfig.adminFeePercent) > 0 && (
+                        <span className="px-2 py-0.5 rounded-lg bg-white border border-sky-200 text-sky-800 font-bold text-[10px]">
+                          Biaya Admin: {selectedPaymentMethodConfig.adminFeePercent}%
+                        </span>
+                      )}
+                    </div>
+                  )}
               </div>
 
               {/* Tagihan Breakdown Card */}
@@ -3630,6 +3875,19 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   <div className="flex justify-between items-center text-indigo-700 font-bold">
                     <span>Service Charge:</span>
                     <span className="font-mono">+Rp {serviceCharge.toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+
+                {chargeCC > 0 && (
+                  <div className="flex justify-between items-center text-violet-700 font-bold">
+                    <span>
+                      Biaya Admin ({selectedPaymentMethodConfig?.name || paymentMethod}
+                      {selectedPaymentMethodConfig?.adminFeePercent
+                        ? ` ${selectedPaymentMethodConfig.adminFeePercent}%`
+                        : ''}
+                      ):
+                    </span>
+                    <span className="font-mono">+Rp {chargeCC.toLocaleString('id-ID')}</span>
                   </div>
                 )}
 
@@ -3809,6 +4067,12 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                         <span>Kembali:</span>
                         <span>Rp {lastFinishedTrx.change.toLocaleString('id-ID')}</span>
                       </div>
+                      {lastFinishedTrx.paymentMethod && (
+                        <div className="flex justify-between text-slate-600 text-[10px] pt-0.5">
+                          <span>Metode:</span>
+                          <span>{lastFinishedTrx.paymentMethod}</span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="text-center text-[10px] text-slate-500 pt-1">

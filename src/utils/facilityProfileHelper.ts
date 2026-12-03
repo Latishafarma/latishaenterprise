@@ -296,7 +296,8 @@ export const sanitizeLegacyDummyPharmacy = (raw: Partial<PharmacyProfile>): Phar
       typeof raw.allowPosZeroOrNegativeStock === 'boolean'
         ? raw.allowPosZeroOrNegativeStock
         : Boolean(DEFAULT_PHARMACY_PROFILE.allowPosZeroOrNegativeStock),
-    ...(Array.isArray(raw.edAlertThresholds) ? { edAlertThresholds: raw.edAlertThresholds } : {})
+    ...(Array.isArray(raw.edAlertThresholds) ? { edAlertThresholds: raw.edAlertThresholds } : {}),
+    ...(Array.isArray(raw.paymentMethods) ? { paymentMethods: raw.paymentMethods } : {})
   };
 
   if (
@@ -466,7 +467,8 @@ export const computeFacilityBundleHash = (
         checkInRadiusMeters: pharmacy.checkInRadiusMeters ?? 50,
         branchLocations: pharmacy.branchLocations || {},
         allowPosZeroOrNegativeStock: Boolean(pharmacy.allowPosZeroOrNegativeStock),
-        edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : []
+        edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : [],
+        paymentMethods: Array.isArray(pharmacy.paymentMethods) ? pharmacy.paymentMethods : null
       },
       apj: {
         name: apj.name || '',
@@ -524,6 +526,11 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
       Array.isArray(incomingPharm.bankAccounts) && incomingPharm.bankAccounts.length > 0
         ? incomingPharm.bankAccounts
         : currentPharm.bankAccounts,
+    ...(Array.isArray(incomingPharm.paymentMethods)
+      ? { paymentMethods: incomingPharm.paymentMethods }
+      : Array.isArray(currentPharm.paymentMethods)
+      ? { paymentMethods: currentPharm.paymentMethods }
+      : {}),
     logoUrl:
       incomingPharm.logoUrl !== undefined ? incomingPharm.logoUrl : currentPharm.logoUrl
   };

@@ -61,6 +61,7 @@ import {
   formatActivePoTooltip,
   lookupMedicineActivePo
 } from '../utils/activePoHelper';
+import { detectMasterMedicineRatioIssue } from '../utils/hppConversionGuard';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import {
   PRESCRIPTION_STATUS_COLOR_PALETTE,
@@ -900,6 +901,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const hppBesar = Number(form.hppBesar) || 0;
   const hppKecil = Number(form.hppKecil) || 0;
 
+  const ratioGuardValidation = useMemo(
+    () =>
+      detectMasterMedicineRatioIssue({
+        name: form.name,
+        satuanBesar: form.satuanBesar,
+        satuanKecil: form.satuanKecil,
+        rasioKonversi: ratio,
+        hppBesar,
+        hppKecil,
+        sellPriceReguler: Number(form.sellPriceReguler) || 0
+      }),
+    [
+      form.name,
+      form.satuanBesar,
+      form.satuanKecil,
+      ratio,
+      hppBesar,
+      hppKecil,
+      form.sellPriceReguler
+    ]
+  );
+
   const deriveHnaFromHppBesar = (safeHppBesar: number): number => {
     if (safeHppBesar <= 0) return 0;
     const intHna = Math.round(safeHppBesar / 1.11);
@@ -1426,6 +1449,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const hppBesarVal = Math.max(0, Number(form.hppBesar) || Math.round(hnaVal * 1.11));
     const hppKecilVal = Math.max(0, Number(form.hppKecil) || Math.round(hppBesarVal / ratioVal));
 
+    const saveRatioGuard = detectMasterMedicineRatioIssue({
+      name: form.name,
+      satuanBesar: form.satuanBesar,
+      satuanKecil: form.satuanKecil,
+      rasioKonversi: ratioVal,
+      hppBesar: hppBesarVal,
+      hppKecil: hppKecilVal,
+      sellPriceReguler: Number(form.sellPriceReguler) || 0
+    });
+    if (saveRatioGuard.isBlockingError) {
+      showBanner('error', saveRatioGuard.message);
+      return;
+    }
+
     const isEditMode = Boolean(editTargetMed) || editId !== null;
     const resolvedEditId = editTargetMed?.id ?? editId;
     // CRITICAL: Always prefer live `medicines` state FIRST over `editTargetMed` snapshot!
@@ -1618,13 +1655,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           res && typeof res === 'object' && Number((res as any).syncedPendingOrdersCount) > 0
             ? ` Harga jual pada ${Number((res as any).syncedPendingOrdersCount)} PO berstatus Pending otomatis diperbarui.`
             : '';
+        const reconciledTrxNotice =
+          res && typeof res === 'object' && Number((res as any).reconciledTransactionsCount) > 0
+            ? ` HPP & profit pada ${Number((res as any).reconciledTransactionsCount)} transaksi terdampak otomatis dihitung ulang.`
+            : '';
         if (!isDemoSandbox && isMedicineFormColumnMissingInSupabase(medicineTableInput)) {
           showBanner(
             'warning',
-            `Obat "${payload.name}" tersimpan, namun kolom "form" (Bentuk Sediaan) belum ada di tabel Supabase "${medicineTableInput}". Jalankan skrip Skema SQL agar kolom bentuk sediaan ikut tersimpan ke Supabase.${pendingSyncNotice}`
+            `Obat "${payload.name}" tersimpan, namun kolom "form" (Bentuk Sediaan) belum ada di tabel Supabase "${medicineTableInput}". Jalankan skrip Skema SQL agar kolom bentuk sediaan ikut tersimpan ke Supabase.${pendingSyncNotice}${reconciledTrxNotice}`
           );
         } else {
-          showBanner('success', `Data master obat "${payload.name}" berhasil diperbarui.${pendingSyncNotice}`);
+          showBanner(
+            'success',
+            `Data master obat "${payload.name}" berhasil diperbarui.${pendingSyncNotice}${reconciledTrxNotice}`
+          );
         }
       } else {
         const res = await Promise.resolve(onAddMedicine(payload));
@@ -3938,6 +3982,29 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     />
                   </div>
                 </div>
+                {ratioGuardValidation.isWarning && (
+                  <div
+                    className={`p-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                      ratioGuardValidation.isBlockingError
+                        ? 'bg-rose-50 border-rose-300 text-rose-800'
+                        : 'bg-amber-50 border-amber-300 text-amber-900'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span className="font-semibold leading-snug">{ratioGuardValidation.message}</span>
+                    </div>
+                    {ratioGuardValidation.suggestedRatio && (
+                      <button
+                        type="button"
+                        onClick={() => updateRasio(ratioGuardValidation.suggestedRatio!.ratio)}
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[10px] shrink-0 cursor-pointer transition"
+                      >
+                        Terapkan Rasio {ratioGuardValidation.suggestedRatio.ratio}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Pricing & Markup */}
@@ -4656,6 +4723,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {ratioGuardValidation.isBlockingError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-[11px] font-semibold flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{ratioGuardValidation.message}</span>
+                  </div>
+                  {ratioGuardValidation.suggestedRatio && (
+                    <button
+                      type="button"
+                      onClick={() => updateRasio(ratioGuardValidation.suggestedRatio!.ratio)}
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[10px] shrink-0 cursor-pointer"
+                    >
+                      Terapkan Rasio {ratioGuardValidation.suggestedRatio.ratio}
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="pt-3 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t sticky bottom-0 bg-white py-2">
                 <button
