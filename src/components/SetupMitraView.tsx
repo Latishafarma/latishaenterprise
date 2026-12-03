@@ -39,7 +39,8 @@ import {
   SUPABASE_MITRA_SQL_SCHEMA,
   DEFAULT_MITRA_TABLE,
   getSupabaseConfig,
-  setSupabaseConfig
+  setSupabaseConfig,
+  fetchMitraLicenseFileByIdFromSupabase
 } from '../utils/supabaseClient';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import {
@@ -121,13 +122,30 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
   });
   const [isProcessingLicenseFile, setIsProcessingLicenseFile] = useState(false);
   const [previewLicenseMitra, setPreviewLicenseMitra] = useState<Mitra | null>(null);
+  const [loadingLicenseMitraId, setLoadingLicenseMitraId] = useState<string | null>(null);
+  const [lazyLoadedFiles, setLazyLoadedFiles] = useState<
+    Record<string, { dataUrl: string; fileName?: string; fileType?: string; uploadedAt?: string }>
+  >({});
   const [copiedMitraId, setCopiedMitraId] = useState<string | null>(null);
 
-  // Enrich mitraList with per-ID cached license file fallback so uploaded files never disappear
+  const hasLicenseFileMeta = (m: Mitra): boolean =>
+    Boolean(m.licenseFileUrl || m.licenseFileName || m.licenseFileType);
+
+  // Enrich mitraList with per-ID cached / lazy-loaded license file fallback so uploaded files never disappear
   const enrichedMitraList = useMemo(() => {
     return mitraList.map((m) => {
       if (m.licenseFileUrl) {
         return m;
+      }
+      const lazy = lazyLoadedFiles[m.id];
+      if (lazy && lazy.dataUrl) {
+        return {
+          ...m,
+          licenseFileUrl: lazy.dataUrl,
+          licenseFileName: m.licenseFileName || lazy.fileName,
+          licenseFileType: m.licenseFileType || lazy.fileType,
+          licenseUploadedAt: m.licenseUploadedAt || lazy.uploadedAt
+        };
       }
       const cached = getCachedMitraLicenseFile(m.id);
       if (cached && cached.dataUrl) {
@@ -141,7 +159,69 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
       }
       return m;
     });
-  }, [mitraList]);
+  }, [mitraList, lazyLoadedFiles]);
+
+  const resolveMitraWithLicenseFile = async (mitra: Mitra): Promise<Mitra> => {
+    if (mitra.licenseFileUrl) return mitra;
+    const cached = getCachedMitraLicenseFile(mitra.id);
+    if (cached?.dataUrl) {
+      return {
+        ...mitra,
+        licenseFileUrl: cached.dataUrl,
+        licenseFileName: mitra.licenseFileName || cached.fileName,
+        licenseFileType: mitra.licenseFileType || cached.fileType,
+        licenseUploadedAt: mitra.licenseUploadedAt || cached.uploadedAt
+      };
+    }
+    if (isDemoSandbox || !hasLicenseFileMeta(mitra)) return mitra;
+
+    setLoadingLicenseMitraId(mitra.id);
+    try {
+      const fetched = await fetchMitraLicenseFileByIdFromSupabase(mitra.id);
+      if (fetched.licenseFileUrl) {
+        cacheMitraLicenseFile(mitra.id, {
+          dataUrl: fetched.licenseFileUrl,
+          fileName: fetched.licenseFileName || mitra.licenseFileName || 'izin-fasilitas',
+          fileType: fetched.licenseFileType || mitra.licenseFileType || '',
+          uploadedAt: fetched.licenseUploadedAt || mitra.licenseUploadedAt || new Date().toISOString()
+        });
+        setLazyLoadedFiles((prev) => ({
+          ...prev,
+          [mitra.id]: {
+            dataUrl: fetched.licenseFileUrl!,
+            fileName: fetched.licenseFileName || mitra.licenseFileName,
+            fileType: fetched.licenseFileType || mitra.licenseFileType,
+            uploadedAt: fetched.licenseUploadedAt || mitra.licenseUploadedAt
+          }
+        }));
+        return {
+          ...mitra,
+          licenseFileUrl: fetched.licenseFileUrl,
+          licenseFileName: fetched.licenseFileName || mitra.licenseFileName,
+          licenseFileType: fetched.licenseFileType || mitra.licenseFileType,
+          licenseUploadedAt: fetched.licenseUploadedAt || mitra.licenseUploadedAt
+        };
+      }
+      if (fetched.error) {
+        setSyncToast({ type: 'error', message: `Gagal memuat file izin: ${fetched.error}` });
+      }
+    } finally {
+      setLoadingLicenseMitraId((curr) => (curr === mitra.id ? null : curr));
+    }
+    return mitra;
+  };
+
+  const handleOpenPreviewLicense = async (mitra: Mitra) => {
+    const resolved = await resolveMitraWithLicenseFile(mitra);
+    if (resolved.licenseFileUrl) {
+      setPreviewLicenseMitra(resolved);
+    } else {
+      setSyncToast({
+        type: 'warning',
+        message: `File izin untuk "${mitra.name}" belum tersedia di server.`
+      });
+    }
+  };
 
   // Cache any Mitra that already has licenseFileUrl in memory
   useEffect(() => {
@@ -364,12 +444,33 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
       validationStatus: getEffectiveStatus(mitra)
     });
     setShowModal(true);
+    if (!mitra.licenseFileUrl && hasLicenseFileMeta(mitra)) {
+      resolveMitraWithLicenseFile(mitra).then((resolved) => {
+        if (resolved.licenseFileUrl) {
+          setEditingMitra((curr) => (curr && curr.id === resolved.id ? resolved : curr));
+          setFormData((prev) => ({
+            ...prev,
+            licenseFileUrl: prev.licenseFileUrl || resolved.licenseFileUrl || '',
+            licenseFileName: prev.licenseFileName || resolved.licenseFileName || '',
+            licenseFileType: prev.licenseFileType || resolved.licenseFileType || '',
+            licenseUploadedAt: prev.licenseUploadedAt || resolved.licenseUploadedAt || ''
+          }));
+        }
+      });
+    }
   };
 
   const handleOpenValidationModal = (mitra: Mitra) => {
     setValidationTarget(mitra);
     setRejectionReasonInput(mitra.rejectionReason || '');
     setShowRejectInput(false);
+    if (!mitra.licenseFileUrl && hasLicenseFileMeta(mitra)) {
+      resolveMitraWithLicenseFile(mitra).then((resolved) => {
+        if (resolved.licenseFileUrl) {
+          setValidationTarget((curr) => (curr && curr.id === resolved.id ? resolved : curr));
+        }
+      });
+    }
   };
 
   const handleApproveMitraValidation = (mitra: Mitra) => {
@@ -834,7 +935,7 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
                       {pm.address}
                     </p>
                   </div>
-                  {pm.licenseFileUrl ? (
+                  {hasLicenseFileMeta(pm) ? (
                     <span className="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold shrink-0 flex items-center gap-1">
                       <FileText className="w-3 h-3" />
                       {isPdfLicenseFile(pm.licenseFileUrl, pm.licenseFileType, pm.licenseFileName)
@@ -849,14 +950,15 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                  {pm.licenseFileUrl && (
+                  {hasLicenseFileMeta(pm) && (
                     <button
                       type="button"
-                      onClick={() => setPreviewLicenseMitra(pm)}
-                      className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                      disabled={loadingLicenseMitraId === pm.id}
+                      onClick={() => handleOpenPreviewLicense(pm)}
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-60"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>Lihat File Izin</span>
+                      <span>{loadingLicenseMitraId === pm.id ? 'Memuat File...' : 'Lihat File Izin'}</span>
                     </button>
                   )}
                   <button
@@ -1110,29 +1212,36 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
                           <FileBadge className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                           <span>{m.licenseNo}</span>
                         </div>
-                        {m.licenseFileUrl ? (
+                        {hasLicenseFileMeta(m) ? (
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setPreviewLicenseMitra(m)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-bold transition cursor-pointer shadow-2xs"
+                              disabled={loadingLicenseMitraId === m.id}
+                              onClick={() => handleOpenPreviewLicense(m)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-bold transition cursor-pointer shadow-2xs disabled:opacity-60"
                               title={`Lihat dokumen izin: ${m.licenseFileName || 'Izin Fasilitas'}`}
                             >
                               <Eye className="w-3 h-3" />
-                              <span>Lihat File Izin ({isPdf ? 'PDF' : 'Gambar'})</span>
+                              <span>
+                                {loadingLicenseMitraId === m.id
+                                  ? 'Memuat File...'
+                                  : `Lihat File Izin (${isPdf ? 'PDF' : 'Gambar'})`}
+                              </span>
                             </button>
-                            <a
-                              href={m.licenseFileUrl}
-                              download={
-                                m.licenseFileName ||
-                                `Izin_${m.name.replace(/\s+/g, '_')}.${isPdf ? 'pdf' : 'jpg'}`
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-bold transition"
-                              title="Unduh file izin fasilitas"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Unduh</span>
-                            </a>
+                            {m.licenseFileUrl && (
+                              <a
+                                href={m.licenseFileUrl}
+                                download={
+                                  m.licenseFileName ||
+                                  `Izin_${m.name.replace(/\s+/g, '_')}.${isPdf ? 'pdf' : 'jpg'}`
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-bold transition"
+                                title="Unduh file izin fasilitas"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Unduh</span>
+                              </a>
+                            )}
                             {m.licenseFileName && (
                               <span
                                 className="block w-full text-[10px] text-slate-500 truncate max-w-[210px]"

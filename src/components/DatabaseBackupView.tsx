@@ -174,29 +174,13 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
 
   useEffect(() => {
     loadSupabasePatientCount();
-    if (!isSupabasePatientActive) return;
-
-    const channel = subscribePatientsRealtime(
-      () => scheduleRealtimeCountRefresh(),
-      () => scheduleRealtimeCountRefresh(),
-      () => scheduleRealtimeCountRefresh()
-    );
-
     return () => {
       if (realtimeCountTimerRef.current !== null) {
         window.clearTimeout(realtimeCountTimerRef.current);
         realtimeCountTimerRef.current = null;
       }
-      if (channel) {
-        const client = getSupabaseClient();
-        if (client) {
-          client.removeChannel(channel);
-        } else if (typeof channel.unsubscribe === 'function') {
-          channel.unsubscribe().catch(() => {});
-        }
-      }
     };
-  }, [isSupabasePatientActive, loadSupabasePatientCount, scheduleRealtimeCountRefresh]);
+  }, [loadSupabasePatientCount]);
 
   const medicineCount = getStorageCount('latisha_medicines');
   const localPatientCount = getLocalDedupedPatientCount();

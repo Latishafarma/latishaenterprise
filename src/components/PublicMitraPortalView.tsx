@@ -85,6 +85,7 @@ import {
   fetchDiscountsPromosFromSupabase,
   subscribeDiscountsPromosRealtime,
   fetchDiscountsPromosFromServerBridge,
+  getSupabaseClient,
   getSupabaseConfig
 } from '../utils/supabaseClient';
 import {
@@ -886,10 +887,19 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     return () => {
       window.removeEventListener('latisha_profile_updated', handleProfileUpdated);
       window.removeEventListener('storage', handleStorageSync);
-      if (mitraChannel) mitraChannel.unsubscribe();
-      if (medChannel) medChannel.unsubscribe();
-      if (orderChannel) orderChannel.unsubscribe();
-      if (promoDiscountChannel) promoDiscountChannel.unsubscribe();
+      const activeClient = getSupabaseClient();
+      const removeCh = (ch: ReturnType<typeof subscribeMitraRealtime>) => {
+        if (!ch) return;
+        if (activeClient) {
+          activeClient.removeChannel(ch).catch(() => {});
+        } else {
+          ch.unsubscribe().catch(() => {});
+        }
+      };
+      removeCh(mitraChannel);
+      removeCh(medChannel);
+      removeCh(orderChannel);
+      removeCh(promoDiscountChannel);
       if (bc) bc.close();
       if (mitraBc) mitraBc.close();
       if (promoBc) promoBc.close();

@@ -395,7 +395,13 @@ export const PatientServiceChatWidget: React.FC<PatientServiceChatWidgetProps> =
       if (backendAvailable) {
         hydrateSessions();
       }
-      const pollTimer = backendAvailable ? window.setInterval(hydrateSessions, 3500) : null;
+      const pollTimer = backendAvailable
+        ? window.setInterval(() => {
+            if (document.visibilityState === 'hidden') return;
+            if (staffWsRef.current && staffWsRef.current.readyState === WebSocket.OPEN) return;
+            hydrateSessions();
+          }, 15000)
+        : null;
 
       // Instant same-browser cross-tab fallback sync
       if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {

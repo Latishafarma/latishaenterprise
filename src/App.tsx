@@ -6485,19 +6485,15 @@ export default function App() {
       startStaffSync();
       startBranchesSync();
     } else if (isPortalView) {
-      // Mode Portal Pelanggan / Mitra: hanya muat katalog, promo, jadwal, cabang, order mitra, registrasi & pasien
+      // Mode Portal Pelanggan / Mitra: hanya muat profil fasilitas, cabang & jadwal (katalog/mitra/order/promo sudah dikelola mandiri oleh PublicMitraPortalView, dan cek pasien lama memakai lookup 1 baris by NIK agar tidak mengunduh ribuan baris pasien)
       startFacilityProfileSync();
-      startStaffSync();
       startBranchesSync();
-      startMedicinesSync();
       startSchedulesSync();
-      startMitraOrdersSync();
-      scheduleWave(250, () => {
-        startPromoDiscountSync();
-        startMitraSync();
-        startOnlineRegSync();
-        startPatientsSync();
-      });
+      if (showPublicPortal) {
+        scheduleWave(250, () => {
+          startOnlineRegSync();
+        });
+      }
     } else if (isFullAppView) {
       // Mode ERP Terautentikasi: sinkronisasi bertahap 3 gelombang agar main thread mobile tetap ringan
       startFacilityProfileSync();
@@ -6695,17 +6691,12 @@ export default function App() {
       } catch {}
     }
 
-    // Fallback cloud sync saat window kembali aktif atau berkala (agar pendaftaran pegawai dari GitHub link tetap masuk walau Realtime WebSocket sempat putus)
+    // Fallback cloud sync saat window kembali aktif (cooldown 3 menit; update live sudah ditangani staffChannel Realtime)
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;
-      if (Date.now() - lastStaffCloudSyncAtRef.current < 12000) return;
+      if (Date.now() - lastStaffCloudSyncAtRef.current < 180000) return;
       void refreshStaffFromCloud({ silent: true });
     };
-    const staffPollInterval = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        void refreshStaffFromCloud({ silent: true });
-      }
-    }, 25000);
 
     window.addEventListener('storage', handleStaffStorageSync);
     window.addEventListener(ROLE_PERMISSIONS_UPDATED_EVENT, handleLocalRolePermEvent);
@@ -6716,7 +6707,6 @@ export default function App() {
       window.removeEventListener(ROLE_PERMISSIONS_UPDATED_EVENT, handleLocalRolePermEvent);
       window.removeEventListener('focus', handleFocusOrVisible);
       document.removeEventListener('visibilitychange', handleFocusOrVisible);
-      window.clearInterval(staffPollInterval);
       try {
         rbacChannel?.close();
       } catch {}
@@ -18168,52 +18158,36 @@ export default function App() {
     []
   );
 
-  // Silently synchronize relevant domain datasets when navigating between features
+  // Silently synchronize relevant domain datasets when navigating between features (cooldown 3 menit untuk mencegah Egress berulang)
   useEffect(() => {
     if (!isLoggedIn || isDemoActive) return;
     const domains = getDomainsForActiveTab(activeTab);
-    runSilentDomainSync(domains, 12000);
+    runSilentDomainSync(domains, 180000);
   }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
 
-  // Silently re-sync active feature data when returning to the browser tab/window or reconnecting online
+  // Silently re-sync active feature data when returning to the browser tab/window (cooldown 5 menit) atau segera saat koneksi internet pulih ('online')
   useEffect(() => {
     if (typeof window === 'undefined' || !isLoggedIn || isDemoActive) return;
     const handleReturnToApp = () => {
       if (document.visibilityState === 'hidden') return;
       const domains = getDomainsForActiveTab(activeTab);
+      runSilentDomainSync(domains, 300000);
+    };
+    const handleReconnectOnline = () => {
+      const domains = getDomainsForActiveTab(activeTab);
       runSilentDomainSync(
-        Array.from(new Set([...domains, 'facilityProfiles', 'staff', 'patientsFrontOffice', 'mitra'])),
+        Array.from(new Set([...domains, 'patientsFrontOffice', 'medicines', 'transactions'])),
         15000
       );
     };
     window.addEventListener('focus', handleReturnToApp);
-    window.addEventListener('online', handleReturnToApp);
+    window.addEventListener('online', handleReconnectOnline);
     document.addEventListener('visibilitychange', handleReturnToApp);
     return () => {
       window.removeEventListener('focus', handleReturnToApp);
-      window.removeEventListener('online', handleReturnToApp);
+      window.removeEventListener('online', handleReconnectOnline);
       document.removeEventListener('visibilitychange', handleReturnToApp);
     };
-  }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
-
-  // Periodic 25-second automatic background sync across all active & core domains so all employee accounts stay 100% identical
-  useEffect(() => {
-    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive) return;
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      const activeDomains = getDomainsForActiveTab(activeTab);
-      const coreDomains: Array<keyof typeof silentDomainSyncHandlersRef.current> = [
-        'facilityProfiles',
-        'staff',
-        'medicines',
-        'transactions',
-        'patientsFrontOffice',
-        'rme',
-        'mitra'
-      ];
-      runSilentDomainSync(Array.from(new Set([...activeDomains, ...coreDomains])), 22000);
-    }, 25000);
-    return () => window.clearInterval(intervalId);
   }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
 
   // App Update & Per-Account Version Synchronization States

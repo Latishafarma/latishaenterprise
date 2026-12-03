@@ -2872,29 +2872,6 @@ export async function fetchStaffFromSupabase(): Promise<{ data: Staff[] | null; 
     for (const rawRow of data) {
       const converted = supabaseRowToStaff(rawRow);
       staffList.push(converted);
-      // If Supabase row for primary APJ / Owner (apt. Mardin, S.Farm) still had legacy/downgraded role (e.g. Apoteker), sync repair back to Supabase
-      const rawPeran = String(rawRow.peran || rawRow.role || '').trim();
-      let rawRolesArr: string[] = [];
-      try {
-        const parsedRoles = rawRow.peran_multi
-          ? typeof rawRow.peran_multi === 'string'
-            ? JSON.parse(rawRow.peran_multi)
-            : rawRow.peran_multi
-          : rawRow.roles
-          ? typeof rawRow.roles === 'string'
-            ? JSON.parse(rawRow.roles)
-            : rawRow.roles
-          : [];
-        if (Array.isArray(parsedRoles)) rawRolesArr = parsedRoles.map(String);
-      } catch {}
-      const needsCloudRepair =
-        converted.role === 'APJ / Owner' &&
-        (rawPeran !== 'APJ / Owner' ||
-          !rawRolesArr.includes('APJ / Owner') ||
-          String(rawRow.status || 'Aktif') !== 'Aktif');
-      if (needsCloudRepair) {
-        syncStaffToSupabase(converted).catch(() => {});
-      }
     }
     return { data: staffList };
   } catch (err: any) {
@@ -5075,53 +5052,6 @@ export async function fetchMedicinesFromSupabase(options?: {
     const data = Array.from(uniqueRawRowsMap.values());
     const mappedMedicines = data.map(supabaseRowToMedicine);
 
-    // Sinkronisasi balik ke Supabase jika baris memiliki HPP namun %markup / harga jual masih kosong atau perlu perhitungan otomatis
-    const rowsNeedingAutoCalcSync: ReturnType<typeof medicineToSupabaseRow>[] = [];
-    data.forEach((rawRow, idx) => {
-      const med = mappedMedicines[idx];
-      const check = doesRawMedicineRowNeedPricingOrHppSync(rawRow, med);
-      if (check.needed) {
-        rowsNeedingAutoCalcSync.push(check.expectedRow);
-      }
-    });
-
-    if (rowsNeedingAutoCalcSync.length > 0 && !isDemoMode()) {
-      const CHUNK_SIZE = 500;
-      (async () => {
-        for (let i = 0; i < rowsNeedingAutoCalcSync.length; i += CHUNK_SIZE) {
-          let activeChunk = rowsNeedingAutoCalcSync
-            .slice(i, i + CHUNK_SIZE)
-            .map((r) => adaptMedicineRowToKnownSchema(tableName, r));
-          for (let attempt = 0; attempt < 8; attempt++) {
-            const { error: migErr } = await client
-              .from(tableName)
-              .upsert(activeChunk, { onConflict: 'id' });
-            if (!migErr) break;
-            const { strippedCol } = applyMissingColumnFallbackToRow(tableName, activeChunk[0] || {}, migErr);
-            if (strippedCol) {
-              activeChunk = activeChunk.map((r) => applyMissingColumnFallbackToRow(tableName, r, migErr).nextPayload);
-              continue;
-            }
-            if (migErr.code === '23505' || migErr.message?.toLowerCase().includes('duplicate key')) {
-              for (const singleRow of activeChunk) {
-                const singleRes = await client.from(tableName).upsert(singleRow, { onConflict: 'id' });
-                if (
-                  singleRes.error &&
-                  (singleRes.error.code === '23505' ||
-                    singleRes.error.message?.toLowerCase().includes('duplicate key'))
-                ) {
-                  await client
-                    .from(tableName)
-                    .upsert({ ...singleRow, barcode: null }, { onConflict: 'id' });
-                }
-              }
-            }
-            break;
-          }
-        }
-      })().catch(() => {});
-    }
-
     return { data: mappedMedicines };
   } catch (err: any) {
     return { data: null, error: err?.message || String(err) };
@@ -5638,33 +5568,18 @@ export function subscribeMedicinesRealtime(
   const { medicineTable } = getSupabaseConfig();
   const tableName = medicineTable || 'master_obat';
   const channelName = `realtime_${tableName}_${Date.now()}`;
-  const syncRealtimePricingBackIfNeeded = (rawRow: Record<string, any>, med: Medicine) => {
-    const check = doesRawMedicineRowNeedPricingOrHppSync(rawRow, med);
-    if (!check.needed) return;
-    syncMedicineToSupabase(med).catch(() => {});
-  };
   try {
     const channel = client
       .channel(channelName)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: tableName }, (p) => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: tableName }, (p) => {
         if (isDemoMode()) return;
-        if (p.new) {
-          const med = supabaseRowToMedicine(p.new);
-          onInsert(med);
-          syncRealtimePricingBackIfNeeded(p.new, med);
+        if (p.eventType === 'INSERT' && p.new) {
+          onInsert(supabaseRowToMedicine(p.new));
+        } else if (p.eventType === 'UPDATE' && p.new) {
+          onUpdate(supabaseRowToMedicine(p.new));
+        } else if (p.eventType === 'DELETE' && p.old && (p.old as any).id) {
+          onDelete(String((p.old as any).id));
         }
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: tableName }, (p) => {
-        if (isDemoMode()) return;
-        if (p.new) {
-          const med = supabaseRowToMedicine(p.new);
-          onUpdate(med);
-          syncRealtimePricingBackIfNeeded(p.new, med);
-        }
-      })
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: tableName }, (p) => {
-        if (isDemoMode()) return;
-        if (p.old && p.old.id) onDelete(p.old.id);
       })
       .subscribe();
     return channel;
@@ -8248,6 +8163,9 @@ export function supabaseRowToMitra(row: Record<string, any>): Mitra {
   };
 }
 
+const MITRA_LIGHT_LIST_COLUMNS =
+  'id, nama_faskes, no_telepon, no_izin, license_file_name, license_file_type, license_uploaded_at, alamat, kategori, pic_nama, validation_status, registration_source, validated_at, validated_by, rejection_reason, created_at, updated_at';
+
 export async function fetchMitraFromSupabase(timeoutMs = 8000): Promise<{
   data: Mitra[] | null;
   isEmpty?: boolean;
@@ -8268,28 +8186,40 @@ export async function fetchMitraFromSupabase(timeoutMs = 8000): Promise<{
   const tableName = mitraTable || DEFAULT_MITRA_TABLE;
 
   try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({
-          data: null,
-          error: { message: `Timeout mengambil data dari tabel ${tableName}` }
-        });
-      }, timeoutMs);
-    });
+    const runSelectWithTimeout = async (columns: string) => {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: null; error: { message: string; code?: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({
+            data: null,
+            error: { message: `Timeout mengambil data dari tabel ${tableName}` }
+          });
+        }, timeoutMs);
+      });
 
-    const queryPromise = client
-      .from(tableName)
-      .select('*')
-      .order('updated_at', { ascending: false });
+      const queryPromise = client
+        .from(tableName)
+        .select(columns)
+        .order('updated_at', { ascending: false });
 
-    const result = await Promise.race([queryPromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-
-    const { data, error } = result as {
-      data: any[] | null;
-      error: { message: string; code?: string } | null;
+      const result = await Promise.race([queryPromise, timeoutPromise]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      return result as {
+        data: any[] | null;
+        error: { message: string; code?: string } | null;
+      };
     };
+
+    // Tarik metadata ringan tanpa Base64 PDF (hemat >95% Egress); fallback ke '*' hanya jika skema tabel lama berbeda kolom
+    let { data, error } = await runSelectWithTimeout(MITRA_LIGHT_LIST_COLUMNS);
+    if (
+      error &&
+      (error.code === '42703' ||
+        error.code === 'PGRST204' ||
+        String(error.message || '').toLowerCase().includes('column'))
+    ) {
+      ({ data, error } = await runSelectWithTimeout('*'));
+    }
 
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
@@ -8310,6 +8240,75 @@ export async function fetchMitraFromSupabase(timeoutMs = 8000): Promise<{
   } catch (err: any) {
     console.warn('[Supabase Master Mitra] Fetch exception:', err);
     return { data: null, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Lazy-load dokumen izin (Base64 PDF/gambar) untuk 1 Mitra spesifik saat APJ/Admin
+ * mengklik "Lihat File Izin", "Tinjau & Validasi", atau "Edit Mitra".
+ */
+export async function fetchMitraLicenseFileByIdFromSupabase(
+  mitraId: string,
+  timeoutMs = 12000
+): Promise<{
+  licenseFileUrl?: string;
+  licenseFileName?: string;
+  licenseFileType?: string;
+  licenseUploadedAt?: string;
+  error?: string;
+}> {
+  if (isDemoMode()) return {};
+  const cleanId = String(mitraId || '').trim();
+  if (!cleanId) return {};
+  const client = getSupabaseClient();
+  if (!client) return { error: 'Klien Supabase belum dikonfigurasi' };
+
+  const { mitraTable } = getSupabaseConfig();
+  const tableName = mitraTable || DEFAULT_MITRA_TABLE;
+
+  try {
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+      timeoutHandle = setTimeout(() => {
+        resolve({ data: null, error: { message: 'Timeout memuat file izin mitra' } });
+      }, timeoutMs);
+    });
+
+    const queryPromise = client
+      .from(tableName)
+      .select('id, license_file_url, license_file_name, license_file_type, license_uploaded_at, alamat')
+      .eq('id', cleanId)
+      .maybeSingle();
+
+    const result = (await Promise.race([queryPromise, timeoutPromise])) as {
+      data: Record<string, any> | null;
+      error: { message: string; code?: string } | null;
+    };
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+
+    let row = result.data;
+    if (
+      result.error &&
+      (result.error.code === '42703' ||
+        result.error.code === 'PGRST204' ||
+        String(result.error.message || '').toLowerCase().includes('column'))
+    ) {
+      const fallbackRes = await client.from(tableName).select('*').eq('id', cleanId).maybeSingle();
+      row = fallbackRes.data || null;
+    } else if (result.error) {
+      return { error: result.error.message };
+    }
+
+    if (!row) return {};
+    const mapped = supabaseRowToMitra(row);
+    return {
+      licenseFileUrl: mapped.licenseFileUrl,
+      licenseFileName: mapped.licenseFileName,
+      licenseFileType: mapped.licenseFileType,
+      licenseUploadedAt: mapped.licenseUploadedAt
+    };
+  } catch (err: any) {
+    return { error: err?.message || String(err) };
   }
 }
 
@@ -11467,9 +11466,38 @@ export function subscribeLiveOpnameActivityChannel(options: {
     }
   }
 
+  let publishDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPublishedFingerprint = '';
+
+  const buildActivityFingerprint = (items: LiveOpnameItemActivity[]) =>
+    items
+      .map((i) => `${i.medicineId}:${i.physicalStock}:${i.isFocused ? 1 : 0}:${i.batchCount}`)
+      .join('|');
+
+  const flushNetworkActivityPublish = (items: LiveOpnameItemActivity[]) => {
+    if (isCleanedUp || demoActive || !realtimeChannel) return;
+    realtimeChannel
+      .send({
+        type: 'broadcast',
+        event: 'opname_activity_update',
+        payload: { sessionId: mySessionId, items }
+      })
+      .catch(() => {});
+    realtimeChannel
+      .track({
+        sessionId: mySessionId,
+        items,
+        updatedAt: new Date().toISOString()
+      })
+      .catch(() => {});
+  };
+
   return {
     publishMyActivities: (items: LiveOpnameItemActivity[]) => {
       if (isCleanedUp) return;
+      const fp = buildActivityFingerprint(items);
+      if (fp === lastPublishedFingerprint) return;
+      lastPublishedFingerprint = fp;
       latestMyItems = items;
 
       if (bc) {
@@ -11482,29 +11510,22 @@ export function subscribeLiveOpnameActivityChannel(options: {
         } catch {}
       }
 
-      if (realtimeChannel && !demoActive) {
-        realtimeChannel
-          .send({
-            type: 'broadcast',
-            event: 'opname_activity_update',
-            payload: { sessionId: mySessionId, items }
-          })
-          .catch(() => {});
-        realtimeChannel
-          .track({
-            sessionId: mySessionId,
-            items,
-            updatedAt: new Date().toISOString()
-          })
-          .catch(() => {});
+      // Debounce Realtime Broadcast + Presence (1500ms) agar ketikan cepat tidak membanjiri Supabase Realtime
+      if (publishDebounceTimer) {
+        clearTimeout(publishDebounceTimer);
       }
-
-      if (activeTableReady && !demoActive) {
-        syncMyItemsToOptionalTable(items).catch(() => {});
-      }
+      publishDebounceTimer = setTimeout(() => {
+        publishDebounceTimer = null;
+        flushNetworkActivityPublish(latestMyItems);
+      }, 1500);
     },
     clearMyActivities: () => {
       if (isCleanedUp) return;
+      if (publishDebounceTimer) {
+        clearTimeout(publishDebounceTimer);
+        publishDebounceTimer = null;
+      }
+      lastPublishedFingerprint = '';
       latestMyItems = [];
 
       if (bc) {
@@ -11539,6 +11560,10 @@ export function subscribeLiveOpnameActivityChannel(options: {
     },
     unsubscribe: () => {
       isCleanedUp = true;
+      if (publishDebounceTimer) {
+        clearTimeout(publishDebounceTimer);
+        publishDebounceTimer = null;
+      }
       if (bc) {
         try {
           bc.postMessage({

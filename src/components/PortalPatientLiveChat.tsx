@@ -696,7 +696,13 @@ export const PortalPatientLiveChat: React.FC<PortalPatientLiveChatProps> = ({
     if (backendAvailable) {
       fetchSessionState();
     }
-    const pollTimer = backendAvailable ? window.setInterval(fetchSessionState, 3500) : null;
+    const pollTimer = backendAvailable
+      ? window.setInterval(() => {
+          if (document.visibilityState === 'hidden') return;
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
+          fetchSessionState();
+        }, 15000)
+      : null;
     const inactivityTimer = window.setInterval(checkLocalInactivity, 15000);
 
     if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
