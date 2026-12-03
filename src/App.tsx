@@ -73,6 +73,7 @@ import {
   isStokAwalOpnameRecord,
   saveLocalMedicineInitialStockMeta
 } from './utils/initialStockMeta';
+import { clearAllTableDeltaCaches } from './utils/supabaseSyncCache';
 import {
   buildPendingOpnameMedicineMap,
   getMedicineMasterHppBesar,
@@ -175,6 +176,7 @@ import { INITIAL_INTERAKSI_OBAT } from './data/drugInteractions';
 import { RoleAccessProvider } from './utils/roleAccess';
 import {
   runAutoDailyBackupIfNeeded,
+  registerLiveBackupTablesProvider,
   StoredBackupFileMeta,
   formatBackupBytes,
   BACKUPS_FOLDER_NAME
@@ -6495,7 +6497,12 @@ export default function App() {
         });
       }
     } else if (isFullAppView) {
-      // Mode ERP Terautentikasi: sinkronisasi bertahap 3 gelombang agar main thread mobile tetap ringan
+      // Mode ERP Terautentikasi (Fase 3 Egress-Optimized Boot):
+      // Hanya unduh tabel inti operasional & dashboard pada saat boot/F5.
+      // 15 tabel historis/setup per-tab (kartu_stok, medical_records, cek_lab, laporan_morbiditas,
+      // faktur_pembelian, surat_pesanan, pemusnahan_obat, retur_pembelian, strategi_marketing,
+      // transfer_stok_cabang, log_fee_petugas, supplier, pengaturan_tarif_jasa, konsinyasi, akuntansi)
+      // akan dimuat otomatis on-demand saat petugas pertama kali membuka menu terkait via getDomainsForActiveTab().
       startFacilityProfileSync();
       startStaffSync();
       startBranchesSync();
@@ -6506,31 +6513,14 @@ export default function App() {
       startPrescriptionsSync();
       startMitraOrdersSync();
 
-      scheduleWave(350, () => {
+      scheduleWave(400, () => {
         startTransactionsSync();
-        startStockCardSync();
         startCashierShiftsSync();
-        startFeeConfigSync();
-        startFeeLedgerSync();
         startPromoDiscountSync();
         startMitraSync();
-        startSuppliersSync();
-      });
-
-      scheduleWave(900, () => {
-        startRmeSync();
-        startLabSync();
         startOpnameSync();
-        startMorbiditySync();
-        startPurchaseInvoicesSync();
-        startPurchaseOrdersSync();
-        startDisposalHistorySync();
-        startPurchaseReturnsSync();
-        startMarketingSync();
-        startBranchTransfersSync();
+        // icd10 dilindungi static TTL cache 7 hari (0 query jika sudah tersimpan lokal)
         startIcdSync();
-        void handleSyncConsignmentSupabase();
-        void syncAllAccountingEntriesWithSupabase().then(() => emitAccountingEntriesUpdated()).catch(() => {});
         void syncAllAttendanceWithSupabase()
           .then((attRes) => {
             if (attRes.records) setGlobalAttendanceRecords(attRes.records);
@@ -7280,6 +7270,10 @@ export default function App() {
     }
 
     try {
+      // Tombol Sinkronkan manual selalu melakukan rekonsiliasi penuh (reset delta cursor cache & cooldown tab)
+      clearAllTableDeltaCaches();
+      lastDomainSyncAtRef.current = {};
+
       const [brRes, trfRes] = await Promise.all([
         fetchBranchesFromSupabase({ forceRefresh: true }),
         fetchBranchTransfersFromSupabase({ forceRefresh: true }),
@@ -17780,6 +17774,49 @@ export default function App() {
   const [globalAttendanceRecords, setGlobalAttendanceRecords] = useState<StaffAttendanceRecord[]>(() =>
     loadLocalAttendanceRecords()
   );
+
+  const liveBackupTablesRef = useRef<Record<string, any>>({});
+  liveBackupTablesRef.current = {
+    latisha_medicines: medicines,
+    latisha_patients: patients,
+    latisha_queue: queue,
+    latisha_online_registrations: onlineRegistrations,
+    latisha_rme_records: rmeRecords,
+    latisha_prescriptions: prescriptions,
+    latisha_transactions: transactions,
+    latisha_purchase_invoices: purchaseInvoices,
+    latisha_purchase_orders: purchaseOrders,
+    latisha_purchase_returns: purchaseReturns,
+    latisha_product_disposal_history: disposalRecords,
+    latisha_stock_mutations: stockMutations,
+    latisha_stock_opname_records: opnameRecords,
+    latisha_transfers: transfers,
+    latisha_audit_logs: auditLogs,
+    latisha_fee_config: feeConfig,
+    latisha_fee_ledger: feeLedger,
+    latisha_mitra: mitraList,
+    latisha_mitra_orders: mitraOrders,
+    latisha_suppliers: suppliers,
+    latisha_branches: branches,
+    latisha_staff: staffList,
+    latisha_role_permissions: rolePermissions,
+    latisha_schedules: schedules,
+    latisha_staff_attendance: globalAttendanceRecords,
+    latisha_lab_records: labRecords,
+    latisha_morbidity_reports: morbidityReports,
+    latisha_sales_discounts: salesDiscounts,
+    latisha_promo_ads: promoAds,
+    latisha_marketing_campaigns: marketingCampaigns,
+    latisha_cashier_shifts: cashierShifts,
+    latisha_icd10_list: icd10List
+  };
+
+  useEffect(() => {
+    registerLiveBackupTablesProvider(() => liveBackupTablesRef.current);
+    return () => {
+      registerLiveBackupTablesProvider(null);
+    };
+  }, []);
   const [overdueCurrentUserSchedules, setOverdueCurrentUserSchedules] = useState<DutySchedule[]>([]);
   const [dismissedCheckInBanner, setDismissedCheckInBanner] = useState<boolean>(false);
   const [dismissedPreGateBanner, setDismissedPreGateBanner] = useState<boolean>(false);
@@ -18006,6 +18043,12 @@ export default function App() {
     patientsFrontOffice: handleSyncPatientsAndFrontOfficeSupabase,
     suppliersAndShifts: handleSyncSuppliersAndShiftsSupabase,
     debtReceivableCashFlow: handleSyncDebtReceivableCashFlowSupabase,
+    branchTransfers: () =>
+      fetchBranchTransfersFromSupabase({ forceRefresh: true })
+        .then((res) => {
+          if (res.data) setTransfers(res.data);
+        })
+        .catch(() => {}),
     accountingEntries: () =>
       syncAllAccountingEntriesWithSupabase()
         .then(() => emitAccountingEntriesUpdated())
@@ -18041,6 +18084,12 @@ export default function App() {
     patientsFrontOffice: handleSyncPatientsAndFrontOfficeSupabase,
     suppliersAndShifts: handleSyncSuppliersAndShiftsSupabase,
     debtReceivableCashFlow: handleSyncDebtReceivableCashFlowSupabase,
+    branchTransfers: () =>
+      fetchBranchTransfersFromSupabase({ forceRefresh: true })
+        .then((res) => {
+          if (res.data) setTransfers(res.data);
+        })
+        .catch(() => {}),
     accountingEntries: () =>
       syncAllAccountingEntriesWithSupabase()
         .then(() => emitAccountingEntriesUpdated())
@@ -18149,6 +18198,9 @@ export default function App() {
         case 'setup-jasa':
           return ['feeConfig', 'feeLedger', 'staff'];
         case 'sys-cabang':
+          return ['branchTransfers', 'facilityProfiles', 'staff', 'medicines', 'transactions'];
+        case 'setup-database':
+          return ['medicines', 'transactions', 'purchaseInvoices', 'rme', 'patientsFrontOffice', 'stockMutations'];
         case 'sys-audit':
           return ['facilityProfiles', 'staff', 'medicines', 'transactions'];
         default:
@@ -18158,9 +18210,37 @@ export default function App() {
     []
   );
 
+  // Catat domain inti yang sudah otomatis diunduh pada Wave 1 & 2 saat boot agar useEffect(activeTab)
+  // tidak memicu unduhan ganda (double-fetch) bersamaan di detik pertama membuka aplikasi.
+  const didSeedBootDomainsRef = React.useRef<boolean>(false);
+
   // Silently synchronize relevant domain datasets when navigating between features (cooldown 3 menit untuk mencegah Egress berulang)
   useEffect(() => {
-    if (!isLoggedIn || isDemoActive) return;
+    if (!isLoggedIn || isDemoActive) {
+      didSeedBootDomainsRef.current = false;
+      return;
+    }
+    if (!didSeedBootDomainsRef.current) {
+      didSeedBootDomainsRef.current = true;
+      const now = Date.now();
+      const bootSeededDomains: Array<keyof typeof silentDomainSyncHandlersRef.current> = [
+        'facilityProfiles',
+        'staff',
+        'medicines',
+        'schedules',
+        'patientsFrontOffice',
+        'transactions',
+        'promoDiscount',
+        'mitra',
+        'opnameRecords',
+        'attendance'
+      ];
+      bootSeededDomains.forEach((d) => {
+        if (!lastDomainSyncAtRef.current[d]) {
+          lastDomainSyncAtRef.current[d] = now;
+        }
+      });
+    }
     const domains = getDomainsForActiveTab(activeTab);
     runSilentDomainSync(domains, 180000);
   }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
@@ -21094,6 +21174,14 @@ export default function App() {
                   onDatabaseRestored={() => window.location.reload()}
                   currentUserName={userName}
                   onAuditLog={addAuditLog}
+                  liveCounts={{
+                    medicines: medicines.length,
+                    patients: patients.length,
+                    transactions: transactions.length,
+                    purchaseInvoices: purchaseInvoices.length,
+                    rmeRecords: rmeRecords.length,
+                    queue: queue.length
+                  }}
                 />
               )}
             </>

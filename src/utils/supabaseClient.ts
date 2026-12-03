@@ -15,8 +15,34 @@ import {
 } from './opnameVerificationHelper';
 import { calculateSafeAgeFromBirthDate, isValidHumanAge } from './patientHelper';
 import { mergeLiveQueues, pruneExpiredQueueTombstones } from './queueSyncHelper';
+import {
+  getDeltaSyncState,
+  commitFullTableSnapshot,
+  mergeDeltaTableRows,
+  upsertCachedTableItem,
+  deleteCachedTableIds,
+  invalidateTableDeltaCache,
+  getCachedTimestampMeta,
+  setCachedTimestampMeta,
+  isStaticCacheFresh,
+  markStaticCacheFresh
+} from './supabaseSyncCache';
 
 import { CashierShiftSession, CashDenominationItem, CASH_DENOMINATIONS_LIST } from '../types';
+
+/**
+ * REALTIME-LITE MODE (Fase 2 Optimasi Kuota Supabase):
+ * Hanya mempertahankan 5 channel Realtime inti operasional real-time:
+ * 1. `pasien` (pendaftaran & antrean pasien)
+ * 2. `pendaftaran_online` (portal pendaftaran pasien online)
+ * 3. `riwayat_skrining_resep` (e-resep dokter -> farmasi)
+ * 4. `pesanan_mitra` (pesanan masuk portal mitra)
+ * 5. `profil_fasilitas` (antrean poli live lintas akun + pengaturan aktif)
+ *
+ * 26 tabel sekunder/historis lainnya disinkronkan secara hemat melalui delta-sync
+ * on-demand saat membuka tab terkait, kembali ke tab, atau klik tombol Sinkronkan.
+ */
+export const REALTIME_LITE_MODE = true;
 
 export const SUPABASE_STORAGE_KEYS = {
   URL: 'latisha_supabase_url',
@@ -1086,6 +1112,7 @@ export async function deletePatientFromSupabase(id: string): Promise<{ success: 
       console.warn('[Supabase Delete Error]:', error.message);
       return { success: false, error: error.message };
     }
+    deleteCachedTableIds(patientTable || DEFAULT_PATIENT_TABLE, [id]);
     console.info(`[Supabase Delete Success] Pasien ID ${id} dihapus dari Supabase.`);
     return { success: true };
   } catch (err: any) {
@@ -1257,9 +1284,11 @@ export async function fetchPatientsPaginatedFromSupabase(params: {
   }
 }
 
-// Inbound: Fetch patients from Supabase using chunked .range() loop so all staff accounts see identical Master Pasien
+// Inbound: Fetch patients from Supabase using incremental delta-sync cursor when cached,
+// falling back seamlessly to full chunked .range() loop on first boot or explicit full sync.
 export async function fetchPatientsFromSupabase(options?: {
   limit?: number;
+  forceFull?: boolean;
 }): Promise<{ data: Patient[] | null; error?: string }> {
   if (isDemoMode()) return { data: null, error: 'Mode Demo aktif (isolasi sandbox)' };
   const client = getSupabaseClient();
@@ -1268,17 +1297,65 @@ export async function fetchPatientsFromSupabase(options?: {
   }
 
   const { patientTable } = getSupabaseConfig();
+  const tableName = patientTable || DEFAULT_PATIENT_TABLE;
   const maxRows = Math.min(20000, Math.max(1, options?.limit ?? 10000));
   const chunkSize = 1000;
+
+  // Incremental delta fetch when full snapshot is already warm in memory
+  const deltaState = getDeltaSyncState<Patient>(tableName, { forceFull: options?.forceFull });
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      const deltaRawRows: Record<string, any>[] = [];
+      const deltaMapped: Patient[] = [];
+      let offset = 0;
+      let deltaFailed = false;
+      while (deltaMapped.length < maxRows) {
+        const fetchCount = Math.min(chunkSize, maxRows - deltaMapped.length);
+        const { data, error } = await client
+          .from(tableName)
+          .select('*')
+          .gte(deltaState.cursorColumn, deltaState.sinceIso)
+          .order(deltaState.cursorColumn, { ascending: false })
+          .range(offset, offset + fetchCount - 1);
+
+        if (error) {
+          deltaFailed = true;
+          break;
+        }
+        const rows = data || [];
+        for (const row of rows) {
+          deltaRawRows.push(row);
+          deltaMapped.push(supabaseRowToPatient(row));
+        }
+        if (rows.length < fetchCount) break;
+        offset += rows.length;
+      }
+
+      if (!deltaFailed) {
+        const merged = mergeDeltaTableRows<Patient>(
+          tableName,
+          deltaMapped,
+          (p) => String(p.id || p.dbId || '').trim(),
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+        return { data: merged };
+      }
+    } catch {
+      // Fallback to full chunked sync below
+    }
+  }
+
   let offset = 0;
   const collected: Patient[] = [];
+  const rawRows: Record<string, any>[] = [];
   const seenIds = new Set<string>();
 
   try {
     while (collected.length < maxRows) {
       const fetchCount = Math.min(chunkSize, maxRows - collected.length);
       const { data, error } = await client
-        .from(patientTable)
+        .from(tableName)
         .select('*')
         .order('created_at', { ascending: false })
         .range(offset, offset + fetchCount - 1);
@@ -1291,6 +1368,7 @@ export async function fetchPatientsFromSupabase(options?: {
 
       const rows = data || [];
       for (const row of rows) {
+        rawRows.push(row);
         const mapped = supabaseRowToPatient(row);
         const key = String(mapped.id || mapped.dbId || '').trim();
         if (key && !seenIds.has(key)) {
@@ -1303,6 +1381,17 @@ export async function fetchPatientsFromSupabase(options?: {
         break;
       }
       offset += rows.length;
+    }
+
+    if (collected.length > 0) {
+      const preferredCursor = rawRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+      commitFullTableSnapshot<Patient>(
+        tableName,
+        collected,
+        (p) => String(p.id || p.dbId || '').trim(),
+        rawRows,
+        preferredCursor
+      );
     }
 
     return { data: collected };
@@ -1477,7 +1566,7 @@ export async function upsertPatientsBatchToSupabase(
   }
 }
 
-// Two-way Real-time Inbound Subscription for Pasien
+// Two-way Real-time Inbound Subscription for Pasien (single event: '*' binding)
 export function subscribePatientsRealtime(
   onInsert: (patient: Patient) => void,
   onUpdate: (patient: Patient) => void,
@@ -1488,49 +1577,33 @@ export function subscribePatientsRealtime(
   if (!client) return null;
 
   const { patientTable } = getSupabaseConfig();
-  const channelName = `realtime_${patientTable}_${Date.now()}`;
+  const tableName = patientTable || DEFAULT_PATIENT_TABLE;
+  const channelName = `realtime_${tableName}_${Date.now()}`;
 
   try {
     const channel = client
       .channel(channelName)
       .on(
         'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: patientTable },
+        { event: '*', schema: 'public', table: tableName },
         (payload) => {
           if (isDemoMode()) return;
-          console.info('[Supabase Real-time Pasien INSERT]:', payload.new);
-          if (payload.new) {
+          if (payload.eventType === 'INSERT' && payload.new) {
             const newPat = supabaseRowToPatient(payload.new);
+            upsertCachedTableItem(tableName, String(newPat.id || newPat.dbId || ''), newPat);
             onInsert(newPat);
-          }
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: patientTable },
-        (payload) => {
-          if (isDemoMode()) return;
-          console.info('[Supabase Real-time Pasien UPDATE]:', payload.new);
-          if (payload.new) {
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
             const updatedPat = supabaseRowToPatient(payload.new);
+            upsertCachedTableItem(tableName, String(updatedPat.id || updatedPat.dbId || ''), updatedPat);
             onUpdate(updatedPat);
+          } else if (payload.eventType === 'DELETE' && payload.old && (payload.old as any).id) {
+            const deletedId = String((payload.old as any).id);
+            deleteCachedTableIds(tableName, [deletedId]);
+            onDelete(deletedId);
           }
         }
       )
-      .on(
-        'postgres_changes',
-        { event: 'DELETE', schema: 'public', table: patientTable },
-        (payload) => {
-          if (isDemoMode()) return;
-          console.info('[Supabase Real-time Pasien DELETE]:', payload.old);
-          if (payload.old && payload.old.id) {
-            onDelete(payload.old.id);
-          }
-        }
-      )
-      .subscribe((status) => {
-        console.info(`[Supabase Channel Status Pasien] ${channelName}: ${status}`);
-      });
+      .subscribe();
 
     return channel;
   } catch (err) {
@@ -1741,7 +1814,7 @@ export async function fetchOnlineRegistrationsFromSupabase(): Promise<{ data: On
   }
 }
 
-// Real-time Inbound Subscription for Pendaftaran Online
+// Real-time Inbound Subscription for Pendaftaran Online (single event: '*' binding)
 export function subscribeOnlineRegistrationsRealtime(
   onInsert: (reg: OnlineRegistration) => void,
   onUpdate: (reg: OnlineRegistration) => void,
@@ -1759,39 +1832,19 @@ export function subscribeOnlineRegistrationsRealtime(
       .channel(channelName)
       .on(
         'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: onlineRegTable },
+        { event: '*', schema: 'public', table: onlineRegTable },
         (payload) => {
-          console.info('[Supabase Real-time Online Reg INSERT]:', payload.new);
-          if (payload.new) {
-            const newReg = supabaseRowToOnlineReg(payload.new);
-            onInsert(newReg);
+          if (isDemoMode()) return;
+          if (payload.eventType === 'INSERT' && payload.new) {
+            onInsert(supabaseRowToOnlineReg(payload.new));
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            onUpdate(supabaseRowToOnlineReg(payload.new));
+          } else if (payload.eventType === 'DELETE' && payload.old && (payload.old as any).id) {
+            onDelete(String((payload.old as any).id));
           }
         }
       )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: onlineRegTable },
-        (payload) => {
-          console.info('[Supabase Real-time Online Reg UPDATE]:', payload.new);
-          if (payload.new) {
-            const updatedReg = supabaseRowToOnlineReg(payload.new);
-            onUpdate(updatedReg);
-          }
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'DELETE', schema: 'public', table: onlineRegTable },
-        (payload) => {
-          console.info('[Supabase Real-time Online Reg DELETE]:', payload.old);
-          if (payload.old && payload.old.id) {
-            onDelete(payload.old.id);
-          }
-        }
-      )
-      .subscribe((status) => {
-        console.info(`[Supabase Channel Status Online Reg] ${channelName}: ${status}`);
-      });
+      .subscribe();
 
     return channel;
   } catch (err) {
@@ -2386,10 +2439,25 @@ export async function seedICD10ToSupabase(): Promise<{ success: boolean; count: 
   }
 }
 
-// Fetch ALL ICD-10 items from Supabase using automatic .range(from, to) paging loop (supports >1,000 rows, e.g. 1,084+ rows)
-export async function fetchICD10FromSupabase(): Promise<{ data: ICD10Item[] | null; seeded?: boolean; error?: string }> {
+// Fetch ALL ICD-10 items from Supabase with 7-day static local TTL cache (saves ~1,084 rows/session)
+export async function fetchICD10FromSupabase(options?: {
+  forceFull?: boolean;
+}): Promise<{ data: ICD10Item[] | null; seeded?: boolean; error?: string }> {
   if (isDemoMode()) {
     return { data: null };
+  }
+
+  const ICD10_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+  if (!options?.forceFull && typeof window !== 'undefined' && isStaticCacheFresh('icd10', ICD10_CACHE_TTL_MS)) {
+    try {
+      const localRaw = window.localStorage.getItem('latisha_icd10_list');
+      if (localRaw) {
+        const parsed = JSON.parse(localRaw);
+        if (Array.isArray(parsed) && parsed.length >= 20) {
+          return { data: null };
+        }
+      }
+    } catch {}
   }
 
   const client = getSupabaseClient();
@@ -2433,6 +2501,7 @@ export async function fetchICD10FromSupabase(): Promise<{ data: ICD10Item[] | nu
       console.info('[Supabase ICD-10 Empty] Menjalankan auto-seed data ICD-10 awal...');
       const seedRes = await seedICD10ToSupabase();
       if (seedRes.success) {
+        markStaticCacheFresh('icd10');
         return { data: INITIAL_ICD10_LIST, seeded: true };
       }
       return { data: INITIAL_ICD10_LIST, error: seedRes.error };
@@ -2450,6 +2519,7 @@ export async function fetchICD10FromSupabase(): Promise<{ data: ICD10Item[] | nu
       a.code.localeCompare(b.code)
     );
 
+    markStaticCacheFresh('icd10');
     return { data: icdList };
   } catch (err: any) {
     console.warn('[Supabase Fetch ICD-10 Exception]:', err);
@@ -2549,7 +2619,7 @@ export function subscribeICD10Realtime(
   onUpdate: (item: ICD10Item) => void,
   onDelete: (code: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -3125,7 +3195,7 @@ export function subscribeStaffRealtime(
   onUpdate: (st: Staff) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -3360,6 +3430,7 @@ export async function syncRmeToSupabase(
       return { success: false, needsTableSetup, error: error.message };
     }
 
+    upsertCachedTableItem(tableName, rec.id, rec);
     return { success: true };
   } catch (err: any) {
     console.warn('[Supabase Sync RME Exception]:', err);
@@ -3466,6 +3537,7 @@ export async function deleteRmesFromSupabase(
       }
     }
 
+    deleteCachedTableIds(tableName, cleanIds);
     return { success: true };
   } catch (err: any) {
     console.warn('[Supabase Delete RME Exception]:', err);
@@ -3480,9 +3552,10 @@ export async function deleteRmeFromSupabase(
   return deleteRmesFromSupabase([id]);
 }
 
-// Inbound: Fetch RME Records from Supabase (bounded & resilient to HTTP 522 timeouts)
+// Inbound: Fetch RME Records from Supabase with incremental delta-sync cursor (returns full merged array)
 export async function fetchRmeFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   limit?: number;
 }): Promise<{
   data: RMERecord[] | null;
@@ -3513,8 +3586,53 @@ export async function fetchRmeFromSupabase(options?: {
 
   const maxLimit = Math.max(1, Math.min(20000, Math.round(Number(options?.limit) || 10000)));
   const chunkSize = 1000;
+
+  const deltaState = getDeltaSyncState<RMERecord>(tableName, { forceFull: options?.forceFull });
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      const deltaRawRows: Record<string, any>[] = [];
+      const deltaMapped: RMERecord[] = [];
+      let offset = 0;
+      let deltaFailed = false;
+      while (deltaMapped.length < maxLimit) {
+        const fetchCount = Math.min(chunkSize, maxLimit - deltaMapped.length);
+        const { data, error } = await client
+          .from(tableName)
+          .select('*')
+          .gte(deltaState.cursorColumn, deltaState.sinceIso)
+          .order(deltaState.cursorColumn, { ascending: false })
+          .range(offset, offset + fetchCount - 1);
+
+        if (error) {
+          deltaFailed = true;
+          break;
+        }
+        const rows = data || [];
+        for (const r of rows) {
+          deltaRawRows.push(r);
+          deltaMapped.push(supabaseRowToRme(r));
+        }
+        if (rows.length < fetchCount) break;
+        offset += rows.length;
+      }
+      if (!deltaFailed) {
+        const merged = mergeDeltaTableRows<RMERecord>(
+          tableName,
+          deltaMapped,
+          (rec) => rec.id,
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+        return { data: merged, isEmpty: merged.length === 0 };
+      }
+    } catch {
+      // Fallback to full fetch below
+    }
+  }
+
   let offset = 0;
   const records: RMERecord[] = [];
+  const rawRows: Record<string, any>[] = [];
   const seenIds = new Set<string>();
 
   try {
@@ -3537,6 +3655,7 @@ export async function fetchRmeFromSupabase(options?: {
 
       const rows = data || [];
       for (const r of rows) {
+        rawRows.push(r);
         const mapped = supabaseRowToRme(r);
         if (mapped.id && !seenIds.has(mapped.id)) {
           seenIds.add(mapped.id);
@@ -3546,6 +3665,11 @@ export async function fetchRmeFromSupabase(options?: {
 
       if (rows.length < fetchCount) break;
       offset += rows.length;
+    }
+
+    if (records.length > 0) {
+      const preferredCursor = rawRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+      commitFullTableSnapshot<RMERecord>(tableName, records, (rec) => rec.id, rawRows, preferredCursor);
     }
 
     return { data: records, isEmpty: records.length === 0 };
@@ -3562,7 +3686,7 @@ export function subscribeRmeRealtime(
   onUpdate: (rec: RMERecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -3905,7 +4029,7 @@ export function subscribeSchedulesRealtime(
   onUpdate: (sch: DutySchedule) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
   const { scheduleTable } = getSupabaseConfig();
@@ -4798,6 +4922,7 @@ export async function updateMedicineInSupabase(
     }
 
     if (data && data.length > 0) {
+      upsertCachedTableItem(tableName, targetId, medicine);
       return { success: true };
     }
 
@@ -4820,6 +4945,7 @@ export async function updateMedicineInSupabase(
       if (retryUpdateErr) {
         return { success: false, error: retryUpdateErr.message };
       }
+      upsertCachedTableItem(tableName, targetId, medicine);
       return { success: true };
     }
 
@@ -4846,6 +4972,7 @@ export async function deleteMedicineFromSupabase(
       }
       return { success: false, error: error.message };
     }
+    deleteCachedTableIds(tableName, [id]);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -4975,9 +5102,11 @@ export async function seedMedicinesToSupabase(
   }
 }
 
-// Fetch ALL medicines from Supabase table `master_obat` using automatic .range(from, to) paging loop (supports >1,000 rows)
+// Fetch ALL medicines from Supabase table `master_obat` with incremental delta-sync cursor
+// (downloads full snapshot once, then only changed/new rows on subsequent tab/focus syncs)
 export async function fetchMedicinesFromSupabase(options?: {
   seedIfEmpty?: boolean;
+  forceFull?: boolean;
 }): Promise<{ data: Medicine[] | null; seeded?: boolean; needsTableSetup?: boolean; error?: string }> {
   if (isDemoMode()) return { data: null, error: 'Mode Demo aktif (isolasi sandbox)' };
   const client = getSupabaseClient();
@@ -4985,6 +5114,57 @@ export async function fetchMedicinesFromSupabase(options?: {
   const { medicineTable } = getSupabaseConfig();
   const tableName = medicineTable || DEFAULT_MEDICINE_TABLE;
   const PAGE_SIZE = 1000;
+
+  const deltaState = getDeltaSyncState<Medicine>(tableName, { forceFull: options?.forceFull });
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      const deltaRawRows: Record<string, any>[] = [];
+      let from = 0;
+      let hasMore = true;
+      let deltaFailed = false;
+
+      while (hasMore) {
+        const to = from + PAGE_SIZE - 1;
+        const { data: batch, error } = await client
+          .from(tableName)
+          .select('*')
+          .gte(deltaState.cursorColumn, deltaState.sinceIso)
+          .order(deltaState.cursorColumn, { ascending: false })
+          .range(from, to);
+
+        if (error) {
+          deltaFailed = true;
+          break;
+        }
+        if (batch && batch.length > 0) {
+          recordObservedMedicineColumns(tableName, batch);
+          deltaRawRows.push(...batch);
+          if (batch.length < PAGE_SIZE) {
+            hasMore = false;
+          } else {
+            from += PAGE_SIZE;
+          }
+        } else {
+          hasMore = false;
+        }
+      }
+
+      if (!deltaFailed) {
+        const deltaMapped = deltaRawRows.map(supabaseRowToMedicine);
+        const merged = mergeDeltaTableRows<Medicine>(
+          tableName,
+          deltaMapped,
+          (m) => m.id,
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+        return { data: merged };
+      }
+    } catch {
+      // Fall back to full fetch below
+    }
+  }
+
   const allRows: Record<string, any>[] = [];
   let from = 0;
   let hasMore = true;
@@ -5051,6 +5231,11 @@ export async function fetchMedicinesFromSupabase(options?: {
     }
     const data = Array.from(uniqueRawRowsMap.values());
     const mappedMedicines = data.map(supabaseRowToMedicine);
+
+    if (mappedMedicines.length > 0) {
+      const preferredCursor = data.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+      commitFullTableSnapshot<Medicine>(tableName, mappedMedicines, (m) => m.id, data, preferredCursor);
+    }
 
     return { data: mappedMedicines };
   } catch (err: any) {
@@ -5562,7 +5747,7 @@ export function subscribeMedicinesRealtime(
   onUpdate: (m: Medicine) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
   const { medicineTable } = getSupabaseConfig();
@@ -6198,14 +6383,15 @@ export function subscribeMitraOrdersRealtime(
   try {
     const channel = client
       .channel(channelName)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table }, (p) => {
-        if (p.new) onInsert(supabaseRowToMitraOrder(p.new));
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table }, (p) => {
-        if (p.new) onUpdate(supabaseRowToMitraOrder(p.new));
-      })
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table }, (p) => {
-        if (p.old && p.old.id) onDelete(p.old.id);
+      .on('postgres_changes', { event: '*', schema: 'public', table }, (p) => {
+        if (isDemoMode()) return;
+        if (p.eventType === 'INSERT' && p.new) {
+          onInsert(supabaseRowToMitraOrder(p.new));
+        } else if (p.eventType === 'UPDATE' && p.new) {
+          onUpdate(supabaseRowToMitraOrder(p.new));
+        } else if (p.eventType === 'DELETE' && p.old && (p.old as any).id) {
+          onDelete(String((p.old as any).id));
+        }
       })
       .subscribe();
 
@@ -7155,11 +7341,15 @@ export function supabaseRowToFacilityProfiles(row: Record<string, any>): Facilit
   };
 }
 
-export async function fetchFacilityProfilesFromSupabase(timeoutMs = 8000): Promise<{
+export async function fetchFacilityProfilesFromSupabase(
+  timeoutMs = 8000,
+  options?: { forceFull?: boolean }
+): Promise<{
   data: FacilityProfileBundle | null;
   isEmpty?: boolean;
   needsTableSetup?: boolean;
   isDemo?: boolean;
+  unchanged?: boolean;
   error?: string;
 }> {
   if (isDemoMode()) {
@@ -7175,6 +7365,24 @@ export async function fetchFacilityProfilesFromSupabase(timeoutMs = 8000): Promi
   const tableName = facilityProfileTable || DEFAULT_FACILITY_PROFILE_TABLE;
 
   try {
+    // Lightweight timestamp probe (~120 bytes) before downloading full row with Base64 logo/signatures
+    const cachedUpdatedAt = getCachedTimestampMeta('facility_profile_updated_at');
+    const hasLocalProfile =
+      typeof window !== 'undefined' && Boolean(window.localStorage.getItem('latisha_pharmacy_profile'));
+    if (!options?.forceFull && cachedUpdatedAt && hasLocalProfile) {
+      const { data: metaRows, error: metaErr } = await client
+        .from(tableName)
+        .select('id, updated_at')
+        .eq('id', DEFAULT_FACILITY_PROFILE_ROW_ID)
+        .limit(1);
+      if (!metaErr && Array.isArray(metaRows) && metaRows.length > 0) {
+        const cloudUpdatedAt = metaRows[0]?.updated_at ? String(metaRows[0].updated_at) : '';
+        if (cloudUpdatedAt && cloudUpdatedAt === cachedUpdatedAt) {
+          return { data: null, unchanged: true };
+        }
+      }
+    }
+
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
       timeoutHandle = setTimeout(() => {
@@ -7206,7 +7414,11 @@ export async function fetchFacilityProfilesFromSupabase(timeoutMs = 8000): Promi
       return { data: null, isEmpty: true };
     }
 
-    return { data: supabaseRowToFacilityProfiles(rows[0]) };
+    const mapped = supabaseRowToFacilityProfiles(rows[0]);
+    if (mapped.updatedAt) {
+      setCachedTimestampMeta('facility_profile_updated_at', mapped.updatedAt);
+    }
+    return { data: mapped };
   } catch (err: any) {
     console.warn('[Supabase Profil Fasilitas] Fetch exception:', err);
     return { data: null, error: err?.message || String(err) };
@@ -7342,6 +7554,9 @@ export async function syncFacilityProfilesToSupabase(
       return { success: false, needsTableSetup, error: finalError.message };
     }
 
+    if (row.updated_at) {
+      setCachedTimestampMeta('facility_profile_updated_at', String(row.updated_at));
+    }
     return { success: true, updatedAt: row.updated_at };
   } catch (err: any) {
     console.warn('[Supabase Profil Fasilitas] Upsert exception:', err);
@@ -7363,11 +7578,15 @@ export function subscribeFacilityProfileRealtime(
   try {
     const channel = client
       .channel(channelName)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table }, (p) => {
-        if (p.new) onUpdate(supabaseRowToFacilityProfiles(p.new));
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table }, (p) => {
-        if (p.new) onUpdate(supabaseRowToFacilityProfiles(p.new));
+      .on('postgres_changes', { event: '*', schema: 'public', table }, (p) => {
+        if (isDemoMode()) return;
+        if ((p.eventType === 'INSERT' || p.eventType === 'UPDATE') && p.new) {
+          const bundle = supabaseRowToFacilityProfiles(p.new);
+          if (bundle.updatedAt) {
+            setCachedTimestampMeta('facility_profile_updated_at', bundle.updatedAt);
+          }
+          onUpdate(bundle);
+        }
       })
       .subscribe();
 
@@ -7855,14 +8074,15 @@ export function subscribePrescriptionsRealtime(
   try {
     const channel = client
       .channel(channelName)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table }, (p) => {
-        if (p.new) onInsert(supabaseRowToPrescription(p.new));
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table }, (p) => {
-        if (p.new) onUpdate(supabaseRowToPrescription(p.new));
-      })
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table }, (p) => {
-        if (p.old && p.old.id) onDelete(String(p.old.id));
+      .on('postgres_changes', { event: '*', schema: 'public', table }, (p) => {
+        if (isDemoMode()) return;
+        if (p.eventType === 'INSERT' && p.new) {
+          onInsert(supabaseRowToPrescription(p.new));
+        } else if (p.eventType === 'UPDATE' && p.new) {
+          onUpdate(supabaseRowToPrescription(p.new));
+        } else if (p.eventType === 'DELETE' && p.old && (p.old as any).id) {
+          onDelete(String((p.old as any).id));
+        }
       })
       .subscribe();
 
@@ -8608,7 +8828,7 @@ export function subscribeMitraRealtime(
   onUpdate: (mitra: Mitra) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -9018,7 +9238,7 @@ export function subscribeMorbidityReportsRealtime(
   onUpdate: (report: MedicalMorbidityReportRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -9252,6 +9472,7 @@ export function supabaseRowToTransaction(row: Record<string, any>): Transaction 
 
 export async function fetchTransactionsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
 }): Promise<{
   data: Transaction[] | null;
@@ -9279,6 +9500,54 @@ export async function fetchTransactionsFromSupabase(options?: {
 
   const timeoutMs = options?.timeoutMs ?? 12000;
   const PAGE_SIZE = 1000;
+
+  const deltaState = getDeltaSyncState<Transaction>(tableName, { forceFull: options?.forceFull });
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      const deltaRawRows: Record<string, any>[] = [];
+      let from = 0;
+      let hasMore = true;
+      let deltaFailed = false;
+      while (hasMore) {
+        const to = from + PAGE_SIZE - 1;
+        const { data, error } = await client
+          .from(tableName)
+          .select('*')
+          .gte(deltaState.cursorColumn, deltaState.sinceIso)
+          .order(deltaState.cursorColumn, { ascending: false })
+          .range(from, to);
+
+        if (error) {
+          deltaFailed = true;
+          break;
+        }
+        if (data && data.length > 0) {
+          deltaRawRows.push(...data);
+          if (data.length < PAGE_SIZE) hasMore = false;
+          else from += PAGE_SIZE;
+        } else {
+          hasMore = false;
+        }
+      }
+
+      if (!deltaFailed) {
+        const deltaMapped = deltaRawRows
+          .map(supabaseRowToTransaction)
+          .filter((trx) => Boolean(trx.id) && !DEMO_TRANSACTION_IDS.has(trx.id));
+        const merged = mergeDeltaTableRows<Transaction>(
+          tableName,
+          deltaMapped,
+          (trx) => trx.id,
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+        return { data: merged, isEmpty: merged.length === 0 };
+      }
+    } catch {
+      // Fallback to full fetch below
+    }
+  }
+
   const allRows: Record<string, any>[] = [];
   let from = 0;
   let hasMore = true;
@@ -9337,6 +9606,11 @@ export async function fetchTransactionsFromSupabase(options?: {
       }
     }
     const mapped = Array.from(uniqueMap.values());
+
+    if (mapped.length > 0) {
+      const preferredCursor = allRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+      commitFullTableSnapshot<Transaction>(tableName, mapped, (trx) => trx.id, allRows, preferredCursor);
+    }
 
     if (mapped.length === 0) return { data: [], isEmpty: true };
     return { data: mapped };
@@ -9413,6 +9687,7 @@ export async function syncTransactionToSupabase(
       return { success: false, needsTableSetup, error: error.message };
     }
 
+    upsertCachedTableItem(tableName, trx.id, trx);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -9541,6 +9816,7 @@ export async function deleteTransactionsFromSupabase(
         };
       }
     }
+    deleteCachedTableIds(tableName, validIds);
     return { success: true, deletedCount: validIds.length };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -9552,7 +9828,7 @@ export function subscribeTransactionsRealtime(
   onUpdate: (trx: Transaction) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -9767,6 +10043,7 @@ export function supabaseRowToStockMutation(row: Record<string, any>): StockMutat
 
 export async function fetchStockMutationsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
 }): Promise<{
   data: StockMutation[] | null;
@@ -9795,6 +10072,52 @@ export async function fetchStockMutationsFromSupabase(options?: {
 
   const timeoutMs = options?.timeoutMs ?? 12000;
   const PAGE_SIZE = 1000;
+
+  const deltaState = getDeltaSyncState<StockMutation>(tableName, { forceFull: options?.forceFull });
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      const deltaRawRows: Record<string, any>[] = [];
+      let from = 0;
+      let hasMore = true;
+      let deltaFailed = false;
+      while (hasMore) {
+        const to = from + PAGE_SIZE - 1;
+        const { data, error } = await client
+          .from(tableName)
+          .select('*')
+          .gte(deltaState.cursorColumn, deltaState.sinceIso)
+          .order(deltaState.cursorColumn, { ascending: false })
+          .range(from, to);
+        if (error) {
+          deltaFailed = true;
+          break;
+        }
+        if (data && data.length > 0) {
+          deltaRawRows.push(...data);
+          if (data.length < PAGE_SIZE) hasMore = false;
+          else from += PAGE_SIZE;
+        } else {
+          hasMore = false;
+        }
+      }
+      if (!deltaFailed) {
+        const deltaMapped = deltaRawRows
+          .map(supabaseRowToStockMutation)
+          .filter((m) => Boolean(m.id) && !DEMO_STOCK_MUTATION_IDS.has(m.id));
+        const merged = mergeDeltaTableRows<StockMutation>(
+          tableName,
+          deltaMapped,
+          (m) => m.id,
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+        return { data: merged, isEmpty: merged.length === 0, needsBatchColumnMigration: false };
+      }
+    } catch {
+      // Fallback to full fetch below
+    }
+  }
+
   const allRows: Record<string, any>[] = [];
   let from = 0;
   let hasMore = true;
@@ -9860,6 +10183,11 @@ export async function fetchStockMutationsFromSupabase(options?: {
       }
     }
     const mapped = Array.from(uniqueMap.values());
+
+    if (mapped.length > 0) {
+      const preferredCursor = allRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+      commitFullTableSnapshot<StockMutation>(tableName, mapped, (m) => m.id, allRows, preferredCursor);
+    }
 
     if (mapped.length === 0) return { data: [], isEmpty: true, needsBatchColumnMigration };
     return { data: mapped, needsBatchColumnMigration };
@@ -9929,6 +10257,7 @@ export async function syncStockMutationToSupabase(
       return { success: false, needsTableSetup, error: error.message };
     }
 
+    upsertCachedTableItem(tableName, mutation.id, mutation);
     return { success: true, needsBatchColumnMigration: false };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -10069,6 +10398,7 @@ export async function deleteStockMutationsFromSupabase(
         return { success: false, needsTableSetup, error: error.message };
       }
     }
+    deleteCachedTableIds(tableName, validIds);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -10080,7 +10410,7 @@ export function subscribeStockMutationsRealtime(
   onUpdate: (mutation: StockMutation) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -10510,7 +10840,7 @@ export function subscribeLabRecordsRealtime(
   onUpdate: (record: LabTestRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -11138,7 +11468,7 @@ export function subscribeOpnameRecordsRealtime(
   onUpdate: (record: StockOpnameRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -11401,7 +11731,8 @@ export function subscribeLiveOpnameActivityChannel(options: {
         });
 
       // Also check if optional auxiliary table `sesi_opname_aktif` is created in Supabase
-      isSupabaseTableAvailable(DEFAULT_ACTIVE_OPNAME_TABLE).then(async (avail) => {
+      // (Dinonaktifkan pada REALTIME_LITE_MODE karena Presence + Broadcast sudah mencukupi tanpa channel postgres_changes tambahan)
+      if (!REALTIME_LITE_MODE) isSupabaseTableAvailable(DEFAULT_ACTIVE_OPNAME_TABLE).then(async (avail) => {
         if (isCleanedUp || !avail || !client) return;
         activeTableReady = true;
 
@@ -11966,7 +12297,7 @@ export function subscribeSuppliersRealtime(
   onUpdate: (supplier: Supplier) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -12327,7 +12658,7 @@ export function subscribeBranchesRealtime(
   onUpdate: (branch: Branch) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -12632,7 +12963,7 @@ export function subscribeBranchTransfersRealtime(
   onUpdate: (transfer: StockTransfer) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -13246,7 +13577,7 @@ export function subscribeCashierShiftsRealtime(
   onUpdate: (shift: CashierShiftSession) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -13832,11 +14163,12 @@ export function supabaseRowToCashFlow(row: Record<string, any>): CashFlowRecord 
   };
 }
 
-// Generic helper to fetch all rows from a table with .range(from, to) looping & table availability check
+// Generic helper to fetch all rows from a table with incremental delta-sync cursor + .range(from, to) looping
 async function fetchAllRowsWithRangeLoop(
   tableName: string,
   orderColumn: string,
-  forceRefresh = false
+  forceRefresh = false,
+  forceFull = false
 ): Promise<{
   rows: Record<string, any>[] | null;
   needsTableSetup?: boolean;
@@ -13856,6 +14188,52 @@ async function fetchAllRowsWithRangeLoop(
   }
 
   const PAGE_SIZE = 1000;
+  const cacheKey = `raw_${tableName}`;
+  const deltaState = getDeltaSyncState<Record<string, any>>(cacheKey, { forceFull });
+
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      const deltaRows: Record<string, any>[] = [];
+      let from = 0;
+      let hasMore = true;
+      let deltaFailed = false;
+      while (hasMore) {
+        const to = from + PAGE_SIZE - 1;
+        const { data: batch, error } = await client
+          .from(tableName)
+          .select('*')
+          .gte(deltaState.cursorColumn, deltaState.sinceIso)
+          .order(deltaState.cursorColumn, { ascending: false })
+          .range(from, to);
+
+        if (error) {
+          deltaFailed = true;
+          break;
+        }
+        if (batch && batch.length > 0) {
+          deltaRows.push(...batch);
+          if (batch.length < PAGE_SIZE) hasMore = false;
+          else from += PAGE_SIZE;
+        } else {
+          hasMore = false;
+        }
+      }
+
+      if (!deltaFailed) {
+        const merged = mergeDeltaTableRows<Record<string, any>>(
+          cacheKey,
+          deltaRows,
+          (r) => String(r?.id || '').trim(),
+          deltaRows,
+          deltaState.cursorColumn
+        );
+        return { rows: merged };
+      }
+    } catch {
+      // Fall back to full fetch below
+    }
+  }
+
   const allRows: Record<string, any>[] = [];
   let from = 0;
   let hasMore = true;
@@ -13885,6 +14263,17 @@ async function fetchAllRowsWithRangeLoop(
       } else {
         hasMore = false;
       }
+    }
+
+    if (allRows.length > 0) {
+      const preferredCursor = allRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+      commitFullTableSnapshot<Record<string, any>>(
+        cacheKey,
+        allRows,
+        (r) => String(r?.id || '').trim(),
+        allRows,
+        preferredCursor
+      );
     }
 
     return { rows: allRows };
@@ -13966,6 +14355,7 @@ export async function syncPurchaseInvoiceToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    upsertCachedTableItem(`raw_${tableName}`, String(row.id || inv.id), row);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -14058,6 +14448,7 @@ export async function deletePurchaseInvoiceFromSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    deleteCachedTableIds(`raw_${tableName}`, [id]);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -14069,7 +14460,7 @@ export function subscribePurchaseInvoicesRealtime(
   onUpdate: (inv: PurchaseInvoice) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -14169,6 +14560,7 @@ export async function syncDebtPaymentToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    upsertCachedTableItem(`raw_${tableName}`, String(row.id || rec.id), row);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -14226,7 +14618,7 @@ export function subscribeDebtPaymentsRealtime(
   onUpdate: (rec: DebtPaymentRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -14326,6 +14718,7 @@ export async function syncReceivablePaymentToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    upsertCachedTableItem(`raw_${tableName}`, String(row.id || rec.id), row);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -14383,7 +14776,7 @@ export function subscribeReceivablePaymentsRealtime(
   onUpdate: (rec: ReceivablePaymentRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -14483,6 +14876,7 @@ export async function syncCashFlowToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    upsertCachedTableItem(`raw_${tableName}`, String(row.id || rec.id), row);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -14540,7 +14934,7 @@ export function subscribeCashFlowsRealtime(
   onUpdate: (rec: CashFlowRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -14972,7 +15366,7 @@ export function subscribeDiscountsPromosRealtime(
   onUpsert: (item: { kind: 'DISCOUNT' | 'PROMO'; discount?: SalesDiscount; promo?: PromoAd }) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
   const table = getSupabaseConfig().promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
@@ -15469,7 +15863,7 @@ export async function syncFeeConfigToSupabase(
 export function subscribeFeeConfigRealtime(
   onUpdate: (config: FeeConfig) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -15868,7 +16262,7 @@ export function subscribeFeeLedgerRealtime(
   onUpsert: (entry: StaffFeeLedgerEntry) => void,
   onDelete?: (deletedId: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -16494,7 +16888,7 @@ export function subscribePurchaseOrdersRealtime(
   onUpdate: (po: PurchaseOrder) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -16889,7 +17283,7 @@ export function subscribeMarketingCampaignsRealtime(
   onUpdate: (campaign: MarketingCampaign) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -17794,7 +18188,7 @@ export function subscribeDisposalHistoryRealtime(
   onUpdate: (rec: ProductDisposalRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -18176,7 +18570,7 @@ export function subscribePurchaseReturnsRealtime(
   onUpdate: (rec: PurchaseReturnRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode()) return null;
+  if (isDemoMode() || REALTIME_LITE_MODE) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 

@@ -2,6 +2,7 @@ import { demoGetItem, demoSetItem, isDemoMode } from './demoSandbox';
 import {
   getSupabaseConfig,
   fetchAllPatientsFromSupabase,
+  fetchMedicinesFromSupabase,
   deduplicatePatients
 } from './supabaseClient';
 import { Patient } from '../types';
@@ -20,7 +21,9 @@ export const SYSTEM_BACKUP_STORAGE_KEYS: string[] = [
   'latisha_prescriptions',
   'latisha_transactions',
   'latisha_purchase_invoices',
+  'latisha_purchase_orders',
   'latisha_purchase_returns',
+  'latisha_product_disposal_history',
   'latisha_stock_mutations',
   'latisha_stock_opname_records',
   'latisha_transfers',
@@ -144,6 +147,18 @@ const IDB_VERSION = 1;
 const IDB_STORE_NAME = 'backups_folder';
 
 let autoBackupInFlightPromise: Promise<AutoBackupExecutionResult> | null = null;
+let liveBackupTablesProvider: (() => Record<string, any>) | null = null;
+
+/**
+ * Mendaftarkan sumber state React live (in-memory) dari App.tsx agar backup JSON
+ * tetap lengkap 100% (termasuk Master Obat, Transaksi, RME, Faktur) meskipun cache
+ * localStorage penuh (QuotaExceededError 5 MB).
+ */
+export const registerLiveBackupTablesProvider = (
+  provider: (() => Record<string, any>) | null
+): void => {
+  liveBackupTablesProvider = provider;
+};
 
 export const getLocalDateYMD = (date: Date = new Date()): string => {
   const y = date.getFullYear();
@@ -478,6 +493,27 @@ export const buildSystemBackupPayload = async (options: {
     }
   });
 
+  // Gabungkan state live dari memori React (App.tsx) agar tabel besar yang melewati batas 5 MB localStorage
+  // (seperti Master Obat, Transaksi POS, RME, Kartu Stok) tetap terekspor 100% utuh ke berkas JSON.
+  try {
+    const liveTables = liveBackupTablesProvider?.();
+    if (liveTables && typeof liveTables === 'object') {
+      for (const [key, liveVal] of Object.entries(liveTables)) {
+        if (liveVal === undefined || liveVal === null) continue;
+        if (Array.isArray(liveVal)) {
+          const existing = tables[key];
+          if (!Array.isArray(existing) || liveVal.length > existing.length) {
+            tables[key] = liveVal;
+          }
+        } else if (tables[key] === undefined || tables[key] === null) {
+          tables[key] = liveVal;
+        }
+      }
+    }
+  } catch {
+    // Non-fatal fallback to localStorage snapshot
+  }
+
   // Ensure local patients are deduplicated cleanly
   if (Array.isArray(tables.latisha_patients)) {
     tables.latisha_patients = deduplicatePatients(tables.latisha_patients as Patient[]);
@@ -490,6 +526,19 @@ export const buildSystemBackupPayload = async (options: {
   );
 
   if (canFetchSupabase) {
+    // Safety net: jika Master Obat di memori & localStorage masih kosong, ambil langsung dari Supabase
+    if (!Array.isArray(tables.latisha_medicines) || tables.latisha_medicines.length === 0) {
+      try {
+        options.onProgress?.('Mengambil data Master Obat Supabase...');
+        const remoteMedsRes = await fetchMedicinesFromSupabase({ seedIfEmpty: false });
+        if (remoteMedsRes.data && remoteMedsRes.data.length > 0) {
+          tables.latisha_medicines = remoteMedsRes.data;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
     try {
       options.onProgress?.('Mengambil data pasien Supabase...');
       const remotePatientsRes = await fetchAllPatientsFromSupabase({

@@ -58,12 +58,21 @@ interface DatabaseBackupViewProps {
   onDatabaseRestored?: () => void;
   currentUserName?: string;
   onAuditLog?: (module: string, action: string) => void;
+  liveCounts?: {
+    medicines?: number;
+    patients?: number;
+    transactions?: number;
+    purchaseInvoices?: number;
+    rmeRecords?: number;
+    queue?: number;
+  };
 }
 
 export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
   onDatabaseRestored,
   currentUserName = 'APJ / Owner',
-  onAuditLog
+  onAuditLog,
+  liveCounts
 }) => {
   const isOwnerAdmin = useIsOwnerAdmin();
 
@@ -182,16 +191,16 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
     };
   }, [loadSupabasePatientCount]);
 
-  const medicineCount = getStorageCount('latisha_medicines');
-  const localPatientCount = getLocalDedupedPatientCount();
+  const medicineCount = Math.max(liveCounts?.medicines ?? 0, getStorageCount('latisha_medicines'));
+  const localPatientCount = Math.max(liveCounts?.patients ?? 0, getLocalDedupedPatientCount());
   const patientCount =
     isSupabasePatientActive && supabasePatientCount !== null
       ? supabasePatientCount
       : localPatientCount;
-  const transactionCount = getStorageCount('latisha_transactions');
-  const invoiceCount = getStorageCount('latisha_purchase_invoices');
-  const rmeCount = getStorageCount('latisha_rme_records');
-  const queueCount = getStorageCount('latisha_queue');
+  const transactionCount = Math.max(liveCounts?.transactions ?? 0, getStorageCount('latisha_transactions'));
+  const invoiceCount = Math.max(liveCounts?.purchaseInvoices ?? 0, getStorageCount('latisha_purchase_invoices'));
+  const rmeCount = Math.max(liveCounts?.rmeRecords ?? 0, getStorageCount('latisha_rme_records'));
+  const queueCount = Math.max(liveCounts?.queue ?? 0, getStorageCount('latisha_queue'));
 
   // Shared restore engine (used by both file upload & 1-click restore from 'Backups' folder)
   const restoreDatabaseFromJsonText = async (content: string, sourceLabel: string) => {
@@ -316,8 +325,8 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
       setImportStatus({
         type: 'success',
         message: databaseDump.summary.supabasePatientsIncluded
-          ? `Cadangan database (.json) berhasil diunduh beserta ${databaseDump.summary.patientCount.toLocaleString('id-ID')} data pasien sinkron Supabase.`
-          : 'Cadangan database (.json) berhasil diunduh ke perangkat Anda.'
+          ? `Cadangan database (.json) berhasil diunduh (${databaseDump.summary.medicineCount.toLocaleString('id-ID')} Master Obat, ${databaseDump.summary.patientCount.toLocaleString('id-ID')} pasien sinkron Supabase, ${databaseDump.summary.transactionCount.toLocaleString('id-ID')} transaksi POS).`
+          : `Cadangan database (.json) berhasil diunduh (${databaseDump.summary.medicineCount.toLocaleString('id-ID')} Master Obat, ${databaseDump.summary.transactionCount.toLocaleString('id-ID')} transaksi POS).`
       });
     } catch (err) {
       setImportStatus({
@@ -586,7 +595,7 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
             <Boxes className="w-4 h-4 text-sky-600" />
             <span>Master Obat</span>
           </div>
-          <div className="text-xl font-black text-slate-900">{medicineCount}</div>
+          <div className="text-xl font-black text-slate-900 tabular-nums">{medicineCount.toLocaleString('id-ID')}</div>
           <span className="text-[10px] text-slate-400">Item obat &amp; alkes</span>
         </div>
 
@@ -625,7 +634,7 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
             <Receipt className="w-4 h-4 text-violet-600" />
             <span>Transaksi POS</span>
           </div>
-          <div className="text-xl font-black text-slate-900">{transactionCount}</div>
+          <div className="text-xl font-black text-slate-900 tabular-nums">{transactionCount.toLocaleString('id-ID')}</div>
           <span className="text-[10px] text-slate-400">Riwayat penjualan</span>
         </div>
 
@@ -634,7 +643,7 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
             <FileText className="w-4 h-4 text-teal-600" />
             <span>Faktur PBF</span>
           </div>
-          <div className="text-xl font-black text-slate-900">{invoiceCount}</div>
+          <div className="text-xl font-black text-slate-900 tabular-nums">{invoiceCount.toLocaleString('id-ID')}</div>
           <span className="text-[10px] text-slate-400">Pembelian logistik</span>
         </div>
 
@@ -643,7 +652,7 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
             <Activity className="w-4 h-4 text-rose-600" />
             <span>Rekam Medis</span>
           </div>
-          <div className="text-xl font-black text-slate-900">{rmeCount}</div>
+          <div className="text-xl font-black text-slate-900 tabular-nums">{rmeCount.toLocaleString('id-ID')}</div>
           <span className="text-[10px] text-slate-400">Catatan SOAP dokter</span>
         </div>
 
