@@ -1012,6 +1012,7 @@ export interface PurchaseInvoice {
   id: string;
   pbfName: string;
   invoiceNo: string;
+  invoiceDate?: string;
   date: string;
   dueDate: string;
   salesman: string;

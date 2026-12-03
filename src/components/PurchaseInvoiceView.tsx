@@ -659,6 +659,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   const [receiveForm, setReceiveForm] = useState({
     pbfName: '',
     invoiceNo: '',
+    invoiceDate: initialDate,
     date: initialDate,
     term: '30 Hari' as PurchaseInvoice['term'],
     dueDate: calculateDueDate(initialDate, '30 Hari'),
@@ -1338,6 +1339,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     setReceiveForm({
       pbfName: '',
       invoiceNo: '',
+      invoiceDate: now,
       date: now,
       term: '30 Hari',
       dueDate: calculateDueDate(now, '30 Hari'),
@@ -1370,6 +1372,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     setReceiveForm({
       pbfName: po.supplierName || '',
       invoiceNo: '',
+      invoiceDate: now,
       date: now,
       term: resolvedTerm,
       dueDate: calculateDueDate(now, resolvedTerm),
@@ -1414,12 +1417,14 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       Number(inv.totalDiscountAmount || 0) -
         itemsCopy.reduce((acc, it) => acc + (it.qty * it.price * (it.disc || 0)) / 100, 0)
     );
+    const resolvedInvoiceDate = inv.invoiceDate || inv.date || now;
     setReceiveForm({
       pbfName: inv.pbfName || '',
       invoiceNo: inv.invoiceNo || '',
+      invoiceDate: resolvedInvoiceDate,
       date: inv.date || now,
       term: inv.term || '30 Hari',
-      dueDate: inv.dueDate || calculateDueDate(inv.date || now, inv.term || '30 Hari'),
+      dueDate: inv.dueDate || calculateDueDate(resolvedInvoiceDate, inv.term || '30 Hari'),
       salesman: inv.salesman || '',
       receivedBy: initialStaff.join('; '),
       notes: inv.notes || '',
@@ -1448,12 +1453,13 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     const supplierTerm = (matchedSup?.paymentTerm || '').trim();
     setReceiveForm((prev) => {
       const nextTerm = supplierTerm || prev.term;
+      const baseDueDate = prev.invoiceDate || prev.date;
       return {
         ...prev,
         pbfName: foundPo.supplierName || prev.pbfName,
         salesman: matchedSup?.picName || prev.salesman,
         term: nextTerm,
-        dueDate: supplierTerm ? calculateDueDate(prev.date, nextTerm) : prev.dueDate,
+        dueDate: supplierTerm ? calculateDueDate(baseDueDate, nextTerm) : prev.dueDate,
         notes: foundPo.notes
           ? `Penerimaan dari ${foundPo.poNumber} - ${foundPo.notes}`
           : `Penerimaan dari ${foundPo.poNumber}`
@@ -1562,6 +1568,10 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       setReceiveError('Nomor Faktur / Surat Jalan PBF wajib diisi sebelum Konfirmasi dan Fakturkan.');
       return;
     }
+    if (!receiveForm.invoiceDate) {
+      setReceiveError('Tanggal faktur wajib diisi.');
+      return;
+    }
     if (!receiveForm.date) {
       setReceiveError('Tanggal penerimaan wajib diisi.');
       return;
@@ -1616,13 +1626,15 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         ? selectedReceiveStaff.join('; ')
         : receiveForm.receivedBy.trim() || userName || 'Petugas Gudang';
     const isProcessed = mode === 'PROCESSED';
+    const resolvedInvoiceDate = receiveForm.invoiceDate || receiveForm.date;
 
     const invoiceData: PurchaseInvoice = {
       id: receivingDraftInvoiceId || `INV-PBF-${Date.now().toString().slice(-6)}`,
       pbfName: receiveForm.pbfName.trim(),
       invoiceNo: finalInvoiceNo,
+      invoiceDate: resolvedInvoiceDate,
       date: receiveForm.date,
-      dueDate: receiveForm.dueDate || calculateDueDate(receiveForm.date, receiveForm.term),
+      dueDate: receiveForm.dueDate || calculateDueDate(resolvedInvoiceDate, receiveForm.term),
       salesman: receiveForm.salesman.trim() || '-',
       term: receiveForm.term,
       usePpn: receiveForm.usePpn,
@@ -1892,7 +1904,14 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                   </td>
 
                   <td className="p-3 font-mono">
-                    <div className="text-slate-700 font-bold">Tgl: {inv.date}</div>
+                    {inv.invoiceDate && inv.invoiceDate !== inv.date ? (
+                      <>
+                        <div className="text-slate-800 font-bold">Faktur: {inv.invoiceDate}</div>
+                        <div className="text-[10px] text-slate-500 font-semibold">Terima: {inv.date}</div>
+                      </>
+                    ) : (
+                      <div className="text-slate-700 font-bold">Tgl: {inv.invoiceDate || inv.date}</div>
+                    )}
                     <div className="text-[10px] text-rose-600 font-bold flex items-center gap-1">
                       <Clock className="w-3 h-3" />
                       <span>Tempo: {inv.dueDate}</span>
@@ -2574,7 +2593,12 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                               </td>
 
                               <td className="p-3 font-mono">
-                                <div className="font-bold text-slate-700">{inv.date}</div>
+                                <div className="font-bold text-slate-700">Terima: {inv.date}</div>
+                                {inv.invoiceDate && (
+                                  <div className="text-[10px] text-teal-700 font-bold">
+                                    Faktur: {inv.invoiceDate}
+                                  </div>
+                                )}
                                 <div className="text-[10px] text-rose-600 font-bold">Tempo: {inv.dueDate}</div>
                               </td>
 
@@ -2647,6 +2671,16 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                                         <div>
                                           <span className="text-slate-400 font-bold uppercase text-[10px]">No. Faktur: </span>
                                           <span className="font-mono font-extrabold text-teal-700">{inv.invoiceNo}</span>
+                                        </div>
+                                        {inv.invoiceDate && (
+                                          <div>
+                                            <span className="text-slate-400 font-bold uppercase text-[10px]">Tgl Faktur: </span>
+                                            <span className="font-mono font-bold text-slate-800">{inv.invoiceDate}</span>
+                                          </div>
+                                        )}
+                                        <div>
+                                          <span className="text-slate-400 font-bold uppercase text-[10px]">Tgl Terima: </span>
+                                          <span className="font-mono font-bold text-slate-800">{inv.date}</span>
                                         </div>
                                         {inv.poNumber && (
                                           <div>
@@ -3638,7 +3672,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
               )}
 
               {/* Receiving Header Fields */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
                 {/* Supplier / PBF */}
                 <div className="relative" ref={receiveSupplierRef}>
                   <label className="block font-bold text-slate-700 mb-1">Nama Supplier / PBF *</label>
@@ -3678,12 +3712,13 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                               const supplierTerm = (s.paymentTerm || '').trim();
                               setReceiveForm((prev) => {
                                 const nextTerm = supplierTerm || prev.term;
+                                const baseDueDate = prev.invoiceDate || prev.date;
                                 return {
                                   ...prev,
                                   pbfName: s.name,
                                   salesman: s.picName || prev.salesman,
                                   term: nextTerm,
-                                  dueDate: supplierTerm ? calculateDueDate(prev.date, nextTerm) : prev.dueDate
+                                  dueDate: supplierTerm ? calculateDueDate(baseDueDate, nextTerm) : prev.dueDate
                                 };
                               });
                               setReceiveSupplierSearch(s.name);
@@ -3722,6 +3757,25 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                   />
                 </div>
 
+                {/* Tanggal Faktur */}
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tanggal Faktur *</label>
+                  <input
+                    type="date"
+                    required
+                    value={receiveForm.invoiceDate}
+                    onChange={(e) => {
+                      const newInvoiceDate = e.target.value;
+                      setReceiveForm((prev) => ({
+                        ...prev,
+                        invoiceDate: newInvoiceDate,
+                        dueDate: calculateDueDate(newInvoiceDate || prev.date, prev.term)
+                      }));
+                    }}
+                    className="w-full p-2.5 border rounded-xl font-bold bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  />
+                </div>
+
                 {/* Tanggal Terima */}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Tanggal Penerimaan *</label>
@@ -3734,7 +3788,9 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                       setReceiveForm((prev) => ({
                         ...prev,
                         date: newDate,
-                        dueDate: calculateDueDate(newDate, prev.term)
+                        dueDate: prev.invoiceDate
+                          ? prev.dueDate
+                          : calculateDueDate(newDate, prev.term)
                       }));
                     }}
                     className="w-full p-2.5 border rounded-xl font-bold bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
@@ -3751,7 +3807,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                       setReceiveForm((prev) => ({
                         ...prev,
                         term: newTerm,
-                        dueDate: calculateDueDate(prev.date, newTerm)
+                        dueDate: calculateDueDate(prev.invoiceDate || prev.date, newTerm)
                       }));
                     }}
                     className="w-full p-2.5 border rounded-xl font-bold bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
@@ -3893,7 +3949,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                 </div>
 
                 {/* Catatan Penerimaan */}
-                <div className="md:col-span-2">
+                <div className="md:col-span-4">
                   <label className="block font-bold text-slate-700 mb-1">Catatan Penerimaan (Opsional)</label>
                   <input
                     type="text"

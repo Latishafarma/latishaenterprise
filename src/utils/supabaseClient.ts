@@ -13324,12 +13324,14 @@ export function purchaseInvoiceToSupabaseRow(
   const trimmedNotes = (inv.notes || '').trim();
   const trimmedPoNumber = (inv.poNumber || '').trim();
   const trimmedReceivedBy = (inv.receivedBy || '').trim();
+  const trimmedInvoiceDate = (inv.invoiceDate || '').trim();
   const hasProcessingMeta =
     inv.processingStatus === 'DRAFT' ||
     inv.processingStatus === 'PROCESSED' ||
     Boolean(inv.processedAt) ||
     Boolean(trimmedPoNumber) ||
-    Boolean(trimmedReceivedBy);
+    Boolean(trimmedReceivedBy) ||
+    Boolean(trimmedInvoiceDate);
   const serializedItems: any[] =
     openingDebt || trimmedNotes || hasProcessingMeta
       ? [
@@ -13341,7 +13343,8 @@ export function purchaseInvoiceToSupabaseRow(
             ...(inv.processingStatus ? { processingStatus: inv.processingStatus } : {}),
             ...(inv.processedAt ? { processedAt: inv.processedAt } : {}),
             ...(trimmedPoNumber ? { poNumber: trimmedPoNumber } : {}),
-            ...(trimmedReceivedBy ? { receivedBy: trimmedReceivedBy } : {})
+            ...(trimmedReceivedBy ? { receivedBy: trimmedReceivedBy } : {}),
+            ...(trimmedInvoiceDate ? { invoiceDate: trimmedInvoiceDate } : {})
           }
         ]
       : cleanItems;
@@ -13388,6 +13391,7 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
   let metaProcessedAt: string | undefined;
   let metaPoNumber: string | undefined;
   let metaReceivedBy: string | undefined;
+  let metaInvoiceDate: string | undefined;
 
   const rawItems = row.items;
   if (rawItems) {
@@ -13413,6 +13417,9 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
             }
             if (typeof entry.receivedBy === 'string' && entry.receivedBy.trim()) {
               metaReceivedBy = entry.receivedBy.trim();
+            }
+            if (typeof entry.invoiceDate === 'string' && entry.invoiceDate.trim()) {
+              metaInvoiceDate = entry.invoiceDate.trim();
             }
           } else if (entry) {
             const parsedRack =
@@ -13489,10 +13496,19 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
       ? row.received_by.trim()
       : undefined);
 
+  const invoiceDate =
+    metaInvoiceDate ||
+    (typeof row.invoice_date === 'string' && row.invoice_date.trim()
+      ? row.invoice_date.trim()
+      : typeof row.tanggal_faktur === 'string' && row.tanggal_faktur.trim()
+      ? row.tanggal_faktur.trim()
+      : undefined);
+
   return {
     id: idStr,
     pbfName: String(row.pbf_name ?? row.pbfName ?? ''),
     invoiceNo: String(row.invoice_no ?? row.invoiceNo ?? ''),
+    ...(invoiceDate ? { invoiceDate } : {}),
     date: String(row.date || new Date().toISOString().split('T')[0]),
     dueDate: String(row.due_date ?? row.dueDate ?? row.date ?? ''),
     salesman: String(row.salesman ?? ''),
