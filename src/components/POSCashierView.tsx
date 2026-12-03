@@ -1241,14 +1241,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         role !== 'non_petugas' ? filterEligibleStaffForService(staffList, role) : [];
       const preMatched =
         role !== 'non_petugas'
-          ? eligibleStaff.find((st) => assignedStaff.some((a) => a.staffId === st.id)) ||
-            (role === 'Dokter' && doctor && doctor !== 'Internal'
-              ? eligibleStaff.find(
-                  (st) =>
-                    st.name.toLowerCase().trim() === doctor.toLowerCase().trim() ||
-                    st.name.toLowerCase().includes(doctor.toLowerCase().trim())
-                )
-              : undefined)
+          ? eligibleStaff.find((st) => assignedStaff.some((a) => a.staffId === st.id))
           : undefined;
 
       return {
@@ -1555,13 +1548,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setDoctor(activePrescription.doctorName || 'dr. Anis Prima Dewi');
     setDescription(`E-Resep #${activePrescription.id}`);
 
-    // Fee Dokter tidak lagi otomatis dimasukkan dari E-Resep/Klinik; hanya tercatat bila item Jasa Layanan dipilih eksplisit di POS
+    // Hanya muat petugas yang dipilih secara eksplisit pada Petugas Bertugas (pemilihan Dokter Pemeriksa tidak mempengaruhi jasa petugas)
     if (activePrescription.assignedStaff && activePrescription.assignedStaff.length > 0) {
-      setAssignedStaff(
-        activePrescription.assignedStaff.filter(
-          (st) => normalizeServiceFeeRole(st.role) !== 'Dokter'
-        )
-      );
+      setAssignedStaff([...activePrescription.assignedStaff]);
     } else {
       setAssignedStaff([]);
     }
@@ -2028,17 +2017,14 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       );
     });
 
-    // Combine cart-level service fees with non-Dokter header assignedStaff
-    // Aturan: Fee Dokter HANYA tercatat saat item Jasa Layanan dipilih secara eksplisit di POS (tidak otomatis di jalur Klinik)
+    // Gabungkan fee dari item jasa dengan petugas yang dipilih pada Petugas Bertugas (assignedStaff)
+    // Pemilihan Dokter Pemeriksa / Peresep (doctor) sama sekali tidak mempengaruhi pencatatan jasa petugas
     const combinedAssignedStaff: StaffFeeItem[] = Array.from(serviceFeeAggMap.values());
-    if (posJalur === 'KLINIK') {
-      assignedStaff.forEach((st) => {
-        if (normalizeServiceFeeRole(st.role) === 'Dokter') return;
-        if (!serviceFeeAggMap.has(st.staffId)) {
-          combinedAssignedStaff.push(st);
-        }
-      });
-    }
+    assignedStaff.forEach((st) => {
+      if (!serviceFeeAggMap.has(st.staffId)) {
+        combinedAssignedStaff.push(st);
+      }
+    });
 
     const enrichedCartItems: CartItem[] = cart.map((item) => {
       const med = medicines.find((m) => m.id === item.id);

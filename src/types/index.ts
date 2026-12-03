@@ -735,6 +735,7 @@ export interface PrescriptionItem {
   unit: string;
   price: number;
   dosage: string;
+  waktuMinum?: string;
   notes?: string;
   isRacikan?: boolean;
   racikanType?: 'Puyer' | 'Kapsul Racikan' | 'Salep Racikan' | 'Sirup Racikan';
@@ -1164,12 +1165,14 @@ export const DEFAULT_FEE_CONFIG: FeeConfig = {
   payrollConfig: DEFAULT_PAYROLL_OVERTIME_CONFIG
 };
 
+export type MitraValidationStatus = 'Pending' | 'Tervalidasi' | 'Ditolak';
+
 export interface Mitra {
   id: string;
   name: string; // Nama Faskes
   phone: string; // No. Tlp
   licenseNo: string; // No. Izin
-  licenseFileUrl?: string; // Data URL file izin fasilitas (PDF / JPG)
+  licenseFileUrl?: string; // Data URL file izin fasilitas (PDF / JPG / PNG)
   licenseFileName?: string; // Nama berkas izin fasilitas
   licenseFileType?: string; // MIME type ('application/pdf' | 'image/jpeg')
   licenseUploadedAt?: string; // ISO timestamp unggah file izin
@@ -1177,6 +1180,11 @@ export interface Mitra {
   category?: 'Klinik Pratama' | 'Klinik Utama' | 'Apotek Mitra' | 'Praktik Dokter Mandiri' | 'Rumah Sakit' | 'Lainnya';
   picName?: string; // Nama Penanggung Jawab
   createdAt: string;
+  validationStatus?: MitraValidationStatus; // Status validasi pendaftaran mitra ('Pending' | 'Tervalidasi' | 'Ditolak')
+  registrationSource?: 'PORTAL_MITRA' | 'ADMIN'; // Sumber input pendaftaran mitra
+  validatedAt?: string; // Waktu validasi oleh petugas/admin
+  validatedBy?: string; // Nama petugas/admin yang memvalidasi
+  rejectionReason?: string; // Alasan penolakan apabila validasi ditolak
 }
 
 export interface Supplier {

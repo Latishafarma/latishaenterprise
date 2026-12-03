@@ -451,32 +451,6 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         staffAssigned = posResolved;
       } else if (rme.assignedStaff && rme.assignedStaff.length > 0) {
         staffAssigned = rme.assignedStaff;
-      } else {
-        const docName = rme.doctorName || matchedTrx?.doctorName || 'dr. Anis Prima Dewi';
-        staffAssigned = [
-          {
-            staffId: staffList.find((s) => s.role === 'Dokter' || s.name === docName)?.id || 'STF-02',
-            staffName: docName,
-            role: 'Dokter',
-            fee: rme.doctorFee || 20000
-          }
-        ];
-        if (rme.medicalSupportFee) {
-          staffAssigned.push({
-            staffId: 'STF-03',
-            staffName: 'Ns. Siti Nurhaliza, S.Kep',
-            role: 'Perawat',
-            fee: rme.medicalSupportFee
-          });
-        }
-        if (rme.adminFee) {
-          staffAssigned.push({
-            staffId: 'STF-04',
-            staffName: 'Rina Kartika, A.Md.Farm',
-            role: 'Apoteker',
-            fee: rme.adminFee
-          });
-        }
       }
 
       const totalFee = staffAssigned.reduce((acc, s) => acc + s.fee, 0);
@@ -838,50 +812,36 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   };
 
   const totalDoctorFee = useMemo(() => {
-    if (totalStaffFeesAccumulated > 0) {
-      return staffFeeSummaries
-        .filter((s) => isDocFeeRole(s.role))
-        .reduce((acc, s) => acc + s.totalFee, 0);
-    }
-    return filteredRmeRecords.reduce((acc, r) => acc + (r.doctorFee || 20000), 0);
-  }, [staffFeeSummaries, totalStaffFeesAccumulated, filteredRmeRecords]);
+    return staffFeeSummaries
+      .filter((s) => isDocFeeRole(s.role))
+      .reduce((acc, s) => acc + s.totalFee, 0);
+  }, [staffFeeSummaries]);
 
   const totalSupportFee = useMemo(() => {
-    if (totalStaffFeesAccumulated > 0) {
-      return staffFeeSummaries
-        .filter((s) => !isDocFeeRole(s.role) && isSupportFeeRole(s.role))
-        .reduce((acc, s) => acc + s.totalFee, 0);
-    }
-    return filteredRmeRecords.reduce((acc, r) => acc + (r.medicalSupportFee || 5000), 0);
-  }, [staffFeeSummaries, totalStaffFeesAccumulated, filteredRmeRecords]);
+    return staffFeeSummaries
+      .filter((s) => !isDocFeeRole(s.role) && isSupportFeeRole(s.role))
+      .reduce((acc, s) => acc + s.totalFee, 0);
+  }, [staffFeeSummaries]);
 
   const totalPharmacistFee = useMemo(() => {
-    if (totalStaffFeesAccumulated > 0) {
-      return staffFeeSummaries
-        .filter((s) => !isDocFeeRole(s.role) && !isSupportFeeRole(s.role) && isPharmacistFeeRole(s.role))
-        .reduce((acc, s) => acc + s.totalFee, 0);
-    }
-    return 0;
-  }, [staffFeeSummaries, totalStaffFeesAccumulated]);
+    return staffFeeSummaries
+      .filter((s) => !isDocFeeRole(s.role) && !isSupportFeeRole(s.role) && isPharmacistFeeRole(s.role))
+      .reduce((acc, s) => acc + s.totalFee, 0);
+  }, [staffFeeSummaries]);
 
   const totalAdminFee = useMemo(() => {
-    if (totalStaffFeesAccumulated > 0) {
-      return staffFeeSummaries
-        .filter(
-          (s) =>
-            !isDocFeeRole(s.role) &&
-            !isSupportFeeRole(s.role) &&
-            !isPharmacistFeeRole(s.role)
-        )
-        .reduce((acc, s) => acc + s.totalFee, 0);
-    }
-    return filteredRmeRecords.reduce((acc, r) => acc + (r.adminFee || 1000), 0);
-  }, [staffFeeSummaries, totalStaffFeesAccumulated, filteredRmeRecords]);
+    return staffFeeSummaries
+      .filter(
+        (s) =>
+          !isDocFeeRole(s.role) &&
+          !isSupportFeeRole(s.role) &&
+          !isPharmacistFeeRole(s.role)
+      )
+      .reduce((acc, s) => acc + s.totalFee, 0);
+  }, [staffFeeSummaries]);
 
-  // Total medical fee expenses
-  const totalMedicalExpenses = totalStaffFeesAccumulated > 0
-    ? totalStaffFeesAccumulated
-    : filteredRmeRecords.reduce((acc, r) => acc + (r.doctorFee || 20000) + (r.medicalSupportFee || 5000) + (r.adminFee || 1000), 0);
+  // Total medical fee expenses strictly from recorded Petugas Bertugas
+  const totalMedicalExpenses = totalStaffFeesAccumulated;
 
   // 6. Laporan Hasil Stokopname & Nominal Selisih Stokopname (otomatis mengecualikan opname yang dihapus/dibatalkan)
   const allOpnameRecords = useMemo<StockOpnameRecord[]>(() => {
@@ -2649,22 +2609,34 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y text-slate-700">
-                      {filteredRmeRecords.map((r) => (
-                        <tr key={r.id} className="border-b bg-white">
-                          <td className="p-2 border font-mono text-[10px]">{r.date} {r.time}</td>
-                          <td className="p-2 border font-bold">{r.patientName} ({r.rmId})</td>
-                          <td className="p-2 border">{r.doctorName}</td>
-                          <td className="p-2 border text-right font-mono text-emerald-700">
-                            Rp {(r.doctorFee || 20000).toLocaleString('id-ID')}
-                          </td>
-                          <td className="p-2 border text-right font-mono text-indigo-700">
-                            Rp {(r.medicalSupportFee || 5000).toLocaleString('id-ID')}
-                          </td>
-                          <td className="p-2 border text-right font-mono text-amber-700">
-                            Rp {(r.adminFee || 1000).toLocaleString('id-ID')}
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredRmeRecords.map((r) => {
+                        const rAssigned = Array.isArray(r.assignedStaff) ? r.assignedStaff : [];
+                        const rDocFee = rAssigned
+                          .filter((s) => isDocFeeRole(s.role))
+                          .reduce((sum, s) => sum + (Number(s.fee) || 0), 0);
+                        const rSupportFee = rAssigned
+                          .filter((s) => !isDocFeeRole(s.role) && isSupportFeeRole(s.role))
+                          .reduce((sum, s) => sum + (Number(s.fee) || 0), 0);
+                        const rAdminFee = rAssigned
+                          .filter((s) => !isDocFeeRole(s.role) && !isSupportFeeRole(s.role))
+                          .reduce((sum, s) => sum + (Number(s.fee) || 0), 0);
+                        return (
+                          <tr key={r.id} className="border-b bg-white">
+                            <td className="p-2 border font-mono text-[10px]">{r.date} {r.time}</td>
+                            <td className="p-2 border font-bold">{r.patientName} ({r.rmId})</td>
+                            <td className="p-2 border">{r.doctorName}</td>
+                            <td className="p-2 border text-right font-mono text-emerald-700">
+                              Rp {rDocFee.toLocaleString('id-ID')}
+                            </td>
+                            <td className="p-2 border text-right font-mono text-indigo-700">
+                              Rp {rSupportFee.toLocaleString('id-ID')}
+                            </td>
+                            <td className="p-2 border text-right font-mono text-amber-700">
+                              Rp {rAdminFee.toLocaleString('id-ID')}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

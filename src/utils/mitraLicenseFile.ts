@@ -6,22 +6,120 @@ export interface ProcessedMitraLicenseFile {
 }
 
 const MAX_PDF_BYTES = 2.5 * 1024 * 1024; // 2.5 MB
-const MAX_JPG_RAW_BYTES = 10 * 1024 * 1024; // 10 MB before canvas compression
+const MAX_IMAGE_RAW_BYTES = 10 * 1024 * 1024; // 10 MB before canvas compression
+const MITRA_FILE_CACHE_PREFIX = 'latisha_mitra_file_v1_';
 
 export const isPdfLicenseFile = (
   dataUrl?: string,
   fileType?: string,
   fileName?: string
 ): boolean => {
-  if (fileType && fileType.toLowerCase() === 'application/pdf') return true;
+  if (fileType && fileType.toLowerCase().includes('pdf')) return true;
   if (dataUrl && dataUrl.startsWith('data:application/pdf')) return true;
   if (fileName && fileName.toLowerCase().endsWith('.pdf')) return true;
   return false;
 };
 
 /**
- * Validasi dan proses file izin fasilitas mitra (wajib format PDF atau JPG/JPEG).
- * File JPG dikompresi secara otomatis agar ringan untuk localStorage & Supabase.
+ * Konversi Data URL (khususnya PDF base64) menjadi Blob Object URL agar dapat ditampilkan
+ * di iframe/embed pada semua browser modern tanpa diblokir oleh kebijakan data: URL.
+ */
+export const createLicensePreviewObjectUrl = (
+  dataUrl?: string,
+  fileType?: string,
+  fileName?: string
+): { url: string; revoke: () => void } => {
+  if (!dataUrl) {
+    return { url: '', revoke: () => {} };
+  }
+  if (!dataUrl.startsWith('data:')) {
+    return { url: dataUrl, revoke: () => {} };
+  }
+
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) {
+      return { url: dataUrl, revoke: () => {} };
+    }
+    const header = dataUrl.slice(0, commaIdx);
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/data:([^;]+)/i);
+    const resolvedMime =
+      isPdfLicenseFile(dataUrl, fileType, fileName)
+        ? 'application/pdf'
+        : mimeMatch?.[1] || fileType || 'image/jpeg';
+
+    const binaryStr = window.atob(base64);
+    const len = binaryStr.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: resolvedMime });
+    const objectUrl = URL.createObjectURL(blob);
+    return {
+      url: objectUrl,
+      revoke: () => {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {}
+      }
+    };
+  } catch {
+    return { url: dataUrl, revoke: () => {} };
+  }
+};
+
+/**
+ * Simpan cadangan file izin mitra per ID Mitra agar selalu dapat dipulihkan lintas tab.
+ */
+export const cacheMitraLicenseFile = (
+  mitraId: string,
+  file: {
+    dataUrl?: string;
+    fileName?: string;
+    fileType?: string;
+    uploadedAt?: string;
+  }
+): void => {
+  if (typeof window === 'undefined' || !mitraId || !file.dataUrl) return;
+  const cleanId = String(mitraId).trim();
+  if (!cleanId) return;
+  try {
+    const payload = JSON.stringify({
+      dataUrl: file.dataUrl,
+      fileName: file.fileName || 'izin-fasilitas',
+      fileType:
+        file.fileType ||
+        (isPdfLicenseFile(file.dataUrl, file.fileType, file.fileName)
+          ? 'application/pdf'
+          : 'image/jpeg'),
+      uploadedAt: file.uploadedAt || new Date().toISOString()
+    });
+    window.localStorage.setItem(`${MITRA_FILE_CACHE_PREFIX}${cleanId}`, payload);
+  } catch {}
+};
+
+export const getCachedMitraLicenseFile = (
+  mitraId?: string
+): ProcessedMitraLicenseFile | null => {
+  if (typeof window === 'undefined' || !mitraId) return null;
+  const cleanId = String(mitraId).trim();
+  if (!cleanId) return null;
+  try {
+    const raw = window.localStorage.getItem(`${MITRA_FILE_CACHE_PREFIX}${cleanId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.dataUrl === 'string' && parsed.dataUrl.length > 10) {
+      return parsed as ProcessedMitraLicenseFile;
+    }
+  } catch {}
+  return null;
+};
+
+/**
+ * Validasi dan proses file izin fasilitas mitra (mendukung format PDF, JPG, JPEG, PNG, WEBP).
+ * Gambar dikompresi secara otomatis ke JPEG tajam agar ringan untuk localStorage & Supabase.
  */
 export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicenseFile> => {
   return new Promise((resolve, reject) => {
@@ -29,14 +127,22 @@ export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicen
     const mime = (file.type || '').toLowerCase();
 
     const isPdf = mime === 'application/pdf' || lowerName.endsWith('.pdf');
-    const isJpg =
+    const isImage =
       mime === 'image/jpeg' ||
       mime === 'image/jpg' ||
+      mime === 'image/png' ||
+      mime === 'image/webp' ||
       lowerName.endsWith('.jpg') ||
-      lowerName.endsWith('.jpeg');
+      lowerName.endsWith('.jpeg') ||
+      lowerName.endsWith('.png') ||
+      lowerName.endsWith('.webp');
 
-    if (!isPdf && !isJpg) {
-      reject(new Error('Format file izin fasilitas tidak valid. Harap unggah file berformat PDF atau JPG/JPEG.'));
+    if (!isPdf && !isImage) {
+      reject(
+        new Error(
+          'Format file izin fasilitas tidak valid. Harap unggah file berformat PDF, JPG/JPEG, atau PNG.'
+        )
+      );
       return;
     }
 
@@ -45,13 +151,14 @@ export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicen
       return;
     }
 
-    if (isJpg && file.size > MAX_JPG_RAW_BYTES) {
-      reject(new Error('Ukuran file JPG izin fasilitas maksimal 10 MB.'));
+    if (isImage && file.size > MAX_IMAGE_RAW_BYTES) {
+      reject(new Error('Ukuran file gambar izin fasilitas maksimal 10 MB.'));
       return;
     }
 
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Gagal membaca file izin fasilitas. Silakan coba lagi.'));
+    reader.onerror = () =>
+      reject(new Error('Gagal membaca file izin fasilitas. Silakan coba lagi.'));
     reader.onload = () => {
       const rawDataUrl = reader.result as string;
       const uploadedAt = new Date().toISOString();
@@ -66,7 +173,7 @@ export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicen
         return;
       }
 
-      // Compress JPG nicely so document text stays sharp while payload remains compact
+      // Compress image so document text stays sharp while payload remains compact for Supabase & storage
       const img = new window.Image();
       img.onerror = () => {
         resolve({
@@ -77,7 +184,7 @@ export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicen
         });
       };
       img.onload = () => {
-        const maxDim = 1400;
+        const maxDim = 1350;
         let width = img.width;
         let height = img.height;
         if (width > maxDim || height > maxDim) {
@@ -105,7 +212,7 @@ export const processMitraLicenseFile = (file: File): Promise<ProcessedMitraLicen
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
-        const compressed = canvas.toDataURL('image/jpeg', 0.82);
+        const compressed = canvas.toDataURL('image/jpeg', 0.8);
         resolve({
           dataUrl: compressed,
           fileName: file.name,

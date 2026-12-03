@@ -225,11 +225,65 @@ export function extractLabelTimingAndWarning(
   };
 }
 
+export function normalizePrescriptionItemForRx(item: PrescriptionItem): PrescriptionItem {
+  const rawDosage = (item.dosage || '').trim();
+  if (item.waktuMinum !== undefined) {
+    return {
+      ...item,
+      dosage: rawDosage,
+      waktuMinum: (item.waktuMinum || '').trim()
+    };
+  }
+
+  let cleanedDosage = rawDosage;
+  let detectedWaktu = '';
+
+  const timingPatterns: Array<{ regex: RegExp; label: string }> = [
+    { regex: /\b(sesudah\s+makan|setelah\s+makan|p\.?\s*c\.?)\b/i, label: 'Sesudah makan' },
+    { regex: /\b(sebelum\s+makan|a\.?\s*c\.?)\b/i, label: 'Sebelum makan' },
+    { regex: /\b(bersama\s+makan|saat\s+makan|d\.?\s*c\.?)\b/i, label: 'Bersama makan' },
+    { regex: /\b(malam\s+sebelum\s+tidur|sebelum\s+tidur|malam\s+hari)\b/i, label: 'Malam sebelum tidur' },
+    { regex: /\b(pagi\s+hari)\b/i, label: 'Pagi hari' },
+    { regex: /\b(bila\s+perlu|jika\s+perlu|k\/p|p\.?\s*r\.?\s*n\.?)\b/i, label: 'Bila perlu' }
+  ];
+
+  for (const pat of timingPatterns) {
+    if (pat.regex.test(cleanedDosage)) {
+      detectedWaktu = pat.label;
+      cleanedDosage = cleanedDosage
+        .replace(pat.regex, '')
+        .replace(/^[\s,.\-·/]+|[\s,.\-·/]+$/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      break;
+    }
+  }
+
+  return {
+    ...item,
+    dosage: cleanedDosage || rawDosage,
+    waktuMinum: detectedWaktu
+  };
+}
+
+export function formatPrescriptionSignaAndWaktu(item: Partial<PrescriptionItem>): string {
+  const dosage = (item.dosage || '').trim();
+  const waktu = (item.waktuMinum || '').trim();
+  if (dosage && waktu) {
+    if (dosage.toLowerCase().includes(waktu.toLowerCase())) {
+      return dosage;
+    }
+    return `${dosage} (${waktu})`;
+  }
+  return dosage || waktu || '-';
+}
+
 export function buildMedicationLabelItems(
   items: PrescriptionItem[],
   medicines: Medicine[] = []
 ): MedicationLabelItem[] {
-  return (items || []).map((item, idx) => {
+  return (items || []).map((rawItem, idx) => {
+    const item = normalizePrescriptionItemForRx(rawItem);
     const isRacikan = isRacikanPrescriptionItem(item);
     const matchedMed = isRacikan
       ? undefined
@@ -242,7 +296,7 @@ export function buildMedicationLabelItems(
     const routeType = detectLabelRouteType(
       item.name,
       item.unit,
-      item.dosage,
+      `${item.dosage || ''} ${item.waktuMinum || ''}`,
       item.racikanType || matchedMed?.form,
       matchedMed?.kelas
     );
@@ -250,15 +304,14 @@ export function buildMedicationLabelItems(
     const { extraWarning } = extractLabelTimingAndWarning(
       item.name,
       item.unit,
-      item.dosage,
+      `${item.dosage || ''} ${item.waktuMinum || ''}`,
       item.notes,
       routeType,
       item.racikanType || matchedMed?.form,
       matchedMed?.kelas,
       isRacikan
     );
-    // Biarkan kolom Waktu / Cara Pakai kosong saat Etiket pertama kali dibuka
-    const timingNote = '';
+    const timingNote = (item.waktuMinum || '').trim();
 
     // Resolve batch/ED (prefer first active batch sorted FEFO, fallback to medicine batchNo/expDate)
     let resolvedBatch = matchedMed?.batchNo || '';
@@ -314,6 +367,50 @@ export function saveMedicationLabelPrintPayload(payload: MedicationLabelPrintPay
     demoSetItem(MEDICATION_LABEL_PRINT_KEY, jsonStr);
   } catch (err) {
     console.warn('Error saving medication label print payload:', err);
+  }
+}
+
+export function syncStoredMedicationLabelWithPrescription(params: {
+  rxIds: string[];
+  rmId?: string;
+  patientName?: string;
+  patientAge?: string;
+  patientGender?: string;
+  doctorName?: string;
+  date?: string;
+  prescription: PrescriptionItem[];
+  medicines: Medicine[];
+}): void {
+  try {
+    const existing = loadMedicationLabelPrintPayload();
+    const updatedLabels = buildMedicationLabelItems(params.prescription || [], params.medicines || []);
+    const normalizedIds = (params.rxIds || [])
+      .map((id) => (id || '').trim().toLowerCase())
+      .filter(Boolean);
+
+    if (existing) {
+      const existingRxId = (existing.rxId || '').trim().toLowerCase();
+      const matchesId =
+        normalizedIds.includes(existingRxId) ||
+        normalizedIds.some((id) => existingRxId === `crx/${id}` || `crx/${existingRxId}` === id);
+
+      if (matchesId) {
+        const refreshedPayload: MedicationLabelPrintPayload = {
+          ...existing,
+          rmId: params.rmId ?? existing.rmId,
+          patientName: params.patientName || existing.patientName,
+          patientAge: params.patientAge ?? existing.patientAge,
+          patientGender: params.patientGender ?? existing.patientGender,
+          doctorName: params.doctorName || existing.doctorName,
+          date: params.date || existing.date,
+          labels: updatedLabels,
+          createdAt: new Date().toISOString()
+        };
+        saveMedicationLabelPrintPayload(refreshedPayload);
+      }
+    }
+  } catch (err) {
+    console.warn('Error syncing medication label payload with updated prescription:', err);
   }
 }
 

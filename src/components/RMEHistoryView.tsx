@@ -56,8 +56,12 @@ import {
   MedicationLabelItem,
   MedicationLabelLayout,
   buildMedicationLabelItems,
-  saveMedicationLabelPrintPayload
+  formatPrescriptionSignaAndWaktu,
+  normalizePrescriptionItemForRx,
+  saveMedicationLabelPrintPayload,
+  syncStoredMedicationLabelWithPrescription
 } from '../utils/medicationLabelHelper';
+import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 
 function toRomanNumeral(num: number): string {
   const n = Math.max(1, Math.round(num || 1));
@@ -216,6 +220,17 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     setEtiketLabels(buildMedicationLabelItems(rec.prescription || [], medicines));
   };
 
+  // Auto-refresh selectedRecord & etiketLabels whenever rmeRecords or medicines are updated
+  useEffect(() => {
+    if (!selectedRecord) return;
+    const latest = rmeRecords.find((r) => r.id === selectedRecord.id);
+    if (!latest) return;
+    if (latest !== selectedRecord) {
+      setSelectedRecord(latest);
+    }
+    setEtiketLabels(buildMedicationLabelItems(latest.prescription || [], medicines));
+  }, [rmeRecords, medicines, selectedRecord?.id]);
+
   const handlePrintRmeEtiket = (rec: RMERecord) => {
     const patientInfo = lookupPatientForRx(rec.rmId, rec.patientName);
     saveMedicationLabelPrintPayload({
@@ -276,6 +291,8 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
   const [editSoapP, setEditSoapP] = useState('');
   const [editAssignedStaff, setEditAssignedStaff] = useState<StaffFeeItem[]>([]);
   const [editPrescription, setEditPrescription] = useState<PrescriptionItem[]>([]);
+  const [isEditRxModalOpen, setIsEditRxModalOpen] = useState(false);
+  const [openRacikanInEditRxModal, setOpenRacikanInEditRxModal] = useState(false);
   const [editDoctorFee, setEditDoctorFee] = useState<number>(20000);
   const [editMedicalSupportFee, setEditMedicalSupportFee] = useState<number>(5000);
   const [editAdminFee, setEditAdminFee] = useState<number>(1000);
@@ -586,54 +603,30 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     setEditMedicalSupportFee(supportFeeVal);
     setEditAdminFee(adminFeeVal);
 
-    // Populate assigned staff
-    if (rec.assignedStaff && rec.assignedStaff.length > 0) {
-      setEditAssignedStaff([...rec.assignedStaff]);
-    } else {
-      // Default to doctor + support
-      const initialStaff: StaffFeeItem[] = [
-        {
-          staffId: staffList.find((s) => s.role === 'Dokter' || s.name === rec.doctorName)?.id || 'STF-02',
-          staffName: rec.doctorName || 'dr. Anis Prima Dewi',
-          role: 'Dokter',
-          fee: hasActiveFee ? docFeeVal : 0
-        }
-      ];
-      if (supportFeeVal > 0) {
-        initialStaff.push({
-          staffId: 'STF-03',
-          staffName: 'Ns. Siti Nurhaliza, S.Kep',
-          role: 'Perawat',
-          fee: hasActiveFee ? supportFeeVal : 0
-        });
-      }
-      setEditAssignedStaff(initialStaff);
-    }
+    // Populate assigned staff strictly from recorded Petugas Bertugas (tanpa otomatis memasukkan Dokter Pemeriksa)
+    setEditAssignedStaff(Array.isArray(rec.assignedStaff) ? [...rec.assignedStaff] : []);
 
-    setEditPrescription(rec.prescription ? [...rec.prescription] : []);
+    setEditPrescription(
+      rec.prescription ? rec.prescription.map((it) => normalizePrescriptionItemForRx(it)) : []
+    );
+    setIsEditRxModalOpen(false);
+    setOpenRacikanInEditRxModal(false);
     setSelectedNewMedId('');
     setMedSearchQuery('');
     setIsMedDropdownOpen(false);
     setHighlightedMedIdx(0);
   };
 
-  // Staff checklist toggle in edit form
+  // Staff checklist toggle in edit form (tidak mengubah Dokter Pemeriksa)
   const handleToggleStaffInEdit = (staff: Staff) => {
     const exists = editAssignedStaff.find((s) => s.staffId === staff.id || s.staffName === staff.name);
     if (exists) {
       const nextStaff = editAssignedStaff.filter((s) => s.staffId !== staff.id && s.staffName !== staff.name);
       setEditAssignedStaff(nextStaff);
-      if (staff.role === 'Dokter' && editDoctorName === staff.name) {
-        const remainingDoctor = nextStaff.find((s) => s.role === 'Dokter');
-        if (remainingDoctor) {
-          setEditDoctorName(remainingDoctor.staffName);
-        }
-      }
     } else {
       let defaultFee = 5000;
       if (staff.role === 'Dokter') {
         defaultFee = editDoctorFee || 20000;
-        setEditDoctorName(staff.name);
       } else if (isClinicalSupportRole(staff.role)) defaultFee = editMedicalSupportFee || 5000;
       else if (staff.role === 'Kasir & Front Office') defaultFee = editAdminFee || 1000;
 
@@ -724,8 +717,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       editGender === 'Perempuan' ? 'Perempuan' : 'Laki-laki';
     const finalNik = resolveValidNik(editNik, matchedPat?.nik);
 
-    const assignedDoctor = editAssignedStaff.find((s) => s.role === 'Dokter');
-    const syncedDoctorName = assignedDoctor ? assignedDoctor.staffName : editDoctorName;
+    const syncedDoctorName = editDoctorName.trim() || editingRecord.doctorName;
 
     const effectiveDoctorFee = effectiveEditStaffFeeEnabled
       ? Math.max(0, Number(editDoctorFee) || 0)
@@ -737,22 +729,8 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       ? Math.max(0, Number(editAdminFee) || 0)
       : 0;
 
-    const baseAssigned: StaffFeeItem[] =
-      editAssignedStaff.length > 0
-        ? editAssignedStaff
-        : [
-            {
-              staffId:
-                staffList.find((s) => s.role === 'Dokter' || s.name === syncedDoctorName)?.id ||
-                editingRecord.doctorId ||
-                'STF-02',
-              staffName: syncedDoctorName || 'dr. Anis Prima Dewi',
-              role: 'Dokter',
-              fee: effectiveDoctorFee
-            }
-          ];
-
-    const finalAssignedStaff: StaffFeeItem[] = baseAssigned.map((item) => {
+    // Hanya catat petugas yang dipilih pada "Petugas Bertugas" (jangan otomatis memasukkan Dokter Pemeriksa)
+    const finalAssignedStaff: StaffFeeItem[] = editAssignedStaff.map((item) => {
       if (!effectiveEditStaffFeeEnabled) {
         return { ...item, fee: 0 };
       }
@@ -767,6 +745,10 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       }
       return item;
     });
+
+    const hasAssignedDoctor = finalAssignedStaff.some((s) => s.role === 'Dokter');
+    const hasAssignedSupport = finalAssignedStaff.some((s) => isClinicalSupportRole(s.role));
+    const hasAssignedAdmin = finalAssignedStaff.some((s) => s.role === 'Kasir & Front Office');
 
     const updatedRecord: RMERecord = {
       ...editingRecord,
@@ -785,12 +767,31 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       soapP: editSoapP,
       assignedStaff: finalAssignedStaff,
       prescription: editPrescription,
-      doctorFee: effectiveDoctorFee,
-      medicalSupportFee: effectiveSupportFee,
-      adminFee: effectiveAdminFee
+      doctorFee: hasAssignedDoctor ? effectiveDoctorFee : 0,
+      medicalSupportFee: hasAssignedSupport ? effectiveSupportFee : 0,
+      adminFee: hasAssignedAdmin ? effectiveAdminFee : 0
     };
 
     const syncResult = onUpdateRecord ? await Promise.resolve(onUpdateRecord(updatedRecord)) : undefined;
+
+    // Otomatis perbaharui format etiket lama agar sinkron dengan resep terbaru
+    const rebuiltLabels = buildMedicationLabelItems(updatedRecord.prescription || [], medicines);
+    syncStoredMedicationLabelWithPrescription({
+      rxIds: [updatedRecord.id, `CRX/${updatedRecord.id}`],
+      rmId: updatedRecord.rmId,
+      patientName: updatedRecord.patientName,
+      patientAge: updatedRecord.age ? String(updatedRecord.age) : undefined,
+      patientGender: updatedRecord.gender,
+      doctorName: updatedRecord.doctorName,
+      date: updatedRecord.date,
+      prescription: updatedRecord.prescription || [],
+      medicines
+    });
+    if (selectedRecord && selectedRecord.id === updatedRecord.id) {
+      setSelectedRecord(updatedRecord);
+      setEtiketLabels(rebuiltLabels);
+    }
+
     setEditingRecord(null);
     setIsEditPatientDropdownOpen(false);
 
@@ -1059,28 +1060,10 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                 paginatedRecords.map((rec) => {
                   const isChecked = selectedIds.includes(rec.id);
 
-                  // Extract assigned staff from RME form
-                  const staffAssigned: StaffFeeItem[] =
-                    rec.assignedStaff && rec.assignedStaff.length > 0
-                      ? rec.assignedStaff
-                      : [
-                          {
-                            staffId: 'STF-02',
-                            staffName: rec.doctorName || 'dr. Anis Prima Dewi',
-                            role: 'Dokter',
-                            fee: rec.doctorFee || 20000
-                          },
-                          ...(rec.medicalSupportFee
-                            ? [
-                                {
-                                  staffId: 'STF-03',
-                                  staffName: 'Ns. Siti Nurhaliza, S.Kep',
-                                  role: 'Perawat',
-                                  fee: rec.medicalSupportFee
-                                }
-                              ]
-                            : [])
-                        ];
+                  // Extract assigned staff strictly from Petugas Bertugas
+                  const staffAssigned: StaffFeeItem[] = Array.isArray(rec.assignedStaff)
+                    ? rec.assignedStaff
+                    : [];
 
                   return (
                     <tr
@@ -1152,20 +1135,26 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                       {/* Nama Petugas yang Bertugas Sesuai Input Form RME */}
                       <td className="p-3">
                         <div className="space-y-1">
-                          <div className="flex flex-wrap gap-1">
-                            {staffAssigned.map((st, idx) => (
-                              <span
-                                key={idx}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 text-[10px] font-medium"
-                              >
-                                <Users className="w-2.5 h-2.5 text-indigo-600" />
-                                <span className="font-bold">{st.staffName}</span>
-                                <span className="text-[9px] text-indigo-600 font-semibold">
-                                  ({st.role.split('/')[0].trim()})
+                          {staffAssigned.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {staffAssigned.map((st, idx) => (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 text-[10px] font-medium"
+                                >
+                                  <Users className="w-2.5 h-2.5 text-indigo-600" />
+                                  <span className="font-bold">{st.staffName}</span>
+                                  <span className="text-[9px] text-indigo-600 font-semibold">
+                                    ({st.role.split('/')[0].trim()})
+                                  </span>
                                 </span>
-                              </span>
-                            ))}
-                          </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-slate-400 italic">
+                              Belum ada petugas bertugas dipilih
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -1401,7 +1390,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-1">Usia Pasien (Thn)</label>
                     <input
@@ -1432,6 +1421,18 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                       onChange={(e) => setEditNik(e.target.value)}
                       placeholder="16 digit NIK"
                       className="w-full p-2 border rounded-xl font-mono font-bold bg-white text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                      Dokter Pemeriksa (DPJP)
+                    </label>
+                    <input
+                      type="text"
+                      value={editDoctorName}
+                      onChange={(e) => setEditDoctorName(e.target.value)}
+                      placeholder="Contoh: dr. Anis Prima Dewi"
+                      className="w-full p-2 border rounded-xl font-bold bg-white text-slate-900"
                     />
                   </div>
                 </div>
@@ -1754,209 +1755,37 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
               {/* Section 5: Resep Obat */}
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-black text-[11px] text-slate-700 uppercase tracking-wider block">
-                    5. Terapi Obat (Resep Dokter)
-                  </span>
-                  <div className="flex items-center gap-1.5 flex-1 sm:flex-initial sm:min-w-[340px]">
-                    <div ref={medDropdownRef} className="relative flex-1">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={medSearchQuery}
-                        onFocus={() => {
-                          setIsMedDropdownOpen(true);
-                          setHighlightedMedIdx(0);
-                        }}
-                        onChange={(e) => {
-                          setMedSearchQuery(e.target.value);
-                          setSelectedNewMedId('');
-                          setIsMedDropdownOpen(true);
-                          setHighlightedMedIdx(0);
-                        }}
-                        onKeyDown={(e) => {
-                          if (!isMedDropdownOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-                            setIsMedDropdownOpen(true);
-                            return;
-                          }
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setHighlightedMedIdx((prev) =>
-                              filteredMedOptions.length === 0 ? 0 : (prev + 1) % filteredMedOptions.length
-                            );
-                          } else if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setHighlightedMedIdx((prev) =>
-                              filteredMedOptions.length === 0
-                                ? 0
-                                : (prev - 1 + filteredMedOptions.length) % filteredMedOptions.length
-                            );
-                          } else if (e.key === 'Enter') {
-                            e.preventDefault();
-                            if (isMedDropdownOpen && !selectedNewMedId && filteredMedOptions[highlightedMedIdx]) {
-                              const chosen = filteredMedOptions[highlightedMedIdx];
-                              setSelectedNewMedId(chosen.id);
-                              setMedSearchQuery(`${chosen.name} (${chosen.satuanKecil || chosen.unit}) - Stok: ${chosen.stock}`);
-                              setIsMedDropdownOpen(false);
-                            } else if (selectedNewMedId) {
-                              handleAddMedToEditPrescription();
-                            }
-                          } else if (e.key === 'Escape') {
-                            setIsMedDropdownOpen(false);
-                          }
-                        }}
-                        placeholder="-- Cari & Pilih Obat Baru --"
-                        className="w-full pl-8 pr-12 p-1.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-800 font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                      />
-                      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
-                        {(medSearchQuery || selectedNewMedId) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMedSearchQuery('');
-                              setSelectedNewMedId('');
-                              setIsMedDropdownOpen(true);
-                              setHighlightedMedIdx(0);
-                            }}
-                            className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
-                            title="Bersihkan pencarian"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setIsMedDropdownOpen((prev) => !prev)}
-                          className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
-                          title="Tampilkan daftar obat"
-                        >
-                          <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isMedDropdownOpen ? 'rotate-180' : ''}`} />
-                        </button>
-                      </div>
-
-                      {isMedDropdownOpen && (
-                        <div className="absolute left-0 right-0 mt-1 bg-white border border-slate-300 rounded-xl shadow-xl z-40 max-h-56 overflow-y-auto divide-y divide-slate-100">
-                          {filteredMedOptions.length === 0 ? (
-                            <div className="p-3 text-center text-[11px] text-slate-400 italic">
-                              Obat "{medSearchQuery}" tidak ditemukan dalam master obat.
-                            </div>
-                          ) : (
-                            filteredMedOptions.map((m, idx) => {
-                              const unitLabel = m.satuanKecil || m.unit;
-                              const isHighlighted = idx === highlightedMedIdx;
-                              const isSelected = selectedNewMedId === m.id;
-                              return (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    setSelectedNewMedId(m.id);
-                                    setMedSearchQuery(`${m.name} (${unitLabel}) - Stok: ${m.stock}`);
-                                    setIsMedDropdownOpen(false);
-                                  }}
-                                  onMouseEnter={() => setHighlightedMedIdx(idx)}
-                                  className={`w-full text-left px-3 py-2 text-xs transition flex items-center justify-between gap-2 cursor-pointer ${
-                                    isSelected
-                                      ? 'bg-emerald-50 text-emerald-950 font-bold'
-                                      : isHighlighted
-                                      ? 'bg-slate-100 text-slate-900'
-                                      : 'bg-white text-slate-800 hover:bg-slate-50'
-                                  }`}
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="font-bold text-slate-900 truncate">{m.name}</div>
-                                    <div className="text-[10px] text-slate-500 truncate">
-                                      {m.kelas ? `${m.kelas} · ` : ''}Satuan: {unitLabel}
-                                    </div>
-                                  </div>
-                                  <span
-                                    className={`shrink-0 px-2 py-0.5 rounded-md font-mono text-[10px] font-bold ${
-                                      m.stock > 0
-                                        ? 'bg-emerald-100 text-emerald-800'
-                                        : 'bg-rose-100 text-rose-700'
-                                    }`}
-                                  >
-                                    Stok: {m.stock}
-                                  </span>
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleAddMedToEditPrescription}
-                      disabled={!selectedNewMedId}
-                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 cursor-pointer shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Tambah</span>
-                    </button>
-                  </div>
-                </div>
-
-                {editPrescription.length === 0 ? (
-                  <p className="text-slate-400 italic text-[11px] text-center py-2">
-                    Tidak ada obat dalam resep ini.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {editPrescription.map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="bg-white p-2.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div className="flex-1 min-w-[200px]">
-                          <span className="font-bold text-slate-900 block">{item.name}</span>
-                          <span className="text-[10px] text-slate-500 font-mono">
-                            Rp {item.price.toLocaleString('id-ID')} / {item.unit}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <div>
-                            <span className="text-[9px] text-slate-400 block font-bold">Qty:</span>
-                            <input
-                              type="number"
-                              min="1"
-                              value={item.qty}
-                              onChange={(e) =>
-                                handleUpdatePresItem(idx, 'qty', parseInt(e.target.value) || 1)
-                              }
-                              className="w-16 p-1 border rounded-lg font-mono text-center font-bold"
-                            />
-                          </div>
-
-                          <div className="w-48">
-                            <span className="text-[9px] text-slate-400 block font-bold">Signa / Aturan:</span>
-                            <input
-                              type="text"
-                              value={item.dosage}
-                              onChange={(e) =>
-                                handleUpdatePresItem(idx, 'dosage', e.target.value)
-                              }
-                              className="w-full p-1 border rounded-lg text-[11px]"
-                              placeholder="3x1 Tablet Sesudah Makan"
-                            />
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveMedFromEditPrescription(idx)}
-                            className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition mt-3 cursor-pointer"
-                            title="Hapus obat dari resep"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <RmeRxSummarySection
+                  items={editPrescription}
+                  onOpenRxModal={() => {
+                    setOpenRacikanInEditRxModal(false);
+                    setIsEditRxModalOpen(true);
+                  }}
+                  onOpenRacikanModal={() => {
+                    setOpenRacikanInEditRxModal(true);
+                    setIsEditRxModalOpen(true);
+                  }}
+                  onRemoveItem={handleRemoveMedFromEditPrescription}
+                  title="5. Terapi Obat (Resep Dokter)"
+                  subtitle="Klik tombol Input Rx untuk membuka form input resep tampilan luas (Nama Obat, QTY, Signa, Waktu Minum)"
+                  badgeText="Auto-Update Etiket"
+                />
               </div>
+
+              <RmeRxInputModal
+                isOpen={isEditRxModalOpen}
+                onClose={() => {
+                  setIsEditRxModalOpen(false);
+                  setOpenRacikanInEditRxModal(false);
+                }}
+                items={editPrescription}
+                onSave={(updatedItems) => setEditPrescription(updatedItems)}
+                medicines={medicines}
+                patientName={editPatientName}
+                rmId={editRmId}
+                doctorName={editDoctorName}
+                openRacikanOnMount={openRacikanInEditRxModal}
+              />
 
               {/* Action Buttons */}
               <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end items-center gap-2 rounded-2xl">
@@ -2024,9 +1853,9 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (etiketLabels.length === 0 && (selectedRecord.prescription?.length || 0) > 0) {
-                      setEtiketLabels(buildMedicationLabelItems(selectedRecord.prescription || [], medicines));
-                    }
+                    setEtiketLabels(
+                      buildMedicationLabelItems(selectedRecord.prescription || [], medicines)
+                    );
                     setPrintType('etiket-obat');
                   }}
                   className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer inline-flex items-center gap-1 ${
@@ -2221,7 +2050,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                             <tr key={idx} className="border-b">
                               <td className="p-2 border font-bold">{item.name}</td>
                               <td className="p-2 border text-center font-mono font-bold">{item.qty} {item.unit}</td>
-                              <td className="p-2 border italic">{item.dosage}</td>
+                              <td className="p-2 border italic">{formatPrescriptionSignaAndWaktu(item)}</td>
                             </tr>
                           ))
                         ) : (
@@ -2309,7 +2138,10 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                           {selectedRecord.prescription && selectedRecord.prescription.length > 0 ? (
                             selectedRecord.prescription.map((item, idx) => {
                               const romanQty = toRomanNumeral(item.qty);
-                              const signa = formatStandardSigna(item.dosage, item.unit);
+                              const combinedSignaInput = `${item.dosage || ''}${
+                                item.waktuMinum ? ' ' + item.waktuMinum : ''
+                              }`.trim();
+                              const signa = formatStandardSigna(combinedSignaInput, item.unit);
                               return (
                                 <div key={idx} className="pb-3 border-b border-dashed border-slate-300 last:border-b-0">
                                   <div className="flex items-start justify-between gap-3">
@@ -2493,11 +2325,9 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          if (etiketLabels.length === 0) {
-                            setEtiketLabels(
-                              buildMedicationLabelItems(selectedRecord.prescription || [], medicines)
-                            );
-                          }
+                          setEtiketLabels(
+                            buildMedicationLabelItems(selectedRecord.prescription || [], medicines)
+                          );
                           setPrintType('etiket-obat');
                         }}
                         className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition shadow-sm flex items-center gap-1.5 cursor-pointer"

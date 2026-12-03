@@ -109,7 +109,13 @@ import {
   demoRemoveItem,
   getDemoBroadcastChannelName
 } from '../utils/demoSandbox';
-import { processMitraLicenseFile, isPdfLicenseFile } from '../utils/mitraLicenseFile';
+import {
+  processMitraLicenseFile,
+  isPdfLicenseFile,
+  cacheMitraLicenseFile,
+  getCachedMitraLicenseFile,
+  createLicensePreviewObjectUrl
+} from '../utils/mitraLicenseFile';
 
 interface PublicMitraPortalViewProps {
   onBackToAdmin?: () => void;
@@ -307,8 +313,10 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     }
   }, [mitraList]);
 
-  // "Jadi Mitra" Modal & Form State (matches SetupMitraView in main app)
+  // "Jadi Mitra" Modal & Form State (matches SetupMitraView in main app + Portal Validation flow)
   const [showJadiMitraModal, setShowJadiMitraModal] = useState<boolean>(false);
+  const [isRevisingMitraDoc, setIsRevisingMitraDoc] = useState<boolean>(false);
+  const [previewRegistrationFileOpen, setPreviewRegistrationFileOpen] = useState<boolean>(false);
   const [jadiMitraError, setJadiMitraError] = useState<string>('');
   const [jadiMitraSuccessToast, setJadiMitraSuccessToast] = useState<string>('');
   const [isSavingMitra, setIsSavingMitra] = useState<boolean>(false);
@@ -336,6 +344,28 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     category: 'Klinik Pratama',
     picName: ''
   });
+
+  const registrationPreviewObject = useMemo(() => {
+    if (!previewRegistrationFileOpen || !mitraFormData.licenseFileUrl) {
+      return { url: '', revoke: () => {} };
+    }
+    return createLicensePreviewObjectUrl(
+      mitraFormData.licenseFileUrl,
+      mitraFormData.licenseFileType,
+      mitraFormData.licenseFileName
+    );
+  }, [
+    previewRegistrationFileOpen,
+    mitraFormData.licenseFileUrl,
+    mitraFormData.licenseFileType,
+    mitraFormData.licenseFileName
+  ]);
+
+  useEffect(() => {
+    return () => {
+      registrationPreviewObject.revoke();
+    };
+  }, [registrationPreviewObject]);
 
   const [catalog, setCatalog] = useState<Medicine[]>(initialMedicines);
   const [catalogSource, setCatalogSource] = useState<'supabase' | 'local'>('local');
@@ -786,11 +816,16 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       mitraBc.onmessage = (event) => {
         const msg = event.data;
         if (!msg) return;
-        if (msg.type === 'MITRA_ADD' && msg.mitra) {
+        if ((msg.type === 'MITRA_ADD' || msg.type === 'MITRA_UPDATE') && msg.mitra) {
           setRegisteredMitraList((prev) => {
-            if (prev.some((m) => m.id === msg.mitra.id)) return prev;
-            return [msg.mitra, ...prev];
+            const exists = prev.some((m) => m.id === msg.mitra.id);
+            return exists
+              ? prev.map((m) => (m.id === msg.mitra.id ? { ...m, ...msg.mitra } : m))
+              : [msg.mitra, ...prev];
           });
+          setVerifiedMitraSession((curr) =>
+            curr && curr.id === msg.mitra.id ? { ...curr, ...msg.mitra } : curr
+          );
         }
       };
 
@@ -816,6 +851,18 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
         try {
           const parsed = JSON.parse(e.newValue);
           if (Array.isArray(parsed)) setDiscounts(parsed);
+        } catch {}
+      } else if (e.key.endsWith('latisha_mitra')) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            setRegisteredMitraList(parsed);
+            setVerifiedMitraSession((curr) => {
+              if (!curr) return null;
+              const latest = parsed.find((m: Mitra) => m.id === curr.id);
+              return latest ? { ...curr, ...latest } : curr;
+            });
+          }
         } catch {}
       }
     };
@@ -875,13 +922,27 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
   // Verified Mitra strictly bound to explicit Nama Mitra + ID Mitra login in this session
   const verifiedMitraRecord = useMemo(() => {
     if (!verifiedMitraSession) return undefined;
-    return (
+    const found =
       registeredMitraList.find((m) => m.id === verifiedMitraSession.id) ||
-      verifiedMitraSession
-    );
+      verifiedMitraSession;
+    if (!found.licenseFileUrl) {
+      const cached = getCachedMitraLicenseFile(found.id);
+      if (cached) {
+        return {
+          ...found,
+          licenseFileUrl: cached.dataUrl,
+          licenseFileName: found.licenseFileName || cached.fileName,
+          licenseFileType: found.licenseFileType || cached.fileType,
+          licenseUploadedAt: found.licenseUploadedAt || cached.uploadedAt
+        };
+      }
+    }
+    return found;
   }, [verifiedMitraSession, registeredMitraList]);
 
   const isVerifiedMitra = Boolean(verifiedMitraRecord);
+  const mitraValidationStatus = verifiedMitraRecord?.validationStatus || 'Tervalidasi';
+  const isMitraApprovedForOrder = isVerifiedMitra && mitraValidationStatus === 'Tervalidasi';
 
   // Sync verified mitra checkout fields in React memory when logged in
   useEffect(() => {
@@ -1131,8 +1192,8 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
   };
 
   const handleSetCartQty = (med: Medicine, nextQty: number) => {
-    // Hard guard in Ruang Order Mitra: ONLY active for registered/verified Mitra
-    if (activeRoom === 'MITRA' && !isVerifiedMitra && nextQty > 0) {
+    // Hard guard in Ruang Order Mitra: ONLY active for registered AND validated Mitra
+    if (activeRoom === 'MITRA' && (!isVerifiedMitra || !isMitraApprovedForOrder) && nextQty > 0) {
       setMitraLockAlert({ medicineName: med.name });
       recordPortalActivity({
         room: 'MITRA',
@@ -1311,8 +1372,9 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     }
   };
 
-  const handleOpenJadiMitraModal = (prefillFromCheckout = false) => {
+  const handleOpenJadiMitraModal = (prefillFromCheckout = false, reviseExisting = false) => {
     setJadiMitraError('');
+    setIsRevisingMitraDoc(reviseExisting && Boolean(verifiedMitraRecord));
     const allowedCategories: Array<NonNullable<Mitra['category']>> = [
       'Klinik Pratama',
       'Klinik Utama',
@@ -1321,6 +1383,22 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       'Rumah Sakit',
       'Lainnya'
     ];
+    if (reviseExisting && verifiedMitraRecord) {
+      setMitraFormData({
+        name: verifiedMitraRecord.name,
+        phone: verifiedMitraRecord.phone,
+        licenseNo: verifiedMitraRecord.licenseNo,
+        licenseFileUrl: verifiedMitraRecord.licenseFileUrl || '',
+        licenseFileName: verifiedMitraRecord.licenseFileName || '',
+        licenseFileType: verifiedMitraRecord.licenseFileType || '',
+        licenseUploadedAt: verifiedMitraRecord.licenseUploadedAt || '',
+        address: verifiedMitraRecord.address,
+        category: verifiedMitraRecord.category || 'Klinik Pratama',
+        picName: verifiedMitraRecord.picName || ''
+      });
+      setShowJadiMitraModal(true);
+      return;
+    }
     const resolvedPrefillCat = allowedCategories.includes(mitraCategory as NonNullable<Mitra['category']>)
       ? (mitraCategory as Mitra['category'])
       : 'Klinik Pratama';
@@ -1376,7 +1454,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     }
     if (!mitraFormData.licenseFileUrl) {
       setJadiMitraError(
-        'File izin fasilitas (format PDF atau JPG) wajib diunggah sebelum mendaftar sebagai Mitra.'
+        'File izin fasilitas (format PDF, JPG, atau PNG) wajib diunggah sebelum mendaftar sebagai Mitra.'
       );
       return;
     }
@@ -1385,22 +1463,48 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     setIsSavingMitra(true);
 
     const randTwo = Math.floor(10 + Math.random() * 90);
+    const targetId =
+      isRevisingMitraDoc && verifiedMitraRecord
+        ? verifiedMitraRecord.id
+        : `MTR-${String(Date.now()).slice(-4)}${randTwo}`;
     const newMitra: Mitra = {
-      id: `MTR-${String(Date.now()).slice(-4)}${randTwo}`,
+      id: targetId,
       name: mitraFormData.name.trim(),
       phone: mitraFormData.phone.trim(),
       licenseNo: mitraFormData.licenseNo.trim(),
       licenseFileUrl: mitraFormData.licenseFileUrl,
       licenseFileName: mitraFormData.licenseFileName || 'izin-fasilitas',
-      licenseFileType: mitraFormData.licenseFileType || undefined,
+      licenseFileType:
+        mitraFormData.licenseFileType ||
+        (isPdfLicenseFile(
+          mitraFormData.licenseFileUrl,
+          mitraFormData.licenseFileType,
+          mitraFormData.licenseFileName
+        )
+          ? 'application/pdf'
+          : 'image/jpeg'),
       licenseUploadedAt: mitraFormData.licenseUploadedAt || new Date().toISOString(),
       address: mitraFormData.address.trim(),
       category: mitraFormData.category,
       picName: mitraFormData.picName.trim(),
-      createdAt: new Date().toISOString().split('T')[0]
+      createdAt:
+        isRevisingMitraDoc && verifiedMitraRecord
+          ? verifiedMitraRecord.createdAt
+          : new Date().toISOString().split('T')[0],
+      validationStatus: 'Pending',
+      registrationSource: 'PORTAL_MITRA',
+      rejectionReason: undefined
     };
 
     try {
+      // 0. Cache license file locally by Mitra ID so preview is guaranteed across tabs
+      cacheMitraLicenseFile(newMitra.id, {
+        dataUrl: newMitra.licenseFileUrl,
+        fileName: newMitra.licenseFileName,
+        fileType: newMitra.licenseFileType as 'application/pdf' | 'image/jpeg',
+        uploadedAt: newMitra.licenseUploadedAt
+      });
+
       // 1. Update local state & localStorage (latisha_mitra)
       setRegisteredMitraList((prev) => {
         const updated = [newMitra, ...prev.filter((m) => m.id !== newMitra.id)];
@@ -1410,11 +1514,11 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
         return updated;
       });
 
-      // 2. Notify parent main app state if mounted inside App.tsx
+      // 2. Notify parent main app state if mounted inside App.tsx AND sync to Supabase
       if (onRegisterMitra) {
         onRegisterMitra(newMitra);
-      } else if (!demoActive) {
-        // Standalone portal mode: sync directly to Supabase mitra table
+      }
+      if (!demoActive) {
         await syncMitraToSupabase(newMitra);
       }
 
@@ -1424,7 +1528,10 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
           const mitraBc = new BroadcastChannel(
             getDemoBroadcastChannelName('latisha_mitra_channel')
           );
-          mitraBc.postMessage({ type: 'MITRA_ADD', mitra: newMitra });
+          mitraBc.postMessage({
+            type: isRevisingMitraDoc ? 'MITRA_UPDATE' : 'MITRA_ADD',
+            mitra: newMitra
+          });
           mitraBc.close();
         } catch {}
       }
@@ -1452,12 +1559,13 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       });
 
       setShowJadiMitraModal(false);
+      setIsRevisingMitraDoc(false);
       setJadiMitraSuccessToast(
-        demoActive
-          ? `Pendaftaran Mitra "${newMitra.name}" berhasil (ID Mitra: ${newMitra.id}) di Mode Demo!`
-          : `Pendaftaran Mitra "${newMitra.name}" berhasil! Simpan ID Mitra Anda: ${newMitra.id} untuk login berikutnya.`
+        isRevisingMitraDoc
+          ? `Berkas izin Mitra "${newMitra.name}" (${newMitra.id}) berhasil diperbarui & dikirim ulang untuk divalidasi Admin Apotek!`
+          : `Pendaftaran Mitra "${newMitra.name}" berhasil dikirim (ID Mitra: ${newMitra.id})! Menunggu validasi dokumen izin oleh Admin / APJ Apotek.`
       );
-      setTimeout(() => setJadiMitraSuccessToast(''), 8000);
+      setTimeout(() => setJadiMitraSuccessToast(''), 9000);
     } finally {
       setIsSavingMitra(false);
     }
@@ -1475,7 +1583,19 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     if (activeRoom === 'MITRA') {
       if (!isVerifiedMitra || !verifiedMitraRecord) {
         setSubmitError(
-          'Pemesanan di Ruang Order Mitra hanya aktif untuk Mitra terregistrasi. Silakan verifikasi Mitra terdaftar atau daftar melalui tombol "Jadi Mitra".'
+          'Pemesanan di Ruang Order Mitra hanya aktif untuk Mitra terregistrasi. Silakan verifikasi Mitra terdaftar atau daftar melalui tombol "Daftar Jadi Mitra".'
+        );
+        return;
+      }
+      if (verifiedMitraRecord.validationStatus === 'Pending') {
+        setSubmitError(
+          `Pendaftaran Mitra "${verifiedMitraRecord.name}" (${verifiedMitraRecord.id}) sedang Menunggu Validasi Admin / APJ Apotek Latisha Farma. Pemesanan harga grosir Mitra akan aktif setelah dokumen izin Anda divalidasi.`
+        );
+        return;
+      }
+      if (verifiedMitraRecord.validationStatus === 'Ditolak') {
+        setSubmitError(
+          `Pendaftaran Mitra "${verifiedMitraRecord.name}" ditolak (${verifiedMitraRecord.rejectionReason || 'Dokumen izin perlu diperbaiki'}). Silakan perbarui berkas izin Anda terlebih dahulu.`
         );
         return;
       }
@@ -2152,29 +2272,51 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                       </h2>
                       <span
                         className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
-                          isVerifiedMitra
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                          !isVerifiedMitra
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : mitraValidationStatus === 'Pending'
+                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                            : mitraValidationStatus === 'Ditolak'
+                            ? 'bg-rose-100 text-rose-800 border-rose-300'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         }`}
                       >
-                        {isVerifiedMitra ? 'Akses Order Aktif' : 'Terkunci — Khusus Mitra'}
+                        {!isVerifiedMitra
+                          ? 'Terkunci — Khusus Mitra'
+                          : mitraValidationStatus === 'Pending'
+                          ? 'Menunggu Validasi Admin / APJ'
+                          : mitraValidationStatus === 'Ditolak'
+                          ? 'Validasi Ditolak — Perlu Perbaikan Berkas'
+                          : 'Tervalidasi · Akses Order Aktif'}
                       </span>
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
                       {isVerifiedMitra && verifiedMitraRecord
-                        ? `ID Mitra: ${verifiedMitraRecord.id} · ${verifiedMitraRecord.category || 'Mitra Faskes'} · No. Izin: ${verifiedMitraRecord.licenseNo || '-'} · Sesi keranjang & order terisolasi per perangkat.`
+                        ? `ID Mitra: ${verifiedMitraRecord.id} · ${verifiedMitraRecord.category || 'Mitra Faskes'} · No. Izin: ${verifiedMitraRecord.licenseNo || '-'} · Berkas Izin: ${verifiedMitraRecord.licenseFileName || (verifiedMitraRecord.licenseFileUrl ? 'Terlampir' : '-')}`
                         : 'Ketik manual Nama Mitra dan ID Mitra yang terdaftar untuk mengaktifkan tombol "Pilih Produk". Kolom ini tidak menyimpan riwayat ketik browser maupun menampilkan daftar mitra secara terbuka.'}
                     </p>
                   </div>
 
                   {isVerifiedMitra ? (
-                    <button
-                      type="button"
-                      onClick={handleResetMitraSession}
-                      className="min-h-[38px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shrink-0 cursor-pointer"
-                    >
-                      Keluar Akun Mitra
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {(mitraValidationStatus === 'Pending' || mitraValidationStatus === 'Ditolak') && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenJadiMitraModal(false, true)}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Perbarui Data / File Izin</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleResetMitraSession}
+                        className="min-h-[38px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shrink-0 cursor-pointer"
+                      >
+                        Keluar Akun Mitra
+                      </button>
+                    </div>
                   ) : (
                     <form
                       onSubmit={handleMitraLoginSubmit}
@@ -2285,6 +2427,38 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                     </form>
                   )}
                 </div>
+
+                {isVerifiedMitra && verifiedMitraRecord && mitraValidationStatus === 'Pending' && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="flex items-start gap-2.5 text-amber-950">
+                      <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-extrabold">
+                          Pendaftaran Mitra Sedang Menunggu Validasi Admin / APJ Apotek Latisha Farma
+                        </div>
+                        <p className="text-[11px] text-amber-800 mt-0.5 leading-relaxed">
+                          Data fasilitas kesehatan dan dokumen izin (<strong>{verifiedMitraRecord.licenseFileName || verifiedMitraRecord.licenseNo}</strong>) telah terkirim ke menu <strong>Data Mitra (Fasilitas Kesehatan)</strong>. Anda dapat langsung berbelanja dengan harga khusus Mitra begitu pendaftaran divalidasi oleh petugas.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {isVerifiedMitra && verifiedMitraRecord && mitraValidationStatus === 'Ditolak' && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="flex items-start gap-2.5 text-rose-950">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-extrabold">
+                          Validasi Pendaftaran Mitra Ditolak — Harap Perbarui Dokumen Izin
+                        </div>
+                        <p className="text-[11px] text-rose-800 mt-0.5 leading-relaxed">
+                          Catatan Admin / APJ: <strong>{verifiedMitraRecord.rejectionReason || 'Dokumen izin fasilitas kesehatan belum sesuai atau kurang jelas.'}</strong> Silakan klik tombol <strong>"Perbarui Data / File Izin"</strong> untuk mengunggah ulang file izin yang valid.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {newlyRegisteredCredential && isVerifiedMitra && (
                   <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -4316,20 +4490,31 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
         </div>
       )}
 
-      {/* MODAL FORM TAMBAH MITRA (Sama dengan Form Tambah Mitra di Aplikasi Utama) */}
+      {/* MODAL FORM PENDAFTARAN MITRA (Terintegrasi dengan Validasi & Data Mitra Fasilitas Kesehatan) */}
       {showJadiMitraModal && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[70] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl w-fit min-w-[min(95vw,600px)] max-w-[min(96vw,960px)] max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto animate-in fade-in zoom-in-95">
+          <div className="bg-white rounded-2xl w-fit min-w-[min(95vw,620px)] max-w-[min(96vw,960px)] max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto animate-in fade-in zoom-in-95">
             <div className="p-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <Handshake className="w-5 h-5 text-emerald-400" />
-                <h3 className="font-bold text-sm">
-                  Form Mitra (Fasilitas Kesehatan Baru)
-                </h3>
+                <div>
+                  <h3 className="font-bold text-sm">
+                    {isRevisingMitraDoc
+                      ? `Perbarui Berkas & Data Mitra (${verifiedMitraRecord?.id})`
+                      : 'Pendaftaran Mitra Baru (Fasilitas Kesehatan)'}
+                  </h3>
+                  <p className="text-[10px] text-slate-300">
+                    Dokumen izin otomatis tersimpan ke Data Mitra (Fasilitas Kesehatan) untuk divalidasi Admin / APJ
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => setShowJadiMitraModal(false)}
+                onClick={() => {
+                  setShowJadiMitraModal(false);
+                  setIsRevisingMitraDoc(false);
+                  setPreviewRegistrationFileOpen(false);
+                }}
                 className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -4337,6 +4522,13 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
             </div>
 
             <form onSubmit={handleSubmitJadiMitra} autoComplete="off" className="p-6 space-y-4 text-xs overflow-y-auto">
+              <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                <div className="text-[11px] leading-relaxed">
+                  <strong>Alur Validasi Pendaftaran Mitra:</strong> Lengkapi identitas faskes dan unggah dokumen izin resmi (SIO / SIA / SIP dalam format <strong>PDF, JPG, atau PNG</strong>). Setelah dikirim, Admin / APJ Apotek Latisha Farma akan menerima notifikasi otomatis untuk memeriksa file izin Anda di menu <strong>Data Mitra (Fasilitas Kesehatan)</strong>.
+                </div>
+              </div>
+
               {jadiMitraError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -4366,7 +4558,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    No. Tlp *
+                    No. Telepon / WhatsApp Aktif *
                   </label>
                   <input
                     type="text"
@@ -4380,7 +4572,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    No. Izin *
+                    No. Izin Operasional / SIA / SIP *
                   </label>
                   <input
                     type="text"
@@ -4395,10 +4587,10 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                 </div>
               </div>
 
-              {/* Upload Wajib File Izin Fasilitas (PDF / JPG) */}
+              {/* Upload Wajib File Izin Fasilitas (PDF / JPG / PNG) */}
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  File Izin Fasilitas (Format PDF / JPG) *
+                  File Dokumen Izin Fasilitas (Format PDF / JPG / PNG) *
                 </label>
                 {!mitraFormData.licenseFileUrl ? (
                   <label className="flex flex-col items-center justify-center gap-1.5 p-4 rounded-xl border-2 border-dashed border-slate-300 hover:border-emerald-500 bg-slate-50 hover:bg-emerald-50/40 cursor-pointer transition text-center">
@@ -4406,14 +4598,14 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                     <span className="font-bold text-slate-700">
                       {isProcessingMitraLicense
                         ? 'Memproses dokumen izin...'
-                        : 'Klik untuk unggah file izin fasilitas (PDF / JPG)'}
+                        : 'Klik untuk unggah file izin fasilitas (PDF / JPG / PNG)'}
                     </span>
                     <span className="text-[10px] text-slate-500">
-                      Wajib diisi · Format PDF (maks. 2,5 MB) atau JPG/JPEG
+                      Wajib diunggah · Format PDF (maks. 2,5 MB) atau Foto JPG/PNG (maks. 10 MB) · Dapat dilihat langsung di Data Mitra
                     </span>
                     <input
                       type="file"
-                      accept=".pdf,.jpg,.jpeg,application/pdf,image/jpeg"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
                       onChange={handleSelectMitraLicenseFile}
                       disabled={isProcessingMitraLicense}
                       className="hidden"
@@ -4421,7 +4613,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                   </label>
                 ) : (
                   <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/50 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         {isPdfLicenseFile(
                           mitraFormData.licenseFileUrl,
@@ -4432,33 +4624,59 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                         ) : (
                           <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
                         )}
-                        <span
-                          className="font-bold text-slate-800 truncate"
-                          title={mitraFormData.licenseFileName}
-                        >
-                          {mitraFormData.licenseFileName || 'Dokumen Izin Fasilitas'}
-                        </span>
+                        <div className="min-w-0">
+                          <span
+                            className="font-bold text-slate-800 truncate block"
+                            title={mitraFormData.licenseFileName}
+                          >
+                            {mitraFormData.licenseFileName || 'Dokumen Izin Fasilitas'}
+                          </span>
+                          <span className="text-[10px] text-emerald-700 font-semibold">
+                            File siap dikirim & dapat dilihat di Master Data Mitra (Fasilitas Kesehatan)
+                          </span>
+                        </div>
                       </div>
-                      <label className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer shrink-0 transition">
-                        {isProcessingMitraLicense ? 'Memproses...' : 'Ganti File'}
-                        <input
-                          type="file"
-                          accept=".pdf,.jpg,.jpeg,application/pdf,image/jpeg"
-                          onChange={handleSelectMitraLicenseFile}
-                          disabled={isProcessingMitraLicense}
-                          className="hidden"
-                        />
-                      </label>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewRegistrationFileOpen((prev) => !prev)}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer transition"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>{previewRegistrationFileOpen ? 'Tutup Pratinjau' : 'Lihat File'}</span>
+                        </button>
+                        <label className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer shrink-0 transition">
+                          {isProcessingMitraLicense ? 'Memproses...' : 'Ganti File'}
+                          <input
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                            onChange={handleSelectMitraLicenseFile}
+                            disabled={isProcessingMitraLicense}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
                     </div>
-                    {!isPdfLicenseFile(
+
+                    {isPdfLicenseFile(
                       mitraFormData.licenseFileUrl,
                       mitraFormData.licenseFileType,
                       mitraFormData.licenseFileName
-                    ) && (
+                    ) ? (
+                      previewRegistrationFileOpen && registrationPreviewObject.url && (
+                        <iframe
+                          src={registrationPreviewObject.url}
+                          title="Pratinjau PDF Izin Fasilitas"
+                          className="w-full h-64 rounded-lg border border-slate-200 bg-white"
+                        />
+                      )
+                    ) : (
                       <img
                         src={mitraFormData.licenseFileUrl}
                         alt="Pratinjau File Izin Fasilitas"
-                        className="w-full max-h-40 object-contain rounded-lg border border-slate-200 bg-white"
+                        className={`w-full ${
+                          previewRegistrationFileOpen ? 'max-h-80' : 'max-h-40'
+                        } object-contain rounded-lg border border-slate-200 bg-white`}
                       />
                     )}
                   </div>
@@ -4467,7 +4685,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Alamat *
+                  Alamat Lengkap Fasilitas Kesehatan *
                 </label>
                 <textarea
                   rows={2}
@@ -4507,11 +4725,11 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    Nama Penanggung Jawab / PIC
+                    Nama Penanggung Jawab / PIC (Dokter / APJ)
                   </label>
                   <input
                     type="text"
-                    placeholder="dr. Hendra Pratama"
+                    placeholder="Contoh: dr. Hendra Pratama / apt. Rina, S.Farm"
                     value={mitraFormData.picName}
                     onChange={(e) =>
                       setMitraFormData({ ...mitraFormData, picName: e.target.value })
@@ -4524,7 +4742,11 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
               <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setShowJadiMitraModal(false)}
+                  onClick={() => {
+                    setShowJadiMitraModal(false);
+                    setIsRevisingMitraDoc(false);
+                    setPreviewRegistrationFileOpen(false);
+                  }}
                   className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
                 >
                   Batal
@@ -4535,7 +4757,13 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                   className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-md transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <CheckCircle className="w-4 h-4" />
-                  <span>{isSavingMitra ? 'Menyimpan...' : 'Simpan Mitra'}</span>
+                  <span>
+                    {isSavingMitra
+                      ? 'Mengirim Pendaftaran...'
+                      : isRevisingMitraDoc
+                      ? 'Kirim Perbaikan & Ajukan Validasi'
+                      : 'Daftar & Ajukan Validasi Mitra'}
+                  </span>
                 </button>
               </div>
             </form>

@@ -331,6 +331,17 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     setEtiketLabels(buildMedicationLabelItems(rx.items || [], medicines));
   };
 
+  // Auto-refresh previewPrintRx & etiketLabels whenever prescriptions or medicines change
+  useEffect(() => {
+    if (!previewPrintRx) return;
+    const latest = prescriptions.find((rx) => rx.id === previewPrintRx.id);
+    if (!latest) return;
+    if (latest !== previewPrintRx) {
+      setPreviewPrintRx(latest);
+    }
+    setEtiketLabels(buildMedicationLabelItems(latest.items || [], medicines));
+  }, [prescriptions, medicines, previewPrintRx?.id]);
+
   const resetExternalRxForm = () => {
     setExtDoctorName('');
     setExtOriginFacility('');
@@ -3556,7 +3567,10 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPreviewPrintMode('etiket')}
+                    onClick={() => {
+                      setEtiketLabels(buildMedicationLabelItems(previewPrintRx.items || [], medicines));
+                      setPreviewPrintMode('etiket');
+                    }}
                     className={`px-3 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer flex items-center gap-1 ${
                       previewPrintMode === 'etiket'
                         ? 'bg-emerald-600 text-white shadow-2xs'

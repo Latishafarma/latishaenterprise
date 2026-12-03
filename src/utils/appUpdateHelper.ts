@@ -145,15 +145,40 @@ export function getStaffUpdateAckRecord(
   staffId?: string | null,
   userName?: string | null
 ): StaffAppUpdateRecord | null {
-  try {
-    const key = `${STAFF_ACK_PREFIX}${normalizeStaffUpdateKey(staffId, userName)}`;
-    const raw = demoGetItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.version === 'string') {
-      return parsed as StaffAppUpdateRecord;
+  const candidateKeys: string[] = [];
+  const primaryKey = normalizeStaffUpdateKey(staffId, userName);
+  candidateKeys.push(`${STAFF_ACK_PREFIX}${primaryKey}`);
+  if (userName) {
+    const nameKey = normalizeStaffUpdateKey(null, userName);
+    if (nameKey !== primaryKey) {
+      candidateKeys.push(`${STAFF_ACK_PREFIX}${nameKey}`);
     }
-  } catch {}
+  }
+  candidateKeys.push(GLOBAL_ACK_KEY);
+
+  for (const key of candidateKeys) {
+    try {
+      const raw =
+        demoGetItem(key) ||
+        (typeof window !== 'undefined' ? window.localStorage.getItem(key) : null);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.version === 'string') {
+        if (key === GLOBAL_ACK_KEY && (staffId || userName)) {
+          const recKey = String(parsed.staffKey || '').toLowerCase();
+          const recName = String(parsed.staffName || '').trim().toLowerCase();
+          const targetName = String(userName || '').trim().toLowerCase();
+          if (
+            recKey !== primaryKey &&
+            (!targetName || recName !== targetName)
+          ) {
+            continue;
+          }
+        }
+        return parsed as StaffAppUpdateRecord;
+      }
+    } catch {}
+  }
   return null;
 }
 
@@ -162,9 +187,10 @@ export function hasStaffAcknowledgedVersion(
   staffId?: string | null,
   userName?: string | null
 ): boolean {
+  const cleanTarget = String(targetVersion || CURRENT_APP_VERSION).trim();
   const rec = getStaffUpdateAckRecord(staffId, userName);
   if (!rec) return false;
-  return rec.version === targetVersion;
+  return rec.version === cleanTarget;
 }
 
 export function markStaffVersionUpdated(
@@ -174,6 +200,7 @@ export function markStaffVersionUpdated(
   buildId = CURRENT_APP_BUILD_ID
 ): StaffAppUpdateRecord {
   const staffKey = normalizeStaffUpdateKey(staffId, userName);
+  const nameKey = userName ? normalizeStaffUpdateKey(null, userName) : staffKey;
   const nowIso = new Date().toISOString();
   const record: StaffAppUpdateRecord = {
     version: targetVersion || CURRENT_APP_VERSION,
@@ -182,10 +209,22 @@ export function markStaffVersionUpdated(
     staffName: String(userName || 'Petugas').trim(),
     updatedAt: nowIso
   };
+  const serialized = JSON.stringify(record);
   try {
-    demoSetItem(`${STAFF_ACK_PREFIX}${staffKey}`, JSON.stringify(record));
-    demoSetItem(GLOBAL_ACK_KEY, JSON.stringify(record));
+    demoSetItem(`${STAFF_ACK_PREFIX}${staffKey}`, serialized);
+    if (nameKey !== staffKey) {
+      demoSetItem(`${STAFF_ACK_PREFIX}${nameKey}`, serialized);
+    }
+    demoSetItem(GLOBAL_ACK_KEY, serialized);
     demoSetItem(LAST_FULL_SYNC_AT_KEY, nowIso);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(`${STAFF_ACK_PREFIX}${staffKey}`, serialized);
+      if (nameKey !== staffKey) {
+        window.localStorage.setItem(`${STAFF_ACK_PREFIX}${nameKey}`, serialized);
+      }
+      window.localStorage.setItem(GLOBAL_ACK_KEY, serialized);
+      window.localStorage.setItem(LAST_FULL_SYNC_AT_KEY, nowIso);
+    }
   } catch {}
   return record;
 }

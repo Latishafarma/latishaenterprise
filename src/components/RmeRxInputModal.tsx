@@ -1,0 +1,1151 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CalendarClock,
+  Check,
+  Clock,
+  Edit,
+  FlaskConical,
+  Pill,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X
+} from 'lucide-react';
+import { Medicine, PrescriptionItem } from '../types';
+import { MedicineCategorySymbol } from './MedicineCategorySymbol';
+import { RacikanBuilderModal } from './RacikanBuilderModal';
+import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
+import { normalizePrescriptionItemForRx } from '../utils/medicationLabelHelper';
+
+export const COMMON_SIGNA_SUGGESTIONS = [
+  '3x1 Tablet',
+  '2x1 Tablet',
+  '1x1 Tablet',
+  '3x1 Kapsul',
+  '2x1 Kapsul',
+  '3x1 Sendok Takar (5 mL)',
+  '2x1 Sendok Takar (5 mL)',
+  '3x1 Bungkus',
+  '2x1 Oles Tipis',
+  '3x2 Tetes'
+];
+
+export const COMMON_WAKTU_MINUM_OPTIONS = [
+  'Sesudah makan',
+  'Sebelum makan',
+  'Bersama makan',
+  'Malam sebelum tidur',
+  'Pagi hari',
+  'Pagi & Malam',
+  'Bila perlu',
+  'Habiskan (Antibiotik)',
+  'Pemakaian luar / oles'
+];
+
+interface RmeRxInputModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  items: PrescriptionItem[];
+  onSave: (updatedItems: PrescriptionItem[]) => void;
+  medicines: Medicine[];
+  patientName?: string;
+  rmId?: string;
+  doctorName?: string;
+  patientAllergy?: string;
+  openRacikanOnMount?: boolean;
+}
+
+const createEmptyPrescriptionRow = (): PrescriptionItem => ({
+  medicineId: '',
+  name: '',
+  qty: 0,
+  unit: 'Tablet',
+  price: 0,
+  dosage: '',
+  waktuMinum: '',
+  notes: ''
+});
+
+export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
+  isOpen,
+  onClose,
+  items,
+  onSave,
+  medicines,
+  patientName,
+  rmId,
+  doctorName,
+  patientAllergy,
+  openRacikanOnMount = false
+}) => {
+  const [draftRows, setDraftRows] = useState<PrescriptionItem[]>([]);
+  const [activeSearchRowIdx, setActiveSearchRowIdx] = useState<number | null>(null);
+  const [highlightedMedIdx, setHighlightedMedIdx] = useState<number>(0);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  // Racikan modal state inside Rx Modal
+  const [isRacikanOpen, setIsRacikanOpen] = useState(false);
+  const [editingRacikanIdx, setEditingRacikanIdx] = useState<number | null>(null);
+
+  const tableContainerRef = useRef<HTMLDivElement>(null);
+  const nameInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const qtyInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const normalized = (items || []).map((item) => normalizePrescriptionItemForRx(item));
+    if (normalized.length > 0) {
+      setDraftRows(normalized);
+      setActiveSearchRowIdx(null);
+    } else {
+      setDraftRows([createEmptyPrescriptionRow()]);
+      setActiveSearchRowIdx(0);
+    }
+    setHighlightedMedIdx(0);
+    setValidationError(null);
+
+    if (openRacikanOnMount) {
+      setEditingRacikanIdx(null);
+      setIsRacikanOpen(true);
+    } else {
+      setTimeout(() => {
+        const targetIdx = normalized.length === 0 ? 0 : null;
+        if (targetIdx !== null) {
+          nameInputRefs.current[targetIdx]?.focus();
+        }
+      }, 60);
+    }
+  }, [isOpen, items, openRacikanOnMount]);
+
+  // Close autocomplete dropdown on outside click
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        tableContainerRef.current &&
+        !tableContainerRef.current.contains(e.target as Node)
+      ) {
+        setActiveSearchRowIdx(null);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isOpen]);
+
+  const getFilteredMedicinesForRow = (rowQuery: string): Medicine[] => {
+    const q = (rowQuery || '').trim().toLowerCase();
+    const list = medicines || [];
+    if (!q) {
+      return list.slice(0, 20);
+    }
+    return list
+      .filter(
+        (m) =>
+          m.name.toLowerCase().includes(q) ||
+          (m.kekuatan && m.kekuatan.toLowerCase().includes(q)) ||
+          (m.category && m.category.toLowerCase().includes(q)) ||
+          (m.kelas && m.kelas.toLowerCase().includes(q)) ||
+          (m.barcode && m.barcode.toLowerCase().includes(q)) ||
+          m.id.toLowerCase().includes(q)
+      )
+      .slice(0, 25);
+  };
+
+  const handleAddRow = () => {
+    setValidationError(null);
+    const nextIdx = draftRows.length;
+    setDraftRows((prev) => [...prev, createEmptyPrescriptionRow()]);
+    setActiveSearchRowIdx(nextIdx);
+    setHighlightedMedIdx(0);
+    setTimeout(() => {
+      nameInputRefs.current[nextIdx]?.focus();
+    }, 40);
+  };
+
+  const handleRemoveRow = (idx: number) => {
+    setValidationError(null);
+    setDraftRows((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      return next;
+    });
+    if (activeSearchRowIdx === idx) {
+      setActiveSearchRowIdx(null);
+    }
+  };
+
+  const handleUpdateRow = (idx: number, patch: Partial<PrescriptionItem>) => {
+    setValidationError(null);
+    setDraftRows((prev) =>
+      prev.map((row, i) => (i === idx ? { ...row, ...patch } : row))
+    );
+  };
+
+  const handleSelectMedicineForRow = (rowIdx: number, med: Medicine) => {
+    setValidationError(null);
+    const resolvedUnit = med.satuanKecil || med.unit || 'Tablet';
+    const resolvedPrice = med.sellPriceKlinik || med.sellPrice || 0;
+
+    setDraftRows((prev) =>
+      prev.map((row, i) => {
+        if (i !== rowIdx) return row;
+        return {
+          ...row,
+          medicineId: med.id,
+          name: med.name,
+          unit: resolvedUnit,
+          price: resolvedPrice,
+          qty: row.qty > 0 ? row.qty : 1
+        };
+      })
+    );
+    setActiveSearchRowIdx(null);
+    setHighlightedMedIdx(0);
+
+    setTimeout(() => {
+      const qtyEl = qtyInputRefs.current[rowIdx];
+      if (qtyEl) {
+        qtyEl.focus();
+        qtyEl.select();
+      }
+    }, 30);
+  };
+
+  const handleSaveRacikanFromModal = (racikanItem: PrescriptionItem) => {
+    const normalizedRacikan = normalizePrescriptionItemForRx(racikanItem);
+    setDraftRows((prev) => {
+      // Remove any completely blank placeholder row if it's the only row
+      const hasOnlySingleEmptyRow =
+        prev.length === 1 &&
+        !prev[0].name.trim() &&
+        !prev[0].medicineId &&
+        !prev[0].isRacikan;
+
+      if (editingRacikanIdx !== null && editingRacikanIdx >= 0 && editingRacikanIdx < prev.length) {
+        return prev.map((r, i) => (i === editingRacikanIdx ? normalizedRacikan : r));
+      }
+      if (hasOnlySingleEmptyRow) {
+        return [normalizedRacikan];
+      }
+      return [...prev, normalizedRacikan];
+    });
+    setEditingRacikanIdx(null);
+    setIsRacikanOpen(false);
+  };
+
+  const validRows = useMemo(
+    () => draftRows.filter((r) => (r.name || '').trim().length > 0),
+    [draftRows]
+  );
+
+  const estimatedTotal = useMemo(
+    () =>
+      validRows.reduce(
+        (acc, r) => acc + (Number(r.price) || 0) * Math.max(0, Number(r.qty) || 0),
+        0
+      ),
+    [validRows]
+  );
+
+  const handleConfirmSave = () => {
+    // Filter out completely blank rows
+    const nonEmptyRows = draftRows.filter(
+      (r) =>
+        (r.name || '').trim().length > 0 ||
+        (r.dosage || '').trim().length > 0 ||
+        (r.waktuMinum || '').trim().length > 0 ||
+        Number(r.qty) > 0
+    );
+
+    for (let i = 0; i < nonEmptyRows.length; i++) {
+      const r = nonEmptyRows[i];
+      if (!(r.name || '').trim()) {
+        setValidationError(`Baris #${i + 1}: Nama obat belum diisi.`);
+        return;
+      }
+      if (!Number(r.qty) || Number(r.qty) <= 0) {
+        setValidationError(`Baris #${i + 1} (${r.name}): Kolom QTY harus diisi lebih dari 0.`);
+        return;
+      }
+    }
+
+    const cleanedItems: PrescriptionItem[] = nonEmptyRows.map((r, idx) => {
+      const trimmedName = (r.name || '').trim();
+      const matchedMed = !r.isRacikan
+        ? medicines.find(
+            (m) =>
+              (r.medicineId && m.id === r.medicineId) ||
+              m.name.toLowerCase().trim() === trimmedName.toLowerCase()
+          )
+        : undefined;
+
+      return {
+        ...r,
+        medicineId:
+          r.medicineId ||
+          matchedMed?.id ||
+          `CUSTOM-RX-${Date.now()}-${idx + 1}`,
+        name: matchedMed ? matchedMed.name : trimmedName,
+        qty: Math.max(1, Number(r.qty) || 1),
+        unit: (r.unit || matchedMed?.satuanKecil || matchedMed?.unit || 'Tablet').trim(),
+        price: Number(r.price) || matchedMed?.sellPriceKlinik || matchedMed?.sellPrice || 0,
+        dosage: (r.dosage || '').trim(),
+        waktuMinum: (r.waktuMinum || '').trim()
+      };
+    });
+
+    onSave(cleanedItems);
+    onClose();
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-[75] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+      <div className="bg-white w-full max-w-6xl min-w-[min(96vw,1060px)] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+        {/* Header Modal */}
+        <div className="px-6 py-4 bg-gradient-to-r from-indigo-950 via-indigo-900 to-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center font-serif font-black text-xl text-indigo-200 shadow-inner">
+              R/
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base sm:text-lg font-black tracking-tight text-white">
+                  Form Input Resep (Rx) — Terapi Obat Pasien
+                </h3>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
+                  Auto-Sync Etiket &amp; Salinan Resep
+                </span>
+              </div>
+              <p className="text-xs text-indigo-200/90 mt-0.5">
+                {patientName ? (
+                  <>
+                    Pasien: <strong className="text-white">{patientName}</strong>
+                    {rmId ? <span className="font-mono text-indigo-300"> ({rmId})</span> : null}
+                  </>
+                ) : (
+                  'Ketik nama obat langsung pada kolom Nama Obat untuk mencari stok & harga secara otomatis'
+                )}
+                {doctorName ? (
+                  <span className="ml-2 text-indigo-300">· Pemeriksa: {doctorName}</span>
+                ) : null}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingRacikanIdx(null);
+                setIsRacikanOpen(true);
+              }}
+              className="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+            >
+              <FlaskConical className="w-3.5 h-3.5" /> + Puyer / Racikan
+            </button>
+            <button
+              type="button"
+              onClick={handleAddRow}
+              className="px-3.5 py-2 bg-indigo-500 hover:bg-indigo-400 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> + Tambah Baris Obat
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 transition cursor-pointer"
+              title="Tutup"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Allergy alert banner if patient has documented allergy */}
+        {patientAllergy &&
+          patientAllergy.trim() !== '' &&
+          patientAllergy.trim() !== '-' &&
+          patientAllergy.toLowerCase() !== 'tidak ada' && (
+            <div className="px-6 py-2.5 bg-rose-50 border-b border-rose-200 flex items-center gap-2 text-xs text-rose-800 shrink-0">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>
+                <strong>Perhatian Alergi Pasien:</strong> {patientAllergy}
+              </span>
+            </div>
+          )}
+
+        {validationError && (
+          <div className="px-6 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900 font-bold shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>{validationError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setValidationError(null)}
+              className="text-amber-700 hover:text-amber-950 font-black cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Body Table - Wide Layout */}
+        <div
+          ref={tableContainerRef}
+          className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-4 bg-slate-50/60"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-visible">
+            <div className="overflow-x-auto overflow-y-visible">
+              <table className="w-full text-left border-collapse min-w-[960px]">
+                <thead>
+                  <tr className="bg-slate-100/90 border-b border-slate-200 text-[11px] font-black uppercase tracking-wider text-slate-600">
+                    <th className="py-3 px-3 w-11 text-center">No</th>
+                    <th className="py-3 px-3.5 min-w-[330px] w-[37%]">
+                      <div className="flex items-center gap-1.5">
+                        <Search className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Nama Obat (Pencarian Otomatis)</span>
+                      </div>
+                    </th>
+                    <th className="py-3 px-3 min-w-[140px] w-[14%] text-center">
+                      QTY &amp; Satuan
+                    </th>
+                    <th className="py-3 px-3 min-w-[210px] w-[22%]">
+                      Signa (Aturan Pakai)
+                    </th>
+                    <th className="py-3 px-3 min-w-[210px] w-[22%]">
+                      <div className="flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Waktu Minum</span>
+                      </div>
+                    </th>
+                    <th className="py-3 px-3 w-12 text-center">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs">
+                  {draftRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-12 text-center text-slate-400">
+                        <Pill className="w-8 h-8 mx-auto mb-2 text-slate-300" />
+                        <p className="font-bold text-slate-600 text-sm">
+                          Belum ada baris obat pada resep ini
+                        </p>
+                        <p className="text-xs text-slate-400 mt-1">
+                          Klik tombol <strong>+ Tambah Baris Obat</strong> atau{' '}
+                          <strong>+ Puyer / Racikan</strong> untuk mulai menambahkan resep.
+                        </p>
+                      </td>
+                    </tr>
+                  ) : (
+                    draftRows.map((row, idx) => {
+                      const isSearchOpen = activeSearchRowIdx === idx && !row.isRacikan;
+                      const filteredMeds = isSearchOpen
+                        ? getFilteredMedicinesForRow(row.name)
+                        : [];
+                      const matchedMed = !row.isRacikan
+                        ? medicines.find(
+                            (m) =>
+                              (row.medicineId && m.id === row.medicineId) ||
+                              m.name.toLowerCase().trim() === (row.name || '').toLowerCase().trim()
+                          )
+                        : undefined;
+
+                      return (
+                        <tr
+                          key={`rx-row-${idx}`}
+                          className={`align-top transition ${
+                            row.isRacikan
+                              ? 'bg-purple-50/40 hover:bg-purple-50/70'
+                              : 'hover:bg-indigo-50/30'
+                          }`}
+                        >
+                          {/* No */}
+                          <td className="py-3.5 px-3 text-center font-mono font-black text-slate-500 pt-5">
+                            {idx + 1}
+                          </td>
+
+                          {/* Kolom Nama Obat dengan Pencarian Otomatis */}
+                          <td className="py-3 px-3.5 relative">
+                            {row.isRacikan ? (
+                              <div className="p-2.5 rounded-xl bg-white border border-purple-200 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-purple-600 text-white">
+                                      {row.racikanType || 'Racikan'}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                                      {row.racikanMethod === 'non-dtd' ? 'Non-DTD' : 'DTD'}
+                                    </span>
+                                    {row.budDate && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-50 text-amber-800 border border-amber-200 font-mono">
+                                        <CalendarClock className="w-3 h-3 text-amber-600" />
+                                        BUD: {formatDateDDMMYYYY(row.budDate)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingRacikanIdx(idx);
+                                      setIsRacikanOpen(true);
+                                    }}
+                                    className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-800 rounded-lg text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer shrink-0"
+                                  >
+                                    <Edit className="w-3 h-3" /> Edit Racikan
+                                  </button>
+                                </div>
+                                <div className="font-extrabold text-slate-900 text-xs">
+                                  {row.name}
+                                </div>
+                                {row.racikanIngredients && row.racikanIngredients.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {row.racikanIngredients.map((ing, ingIdx) => (
+                                      <span
+                                        key={ingIdx}
+                                        className="px-2 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-[10px] font-semibold text-purple-900"
+                                      >
+                                        • {ing.name} ({ing.totalQty} {ing.unit})
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="relative">
+                                <div className="relative flex items-center">
+                                  <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+                                  <input
+                                    ref={(el) => {
+                                      nameInputRefs.current[idx] = el;
+                                    }}
+                                    type="text"
+                                    value={row.name}
+                                    onFocus={() => {
+                                      setActiveSearchRowIdx(idx);
+                                      setHighlightedMedIdx(0);
+                                    }}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      const exactMed = medicines.find(
+                                        (m) => m.name.toLowerCase() === val.trim().toLowerCase()
+                                      );
+                                      handleUpdateRow(idx, {
+                                        name: val,
+                                        medicineId: exactMed ? exactMed.id : '',
+                                        unit: exactMed
+                                          ? exactMed.satuanKecil || exactMed.unit || row.unit
+                                          : row.unit,
+                                        price: exactMed
+                                          ? exactMed.sellPriceKlinik || exactMed.sellPrice || 0
+                                          : row.price
+                                      });
+                                      setActiveSearchRowIdx(idx);
+                                      setHighlightedMedIdx(0);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (!isSearchOpen || filteredMeds.length === 0) return;
+                                      if (e.key === 'ArrowDown') {
+                                        e.preventDefault();
+                                        setHighlightedMedIdx((prev) =>
+                                          prev < filteredMeds.length - 1 ? prev + 1 : 0
+                                        );
+                                      } else if (e.key === 'ArrowUp') {
+                                        e.preventDefault();
+                                        setHighlightedMedIdx((prev) =>
+                                          prev > 0 ? prev - 1 : filteredMeds.length - 1
+                                        );
+                                      } else if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        const picked =
+                                          filteredMeds[highlightedMedIdx] || filteredMeds[0];
+                                        if (picked) {
+                                          handleSelectMedicineForRow(idx, picked);
+                                        }
+                                      } else if (e.key === 'Escape') {
+                                        setActiveSearchRowIdx(null);
+                                      }
+                                    }}
+                                    placeholder="Ketik nama obat, zat aktif, atau kategori..."
+                                    className="w-full pl-9 pr-8 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-2xs"
+                                  />
+                                  {row.name && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        handleUpdateRow(idx, {
+                                          medicineId: '',
+                                          name: '',
+                                          price: 0
+                                        });
+                                        setActiveSearchRowIdx(idx);
+                                        nameInputRefs.current[idx]?.focus();
+                                      }}
+                                      className="absolute right-2.5 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                                      title="Bersihkan nama obat"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                {/* Info obat terpilih di bawah kolom Nama Obat */}
+                                <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
+                                  {matchedMed ? (
+                                    <div className="flex items-center gap-1.5 text-emerald-700 font-bold">
+                                      <MedicineCategorySymbol
+                                        category={matchedMed.category}
+                                        size="sm"
+                                      />
+                                      <span>
+                                        Stok: <strong>{matchedMed.stock}</strong>{' '}
+                                        {matchedMed.satuanKecil || matchedMed.unit}
+                                      </span>
+                                      <span>·</span>
+                                      <span className="font-mono text-indigo-700">
+                                        Rp{' '}
+                                        {(
+                                          matchedMed.sellPriceKlinik ||
+                                          matchedMed.sellPrice ||
+                                          0
+                                        ).toLocaleString('id-ID')}
+                                        /{matchedMed.satuanKecil || matchedMed.unit}
+                                      </span>
+                                    </div>
+                                  ) : row.name.trim() ? (
+                                    <span className="text-amber-700 font-semibold">
+                                      Obat manual / non-katalog (pilih dari daftar untuk sinkron stok)
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">
+                                      Pilih dari dropdown pencarian otomatis
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Autocomplete Dropdown */}
+                                {isSearchOpen && (
+                                  <div className="absolute left-0 right-0 top-[44px] z-50 bg-white border border-indigo-200 rounded-2xl shadow-2xl max-h-64 overflow-y-auto divide-y divide-slate-100">
+                                    {filteredMeds.length === 0 ? (
+                                      <div className="p-3.5 text-xs text-slate-500 text-center">
+                                        Tidak ditemukan obat dengan kata kunci{' '}
+                                        <strong>&ldquo;{row.name}&rdquo;</strong>. Anda tetap
+                                        dapat melanjutkan sebagai obat manual.
+                                      </div>
+                                    ) : (
+                                      filteredMeds.map((m, mIdx) => {
+                                        const isHighlighted = mIdx === highlightedMedIdx;
+                                        const unitDisplay = m.satuanKecil || m.unit || 'Tablet';
+                                        const priceDisplay = m.sellPriceKlinik || m.sellPrice || 0;
+                                        return (
+                                          <button
+                                            key={m.id}
+                                            type="button"
+                                            onMouseDown={(ev) => {
+                                              ev.preventDefault();
+                                              handleSelectMedicineForRow(idx, m);
+                                            }}
+                                            onMouseEnter={() => setHighlightedMedIdx(mIdx)}
+                                            className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition cursor-pointer ${
+                                              isHighlighted
+                                                ? 'bg-indigo-50 text-indigo-950'
+                                                : 'hover:bg-slate-50 text-slate-800'
+                                            }`}
+                                          >
+                                            <div className="min-w-0 flex-1">
+                                              <div className="flex items-center gap-1.5">
+                                                <MedicineCategorySymbol
+                                                  category={m.category}
+                                                  size="sm"
+                                                />
+                                                <p className="font-extrabold text-xs text-slate-900 truncate">
+                                                  {m.name}
+                                                </p>
+                                              </div>
+                                              <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                                                {m.category}
+                                                {m.kelas ? ` · ${m.kelas}` : ''}
+                                                {m.kekuatan ? ` · ${m.kekuatan}` : ''}
+                                              </p>
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                              <span
+                                                className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                                  m.stock <= 0
+                                                    ? 'bg-rose-100 text-rose-700'
+                                                    : m.stock <= m.minStock
+                                                    ? 'bg-amber-100 text-amber-800'
+                                                    : 'bg-emerald-100 text-emerald-800'
+                                                }`}
+                                              >
+                                                Stok: {m.stock} {unitDisplay}
+                                              </span>
+                                              <p className="text-[11px] font-mono font-bold text-indigo-700 mt-0.5">
+                                                Rp {priceDisplay.toLocaleString('id-ID')}
+                                              </p>
+                                            </div>
+                                          </button>
+                                        );
+                                      })
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Kolom QTY & Satuan */}
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                ref={(el) => {
+                                  qtyInputRefs.current[idx] = el;
+                                }}
+                                type="number"
+                                min="1"
+                                value={row.qty > 0 ? row.qty : ''}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  handleUpdateRow(idx, {
+                                    qty: raw === '' ? 0 : Math.max(0, parseInt(raw, 10) || 0)
+                                  });
+                                }}
+                                placeholder="0"
+                                className="w-18 px-2.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-black text-center text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              />
+                              <input
+                                type="text"
+                                value={row.unit}
+                                onChange={(e) =>
+                                  handleUpdateRow(idx, { unit: e.target.value })
+                                }
+                                placeholder="Satuan"
+                                className="w-20 px-2 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              />
+                            </div>
+                            {row.qty > 0 && row.price > 0 && (
+                              <div className="text-[10px] font-mono font-bold text-slate-500 text-center mt-1">
+                                Subtotal: Rp {(row.qty * row.price).toLocaleString('id-ID')}
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Kolom Signa (Aturan Pakai) */}
+                          <td className="py-3 px-3">
+                            <input
+                              type="text"
+                              list="rme-rx-signa-datalist"
+                              value={row.dosage}
+                              onChange={(e) =>
+                                handleUpdateRow(idx, { dosage: e.target.value })
+                              }
+                              placeholder="Contoh: 3x1 Tablet"
+                              className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            />
+                            <div className="flex flex-wrap gap-1 mt-1.5">
+                              {['3x1', '2x1', '1x1'].map((quickSigna) => {
+                                const fullSigna = `${quickSigna} ${row.unit || 'Tablet'}`.trim();
+                                const isActive =
+                                  (row.dosage || '').trim().toLowerCase() ===
+                                  fullSigna.toLowerCase();
+                                return (
+                                  <button
+                                    key={quickSigna}
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateRow(idx, { dosage: fullSigna })
+                                    }
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition cursor-pointer ${
+                                      isActive
+                                        ? 'bg-indigo-600 text-white border-indigo-600'
+                                        : 'bg-slate-100 hover:bg-indigo-50 text-slate-700 border-slate-200'
+                                    }`}
+                                  >
+                                    {quickSigna}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </td>
+
+                          {/* Kolom Waktu Minum */}
+                          <td className="py-3 px-3">
+                            <input
+                              type="text"
+                              list="rme-rx-waktu-minum-datalist"
+                              value={row.waktuMinum || ''}
+                              onChange={(e) =>
+                                handleUpdateRow(idx, { waktuMinum: e.target.value })
+                              }
+                              placeholder="Pilih / ketik waktu minum..."
+                              className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            />
+                            <div className="flex flex-wrap gap-1 mt-1.5">
+                              {[
+                                'Sesudah makan',
+                                'Sebelum makan',
+                                'Malam sebelum tidur',
+                                'Bila perlu'
+                              ].map((quickWaktu) => {
+                                const isActive =
+                                  (row.waktuMinum || '').trim().toLowerCase() ===
+                                  quickWaktu.toLowerCase();
+                                return (
+                                  <button
+                                    key={quickWaktu}
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateRow(idx, {
+                                        waktuMinum: isActive ? '' : quickWaktu
+                                      })
+                                    }
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
+                                      isActive
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-slate-100 hover:bg-emerald-50 text-slate-700 border-slate-200'
+                                    }`}
+                                  >
+                                    {quickWaktu}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </td>
+
+                          {/* Kolom Aksi */}
+                          <td className="py-3 px-3 text-center pt-4">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveRow(idx)}
+                              className="p-2 text-rose-500 hover:bg-rose-50 hover:text-rose-700 rounded-xl transition cursor-pointer"
+                              title="Hapus baris obat ini"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Bottom bar inside table card */}
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 rounded-b-2xl">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAddRow}
+                  className="px-3.5 py-2 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> + Tambah Baris Obat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingRacikanIdx(null);
+                    setIsRacikanOpen(true);
+                  }}
+                  className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FlaskConical className="w-3.5 h-3.5" /> + Puyer / Racikan
+                </button>
+              </div>
+
+              <div className="text-xs text-slate-600 flex items-center gap-3">
+                <span>
+                  Total Item Valid: <strong className="text-slate-900">{validRows.length} Obat</strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Estimasi Subtotal Obat:{' '}
+                  <strong className="font-mono text-indigo-700">
+                    Rp {estimatedTotal.toLocaleString('id-ID')}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <datalist id="rme-rx-signa-datalist">
+            {COMMON_SIGNA_SUGGESTIONS.map((item) => (
+              <option key={item} value={item} />
+            ))}
+          </datalist>
+          <datalist id="rme-rx-waktu-minum-datalist">
+            {COMMON_WAKTU_MINUM_OPTIONS.map((item) => (
+              <option key={item} value={item} />
+            ))}
+          </datalist>
+        </div>
+
+        {/* Footer Modal */}
+        <div className="px-6 py-4 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 text-xs text-slate-600">
+            <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              Perubahan pada <strong>Nama Obat, QTY, Signa, dan Waktu Minum</strong> otomatis
+              memperbaharui format <strong>Etiket Obat</strong> &amp; <strong>Salinan Resep</strong>.
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-extrabold transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmSave}
+              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition flex items-center gap-2 shadow-md shadow-indigo-600/20 cursor-pointer"
+            >
+              <Check className="w-4 h-4" /> Simpan Resep (Rx)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Modal Racikan Terintegrasi */}
+      <RacikanBuilderModal
+        isOpen={isRacikanOpen}
+        onClose={() => {
+          setIsRacikanOpen(false);
+          setEditingRacikanIdx(null);
+        }}
+        medicines={medicines}
+        patientAllergy={patientAllergy}
+        initialItem={
+          editingRacikanIdx !== null ? draftRows[editingRacikanIdx] || null : null
+        }
+        onSaveRacikan={handleSaveRacikanFromModal}
+      />
+    </div>
+  );
+};
+
+interface RmeRxSummarySectionProps {
+  items: PrescriptionItem[];
+  onOpenRxModal: () => void;
+  onOpenRacikanModal?: () => void;
+  onRemoveItem: (index: number) => void;
+  title?: string;
+  subtitle?: string;
+  badgeText?: string;
+}
+
+export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
+  items,
+  onOpenRxModal,
+  onOpenRacikanModal,
+  onRemoveItem,
+  title = 'Resep & Terapi Obat (E-Prescription)',
+  subtitle = 'Gunakan tombol Input Rx untuk membuka form resep tampilan luas (Nama Obat, QTY, Signa, Waktu Minum)',
+  badgeText
+}) => {
+  const normalizedItems = useMemo(
+    () => (items || []).map((item) => normalizePrescriptionItemForRx(item)),
+    [items]
+  );
+
+  const totalCost = useMemo(
+    () =>
+      normalizedItems.reduce(
+        (acc, item) => acc + (Number(item.price) || 0) * (Number(item.qty) || 0),
+        0
+      ),
+    [normalizedItems]
+  );
+
+  return (
+    <div className="space-y-3">
+      {/* Header & Tombol Input Rx */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 bg-indigo-50/70 border border-indigo-200/80 rounded-2xl p-3.5">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-serif font-black text-base shadow-xs shrink-0">
+            R/
+          </div>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h4 className="text-xs sm:text-sm font-black text-slate-900">{title}</h4>
+              {badgeText && (
+                <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full font-extrabold">
+                  {badgeText}
+                </span>
+              )}
+              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">
+                {normalizedItems.length} Item Obat
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 mt-0.5">{subtitle}</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {onOpenRacikanModal && (
+            <button
+              type="button"
+              onClick={onOpenRacikanModal}
+              className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <FlaskConical className="w-3.5 h-3.5" /> + Puyer / Racikan
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenRxModal}
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-sm shadow-indigo-600/20 cursor-pointer"
+          >
+            <Pill className="w-3.5 h-3.5" />
+            <span>
+              {normalizedItems.length > 0
+                ? `Input Rx (${normalizedItems.length} Obat)`
+                : 'Input Rx'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Ringkasan Tabel Resep */}
+      {normalizedItems.length === 0 ? (
+        <div
+          onClick={onOpenRxModal}
+          className="p-6 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 transition cursor-pointer group"
+        >
+          <div className="w-10 h-10 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-serif font-black text-lg mx-auto mb-2 group-hover:scale-105 transition">
+            R/
+          </div>
+          <p className="text-xs font-extrabold text-slate-700">
+            Belum ada item obat yang ditambahkan pada resep
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Klik tombol <strong className="text-indigo-700">Input Rx</strong> untuk membuka form
+            input resep dengan pencarian obat otomatis, QTY, Signa, dan Waktu Minum.
+          </p>
+        </div>
+      ) : (
+        <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  <th className="py-2.5 px-3 w-9 text-center">No</th>
+                  <th className="py-2.5 px-3">Nama Obat</th>
+                  <th className="py-2.5 px-3 text-center w-24">QTY</th>
+                  <th className="py-2.5 px-3 w-44">Signa</th>
+                  <th className="py-2.5 px-3 w-44">Waktu Minum</th>
+                  <th className="py-2.5 px-3 text-right w-28">Subtotal</th>
+                  <th className="py-2.5 px-3 text-center w-20">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {normalizedItems.map((item, idx) => (
+                  <tr
+                    key={`${item.medicineId}-${idx}`}
+                    className={
+                      item.isRacikan
+                        ? 'bg-purple-50/40 hover:bg-purple-50/70'
+                        : 'hover:bg-slate-50'
+                    }
+                  >
+                    <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-400">
+                      {idx + 1}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {item.isRacikan && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-purple-600 text-white">
+                            {item.racikanType || 'Racikan'}
+                          </span>
+                        )}
+                        <span className="font-extrabold text-slate-900">{item.name}</span>
+                        {item.isRacikan && item.budDate && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 font-mono">
+                            BUD: {formatDateDDMMYYYY(item.budDate)}
+                          </span>
+                        )}
+                      </div>
+                      {item.isRacikan &&
+                        item.racikanIngredients &&
+                        item.racikanIngredients.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {item.racikanIngredients.map((ing, i) => (
+                              <span
+                                key={i}
+                                className="px-1.5 py-0.5 rounded bg-white border border-purple-200 text-[10px] font-semibold text-purple-800"
+                              >
+                                • {ing.name} ({ing.totalQty} {ing.unit})
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-mono font-black text-slate-800">
+                      {item.qty} {item.unit}
+                    </td>
+                    <td className="py-2.5 px-3 font-bold text-slate-800">
+                      {item.dosage || <span className="text-slate-400 italic">-</span>}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {item.waktuMinum ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                          <Clock className="w-3 h-3 text-emerald-600" />
+                          {item.waktuMinum}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 italic">-</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold text-indigo-700">
+                      Rp {((Number(item.price) || 0) * (Number(item.qty) || 0)).toLocaleString('id-ID')}
+                    </td>
+                    <td className="py-2.5 px-3 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <button
+                          type="button"
+                          onClick={onOpenRxModal}
+                          className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition cursor-pointer"
+                          title="Edit pada Form Input Rx"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveItem(idx)}
+                          className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                          title="Hapus item obat"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="px-3.5 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              onClick={onOpenRxModal}
+              className="text-indigo-700 hover:text-indigo-900 font-extrabold flex items-center gap-1 cursor-pointer"
+            >
+              <Edit className="w-3.5 h-3.5" /> Buka Form Input Rx untuk tambah / ubah obat
+            </button>
+            <div className="font-bold text-slate-600">
+              Estimasi Total Obat:{' '}
+              <span className="font-mono font-black text-indigo-700">
+                Rp {totalCost.toLocaleString('id-ID')}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

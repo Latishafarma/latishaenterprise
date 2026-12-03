@@ -30,6 +30,7 @@ import {
 } from '../types';
 import { useFacilityProfiles } from '../utils/facilityProfileHelper';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
+import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 
 export interface ManualRmeSubmitResult {
   success: boolean;
@@ -143,6 +144,8 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
 
   // Prescription
   const [presItems, setPresItems] = useState<PrescriptionItem[]>([]);
+  const [isRxInputModalOpen, setIsRxInputModalOpen] = useState(false);
+  const [openRacikanInRxModal, setOpenRacikanInRxModal] = useState(false);
   const [medQuery, setMedQuery] = useState('');
   const deferredMedQuery = useDeferredValue(medQuery);
   const [selectedMedId, setSelectedMedId] = useState('');
@@ -268,19 +271,6 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
     }
     setDoctorId(found.id);
     setDoctorName(found.name);
-    setAssignedStaff((prev) => {
-      const exists = prev.some((s) => s.staffId === found.id || s.staffName === found.name);
-      if (exists) return prev;
-      return [
-        {
-          staffId: found.id,
-          staffName: found.name,
-          role: found.role,
-          fee: staffFeeEnabled ? doctorFee || 20000 : 0
-        },
-        ...prev.filter((s) => s.role !== 'Dokter')
-      ];
-    });
   };
 
   const handleToggleStaff = (staff: Staff) => {
@@ -288,19 +278,10 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
     if (exists) {
       const next = assignedStaff.filter((s) => s.staffId !== staff.id && s.staffName !== staff.name);
       setAssignedStaff(next);
-      if (staff.role === 'Dokter' && doctorName === staff.name) {
-        const remainingDoc = next.find((s) => s.role === 'Dokter');
-        if (remainingDoc) {
-          setDoctorName(remainingDoc.staffName);
-          setDoctorId(remainingDoc.staffId);
-        }
-      }
     } else {
       let fee = staffFeeEnabled ? 5000 : 0;
       if (staff.role === 'Dokter') {
         fee = staffFeeEnabled ? doctorFee || 20000 : 0;
-        setDoctorName(staff.name);
-        setDoctorId(staff.id);
       } else if (isClinicalSupportRole(staff.role)) {
         fee = staffFeeEnabled ? medicalSupportFee || 5000 : 0;
       } else if (staff.role === 'Kasir & Front Office') {
@@ -395,20 +376,8 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
     const effectiveSupportFee = staffFeeEnabled ? Math.max(0, Number(medicalSupportFee) || 0) : 0;
     const effectiveAdminFee = staffFeeEnabled ? Math.max(0, Number(adminFee) || 0) : 0;
 
-    const assignedDoctor = assignedStaff.find((s) => s.role === 'Dokter');
-    const baseAssignedStaff: StaffFeeItem[] =
-      assignedStaff.length > 0
-        ? assignedStaff
-        : [
-            {
-              staffId: doctorId || 'STF-02',
-              staffName: cleanDoctor,
-              role: 'Dokter',
-              fee: effectiveDoctorFee
-            }
-          ];
-
-    const finalAssignedStaff: StaffFeeItem[] = baseAssignedStaff.map((item) => {
+    // Hanya gunakan petugas yang dipilih pada "Petugas Bertugas" (jangan masukkan dokter pemeriksa secara otomatis)
+    const finalAssignedStaff: StaffFeeItem[] = assignedStaff.map((item) => {
       if (!staffFeeEnabled) {
         return { ...item, fee: 0 };
       }
@@ -423,6 +392,10 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
       }
       return item;
     });
+
+    const hasAssignedDoctor = finalAssignedStaff.some((s) => s.role === 'Dokter');
+    const hasAssignedSupport = finalAssignedStaff.some((s) => isClinicalSupportRole(s.role));
+    const hasAssignedAdmin = finalAssignedStaff.some((s) => s.role === 'Kasir & Front Office');
 
     const resolvedVital: VitalSign = {
       td: vital.td.trim() || '-',
@@ -449,8 +422,8 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
       nik: nik.trim(),
       age: Math.min(120, Math.max(0, parseInt(age, 10) || 0)),
       gender,
-      doctorName: assignedDoctor ? assignedDoctor.staffName : cleanDoctor,
-      doctorId: assignedDoctor ? assignedDoctor.staffId : doctorId || 'STF-02',
+      doctorName: cleanDoctor,
+      doctorId: doctorId || 'STF-02',
       vitalSign: resolvedVital,
       soapS: soapS.trim() || '-',
       soapO:
@@ -462,9 +435,9 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
       icdName: joinedNames,
       icdList: effectiveIcds,
       prescription: presItems,
-      doctorFee: effectiveDoctorFee,
-      medicalSupportFee: effectiveSupportFee,
-      adminFee: effectiveAdminFee,
+      doctorFee: hasAssignedDoctor ? effectiveDoctorFee : 0,
+      medicalSupportFee: hasAssignedSupport ? effectiveSupportFee : 0,
+      adminFee: hasAssignedAdmin ? effectiveAdminFee : 0,
       assignedStaff: finalAssignedStaff,
       notes: notes.trim(),
       branchId: currentBranchId || 'BR-01'
@@ -1091,222 +1064,48 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
 
           {/* Section 5: Terapi Obat / Resep (Opsional) */}
           <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-black text-[11px] text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                <Pill className="w-3.5 h-3.5 text-emerald-600" />
-                5. Terapi Obat / Resep (Opsional)
-              </span>
+            <RmeRxSummarySection
+              items={presItems}
+              onOpenRxModal={() => {
+                setOpenRacikanInRxModal(false);
+                setIsRxInputModalOpen(true);
+              }}
+              onOpenRacikanModal={() => {
+                setOpenRacikanInRxModal(true);
+                setIsRxInputModalOpen(true);
+              }}
+              onRemoveItem={handleRemovePresItem}
+              title="5. Terapi Obat / Resep (Opsional)"
+              subtitle="Klik tombol Input Rx untuk membuka form input resep tampilan luas (Nama Obat, QTY, Signa, Waktu Minum)"
+            />
 
-              <div className="flex items-center gap-1.5 flex-1 sm:flex-initial sm:min-w-[340px]">
-                <div ref={medDropdownRef} className="relative flex-1">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={medQuery}
-                    onFocus={() => {
-                      setIsMedDropdownOpen(true);
-                      setHighlightedMedIdx(0);
-                    }}
-                    onChange={(e) => {
-                      setMedQuery(e.target.value);
-                      setSelectedMedId('');
-                      setIsMedDropdownOpen(true);
-                      setHighlightedMedIdx(0);
-                    }}
-                    onKeyDown={(e) => {
-                      if (!isMedDropdownOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-                        setIsMedDropdownOpen(true);
-                        return;
-                      }
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setHighlightedMedIdx((prev) =>
-                          filteredMedOptions.length === 0 ? 0 : (prev + 1) % filteredMedOptions.length
-                        );
-                      } else if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        setHighlightedMedIdx((prev) =>
-                          filteredMedOptions.length === 0
-                            ? 0
-                            : (prev - 1 + filteredMedOptions.length) % filteredMedOptions.length
-                        );
-                      } else if (e.key === 'Enter') {
-                        e.preventDefault();
-                        if (isMedDropdownOpen && !selectedMedId && filteredMedOptions[highlightedMedIdx]) {
-                          const chosen = filteredMedOptions[highlightedMedIdx];
-                          setSelectedMedId(chosen.id);
-                          setMedQuery(
-                            `${chosen.name} (${chosen.satuanKecil || chosen.unit}) - Stok: ${chosen.stock}`
-                          );
-                          setIsMedDropdownOpen(false);
-                        } else if (selectedMedId) {
-                          handleAddMed();
-                        }
-                      } else if (e.key === 'Escape') {
-                        setIsMedDropdownOpen(false);
-                      }
-                    }}
-                    placeholder="-- Cari & Pilih Obat dari Master --"
-                    className="w-full pl-8 pr-12 p-1.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-800 font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
-                  <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
-                    {(medQuery || selectedMedId) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMedQuery('');
-                          setSelectedMedId('');
-                          setIsMedDropdownOpen(true);
-                          setHighlightedMedIdx(0);
-                        }}
-                        className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setIsMedDropdownOpen((prev) => !prev)}
-                      className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
-                    >
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 transition-transform ${isMedDropdownOpen ? 'rotate-180' : ''}`}
-                      />
-                    </button>
-                  </div>
-
-                  {isMedDropdownOpen && (
-                    <div className="absolute left-0 right-0 mt-1 bg-white border border-slate-300 rounded-xl shadow-xl z-40 max-h-52 overflow-y-auto divide-y divide-slate-100">
-                      {filteredMedOptions.length === 0 ? (
-                        <div className="p-3 text-center text-[11px] text-slate-400 italic">
-                          Obat "{medQuery}" tidak ditemukan dalam master obat.
-                        </div>
-                      ) : (
-                        filteredMedOptions.map((m, idx) => {
-                          const unitLabel = m.satuanKecil || m.unit;
-                          const isHighlighted = idx === highlightedMedIdx;
-                          const isSelected = selectedMedId === m.id;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                setSelectedMedId(m.id);
-                                setMedQuery(`${m.name} (${unitLabel}) - Stok: ${m.stock}`);
-                                setIsMedDropdownOpen(false);
-                              }}
-                              onMouseEnter={() => setHighlightedMedIdx(idx)}
-                              className={`w-full text-left px-3 py-2 text-xs transition flex items-center justify-between gap-2 cursor-pointer ${
-                                isSelected
-                                  ? 'bg-emerald-50 text-emerald-950 font-bold'
-                                  : isHighlighted
-                                  ? 'bg-slate-100 text-slate-900'
-                                  : 'bg-white text-slate-800 hover:bg-slate-50'
-                              }`}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="font-bold text-slate-900 truncate">{m.name}</div>
-                                <div className="text-[10px] text-slate-500 truncate">
-                                  {m.kelas ? `${m.kelas} · ` : ''}Satuan: {unitLabel}
-                                </div>
-                              </div>
-                              <span
-                                className={`shrink-0 px-2 py-0.5 rounded-md font-mono text-[10px] font-bold ${
-                                  m.stock > 0
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-rose-100 text-rose-700'
-                                }`}
-                              >
-                                Stok: {m.stock}
-                              </span>
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAddMed}
-                  disabled={!selectedMedId}
-                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 cursor-pointer shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Tambah</span>
-                </button>
-              </div>
-            </div>
-
-            {presItems.length === 0 ? (
-              <p className="text-slate-400 italic text-[11px] text-center py-2">
-                Belum ada item obat ditambahkan (opsional).
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {presItems.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="bg-white p-2.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="flex-1 min-w-[200px]">
-                      <span className="font-bold text-slate-900 block">{item.name}</span>
-                      <span className="text-[10px] text-slate-500 font-mono">
-                        Rp {item.price.toLocaleString('id-ID')} / {item.unit}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <div>
-                        <span className="text-[9px] text-slate-400 block font-bold">Qty:</span>
-                        <input
-                          type="number"
-                          min="1"
-                          placeholder="0"
-                          value={item.qty > 0 ? item.qty : ''}
-                          onChange={(e) =>
-                            handleUpdatePresItem(idx, 'qty', Math.max(0, parseInt(e.target.value, 10) || 0))
-                          }
-                          className="w-16 p-1 border rounded-lg font-mono text-center font-bold"
-                        />
-                      </div>
-
-                      <div className="w-48">
-                        <span className="text-[9px] text-slate-400 block font-bold">Signa / Aturan:</span>
-                        <input
-                          type="text"
-                          value={item.dosage}
-                          onChange={(e) => handleUpdatePresItem(idx, 'dosage', e.target.value)}
-                          className="w-full p-1 border rounded-lg text-[11px]"
-                          placeholder="3x1 Tablet Sesudah Makan"
-                        />
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePresItem(idx)}
-                        className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition mt-3 cursor-pointer"
-                        title="Hapus obat"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-
-                <label className="flex items-center gap-2 pt-1 text-[11px] font-semibold text-emerald-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={dispatchToRxQueue}
-                    onChange={(e) => setDispatchToRxQueue(e.target.checked)}
-                    className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <span>Terbitkan juga daftar obat ini ke Antrean E-Resep Farmasi</span>
-                </label>
-              </div>
+            {presItems.length > 0 && (
+              <label className="flex items-center gap-2 pt-1 text-[11px] font-semibold text-emerald-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dispatchToRxQueue}
+                  onChange={(e) => setDispatchToRxQueue(e.target.checked)}
+                  className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                />
+                <span>Terbitkan juga daftar obat ini ke Antrean E-Resep Farmasi</span>
+              </label>
             )}
           </div>
+
+          <RmeRxInputModal
+            isOpen={isRxInputModalOpen}
+            onClose={() => {
+              setIsRxInputModalOpen(false);
+              setOpenRacikanInRxModal(false);
+            }}
+            items={presItems}
+            onSave={(updatedItems) => setPresItems(updatedItems)}
+            medicines={medicines}
+            patientName={patientName}
+            rmId={rmId}
+            doctorName={doctorName}
+            openRacikanOnMount={openRacikanInRxModal}
+          />
 
           {/* Modal Footer */}
           <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end items-center gap-2 rounded-2xl">

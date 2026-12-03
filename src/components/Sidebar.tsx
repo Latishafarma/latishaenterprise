@@ -45,6 +45,7 @@ interface SidebarProps {
   pendingResepCount: number;
   pendingOnlineCount: number;
   pendingMitraOrdersCount?: number;
+  pendingMitraValidationCount?: number;
   activeRole: string;
   allowedPermissions?: string[];
   staffRoles?: string[];
@@ -59,6 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   pendingResepCount,
   pendingOnlineCount,
   pendingMitraOrdersCount = 0,
+  pendingMitraValidationCount = 0,
   activeRole,
   allowedPermissions,
   staffRoles = [],
@@ -824,14 +826,24 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 {canAccess('setup-mitra') && (
                   <button
                     onClick={() => handleSelectTab('setup-mitra')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors ${
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-medium transition-colors ${
                       activeTab === 'setup-mitra'
                         ? 'bg-slate-800 text-white font-bold'
                         : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                     }`}
                   >
-                    <Handshake className="w-4 h-4 text-emerald-400" />
-                    <span>Mitra (Fasilitas Kesehatan)</span>
+                    <span className="flex items-center gap-2.5">
+                      <Handshake className="w-4 h-4 text-emerald-400" />
+                      <span>Mitra (Fasilitas Kesehatan)</span>
+                    </span>
+                    {pendingMitraValidationCount > 0 && (
+                      <span
+                        className="bg-amber-500 text-slate-950 text-[10px] px-1.5 py-0.2 rounded-full font-black font-mono tabular-nums"
+                        title={`${pendingMitraValidationCount} mitra baru menunggu validasi`}
+                      >
+                        {pendingMitraValidationCount}
+                      </span>
+                    )}
                   </button>
                 )}
 

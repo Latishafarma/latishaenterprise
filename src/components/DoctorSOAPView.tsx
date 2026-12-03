@@ -58,6 +58,7 @@ import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import { openPrintWindow } from '../utils/printHelper';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { RacikanBuilderModal } from './RacikanBuilderModal';
+import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 import { resolveSafePatientAge, resolveValidNik } from '../utils/patientHelper';
 
 const DOCTOR_RME_DRAFTS_KEY = 'latisha_doctor_rme_drafts_v1';
@@ -140,29 +141,8 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     queue.find((q) => q.status === 'Diperiksa')?.nomor || queue[0]?.nomor || ''
   );
 
-  // Multi-select Petugas (Data Pegawai) state
-  const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>(() => {
-    // Default pre-select doctor and available nurse/midwife if any
-    const docStaff = staffList.find((s) => s.role === 'Dokter' || s.name.toLowerCase().includes('dr.'));
-    const nurseStaff = staffList.find((s) => isClinicalSupportRole(s.role));
-    const initial: string[] = [];
-    if (docStaff) initial.push(docStaff.id);
-    else if (staffList.length > 0) initial.push(staffList[0].id);
-    if (nurseStaff && !initial.includes(nurseStaff.id)) initial.push(nurseStaff.id);
-    return initial;
-  });
-
-  useEffect(() => {
-    if (selectedStaffIds.length === 0 && staffList.length > 0) {
-      const docStaff = staffList.find((s) => s.role === 'Dokter' || s.name.toLowerCase().includes('dr.'));
-      const nurseStaff = staffList.find((s) => isClinicalSupportRole(s.role));
-      const initial: string[] = [];
-      if (docStaff) initial.push(docStaff.id);
-      else initial.push(staffList[0].id);
-      if (nurseStaff && !initial.includes(nurseStaff.id)) initial.push(nurseStaff.id);
-      setSelectedStaffIds(initial);
-    }
-  }, [staffList]);
+  // Multi-select Petugas Bertugas (hanya petugas yang dipilih yang dicatat jasanya)
+  const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
 
   // Helper to calculate fee rate per staff role based on feeConfig
   const getStaffFee = (staff: Staff): number => {
@@ -313,6 +293,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   const [soapP, setSoapP] = useState('');
   const [showTemplateModal, setShowTemplateModal] = useState(false);
   const [selectedIcds, setSelectedIcds] = useState<ICD10Item[]>([]);
+  const [isRxInputModalOpen, setIsRxInputModalOpen] = useState(false);
 
   // Standard clinical presets for quick SOAP editing
   const SOAP_TEMPLATES = [
@@ -415,9 +396,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       setSoapP(savedDraft.soapP || '');
       setSelectedIcds(Array.isArray(savedDraft.selectedIcds) ? savedDraft.selectedIcds : []);
       setPresItems(Array.isArray(savedDraft.presItems) ? savedDraft.presItems : []);
-      if (Array.isArray(savedDraft.selectedStaffIds) && savedDraft.selectedStaffIds.length > 0) {
-        setSelectedStaffIds(savedDraft.selectedStaffIds);
-      }
+      setSelectedStaffIds(Array.isArray(savedDraft.selectedStaffIds) ? savedDraft.selectedStaffIds : []);
     } else {
       const initialTd = currentPatient.vital.td ?? '';
       setEditedVital({
@@ -435,6 +414,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       setSoapP('');
       setSelectedIcds([]);
       setPresItems([]);
+      setSelectedStaffIds([]);
     }
 
     setIcdSearch('');
@@ -834,17 +814,16 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       icdName: joinedNames,
       icdList: effectiveIcds,
       prescription: presItems,
-      doctorFee: activeDoctor.feePerPatient || 20000,
-      medicalSupportFee: 5000,
-      adminFee: 1000,
-      assignedStaff: assignedStaffItems.length > 0 ? assignedStaffItems : [
-        {
-          staffId: staffList.find((s) => s.role === 'Dokter' || s.name === activeDoctor.name)?.id || 'STF-02',
-          staffName: activeDoctor.name || 'dr. Anis Prima Dewi',
-          role: 'Dokter',
-          fee: activeDoctor.feePerPatient || (feeConfig?.doctorFee || 20000)
-        }
-      ],
+      doctorFee: assignedStaffItems.some((s) => s.role === 'Dokter')
+        ? activeDoctor.feePerPatient || (feeConfig?.doctorFee ?? 20000)
+        : 0,
+      medicalSupportFee: assignedStaffItems.some((s) => isClinicalSupportRole(s.role))
+        ? feeConfig?.medicalSupportFee ?? 5000
+        : 0,
+      adminFee: assignedStaffItems.some((s) => s.role === 'Kasir & Front Office')
+        ? feeConfig?.adminFee ?? 1000
+        : 0,
+      assignedStaff: assignedStaffItems,
       branchId: 'BR-01'
     };
 
@@ -891,6 +870,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     setIcdSearch('');
     setMedSearch('');
     setPresItems([]);
+    setSelectedStaffIds([]);
     setShowIcdDropdown(false);
     setShowMedDropdown(false);
     setIsEditingVital(false);
@@ -1856,188 +1836,30 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
 
             {/* Digital E-Prescribing Section */}
             <div className="pt-3 border-t border-slate-200 space-y-3">
-              <div className="flex flex-wrap justify-between items-center gap-2">
-                <div className="flex items-center gap-2">
-                  <Pill className="w-4 h-4 text-sky-600" />
-                  <h4 className="font-extrabold text-xs text-slate-800 uppercase tracking-wide">
-                    Resep Obat Elektronik (E-Prescription Terpadu)
-                  </h4>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingRacikanIdx(null);
-                    setShowRacikanModal(true);
-                  }}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer active:scale-95"
-                >
-                  <FlaskConical className="w-3.5 h-3.5" />
-                  <span>+ Puyer / Racikan</span>
-                </button>
-              </div>
-
-              {/* Medicine Autocomplete Search */}
-              <div className="relative">
-                <input
-                  type="text"
-                  placeholder="Cari obat dari stok apotek (ketik nama obat)..."
-                  value={medSearch}
-                  onChange={(e) => {
-                    setMedSearch(e.target.value);
-                    setShowMedDropdown(true);
-                  }}
-                  onFocus={() => setShowMedDropdown(true)}
-                  className="w-full p-2.5 border border-slate-300 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-sky-500 outline-none"
-                />
-
-                {showMedDropdown && filteredMeds.length > 0 && (
-                  <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-56 overflow-y-auto divide-y">
-                    {filteredMeds.map((med) => (
-                      <div
-                        key={med.id}
-                        onClick={() => handleAddMedToPrescription(med)}
-                        className="p-2.5 hover:bg-sky-50 cursor-pointer text-xs transition-colors flex justify-between items-center"
-                      >
-                        <div>
-                          <strong className="text-slate-800 block">{med.name}</strong>
-                          <span className="text-[10px] text-slate-500 inline-flex items-center gap-1.5 mt-0.5">
-                            <MedicineCategorySymbol category={med.category} size="xs" />
-                            <span>
-                              Stok: <strong className="text-emerald-700">{med.stock} {med.satuanKecil || med.unit}</strong>
-                            </span>
-                          </span>
-                        </div>
-                        <span className="font-mono font-bold text-sky-700">
-                          Rp {(med.sellPriceKlinik || med.sellPrice).toLocaleString('id-ID')}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Prescription Items Table */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-slate-100 font-bold text-slate-600 uppercase text-[10px]">
-                    <tr>
-                      <th className="p-2.5">Nama Obat</th>
-                      <th className="p-2.5 w-20 text-center">Jumlah</th>
-                      <th className="p-2.5">Signa / Aturan Minum</th>
-                      <th className="p-2.5 w-12 text-center">#</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                    {presItems.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="p-4 text-center text-slate-400 italic">
-                          Belum ada obat yang dimasukkan ke dalam resep.
-                        </td>
-                      </tr>
-                    ) : (
-                      presItems.map((item, idx) => (
-                        <tr key={idx} className="hover:bg-slate-50">
-                          <td className="p-2.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {item.isRacikan && (
-                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-black text-[9px] uppercase">
-                                  {item.racikanType || 'Racikan'}
-                                </span>
-                              )}
-                              {item.isRacikan && item.budDate && (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-mono font-bold text-[9px]">
-                                  BUD: {formatDateDDMMYYYY(item.budDate)}
-                                </span>
-                              )}
-                              <strong className="text-slate-900">
-                                {item.isRacikan ? item.racikanName || item.name : item.name}
-                              </strong>
-                            </div>
-                            {item.isRacikan && item.racikanIngredients && item.racikanIngredients.length > 0 && (
-                              <ul className="mt-1 space-y-0.5 pl-2 border-l-2 border-indigo-200 text-[10px] text-slate-600">
-                                {item.racikanIngredients.map((ing, i) => (
-                                  <li key={`${ing.medicineId}-${i}`}>
-                                    {ing.name}:{' '}
-                                    <strong className="font-mono text-slate-800">
-                                      {ing.totalQty} {ing.unit}
-                                    </strong>
-                                    {item.racikanMethod === 'dtd' && ing.qtyPerDose
-                                      ? ` (${ing.qtyPerDose}/${item.unit})`
-                                      : ''}
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                            {item.notes && (
-                              <span className="text-[10px] text-indigo-700 italic block mt-0.5">
-                                {item.notes}
-                              </span>
-                            )}
-                            <span className="text-[10px] text-slate-500 font-mono block mt-0.5">
-                              @ Rp {item.price.toLocaleString('id-ID')} / {item.unit}
-                            </span>
-                          </td>
-                          <td className="p-2.5 text-center">
-                            <input
-                              type="number"
-                              min={1}
-                              value={item.qty > 0 ? item.qty : ''}
-                              onChange={(e) => {
-                                const raw = e.target.value.trim();
-                                const val = raw === '' ? 0 : Math.max(0, parseInt(raw, 10) || 0);
-                                setPresItems((prev) =>
-                                  prev.map((it, i) => (i === idx ? { ...it, qty: val } : it))
-                                );
-                              }}
-                              className="w-14 p-1 border rounded font-mono font-bold text-center bg-white"
-                            />
-                            <span className="text-[10px] text-slate-500 block mt-0.5">{item.unit}</span>
-                          </td>
-                          <td className="p-2.5">
-                            <input
-                              type="text"
-                              value={item.dosage}
-                              placeholder="Isi signa / aturan minum..."
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setPresItems((prev) =>
-                                  prev.map((it, i) => (i === idx ? { ...it, dosage: val } : it))
-                                );
-                              }}
-                              className="w-full p-1 border rounded bg-white text-xs font-semibold placeholder:text-slate-300 placeholder:font-normal"
-                            />
-                          </td>
-                          <td className="p-2.5 text-center">
-                            <div className="inline-flex items-center gap-1">
-                              {item.isRacikan && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingRacikanIdx(idx);
-                                    setShowRacikanModal(true);
-                                  }}
-                                  title="Edit Komposisi Racikan"
-                                  className="p-1 text-indigo-500 hover:text-indigo-700 transition cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleRemovePresItem(idx)}
-                                className="p-1 text-slate-400 hover:text-rose-600 transition cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+              <RmeRxSummarySection
+                items={presItems}
+                onOpenRxModal={() => setIsRxInputModalOpen(true)}
+                onOpenRacikanModal={() => {
+                  setEditingRacikanIdx(null);
+                  setShowRacikanModal(true);
+                }}
+                onRemoveItem={handleRemovePresItem}
+                title="Resep Obat Elektronik (E-Prescription Terpadu)"
+                subtitle="Klik tombol Input Rx untuk membuka form input resep tampilan luas (Nama Obat, QTY, Signa, Waktu Minum)"
+              />
             </div>
+
+            <RmeRxInputModal
+              isOpen={isRxInputModalOpen}
+              onClose={() => setIsRxInputModalOpen(false)}
+              items={presItems}
+              onSave={(updatedItems) => setPresItems(updatedItems)}
+              medicines={medicines}
+              patientName={currentPatient.name}
+              rmId={currentPatient.rmId}
+              doctorName={activeDoctor.name}
+              patientAllergy={patientAllergy}
+            />
 
             {/* Action Buttons: Simpan RME (Sementara) & Terbitkan E-Resep (Selesai) */}
             <div className="pt-3 border-t border-slate-200 flex flex-wrap justify-end items-center gap-3">

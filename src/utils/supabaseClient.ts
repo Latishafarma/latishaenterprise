@@ -7976,7 +7976,37 @@ const ALLOWED_MITRA_CATEGORIES: NonNullable<Mitra['category']>[] = [
   'Lainnya'
 ];
 
+const MITRA_META_START = '<!--MITRA_META:';
+const MITRA_META_END = '-->';
+
+function extractCleanAddressAndMeta(rawAlamat: string): {
+  cleanAddress: string;
+  meta: Record<string, any>;
+} {
+  const str = String(rawAlamat || '');
+  const idx = str.indexOf(MITRA_META_START);
+  if (idx === -1) {
+    return { cleanAddress: str.trim(), meta: {} };
+  }
+  const cleanAddress = str.slice(0, idx).trim();
+  const endIdx = str.indexOf(MITRA_META_END, idx + MITRA_META_START.length);
+  const jsonPart =
+    endIdx !== -1
+      ? str.slice(idx + MITRA_META_START.length, endIdx)
+      : str.slice(idx + MITRA_META_START.length);
+  try {
+    const parsed = JSON.parse(jsonPart);
+    return {
+      cleanAddress,
+      meta: parsed && typeof parsed === 'object' ? parsed : {}
+    };
+  } catch {
+    return { cleanAddress, meta: {} };
+  }
+}
+
 export function mitraToSupabaseRow(m: Mitra): Record<string, any> {
+  const { cleanAddress } = extractCleanAddressAndMeta(m.address || '');
   return {
     id: m.id,
     nama_faskes: (m.name || '').trim(),
@@ -7986,7 +8016,12 @@ export function mitraToSupabaseRow(m: Mitra): Record<string, any> {
     license_file_name: m.licenseFileName || null,
     license_file_type: m.licenseFileType || null,
     license_uploaded_at: m.licenseUploadedAt || null,
-    alamat: (m.address || '').trim(),
+    validation_status: m.validationStatus || 'Tervalidasi',
+    registration_source: m.registrationSource || 'ADMIN',
+    validated_at: m.validatedAt || null,
+    validated_by: m.validatedBy || null,
+    rejection_reason: m.rejectionReason || null,
+    alamat: cleanAddress,
     kategori: m.category || 'Klinik Pratama',
     pic_nama: (m.picName || '').trim(),
     created_date: m.createdAt || new Date().toISOString().split('T')[0],
@@ -7996,13 +8031,37 @@ export function mitraToSupabaseRow(m: Mitra): Record<string, any> {
 
 function stripMitraLicenseFileColumns(row: Record<string, any>): Record<string, any> {
   const {
-    license_file_url: _u,
-    license_file_name: _n,
-    license_file_type: _t,
-    license_uploaded_at: _a,
+    license_file_url,
+    license_file_name,
+    license_file_type,
+    license_uploaded_at,
+    validation_status,
+    registration_source,
+    validated_at,
+    validated_by,
+    rejection_reason,
     ...rest
   } = row;
-  return rest;
+
+  const { cleanAddress } = extractCleanAddressAndMeta(rest.alamat || '');
+  const metaPayload: Record<string, any> = {};
+  if (license_file_url) metaPayload.licenseFileUrl = license_file_url;
+  if (license_file_name) metaPayload.licenseFileName = license_file_name;
+  if (license_file_type) metaPayload.licenseFileType = license_file_type;
+  if (license_uploaded_at) metaPayload.licenseUploadedAt = license_uploaded_at;
+  if (validation_status) metaPayload.validationStatus = validation_status;
+  if (registration_source) metaPayload.registrationSource = registration_source;
+  if (validated_at) metaPayload.validatedAt = validated_at;
+  if (validated_by) metaPayload.validatedBy = validated_by;
+  if (rejection_reason) metaPayload.rejectionReason = rejection_reason;
+
+  const hasMeta = Object.keys(metaPayload).length > 0;
+  return {
+    ...rest,
+    alamat: hasMeta
+      ? `${cleanAddress}\n${MITRA_META_START}${JSON.stringify(metaPayload)}${MITRA_META_END}`
+      : cleanAddress
+  };
 }
 
 export function supabaseRowToMitra(row: Record<string, any>): Mitra {
@@ -8034,27 +8093,76 @@ export function supabaseRowToMitra(row: Record<string, any>): Mitra {
     ? rawCreated.slice(0, 10)
     : rawCreated;
 
+  const rawAlamat = String(pick('alamat', 'address', 'mitra_address') || '');
+  const { cleanAddress, meta } = extractCleanAddressAndMeta(rawAlamat);
+
+  const rawValStatus = String(
+    pick('validation_status', 'status_validasi') || meta.validationStatus || ''
+  ).trim();
+  const resolvedValidationStatus: Mitra['validationStatus'] =
+    rawValStatus === 'Pending' || rawValStatus === 'Ditolak' || rawValStatus === 'Tervalidasi'
+      ? rawValStatus
+      : 'Tervalidasi';
+
+  const rawRegSource = String(
+    pick('registration_source', 'sumber_pendaftaran') || meta.registrationSource || ''
+  ).trim();
+  const resolvedRegistrationSource: Mitra['registrationSource'] =
+    rawRegSource === 'PORTAL_MITRA' ? 'PORTAL_MITRA' : 'ADMIN';
+
   return {
     id: String(pick('id', 'mitra_id', 'kode_mitra') || `MTR-${Date.now().toString().slice(-4)}`),
     name: String(pick('nama_faskes', 'name', 'mitra_name', 'nama_mitra') || 'Mitra Tanpa Nama'),
     phone: String(pick('no_telepon', 'phone', 'no_tlp', 'no_hp', 'telepon', 'mitra_phone') || ''),
     licenseNo: String(pick('no_izin', 'license_no', 'licenseno', 'nomor_izin', 'sip_klinik') || ''),
-    licenseFileUrl: pick('license_file_url', 'file_izin_url', 'dokumen_izin_url')
-      ? String(pick('license_file_url', 'file_izin_url', 'dokumen_izin_url'))
-      : undefined,
-    licenseFileName: pick('license_file_name', 'file_izin_nama', 'dokumen_izin_nama')
-      ? String(pick('license_file_name', 'file_izin_nama', 'dokumen_izin_nama'))
-      : undefined,
-    licenseFileType: pick('license_file_type', 'file_izin_tipe', 'dokumen_izin_tipe')
-      ? String(pick('license_file_type', 'file_izin_tipe', 'dokumen_izin_tipe'))
-      : undefined,
-    licenseUploadedAt: pick('license_uploaded_at', 'file_izin_uploaded_at')
-      ? String(pick('license_uploaded_at', 'file_izin_uploaded_at'))
-      : undefined,
-    address: String(pick('alamat', 'address', 'mitra_address') || ''),
+    licenseFileUrl:
+      pick('license_file_url', 'file_izin_url', 'dokumen_izin_url')
+        ? String(pick('license_file_url', 'file_izin_url', 'dokumen_izin_url'))
+        : meta.licenseFileUrl
+        ? String(meta.licenseFileUrl)
+        : undefined,
+    licenseFileName:
+      pick('license_file_name', 'file_izin_nama', 'dokumen_izin_nama')
+        ? String(pick('license_file_name', 'file_izin_nama', 'dokumen_izin_nama'))
+        : meta.licenseFileName
+        ? String(meta.licenseFileName)
+        : undefined,
+    licenseFileType:
+      pick('license_file_type', 'file_izin_tipe', 'dokumen_izin_tipe')
+        ? String(pick('license_file_type', 'file_izin_tipe', 'dokumen_izin_tipe'))
+        : meta.licenseFileType
+        ? String(meta.licenseFileType)
+        : undefined,
+    licenseUploadedAt:
+      pick('license_uploaded_at', 'file_izin_uploaded_at')
+        ? String(pick('license_uploaded_at', 'file_izin_uploaded_at'))
+        : meta.licenseUploadedAt
+        ? String(meta.licenseUploadedAt)
+        : undefined,
+    address: cleanAddress,
     category: resolvedCategory,
     picName: String(pick('pic_nama', 'pic_name', 'picname', 'penanggung_jawab') || ''),
-    createdAt
+    createdAt,
+    validationStatus: resolvedValidationStatus,
+    registrationSource: resolvedRegistrationSource,
+    validatedAt:
+      pick('validated_at', 'tanggal_validasi')
+        ? String(pick('validated_at', 'tanggal_validasi'))
+        : meta.validatedAt
+        ? String(meta.validatedAt)
+        : undefined,
+    validatedBy:
+      pick('validated_by', 'divalidasi_oleh')
+        ? String(pick('validated_by', 'divalidasi_oleh'))
+        : meta.validatedBy
+        ? String(meta.validatedBy)
+        : undefined,
+    rejectionReason:
+      pick('rejection_reason', 'alasan_penolakan')
+        ? String(pick('rejection_reason', 'alasan_penolakan'))
+        : meta.rejectionReason
+        ? String(meta.rejectionReason)
+        : undefined
   };
 }
 
@@ -8244,6 +8352,10 @@ export async function syncMitraToSupabase(
       if (
         msgLower.includes('license_file') ||
         msgLower.includes('license_uploaded_at') ||
+        msgLower.includes('validation_status') ||
+        msgLower.includes('registration_source') ||
+        msgLower.includes('validated_') ||
+        msgLower.includes('rejection_reason') ||
         error.code === 'PGRST204' ||
         error.code === '42703'
       ) {
@@ -8317,6 +8429,10 @@ export async function seedMitraToSupabase(
       if (
         msgLower.includes('license_file') ||
         msgLower.includes('license_uploaded_at') ||
+        msgLower.includes('validation_status') ||
+        msgLower.includes('registration_source') ||
+        msgLower.includes('validated_') ||
+        msgLower.includes('rejection_reason') ||
         error.code === 'PGRST204' ||
         error.code === '42703'
       ) {
@@ -8421,6 +8537,11 @@ CREATE TABLE IF NOT EXISTS mitra (
   license_file_name VARCHAR(255),
   license_file_type VARCHAR(100),
   license_uploaded_at TIMESTAMPTZ,
+  validation_status VARCHAR(50) DEFAULT 'Tervalidasi',
+  registration_source VARCHAR(50) DEFAULT 'ADMIN',
+  validated_at TIMESTAMPTZ,
+  validated_by VARCHAR(150),
+  rejection_reason TEXT,
   alamat TEXT NOT NULL,
   kategori VARCHAR(100) DEFAULT 'Klinik Pratama',
   pic_nama VARCHAR(255),
@@ -8434,6 +8555,11 @@ ALTER TABLE mitra ADD COLUMN IF NOT EXISTS license_file_url TEXT;
 ALTER TABLE mitra ADD COLUMN IF NOT EXISTS license_file_name VARCHAR(255);
 ALTER TABLE mitra ADD COLUMN IF NOT EXISTS license_file_type VARCHAR(100);
 ALTER TABLE mitra ADD COLUMN IF NOT EXISTS license_uploaded_at TIMESTAMPTZ;
+ALTER TABLE mitra ADD COLUMN IF NOT EXISTS validation_status VARCHAR(50) DEFAULT 'Tervalidasi';
+ALTER TABLE mitra ADD COLUMN IF NOT EXISTS registration_source VARCHAR(50) DEFAULT 'ADMIN';
+ALTER TABLE mitra ADD COLUMN IF NOT EXISTS validated_at TIMESTAMPTZ;
+ALTER TABLE mitra ADD COLUMN IF NOT EXISTS validated_by VARCHAR(150);
+ALTER TABLE mitra ADD COLUMN IF NOT EXISTS rejection_reason TEXT;
 ALTER TABLE mitra ADD COLUMN IF NOT EXISTS kategori VARCHAR(100) DEFAULT 'Klinik Pratama';
 ALTER TABLE mitra ADD COLUMN IF NOT EXISTS pic_nama VARCHAR(255);
 ALTER TABLE mitra ADD COLUMN IF NOT EXISTS created_date VARCHAR(30);
@@ -8441,6 +8567,7 @@ ALTER TABLE mitra ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 CREATE INDEX IF NOT EXISTS idx_mitra_nama_faskes ON mitra (nama_faskes);
 CREATE INDEX IF NOT EXISTS idx_mitra_kategori ON mitra (kategori);
+CREATE INDEX IF NOT EXISTS idx_mitra_validation_status ON mitra (validation_status);
 CREATE INDEX IF NOT EXISTS idx_mitra_updated ON mitra (updated_at DESC);
 
 ALTER TABLE mitra REPLICA IDENTITY FULL;

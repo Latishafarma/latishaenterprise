@@ -14,7 +14,8 @@ import {
   Menu,
   X,
   Bell,
-  Sparkles
+  Sparkles,
+  Handshake
 } from 'lucide-react';
 import { Branch, Staff, StaffRole, getStaffActiveRoles, isOwnerAdminRole } from '../types';
 
@@ -39,6 +40,8 @@ interface HeaderProps {
   onNavigateToPriorityOpname?: () => void;
   pendingStaffValidationCount?: number;
   onOpenStaffValidation?: () => void;
+  pendingMitraValidationCount?: number;
+  onNavigateToMitraValidation?: () => void;
   isDemoMode?: boolean;
   onResetDemo?: () => void;
   onExitDemo?: () => void;
@@ -72,6 +75,8 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   onNavigateToPriorityOpname,
   pendingStaffValidationCount = 0,
   onOpenStaffValidation,
+  pendingMitraValidationCount = 0,
+  onNavigateToMitraValidation,
   isDemoMode = false,
   onResetDemo,
   onExitDemo,
@@ -270,6 +275,20 @@ export const Header: React.FC<HeaderProps> = React.memo(({
             <span className="hidden sm:inline">Validasi Pegawai</span>
             <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
               {pendingStaffValidationCount}
+            </span>
+          </button>
+        )}
+        {pendingMitraValidationCount > 0 && (hasSuperAdminRole || canAccess('setup-mitra')) && onNavigateToMitraValidation && (
+          <button
+            type="button"
+            onClick={onNavigateToMitraValidation}
+            title={`${pendingMitraValidationCount} faskes mitra baru mendaftar via Portal Mitra dan menunggu pemeriksaan file izin & validasi`}
+            className="flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold bg-emerald-100 hover:bg-emerald-200 text-emerald-950 border border-emerald-400 transition-all shadow-xs cursor-pointer whitespace-nowrap"
+          >
+            <Handshake className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span className="hidden sm:inline">Validasi Mitra</span>
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black leading-none">
+              {pendingMitraValidationCount}
             </span>
           </button>
         )}

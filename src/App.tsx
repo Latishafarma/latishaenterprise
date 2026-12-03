@@ -67,10 +67,11 @@ import {
   saveLocalMedicineInitialStockMeta
 } from './utils/initialStockMeta';
 import {
-  getMedicineMasterHppBesar,
+   getMedicineMasterHppBesar,
   isOpnameRecordApproved,
   reconcilePendingItemAgainstLiveMedicine
 } from './utils/opnameVerificationHelper';
+import { syncStoredMedicationLabelWithPrescription } from './utils/medicationLabelHelper';
 
 import {
   Branch,
@@ -529,7 +530,7 @@ import {
   PORTAL_ACTIVITY_CHANNEL_NAME,
   PORTAL_ACTIVITY_STORAGE_KEY
 } from './utils/portalActivityLogger';
-import { Lock, ShieldCheck, KeyRound, IdCard, User, AlertCircle, AlertTriangle, ArrowRight, ClipboardCheck, CheckCircle, Globe, Store, FlaskConical, RotateCcw, Copy, Check, LogOut, Sparkles, Siren, Volume2, VolumeX, Eye, FolderArchive, X, QrCode, LogIn, UserPlus, ExternalLink, Bell, Clock } from 'lucide-react';
+import { Lock, ShieldCheck, KeyRound, IdCard, User, AlertCircle, AlertTriangle, ArrowRight, ClipboardCheck, CheckCircle, Globe, Store, FlaskConical, RotateCcw, Copy, Check, LogOut, Sparkles, Siren, Volume2, VolumeX, Eye, FolderArchive, X, QrCode, LogIn, UserPlus, ExternalLink, Bell, Clock, Handshake } from 'lucide-react';
 import {
   RBAC_BROADCAST_CHANNEL_BASE,
   ROLE_PERMISSIONS_UPDATED_EVENT,
@@ -543,6 +544,7 @@ import {
   saveStaffListLocally
 } from './utils/staffRegistrationHelper';
 import { buildPortalUrl } from './utils/portalUrlHelper';
+import { cacheMitraLicenseFile, getCachedMitraLicenseFile } from './utils/mitraLicenseFile';
 
 const stripTitles = (name: string): string => {
   return name
@@ -2475,10 +2477,31 @@ export default function App() {
       const msg = event.data;
       if (!msg) return;
       if ((msg.type === 'MITRA_ADD' || msg.type === 'MITRA_UPDATE') && msg.mitra) {
+        const incoming: Mitra = msg.mitra;
+        if (incoming.id && incoming.licenseFileUrl) {
+          cacheMitraLicenseFile(incoming.id, {
+            dataUrl: incoming.licenseFileUrl,
+            fileName: incoming.licenseFileName || 'izin-fasilitas',
+            fileType: incoming.licenseFileType || '',
+            uploadedAt: incoming.licenseUploadedAt || new Date().toISOString()
+          });
+        }
         setMitraList((prev) => {
-          const exists = prev.some((m) => m.id === msg.mitra.id);
-          if (exists) return prev.map((m) => (m.id === msg.mitra.id ? msg.mitra : m));
-          return [msg.mitra, ...prev];
+          const existing = prev.find((m) => m.id === incoming.id);
+          const cached = getCachedMitraLicenseFile(incoming.id);
+          const merged: Mitra = {
+            ...existing,
+            ...incoming,
+            licenseFileUrl: incoming.licenseFileUrl || existing?.licenseFileUrl || cached?.dataUrl,
+            licenseFileName: incoming.licenseFileName || existing?.licenseFileName || cached?.fileName,
+            licenseFileType: incoming.licenseFileType || existing?.licenseFileType || cached?.fileType,
+            licenseUploadedAt: incoming.licenseUploadedAt || existing?.licenseUploadedAt || cached?.uploadedAt
+          };
+          const next = existing
+            ? prev.map((m) => (m.id === incoming.id ? merged : m))
+            : [merged, ...prev];
+          persistMitraListNow(next);
+          return next;
         });
       } else if (msg.type === 'MITRA_DELETE' && msg.id) {
         setMitraList((prev) => prev.filter((m) => m.id !== msg.id));
@@ -4983,12 +5006,30 @@ export default function App() {
         remoteClean.forEach((m) => {
           const cleanId = String(m.id).trim();
           const localMatch = localMitraMap.get(cleanId);
+          const cached = getCachedMitraLicenseFile(cleanId);
+          const resolvedUrl = m.licenseFileUrl || localMatch?.licenseFileUrl || cached?.dataUrl;
+          const resolvedName = m.licenseFileName || localMatch?.licenseFileName || cached?.fileName;
+          const resolvedType = m.licenseFileType || localMatch?.licenseFileType || cached?.fileType;
+          const resolvedUploadedAt = m.licenseUploadedAt || localMatch?.licenseUploadedAt || cached?.uploadedAt;
+          if (resolvedUrl) {
+            cacheMitraLicenseFile(cleanId, {
+              dataUrl: resolvedUrl,
+              fileName: resolvedName || 'izin-fasilitas',
+              fileType: resolvedType || '',
+              uploadedAt: resolvedUploadedAt || new Date().toISOString()
+            });
+          }
           map.set(cleanId, {
             ...m,
-            licenseFileUrl: m.licenseFileUrl || localMatch?.licenseFileUrl,
-            licenseFileName: m.licenseFileName || localMatch?.licenseFileName,
-            licenseFileType: m.licenseFileType || localMatch?.licenseFileType,
-            licenseUploadedAt: m.licenseUploadedAt || localMatch?.licenseUploadedAt
+            licenseFileUrl: resolvedUrl,
+            licenseFileName: resolvedName,
+            licenseFileType: resolvedType,
+            licenseUploadedAt: resolvedUploadedAt,
+            validationStatus: m.validationStatus || localMatch?.validationStatus,
+            registrationSource: m.registrationSource || localMatch?.registrationSource,
+            validatedAt: m.validatedAt || localMatch?.validatedAt,
+            validatedBy: m.validatedBy || localMatch?.validatedBy,
+            rejectionReason: m.rejectionReason ?? localMatch?.rejectionReason
           });
         });
         localToUpload.forEach((m) => {
@@ -5006,14 +5047,29 @@ export default function App() {
         (newMitra) => {
           if (!newMitra?.id || ['MTR-001', 'MTR-002', 'MTR-003'].includes(newMitra.id)) return;
           if (getDeletedIdsSet('mitra').has(newMitra.id)) return;
+          if (newMitra.licenseFileUrl) {
+            cacheMitraLicenseFile(newMitra.id, {
+              dataUrl: newMitra.licenseFileUrl,
+              fileName: newMitra.licenseFileName || 'izin-fasilitas',
+              fileType: newMitra.licenseFileType || '',
+              uploadedAt: newMitra.licenseUploadedAt || new Date().toISOString()
+            });
+          }
           setMitraList((prev) => {
             const existing = prev.find((m) => m.id === newMitra.id);
+            const cached = getCachedMitraLicenseFile(newMitra.id);
             const mergedMitra: Mitra = {
+              ...existing,
               ...newMitra,
-              licenseFileUrl: newMitra.licenseFileUrl || existing?.licenseFileUrl,
-              licenseFileName: newMitra.licenseFileName || existing?.licenseFileName,
-              licenseFileType: newMitra.licenseFileType || existing?.licenseFileType,
-              licenseUploadedAt: newMitra.licenseUploadedAt || existing?.licenseUploadedAt
+              licenseFileUrl: newMitra.licenseFileUrl || existing?.licenseFileUrl || cached?.dataUrl,
+              licenseFileName: newMitra.licenseFileName || existing?.licenseFileName || cached?.fileName,
+              licenseFileType: newMitra.licenseFileType || existing?.licenseFileType || cached?.fileType,
+              licenseUploadedAt: newMitra.licenseUploadedAt || existing?.licenseUploadedAt || cached?.uploadedAt,
+              validationStatus: newMitra.validationStatus || existing?.validationStatus,
+              registrationSource: newMitra.registrationSource || existing?.registrationSource,
+              validatedAt: newMitra.validatedAt || existing?.validatedAt,
+              validatedBy: newMitra.validatedBy || existing?.validatedBy,
+              rejectionReason: newMitra.rejectionReason ?? existing?.rejectionReason
             };
             const next = existing
               ? prev.map((m) => (m.id === newMitra.id ? mergedMitra : m))
@@ -5025,14 +5081,29 @@ export default function App() {
         (updatedMitra) => {
           if (!updatedMitra?.id || ['MTR-001', 'MTR-002', 'MTR-003'].includes(updatedMitra.id)) return;
           if (getDeletedIdsSet('mitra').has(updatedMitra.id)) return;
+          if (updatedMitra.licenseFileUrl) {
+            cacheMitraLicenseFile(updatedMitra.id, {
+              dataUrl: updatedMitra.licenseFileUrl,
+              fileName: updatedMitra.licenseFileName || 'izin-fasilitas',
+              fileType: updatedMitra.licenseFileType || '',
+              uploadedAt: updatedMitra.licenseUploadedAt || new Date().toISOString()
+            });
+          }
           setMitraList((prev) => {
             const existing = prev.find((m) => m.id === updatedMitra.id);
+            const cached = getCachedMitraLicenseFile(updatedMitra.id);
             const mergedMitra: Mitra = {
+              ...existing,
               ...updatedMitra,
-              licenseFileUrl: updatedMitra.licenseFileUrl || existing?.licenseFileUrl,
-              licenseFileName: updatedMitra.licenseFileName || existing?.licenseFileName,
-              licenseFileType: updatedMitra.licenseFileType || existing?.licenseFileType,
-              licenseUploadedAt: updatedMitra.licenseUploadedAt || existing?.licenseUploadedAt
+              licenseFileUrl: updatedMitra.licenseFileUrl || existing?.licenseFileUrl || cached?.dataUrl,
+              licenseFileName: updatedMitra.licenseFileName || existing?.licenseFileName || cached?.fileName,
+              licenseFileType: updatedMitra.licenseFileType || existing?.licenseFileType || cached?.fileType,
+              licenseUploadedAt: updatedMitra.licenseUploadedAt || existing?.licenseUploadedAt || cached?.uploadedAt,
+              validationStatus: updatedMitra.validationStatus || existing?.validationStatus,
+              registrationSource: updatedMitra.registrationSource || existing?.registrationSource,
+              validatedAt: updatedMitra.validatedAt || existing?.validatedAt,
+              validatedBy: updatedMitra.validatedBy || existing?.validatedBy,
+              rejectionReason: updatedMitra.rejectionReason ?? existing?.rejectionReason
             };
             const next = existing
               ? prev.map((m) => (m.id === updatedMitra.id ? mergedMitra : m))
@@ -7340,6 +7411,19 @@ export default function App() {
       }
     }
 
+    // Otomatis perbaharui format etiket lama di penyimpanan jika RME atau E-Resep diperbaharui
+    syncStoredMedicationLabelWithPrescription({
+      rxIds: [finalRecord.id, `CRX/${finalRecord.id}`, linkedRxId || ''].filter(Boolean),
+      rmId: finalRecord.rmId,
+      patientName: finalRecord.patientName,
+      patientAge: finalRecord.age ? String(finalRecord.age) : undefined,
+      patientGender: finalRecord.gender,
+      doctorName: finalRecord.doctorName,
+      date: finalRecord.date,
+      prescription: nextItems,
+      medicines
+    });
+
     // Auto-sync Riwayat Penjualan terkait (baik POS Kasir maupun Faktur Penjualan)
     const normalizeTrxYmd = (rawDate?: string): string => {
       if (!rawDate) return '';
@@ -7474,6 +7558,10 @@ export default function App() {
         nextDescription = nextDescription.replace(new RegExp(escapedPrevRm, 'gi'), nextRmId);
       }
 
+      const assignedStaffChanged =
+        JSON.stringify(prevRecord?.assignedStaff || []) !==
+        JSON.stringify(finalRecord.assignedStaff || []);
+
       const hasChange =
         trx.customerName !== nextCustomerName ||
         (trx.rmId || '') !== (nextRmId || '') ||
@@ -7481,7 +7569,8 @@ export default function App() {
         (trx.customerPhone || '') !== (nextPhone || '') ||
         (trx.doctorName || '') !== (nextDoctorName || '') ||
         trx.date !== nextDate ||
-        (trx.description || '') !== nextDescription;
+        (trx.description || '') !== nextDescription ||
+        assignedStaffChanged;
 
       if (!hasChange) return;
 
@@ -7493,7 +7582,8 @@ export default function App() {
         customerPhone: nextPhone,
         doctorName: nextDoctorName,
         date: nextDate,
-        description: nextDescription
+        description: nextDescription,
+        ...(assignedStaffChanged ? { assignedStaff: finalRecord.assignedStaff } : {})
       };
 
       updatedTransactionsMap.set(trx.id, updatedTrx);
@@ -7505,20 +7595,36 @@ export default function App() {
     });
 
     if (updatedTransactionsMap.size > 0) {
-      setTransactions((prev) => {
-        const next = prev.map((t) => updatedTransactionsMap.get(t.id) || t);
-        persistTransactionsNow(next);
-        return next;
+      const nextTransactions = transactionsRef.current.map(
+        (t) => updatedTransactionsMap.get(t.id) || t
+      );
+      setTransactions(() => {
+        persistTransactionsNow(nextTransactions);
+        return nextTransactions;
       });
 
       const changedTrxIds = Array.from(updatedTransactionsMap.keys());
       const nowIso = new Date().toISOString();
 
-      // Sinkronkan customer_name / transaction_date pada ledger fee petugas terkait
+      // Sinkronkan customer_name / transaction_date / Petugas Bertugas pada ledger fee petugas terkait
       const updatedFeeRows: StaffFeeLedgerEntry[] = [];
       setFeeLedger((prev) => {
-        let changed = false;
-        const next = prev.map((entry) => {
+        const assignedStaffUpdated =
+          JSON.stringify(prevRecord?.assignedStaff || []) !==
+          JSON.stringify(finalRecord.assignedStaff || []);
+        const baseLedger = assignedStaffUpdated
+          ? prev.filter((entry) => {
+              if (!updatedTransactionsMap.has(entry.transaction_id)) return true;
+              // Hapus entri assignedStaff (-AS-) lama yang belum dibayar agar direkonsiliasi ulang sesuai Petugas Bertugas terbaru
+              if (/-AS-/.test(String(entry.id || '')) && entry.status_pembayaran !== 'dibayar') {
+                return false;
+              }
+              return true;
+            })
+          : prev;
+
+        let changed = assignedStaffUpdated;
+        const patchedLedger = baseLedger.map((entry) => {
           const syncedTrx = updatedTransactionsMap.get(entry.transaction_id);
           if (!syncedTrx) return entry;
           const nextLedgerDate = normalizeTrxYmd(syncedTrx.date) || entry.transaction_date;
@@ -7538,8 +7644,26 @@ export default function App() {
           updatedFeeRows.push(patched);
           return patched;
         });
-        if (changed) persistFeeLedgerNow(next);
-        return changed ? next : prev;
+
+        const reconciled = assignedStaffUpdated
+          ? reconcileFeeLedgerWithTransactions(
+              patchedLedger,
+              nextTransactions,
+              feeConfig,
+              staffList
+            )
+          : patchedLedger;
+
+        if (assignedStaffUpdated) {
+          reconciled.forEach((entry) => {
+            if (updatedTransactionsMap.has(entry.transaction_id)) {
+              updatedFeeRows.push(entry);
+            }
+          });
+        }
+
+        if (changed) persistFeeLedgerNow(reconciled);
+        return changed ? reconciled : prev;
       });
 
       // Sinkronkan customerName pada ledger konsinyasi terkait (jika ada)
@@ -11956,6 +12080,14 @@ export default function App() {
 
   // Handlers: Mitra
   const handleAddMitra = (m: Mitra) => {
+    if (m.id && m.licenseFileUrl) {
+      cacheMitraLicenseFile(m.id, {
+        dataUrl: m.licenseFileUrl,
+        fileName: m.licenseFileName || 'izin-fasilitas',
+        fileType: m.licenseFileType || '',
+        uploadedAt: m.licenseUploadedAt || new Date().toISOString()
+      });
+    }
     setMitraList((prev) => {
       const next = prev.some((item) => item.id === m.id)
         ? prev.map((item) => (item.id === m.id ? m : item))
@@ -11963,7 +12095,12 @@ export default function App() {
       persistMitraListNow(next);
       return next;
     });
-    addAuditLog('Setup Mitra', `Registrasi faskes mitra baru: ${m.name} (${m.licenseNo})`);
+    addAuditLog(
+      'Setup Mitra',
+      `Registrasi faskes mitra baru: ${m.name} (${m.licenseNo})${
+        m.registrationSource === 'PORTAL_MITRA' ? ' [Pendaftaran Portal Mitra - Menunggu Validasi]' : ''
+      }`
+    );
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         const bc = new BroadcastChannel(getDemoBroadcastChannelName('latisha_mitra_channel'));
@@ -11982,12 +12119,20 @@ export default function App() {
   };
 
   const handleUpdateMitra = (m: Mitra) => {
+    if (m.id && m.licenseFileUrl) {
+      cacheMitraLicenseFile(m.id, {
+        dataUrl: m.licenseFileUrl,
+        fileName: m.licenseFileName || 'izin-fasilitas',
+        fileType: m.licenseFileType || '',
+        uploadedAt: m.licenseUploadedAt || new Date().toISOString()
+      });
+    }
     setMitraList((prev) => {
       const next = prev.map((item) => (item.id === m.id ? m : item));
       persistMitraListNow(next);
       return next;
     });
-    addAuditLog('Setup Mitra', `Update data faskes mitra: ${m.name} (${m.id})`);
+    addAuditLog('Setup Mitra', `Update data faskes mitra: ${m.name} (${m.id}) — Status: ${m.validationStatus || 'Tervalidasi'}`);
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         const bc = new BroadcastChannel(getDemoBroadcastChannelName('latisha_mitra_channel'));
@@ -12109,12 +12254,30 @@ export default function App() {
     const mergedMap = new Map<string, Mitra>();
     remoteClean.forEach((m) => {
       const localMatch = localMitraMap.get(m.id);
+      const cached = getCachedMitraLicenseFile(m.id);
+      const resolvedUrl = m.licenseFileUrl || localMatch?.licenseFileUrl || cached?.dataUrl;
+      const resolvedName = m.licenseFileName || localMatch?.licenseFileName || cached?.fileName;
+      const resolvedType = m.licenseFileType || localMatch?.licenseFileType || cached?.fileType;
+      const resolvedUploadedAt = m.licenseUploadedAt || localMatch?.licenseUploadedAt || cached?.uploadedAt;
+      if (resolvedUrl) {
+        cacheMitraLicenseFile(m.id, {
+          dataUrl: resolvedUrl,
+          fileName: resolvedName || 'izin-fasilitas',
+          fileType: resolvedType || '',
+          uploadedAt: resolvedUploadedAt || new Date().toISOString()
+        });
+      }
       mergedMap.set(m.id, {
         ...m,
-        licenseFileUrl: m.licenseFileUrl || localMatch?.licenseFileUrl,
-        licenseFileName: m.licenseFileName || localMatch?.licenseFileName,
-        licenseFileType: m.licenseFileType || localMatch?.licenseFileType,
-        licenseUploadedAt: m.licenseUploadedAt || localMatch?.licenseUploadedAt
+        licenseFileUrl: resolvedUrl,
+        licenseFileName: resolvedName,
+        licenseFileType: resolvedType,
+        licenseUploadedAt: resolvedUploadedAt,
+        validationStatus: m.validationStatus || localMatch?.validationStatus,
+        registrationSource: m.registrationSource || localMatch?.registrationSource,
+        validatedAt: m.validatedAt || localMatch?.validatedAt,
+        validatedBy: m.validatedBy || localMatch?.validatedBy,
+        rejectionReason: m.rejectionReason ?? localMatch?.rejectionReason
       });
     });
     localToUpload.forEach((m) => {
@@ -17110,6 +17273,10 @@ export default function App() {
     () => staffList.filter((s) => s.status === 'Menunggu Validasi'),
     [staffList]
   );
+  const pendingValidationMitraList = useMemo(
+    () => mitraList.filter((m) => m.validationStatus === 'Pending'),
+    [mitraList]
+  );
   const effectiveStaffList = useMemo(
     () => (activeStaffList.length > 0 ? activeStaffList : staffList),
     [activeStaffList, staffList]
@@ -17644,13 +17811,13 @@ export default function App() {
   const [updateAckTrigger, setUpdateAckTrigger] = useState<number>(0);
 
   const staffUpdateAckRecord = useMemo(
-    () => getStaffUpdateAckRecord(activeStaffId),
-    [activeStaffId, updateAckTrigger]
+    () => getStaffUpdateAckRecord(activeStaffId, userName),
+    [activeStaffId, userName, updateAckTrigger]
   );
 
   const hasPendingAppUpdate = useMemo(
-    () => !hasStaffAcknowledgedVersion(activeStaffId, availableAppVersion),
-    [activeStaffId, availableAppVersion, updateAckTrigger]
+    () => !hasStaffAcknowledgedVersion(availableAppVersion, activeStaffId, userName),
+    [availableAppVersion, activeStaffId, userName, updateAckTrigger]
   );
 
   // Periodically check server app version & cloud facility profile release version
@@ -17695,6 +17862,12 @@ export default function App() {
     if (isAppUpdatingAndSyncing) return;
     setIsAppUpdatingAndSyncing(true);
     try {
+      // Catat segera bahwa akun petugas ini sudah memperbaharui versi saat ini agar banner notifikasi langsung hilang dan tidak muncul lagi
+      markStaffVersionUpdated(availableAppVersion, activeStaffId, userName, CURRENT_APP_BUILD_ID);
+      setLastFullAppSyncTimestamp();
+      setUpdateAckTrigger((prev) => prev + 1);
+      setDismissedUpdateBannerForSession(true);
+
       setAppUpdateProgressText('Memeriksa versi rilis terbaru & membersihkan cache browser...');
       await refreshServiceWorkerAndRuntimeCaches();
 
@@ -17706,7 +17879,6 @@ export default function App() {
       markStaffVersionUpdated(availableAppVersion, activeStaffId, userName, CURRENT_APP_BUILD_ID);
       setLastFullAppSyncTimestamp();
       setUpdateAckTrigger((prev) => prev + 1);
-      setDismissedUpdateBannerForSession(false);
 
       addAuditLog(
         'Update Aplikasi',
@@ -18623,6 +18795,10 @@ export default function App() {
           setSettingsInitialTab('pegawai');
           setIsSettingsModalOpen(true);
         }}
+        pendingMitraValidationCount={pendingValidationMitraList.length}
+        onNavigateToMitraValidation={() => {
+          if (attendanceGate.canAccessDesktop) handleNavigateTab('setup-mitra');
+        }}
         isDemoMode={isDemoActive}
         onResetDemo={handleResetDemoData}
         onExitDemo={handleExitDemoMode}
@@ -18872,6 +19048,84 @@ export default function App() {
         </div>
       )}
 
+      {/* Notifikasi Validasi Pendaftaran Mitra Baru dari Portal Mitra */}
+      {pendingValidationMitraList.length > 0 &&
+        (isSuperAdminLoggedIn || allowedPermissions.includes('setup-mitra')) &&
+        activeTab !== 'setup-mitra' && (
+          <div
+            role="region"
+            aria-label="Notifikasi pendaftaran mitra baru dari Portal Mitra"
+            className="bg-gradient-to-r from-emerald-50 via-teal-50/90 to-amber-50 text-slate-900 border-b-2 border-emerald-400 px-3 sm:px-5 py-2.5 shadow-sm z-30 shrink-0"
+          >
+            <div className="max-w-7xl mx-auto space-y-2">
+              {pendingValidationMitraList.map((pendingMitra, idx) => (
+                <div
+                  key={pendingMitra.id}
+                  className={`flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 ${
+                    idx > 0 ? 'pt-2 border-t border-emerald-300/70' : ''
+                  }`}
+                >
+                  <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                    <span className="p-2 bg-emerald-600 text-white rounded-xl shrink-0 shadow-2xs">
+                      <Handshake className="w-4 h-4 animate-bounce" />
+                    </span>
+                    <div className="min-w-0 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white font-black text-[10px] uppercase tracking-wider">
+                          PENDAFTARAN MITRA BARU · PORTAL MITRA
+                        </span>
+                        <span className="font-mono font-black text-indigo-800 bg-white px-2 py-0.5 rounded border border-indigo-300 text-[10px]">
+                          {pendingMitra.id}
+                        </span>
+                        <span className="font-black text-xs sm:text-sm text-slate-900">
+                          {pendingMitra.name}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold text-[10px]">
+                          {pendingMitra.category || 'Klinik Pratama'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-700 mt-0.5 break-words">
+                        Menunggu pemeriksaan dokumen file izin operasional &amp; validasi pendaftaran.
+                        {' · '}No. Izin: <strong className="font-mono">{pendingMitra.licenseNo}</strong>
+                        {' · '}Telp/WA: <strong className="font-mono">{pendingMitra.phone}</strong>
+                        {pendingMitra.picName ? ` · PIC: ${pendingMitra.picName}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nowIso = new Date().toISOString();
+                        handleUpdateMitra({
+                          ...pendingMitra,
+                          validationStatus: 'Tervalidasi',
+                          validatedAt: nowIso,
+                          validatedBy: userName,
+                          rejectionReason: undefined
+                        });
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-sm inline-flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <CheckCircle className="w-4 h-4" />
+                      <span>Validasi &amp; Setujui</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNavigateTab('setup-mitra')}
+                      className="px-3 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-950 border border-emerald-300 font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Lihat File Izin &amp; Tinjau Data</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
       {/* Toast Konfirmasi Validasi Pegawai (APJ / Owner) */}
       {isSuperAdminLoggedIn && staffValidationToast && (
         <div
@@ -18977,6 +19231,7 @@ export default function App() {
             pendingResepCount={pendingResepCount}
             pendingOnlineCount={pendingOnlineCount}
             pendingMitraOrdersCount={pendingMitraOrdersCount}
+            pendingMitraValidationCount={pendingValidationMitraList.length}
             activeRole={activeRole}
             allowedPermissions={allowedPermissions}
             staffRoles={currentStaffRoles}
@@ -20371,6 +20626,7 @@ export default function App() {
                   onDeleteMitra={handleDeleteMitra}
                   onSyncSupabase={handleSyncMitraSupabase}
                   isDemoSandbox={isDemoActive}
+                  validatorName={userName}
                 />
               )}
 
