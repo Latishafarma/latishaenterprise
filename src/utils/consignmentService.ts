@@ -816,7 +816,7 @@ async function upsertGenericRows(
   }
 }
 
-async function fetchGenericRows<T>(
+async function fetchGenericRows<T extends { id?: string }>(
   table: string,
   mapper: (r: Record<string, any>) => T,
   orderByCol = 'created_at'
@@ -824,21 +824,41 @@ async function fetchGenericRows<T>(
   if (isDemoMode()) return { data: null };
   const client = getSupabaseClient();
   if (!client) return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
+  const chunkSize = 1000;
+  let offset = 0;
+  const collected: T[] = [];
+  const seenIds = new Set<string>();
   try {
-    const { data, error } = await client
-      .from(table)
-      .select('*')
-      .order(orderByCol, { ascending: false })
-      .limit(1000);
-    if (error) {
-      if (isMissingTableError(error)) {
-        return { data: null, needsTableSetup: true, error: `Tabel ${table} belum tersedia di Supabase.` };
+    while (offset < 15000) {
+      const { data, error } = await client
+        .from(table)
+        .select('*')
+        .order(orderByCol, { ascending: false })
+        .range(offset, offset + chunkSize - 1);
+      if (error) {
+        if (isMissingTableError(error)) {
+          return { data: null, needsTableSetup: true, error: `Tabel ${table} belum tersedia di Supabase.` };
+        }
+        if (collected.length > 0) break;
+        return { data: null, error: error.message };
       }
-      return { data: null, error: error.message };
+      const rows = data || [];
+      for (const r of rows) {
+        const mapped = mapper(r);
+        const id = mapped?.id ? String(mapped.id) : '';
+        if (id && !seenIds.has(id)) {
+          seenIds.add(id);
+          collected.push(mapped);
+        } else if (!id) {
+          collected.push(mapped);
+        }
+      }
+      if (rows.length < chunkSize) break;
+      offset += rows.length;
     }
-    return { data: (data || []).map(mapper) };
+    return { data: collected };
   } catch (err: any) {
-    return { data: null, error: err?.message || String(err) };
+    return { data: collected.length > 0 ? collected : null, error: err?.message || String(err) };
   }
 }
 

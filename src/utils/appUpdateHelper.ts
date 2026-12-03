@@ -1,0 +1,256 @@
+import { demoGetItem, demoSetItem } from './demoSandbox';
+import { safeBackendFetch } from './serverBridgeHelper';
+
+export const CURRENT_APP_VERSION = 'v4.9.0';
+export const CURRENT_APP_BUILD_ID = '2026.12.03-multi-account-sync';
+export const CURRENT_APP_RELEASE_DATE = '03 Desember 2026';
+
+export interface AppReleaseFeatureItem {
+  id: string;
+  category:
+    | 'Sinkronisasi & Sistem'
+    | 'POS Kasir & Faktur'
+    | 'Klinis & e-RME'
+    | 'Keuangan & Analitik'
+    | 'Manajemen Role & UI';
+  title: string;
+  description: string;
+  impactRoles: string[];
+  isNew?: boolean;
+}
+
+export interface AppReleaseNote {
+  version: string;
+  buildId: string;
+  releaseDate: string;
+  headline: string;
+  summary: string;
+  features: AppReleaseFeatureItem[];
+}
+
+export const APP_RELEASE_NOTES: AppReleaseNote[] = [
+  {
+    version: 'v4.9.0',
+    buildId: '2026.12.03-multi-account-sync',
+    releaseDate: '03 Desember 2026',
+    headline: 'Sinkronisasi Otomatis Multi-Akun Real-Time, Analitik HPP/Markup/Profit & Notifikasi Update Aplikasi',
+    summary:
+      'Pembaharuan ini memastikan seluruh akun pegawai (APJ/Owner, Apoteker, Dokter, Perawat, Bidan, serta Kasir & Front Office) selalu memiliki data yang 100% seragam secara otomatis sebelum maupun sesudah bertransaksi.',
+    features: [
+      {
+        id: 'feat-auto-sync-all-accounts',
+        category: 'Sinkronisasi & Sistem',
+        title: 'Sinkronisasi Otomatis Semua Akun Pegawai Tanpa Selisih Data',
+        description:
+          'Penyelarasan otomatis 2 arah ke Cloud Supabase untuk seluruh modul (Master Obat, Master Pasien tanpa batas pemotongan, Antrean Poli Live, e-RME SOAP, E-Resep, POS Kasir, Faktur Penjualan & Pembelian, Stok Opname, Mutasi Stok, Hutang-Piutang, Buku Kas, Jasa Medis, Absensi, hingga Metode Pembayaran). Saat berganti akun atau login di perangkat baru, data langsung ditarik utuh.',
+        impactRoles: ['Semua Akun Petugas'],
+        isNew: true
+      },
+      {
+        id: 'feat-app-update-notif',
+        category: 'Sinkronisasi & Sistem',
+        title: 'Ikon Update Aplikasi & Notifikasi Pembaharuan Sebelum Transaksi',
+        description:
+          'Penambahan tombol ikon Update Aplikasi di bilah atas (Header) beserta notifikasi otomatis setiap kali ada versi terbaru. Setiap akun petugas dapat melihat rincian fitur baru dan menekan tombol "Perbaharui & Sinkronkan Sekarang" sebelum memulai transaksi.',
+        impactRoles: ['Semua Akun Petugas'],
+        isNew: true
+      },
+      {
+        id: 'feat-sales-history-profit',
+        category: 'Keuangan & Analitik',
+        title: 'Filter Petugas serta Kolom Petugas, HPP, Markup (Rp & %) dan Profit (Rp & %) di Riwayat Penjualan',
+        description:
+          'Tabel Riwayat Penjualan kini dilengkapi filter per Petugas/Kasir, kolom nama Petugas, kolom HPP historis, kolom Markup dalam nominal & persentase, serta kolom Profit bersih dalam nominal & persentase.',
+        impactRoles: ['APJ / Owner', 'Apoteker', 'Kasir & Front Office'],
+        isNew: true
+      },
+      {
+        id: 'feat-payment-methods-multibank',
+        category: 'POS Kasir & Faktur',
+        title: 'Setup Metode Pembayaran Multi-Rekening Bank & Digital QRIS',
+        description:
+          'Submenu Setup Metode Pembayaran (Tambah, Ubah, Hapus) terintegrasi langsung ke POS Kasir dan Faktur Penjualan. Mendukung lebih dari satu nomor rekening Transfer Bank maupun berbagai akun Digital QRIS.',
+        impactRoles: ['APJ / Owner', 'Kasir & Front Office', 'Apoteker'],
+        isNew: true
+      },
+      {
+        id: 'feat-eresep-pos-breakdown-rme-autocomplete',
+        category: 'Klinis & e-RME',
+        title: 'Penjabaran Obat E-Resep di Tabel POS & Pencarian Otomatis Pasien di Edit e-RME',
+        description:
+          'Transaksi POS dari antrean E-Resep kini menjabarkan rincian item obat secara lengkap di tabel transaksi POS. Form Edit Catat e-RME dilengkapi pencarian otomatis nama pasien yang langsung menyelaraskan nama pasien pada Riwayat Penjualan POS & Faktur.',
+        impactRoles: ['Dokter', 'Apoteker', 'Kasir & Front Office'],
+        isNew: true
+      },
+      {
+        id: 'feat-role-perawat-bidan-clean-forms',
+        category: 'Manajemen Role & UI',
+        title: 'Pemisahan Role Perawat & Bidan, Form Input Kosong Bawaan & Navigasi Cepat Sidebar',
+        description:
+          'Peran Perawat dan Bidan kini dipisahkan menjadi role masing-masing. Kolom Waktu/Cara Pakai Etiket dan form input baru (seperti Check-in & Skrining Tanda Vital) dibiarkan kosong saat pertama dibuka. Modul Pelayanan & Navigasi Cepat dipindahkan ke sidebar atas sejajar tombol Kasir, serta Dashboard menampilkan Daftar Obat Terlaris.',
+        impactRoles: ['Perawat', 'Bidan', 'Dokter', 'Apoteker', 'APJ / Owner'],
+        isNew: true
+      }
+    ]
+  },
+  {
+    version: 'v4.8.0',
+    buildId: '2026.11.28-consignment-accounting',
+    releaseDate: '28 November 2026',
+    headline: 'Modul Konsinyasi Terpadu, Pencatatan Akuntansi & Estimasi Pajak PPh',
+    summary:
+      'Integrasi manajemen barang konsinyasi (nota terima, buku penjualan konsinyasi, bagi hasil, dan retur), pencatatan biaya/pendapatan non-modal, serta kalkulasi estimasi PPh OP & PPh 21.',
+    features: [
+      {
+        id: 'feat-consignment-module',
+        category: 'Keuangan & Analitik',
+        title: 'Manajemen Konsinyasi & Bagi Hasil Penitip',
+        description:
+          'Pemisahan stok milik sendiri dan konsinyasi beserta pencatatan otomatis kewajiban setor penitip saat terjual di POS Kasir.',
+        impactRoles: ['APJ / Owner', 'Apoteker', 'Kasir & Front Office']
+      },
+      {
+        id: 'feat-tax-estimation',
+        category: 'Keuangan & Analitik',
+        title: 'Estimasi Pajak PPh WP OP & PPh 21 Pegawai',
+        description:
+          'Perhitungan pajak UMKM Final 0,5% (dengan batas bebas pajak Rp 500 Juta/tahun), Pembukuan Pasal 17, NPPN, serta PPh 21 TER.',
+        impactRoles: ['APJ / Owner']
+      }
+    ]
+  }
+];
+
+const STAFF_ACK_PREFIX = 'latisha_app_update_ack_v1_';
+const GLOBAL_ACK_KEY = 'latisha_app_update_ack_global_v1';
+const LAST_FULL_SYNC_AT_KEY = 'latisha_app_update_last_sync_at_v1';
+
+export interface StaffAppUpdateRecord {
+  version: string;
+  buildId: string;
+  staffKey: string;
+  staffName: string;
+  updatedAt: string;
+}
+
+export function normalizeStaffUpdateKey(staffId?: string | null, userName?: string | null): string {
+  const cleanId = String(staffId || '').trim();
+  if (cleanId) return cleanId.toLowerCase();
+  const cleanName = String(userName || '').trim();
+  if (cleanName) return cleanName.toLowerCase().replace(/\s+/g, '_');
+  return 'default_staff';
+}
+
+export function getStaffUpdateAckRecord(
+  staffId?: string | null,
+  userName?: string | null
+): StaffAppUpdateRecord | null {
+  try {
+    const key = `${STAFF_ACK_PREFIX}${normalizeStaffUpdateKey(staffId, userName)}`;
+    const raw = demoGetItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.version === 'string') {
+      return parsed as StaffAppUpdateRecord;
+    }
+  } catch {}
+  return null;
+}
+
+export function hasStaffAcknowledgedVersion(
+  targetVersion: string,
+  staffId?: string | null,
+  userName?: string | null
+): boolean {
+  const rec = getStaffUpdateAckRecord(staffId, userName);
+  if (!rec) return false;
+  return rec.version === targetVersion;
+}
+
+export function markStaffVersionUpdated(
+  targetVersion: string,
+  staffId?: string | null,
+  userName?: string | null,
+  buildId = CURRENT_APP_BUILD_ID
+): StaffAppUpdateRecord {
+  const staffKey = normalizeStaffUpdateKey(staffId, userName);
+  const nowIso = new Date().toISOString();
+  const record: StaffAppUpdateRecord = {
+    version: targetVersion || CURRENT_APP_VERSION,
+    buildId,
+    staffKey,
+    staffName: String(userName || 'Petugas').trim(),
+    updatedAt: nowIso
+  };
+  try {
+    demoSetItem(`${STAFF_ACK_PREFIX}${staffKey}`, JSON.stringify(record));
+    demoSetItem(GLOBAL_ACK_KEY, JSON.stringify(record));
+    demoSetItem(LAST_FULL_SYNC_AT_KEY, nowIso);
+  } catch {}
+  return record;
+}
+
+export function getLastFullAppSyncTimestamp(): string | null {
+  try {
+    return demoGetItem(LAST_FULL_SYNC_AT_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setLastFullAppSyncTimestamp(iso?: string): void {
+  try {
+    demoSetItem(LAST_FULL_SYNC_AT_KEY, iso || new Date().toISOString());
+  } catch {}
+}
+
+export async function checkServerAppVersion(): Promise<{
+  version: string;
+  buildId: string;
+  title?: string;
+}> {
+  try {
+    const res = await safeBackendFetch(`/api/app-version?_t=${Date.now()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' }
+    });
+    if (res && res.ok) {
+      const data = await res.json();
+      if (data && typeof data.version === 'string') {
+        return {
+          version: data.version,
+          buildId: typeof data.buildId === 'string' ? data.buildId : CURRENT_APP_BUILD_ID,
+          title: typeof data.title === 'string' ? data.title : undefined
+        };
+      }
+    }
+  } catch {}
+  return {
+    version: CURRENT_APP_VERSION,
+    buildId: CURRENT_APP_BUILD_ID
+  };
+}
+
+export async function refreshServiceWorkerAndRuntimeCaches(): Promise<{
+  swUpdated: boolean;
+}> {
+  let swUpdated = false;
+  if (typeof window === 'undefined') return { swUpdated };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      for (const reg of registrations) {
+        try {
+          await reg.update();
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            swUpdated = true;
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+
+  return { swUpdated };
+}

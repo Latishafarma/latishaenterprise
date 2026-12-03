@@ -23,7 +23,11 @@ export type SyncRegistryDomain =
   | 'staff'
   | 'disposal_records'
   | 'purchase_returns'
-  | 'accounting_entries';
+  | 'accounting_entries'
+  | 'debt_payments'
+  | 'receivable_payments'
+  | 'cash_flows'
+  | 'online_registrations';
 
 const MAX_TOMBSTONES = 3000;
 
@@ -197,6 +201,34 @@ const STORAGE_KEYS: Record<
     pendingSync: 'latisha_pending_sync_accounting_entry_ids_v1',
     clearAllPending: 'latisha_pending_clear_accounting_entries_v1',
     syncedOnce: 'latisha_accounting_entries_cloud_synced_once_v1'
+  },
+  debt_payments: {
+    deleted: 'latisha_deleted_debt_payment_ids_v1',
+    pendingDelete: 'latisha_pending_delete_debt_payment_ids_v1',
+    pendingSync: 'latisha_pending_sync_debt_payment_ids_v1',
+    clearAllPending: 'latisha_pending_clear_debt_payments_v1',
+    syncedOnce: 'latisha_debt_payments_cloud_synced_once_v1'
+  },
+  receivable_payments: {
+    deleted: 'latisha_deleted_receivable_payment_ids_v1',
+    pendingDelete: 'latisha_pending_delete_receivable_payment_ids_v1',
+    pendingSync: 'latisha_pending_sync_receivable_payment_ids_v1',
+    clearAllPending: 'latisha_pending_clear_receivable_payments_v1',
+    syncedOnce: 'latisha_receivable_payments_cloud_synced_once_v1'
+  },
+  cash_flows: {
+    deleted: 'latisha_deleted_cash_flow_ids_v1',
+    pendingDelete: 'latisha_pending_delete_cash_flow_ids_v1',
+    pendingSync: 'latisha_pending_sync_cash_flow_ids_v1',
+    clearAllPending: 'latisha_pending_clear_cash_flows_v1',
+    syncedOnce: 'latisha_cash_flows_cloud_synced_once_v1'
+  },
+  online_registrations: {
+    deleted: 'latisha_deleted_online_reg_ids_v1',
+    pendingDelete: 'latisha_pending_delete_online_reg_ids_v1',
+    pendingSync: 'latisha_pending_sync_online_reg_ids_v1',
+    clearAllPending: 'latisha_pending_clear_online_regs_v1',
+    syncedOnce: 'latisha_online_regs_cloud_synced_once_v1'
   }
 };
 

@@ -417,6 +417,43 @@ async function startServer() {
     }
   });
 
+  // API Route: App Release Version & Update Broadcast Metadata for All Staff Accounts
+  let currentServerAppVersion = {
+    version: 'v4.9.0',
+    buildId: '2026.12.03-multi-account-sync',
+    releasedAt: '2026-12-03T08:00:00.000Z',
+    title: 'Sinkronisasi Otomatis Multi-Akun Real-Time & Analitik Riwayat Penjualan Lengkap',
+    mandatoryBeforeTransaction: true
+  };
+
+  app.get('/api/app-version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const facilityVersion = memoryFacilityData?.pharmacy?.appReleaseVersion;
+    res.json({
+      ...currentServerAppVersion,
+      version: facilityVersion || currentServerAppVersion.version,
+      serverTimestamp: Date.now()
+    });
+  });
+
+  app.post('/api/app-version', (req, res) => {
+    try {
+      const { version, buildId, title } = req.body || {};
+      if (version && typeof version === 'string') {
+        currentServerAppVersion = {
+          ...currentServerAppVersion,
+          version: version.trim(),
+          buildId: typeof buildId === 'string' && buildId.trim() ? buildId.trim() : `${Date.now()}`,
+          title: typeof title === 'string' && title.trim() ? title.trim() : currentServerAppVersion.title,
+          releasedAt: new Date().toISOString()
+        };
+      }
+      res.json({ ok: true, appVersion: currentServerAppVersion });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to update app version metadata' });
+    }
+  });
+
   // API Route: Get & Save Sales Discounts & Live Portal Promos
   app.get('/api/promo-discount', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

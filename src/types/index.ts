@@ -1489,6 +1489,14 @@ export interface PharmacyProfile {
   allowPosZeroOrNegativeStock?: boolean;
   edAlertThresholds?: EdAlertThreshold[];
   paymentMethods?: PaymentMethodConfig[];
+  liveQueue?: PatientQueue[];
+  liveQueueUpdatedAt?: string;
+  customDebtTerms?: { label: string; days: number }[];
+  customAccountingCategories?: {
+    BIAYA_LAIN?: string[];
+    PENDAPATAN_NON_MODAL?: string[];
+  };
+  appReleaseVersion?: string;
 }
 
 export type PaymentMethodCategory =

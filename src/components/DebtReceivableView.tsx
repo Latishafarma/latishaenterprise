@@ -287,6 +287,65 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     } catch {}
   }, [cashFlowRecords]);
 
+  // Listen to background sync from App.tsx so DebtReceivableView stays 100% live across all accounts
+  useEffect(() => {
+    const handleGlobalDebtReceivableSynced = () => {
+      try {
+        const deletedDp = getDeletedIdsSet('debt_payments');
+        const deletedRp = getDeletedIdsSet('receivable_payments');
+        const deletedCf = getDeletedIdsSet('cash_flows');
+
+        const rawDp = demoGetItem('latisha_debt_payments');
+        if (rawDp) {
+          const parsedDp: DebtPaymentRecord[] = JSON.parse(rawDp);
+          if (Array.isArray(parsedDp)) {
+            const filteredDp = parsedDp.filter((p) => p?.id && p.id !== 'PAY-HUTANG-001' && !deletedDp.has(p.id));
+            setDebtPayments((prev) =>
+              JSON.stringify(prev) === JSON.stringify(filteredDp) ? prev : filteredDp
+            );
+          }
+        }
+
+        const rawRp = demoGetItem('latisha_receivable_payments');
+        if (rawRp) {
+          const parsedRp: ReceivablePaymentRecord[] = JSON.parse(rawRp);
+          if (Array.isArray(parsedRp)) {
+            const filteredRp = parsedRp.filter((p) => p?.id && p.id !== 'PAY-PIUTANG-001' && !deletedRp.has(p.id));
+            setReceivablePayments((prev) =>
+              JSON.stringify(prev) === JSON.stringify(filteredRp) ? prev : filteredRp
+            );
+          }
+        }
+
+        const rawCf = demoGetItem('latisha_cash_flow');
+        if (rawCf) {
+          const parsedCf: CashFlowRecord[] = JSON.parse(rawCf);
+          if (Array.isArray(parsedCf)) {
+            const filteredCf = parsedCf.filter(
+              (c) => c?.id && !['CSH-001', 'CSH-002'].includes(c.id) && !deletedCf.has(c.id)
+            );
+            setCashFlowRecords((prev) =>
+              JSON.stringify(prev) === JSON.stringify(filteredCf) ? prev : filteredCf
+            );
+          }
+        }
+
+        setLastSyncedAt(
+          new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          })
+        );
+      } catch {}
+    };
+
+    window.addEventListener('latisha_debt_receivable_synced', handleGlobalDebtReceivableSynced);
+    return () => {
+      window.removeEventListener('latisha_debt_receivable_synced', handleGlobalDebtReceivableSynced);
+    };
+  }, []);
+
   // Two-way Supabase Real-Time Integration for Hutang, Piutang & Buku Kas (disabled in Demo Mode)
   useEffect(() => {
     if (isDemoSandbox || isDemoMode()) return;
@@ -303,17 +362,23 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       if (cancelled || isDemoMode()) return;
       if (res.needsTableSetup) setNeedsTableSetup(true);
 
-      const localValid = debtPayments.filter((d) => d.id && !isDemoDebtPaymentId(d.id));
+      const deletedDpSet = getDeletedIdsSet('debt_payments');
+      const localValid = debtPayments.filter(
+        (d) => d.id && !isDemoDebtPaymentId(d.id) && !deletedDpSet.has(d.id)
+      );
       if (res.data && res.data.length > 0) {
-        const remoteIds = new Set(res.data.map((r) => r.id));
+        const remoteValid = res.data.filter((r) => r.id && !deletedDpSet.has(r.id));
+        const remoteIds = new Set(remoteValid.map((r) => r.id));
         const localOnly = localValid.filter((d) => !remoteIds.has(d.id));
         if (localOnly.length > 0) {
           seedDebtPaymentsToSupabase(localOnly).catch(() => {});
         }
         setDebtPayments((prev) => {
           const map = new Map<string, DebtPaymentRecord>();
-          prev.filter((d) => !isDemoDebtPaymentId(d.id)).forEach((d) => map.set(d.id, d));
-          res.data!.forEach((d) => map.set(d.id, d));
+          prev
+            .filter((d) => !isDemoDebtPaymentId(d.id) && !deletedDpSet.has(d.id))
+            .forEach((d) => map.set(d.id, d));
+          remoteValid.forEach((d) => map.set(d.id, d));
           return Array.from(map.values()).sort((a, b) =>
             (b.createdAt || b.paymentDate).localeCompare(a.createdAt || a.paymentDate)
           );
@@ -327,6 +392,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         debtPayChannel = subscribeDebtPaymentsRealtime(
           (newRec) => {
             if (isDemoMode() || isDemoDebtPaymentId(newRec.id)) return;
+            if (getDeletedIdsSet('debt_payments').has(newRec.id)) return;
             setDebtPayments((prev) => {
               if (prev.some((r) => r.id === newRec.id)) {
                 return prev.map((r) => (r.id === newRec.id ? newRec : r));
@@ -336,6 +402,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           },
           (updatedRec) => {
             if (isDemoMode() || isDemoDebtPaymentId(updatedRec.id)) return;
+            if (getDeletedIdsSet('debt_payments').has(updatedRec.id)) return;
             setDebtPayments((prev) => prev.map((r) => (r.id === updatedRec.id ? updatedRec : r)));
           },
           (delId) => {
@@ -351,17 +418,23 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       if (cancelled || isDemoMode()) return;
       if (res.needsTableSetup) setNeedsTableSetup(true);
 
-      const localValid = receivablePayments.filter((r) => r.id && !isDemoReceivablePaymentId(r.id));
+      const deletedRpSet = getDeletedIdsSet('receivable_payments');
+      const localValid = receivablePayments.filter(
+        (r) => r.id && !isDemoReceivablePaymentId(r.id) && !deletedRpSet.has(r.id)
+      );
       if (res.data && res.data.length > 0) {
-        const remoteIds = new Set(res.data.map((r) => r.id));
+        const remoteValid = res.data.filter((r) => r.id && !deletedRpSet.has(r.id));
+        const remoteIds = new Set(remoteValid.map((r) => r.id));
         const localOnly = localValid.filter((r) => !remoteIds.has(r.id));
         if (localOnly.length > 0) {
           seedReceivablePaymentsToSupabase(localOnly).catch(() => {});
         }
         setReceivablePayments((prev) => {
           const map = new Map<string, ReceivablePaymentRecord>();
-          prev.filter((r) => !isDemoReceivablePaymentId(r.id)).forEach((r) => map.set(r.id, r));
-          res.data!.forEach((r) => map.set(r.id, r));
+          prev
+            .filter((r) => !isDemoReceivablePaymentId(r.id) && !deletedRpSet.has(r.id))
+            .forEach((r) => map.set(r.id, r));
+          remoteValid.forEach((r) => map.set(r.id, r));
           return Array.from(map.values()).sort((a, b) =>
             (b.createdAt || b.paymentDate).localeCompare(a.createdAt || a.paymentDate)
           );
@@ -375,6 +448,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         recPayChannel = subscribeReceivablePaymentsRealtime(
           (newRec) => {
             if (isDemoMode() || isDemoReceivablePaymentId(newRec.id)) return;
+            if (getDeletedIdsSet('receivable_payments').has(newRec.id)) return;
             setReceivablePayments((prev) => {
               if (prev.some((r) => r.id === newRec.id)) {
                 return prev.map((r) => (r.id === newRec.id ? newRec : r));
@@ -384,6 +458,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           },
           (updatedRec) => {
             if (isDemoMode() || isDemoReceivablePaymentId(updatedRec.id)) return;
+            if (getDeletedIdsSet('receivable_payments').has(updatedRec.id)) return;
             setReceivablePayments((prev) => prev.map((r) => (r.id === updatedRec.id ? updatedRec : r)));
           },
           (delId) => {
@@ -399,17 +474,23 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       if (cancelled || isDemoMode()) return;
       if (res.needsTableSetup) setNeedsTableSetup(true);
 
-      const localValid = cashFlowRecords.filter((c) => c.id && !isDemoCashFlowId(c.id));
+      const deletedCfSet = getDeletedIdsSet('cash_flows');
+      const localValid = cashFlowRecords.filter(
+        (c) => c.id && !isDemoCashFlowId(c.id) && !deletedCfSet.has(c.id)
+      );
       if (res.data && res.data.length > 0) {
-        const remoteIds = new Set(res.data.map((c) => c.id));
+        const remoteValid = res.data.filter((c) => c.id && !deletedCfSet.has(c.id));
+        const remoteIds = new Set(remoteValid.map((c) => c.id));
         const localOnly = localValid.filter((c) => !remoteIds.has(c.id));
         if (localOnly.length > 0) {
           seedCashFlowsToSupabase(localOnly).catch(() => {});
         }
         setCashFlowRecords((prev) => {
           const map = new Map<string, CashFlowRecord>();
-          prev.filter((c) => !isDemoCashFlowId(c.id)).forEach((c) => map.set(c.id, c));
-          res.data!.forEach((c) => map.set(c.id, c));
+          prev
+            .filter((c) => !isDemoCashFlowId(c.id) && !deletedCfSet.has(c.id))
+            .forEach((c) => map.set(c.id, c));
+          remoteValid.forEach((c) => map.set(c.id, c));
           return Array.from(map.values()).sort((a, b) =>
             (b.createdAt || `${b.date} ${b.time}`).localeCompare(a.createdAt || `${a.date} ${a.time}`)
           );
@@ -610,10 +691,15 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         onUpdateTransactions(mergedTrx, { skipRemoteUpload: true });
       }
 
-      // 3. Merge & seed DebtPayments (pembayaran_hutang)
+      // 3. Merge & seed DebtPayments (pembayaran_hutang) with tombstone filter
+      const deletedDpSet = getDeletedIdsSet('debt_payments');
       const dpMap = new Map<string, DebtPaymentRecord>();
-      debtPayments.filter((d) => !isDemoDebtPaymentId(d.id)).forEach((d) => dpMap.set(d.id, d));
-      (debtPayRes.data || []).forEach((d) => dpMap.set(d.id, d));
+      debtPayments
+        .filter((d) => !isDemoDebtPaymentId(d.id) && !deletedDpSet.has(d.id))
+        .forEach((d) => dpMap.set(d.id, d));
+      (debtPayRes.data || [])
+        .filter((d) => d.id && !deletedDpSet.has(d.id))
+        .forEach((d) => dpMap.set(d.id, d));
       const mergedDebtPays = Array.from(dpMap.values()).sort((a, b) =>
         (b.createdAt || b.paymentDate).localeCompare(a.createdAt || a.paymentDate)
       );
@@ -622,10 +708,15 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         await seedDebtPaymentsToSupabase(mergedDebtPays);
       }
 
-      // 4. Merge & seed ReceivablePayments (pelunasan_piutang)
+      // 4. Merge & seed ReceivablePayments (pelunasan_piutang) with tombstone filter
+      const deletedRpSet = getDeletedIdsSet('receivable_payments');
       const rpMap = new Map<string, ReceivablePaymentRecord>();
-      receivablePayments.filter((r) => !isDemoReceivablePaymentId(r.id)).forEach((r) => rpMap.set(r.id, r));
-      (recPayRes.data || []).forEach((r) => rpMap.set(r.id, r));
+      receivablePayments
+        .filter((r) => !isDemoReceivablePaymentId(r.id) && !deletedRpSet.has(r.id))
+        .forEach((r) => rpMap.set(r.id, r));
+      (recPayRes.data || [])
+        .filter((r) => r.id && !deletedRpSet.has(r.id))
+        .forEach((r) => rpMap.set(r.id, r));
       const mergedRecPays = Array.from(rpMap.values()).sort((a, b) =>
         (b.createdAt || b.paymentDate).localeCompare(a.createdAt || a.paymentDate)
       );
@@ -634,10 +725,15 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         await seedReceivablePaymentsToSupabase(mergedRecPays);
       }
 
-      // 5. Merge & seed CashFlowRecords (buku_kas_mutasi)
+      // 5. Merge & seed CashFlowRecords (buku_kas_mutasi) with tombstone filter
+      const deletedCfSet = getDeletedIdsSet('cash_flows');
       const cfMap = new Map<string, CashFlowRecord>();
-      cashFlowRecords.filter((c) => !isDemoCashFlowId(c.id)).forEach((c) => cfMap.set(c.id, c));
-      (cfRes.data || []).forEach((c) => cfMap.set(c.id, c));
+      cashFlowRecords
+        .filter((c) => !isDemoCashFlowId(c.id) && !deletedCfSet.has(c.id))
+        .forEach((c) => cfMap.set(c.id, c));
+      (cfRes.data || [])
+        .filter((c) => c.id && !deletedCfSet.has(c.id))
+        .forEach((c) => cfMap.set(c.id, c));
       const mergedCashFlows = Array.from(cfMap.values()).sort((a, b) =>
         (b.createdAt || `${b.date} ${b.time}`).localeCompare(a.createdAt || `${a.date} ${a.time}`)
       );
@@ -819,8 +915,50 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   useEffect(() => {
     try {
       demoSetItem('latisha_custom_debt_terms_v1', JSON.stringify(customDebtTerms));
+      if (!isDemoSandbox && !isDemoMode()) {
+        const savedPharm = demoGetItem('latisha_pharmacy_profile');
+        if (savedPharm) {
+          const parsedPharm = JSON.parse(savedPharm);
+          if (JSON.stringify(parsedPharm.customDebtTerms || []) !== JSON.stringify(customDebtTerms)) {
+            const nextPharm = { ...parsedPharm, customDebtTerms };
+            demoSetItem('latisha_pharmacy_profile', JSON.stringify(nextPharm));
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('latisha_custom_metadata_updated', {
+                  detail: { customDebtTerms }
+                })
+              );
+            }
+          }
+        }
+      }
     } catch {}
-  }, [customDebtTerms]);
+  }, [customDebtTerms, isDemoSandbox]);
+
+  useEffect(() => {
+    const syncTermsFromStorage = () => {
+      try {
+        const saved = demoGetItem('latisha_custom_debt_terms_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            const cleaned = parsed.filter(
+              (t: any) => t && typeof t.label === 'string' && t.label.trim() && Number.isFinite(Number(t.days))
+            );
+            setCustomDebtTerms((prev) =>
+              JSON.stringify(prev) === JSON.stringify(cleaned) ? prev : cleaned
+            );
+          }
+        }
+      } catch {}
+    };
+    window.addEventListener('latisha_profile_updated', syncTermsFromStorage);
+    window.addEventListener('storage', syncTermsFromStorage);
+    return () => {
+      window.removeEventListener('latisha_profile_updated', syncTermsFromStorage);
+      window.removeEventListener('storage', syncTermsFromStorage);
+    };
+  }, []);
 
   // Searchable Distributor / PBF combobox states for Opening Debt Modal
   const openingSupplierContainerRef = useRef<HTMLDivElement | null>(null);

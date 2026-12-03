@@ -13,7 +13,8 @@ import {
   RotateCcw,
   Menu,
   X,
-  Bell
+  Bell,
+  Sparkles
 } from 'lucide-react';
 import { Branch, Staff, StaffRole, getStaffActiveRoles, isOwnerAdminRole } from '../types';
 
@@ -45,6 +46,9 @@ interface HeaderProps {
   onToggleSidebar?: () => void;
   isDesktopSidebarCollapsed?: boolean;
   onToggleDesktopSidebar?: () => void;
+  appVersion?: string;
+  hasPendingAppUpdate?: boolean;
+  onOpenAppUpdateModal?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = React.memo(({
@@ -74,7 +78,10 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   isSidebarOpen = false,
   onToggleSidebar,
   isDesktopSidebarCollapsed = false,
-  onToggleDesktopSidebar
+  onToggleDesktopSidebar,
+  appVersion = 'v4.9.0',
+  hasPendingAppUpdate = false,
+  onOpenAppUpdateModal
 }) => {
   const assignedRoles = getStaffActiveRoles(currentStaff, activeRole as StaffRole);
   const hasSuperAdminRole =
@@ -180,13 +187,13 @@ export const Header: React.FC<HeaderProps> = React.memo(({
 
         <div className="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200 whitespace-nowrap">
           <Wifi className="w-3.5 h-3.5 text-emerald-600" />
-          <span className="text-slate-700 font-semibold">Sync Cabang:</span>
+          <span className="text-slate-700 font-semibold">SyncSemuaAkun:</span>
           <span className="text-emerald-700 font-bold">{currentBranch.syncStatus}</span>
           <button
             onClick={onSyncNow}
-            title="Sinkronisasi Data Sekarang"
+            title="Sinkronkan Seluruh Data Akun Sekarang"
             disabled={isSyncing}
-            className="ml-1 p-1 hover:text-sky-700 transition-colors disabled:opacity-50"
+            className="ml-1 p-1 hover:text-sky-700 transition-colors disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-sky-600' : ''}`} />
           </button>
@@ -203,8 +210,39 @@ export const Header: React.FC<HeaderProps> = React.memo(({
         )}
       </div>
 
-      {/* Zone 3: Demo Controls, Mobile Mode Toggle, Logged-in User Display & Settings */}
+      {/* Zone 3: App Update Icon, Notifications, Mobile Mode Toggle, Logged-in User Display & Settings */}
       <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        {onOpenAppUpdateModal && (
+          <button
+            type="button"
+            onClick={onOpenAppUpdateModal}
+            aria-label={`Update Aplikasi & Info Pembaharuan (${appVersion})`}
+            title={
+              hasPendingAppUpdate
+                ? `Tersedia Update Aplikasi Baru (${appVersion})! Klik untuk melihat fitur terbaru & memperbaharui data akun sebelum transaksi.`
+                : `Update Aplikasi & Catatan Pembaharuan (${appVersion}) — Klik untuk cek update & sinkronisasi penuh.`
+            }
+            className={`relative inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all shadow-xs cursor-pointer shrink-0 ${
+              hasPendingAppUpdate
+                ? 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-400 ring-2 ring-amber-300/70'
+                : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
+            }`}
+          >
+            <Sparkles
+              className={`w-4 h-4 shrink-0 ${
+                hasPendingAppUpdate ? 'text-amber-700 animate-pulse' : 'text-sky-600'
+              }`}
+            />
+            <span className="hidden md:inline">
+              {hasPendingAppUpdate ? `Update ${appVersion}` : `Update Aplikasi`}
+            </span>
+            {hasPendingAppUpdate && (
+              <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none uppercase">
+                Baru
+              </span>
+            )}
+          </button>
+        )}
         {negativeStockPriorityCount > 0 &&
           (hasSuperAdminRole || canAccess('inv-stok-opname') || canAccess('mobile-lapangan')) &&
           onNavigateToPriorityOpname && (

@@ -702,26 +702,44 @@ export const syncAllAttendanceWithSupabase = async (options?: {
     };
   }
 
-  // 3. Pull authoritative snapshot ordered by indexed attendance_date
+  // 3. Pull authoritative snapshot ordered by indexed attendance_date via .range() loop
   try {
-    const { data, error } = await client
-      .from(tableName)
-      .select('*')
-      .order('attendance_date', { ascending: false })
-      .limit(1000);
+    const chunkSize = 1000;
+    let offset = 0;
+    const remoteRecords: StaffAttendanceRecord[] = [];
+    const seenIds = new Set<string>();
 
-    if (error) {
-      const needsTableSetup = isMissingTableError(error.message, error.code);
-      if (needsTableSetup) missingAttendanceTables.add(tableName);
-      return {
-        success: false,
-        records: localRecords,
-        needsTableSetup,
-        error: error.message
-      };
+    while (offset < 20000) {
+      const { data, error } = await client
+        .from(tableName)
+        .select('*')
+        .order('attendance_date', { ascending: false })
+        .range(offset, offset + chunkSize - 1);
+
+      if (error) {
+        const needsTableSetup = isMissingTableError(error.message, error.code);
+        if (needsTableSetup) missingAttendanceTables.add(tableName);
+        if (remoteRecords.length > 0) break;
+        return {
+          success: false,
+          records: localRecords,
+          needsTableSetup,
+          error: error.message
+        };
+      }
+
+      const rows = data || [];
+      for (const r of rows) {
+        const mapped = supabaseRowToAttendance(r);
+        if (mapped.id && !seenIds.has(mapped.id)) {
+          seenIds.add(mapped.id);
+          remoteRecords.push(mapped);
+        }
+      }
+      if (rows.length < chunkSize) break;
+      offset += rows.length;
     }
 
-    const remoteRecords = (data || []).map(supabaseRowToAttendance);
     const pendingDeleteSet = new Set(remainingDeletes);
     const pendingUpsertSet = new Set(remainingUpserts);
 

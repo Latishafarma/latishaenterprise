@@ -69,6 +69,21 @@ export const loadCustomAccountingCategories = (): CustomAccountingCategoriesMap 
 export const saveCustomAccountingCategories = (map: CustomAccountingCategoriesMap): void => {
   try {
     demoSetItem(CUSTOM_ACCOUNTING_CATEGORIES_STORAGE_KEY, JSON.stringify(map));
+    if (!isDemoMode()) {
+      const savedPharm = demoGetItem('latisha_pharmacy_profile');
+      if (savedPharm) {
+        const parsedPharm = JSON.parse(savedPharm);
+        const nextPharm = { ...parsedPharm, customAccountingCategories: map };
+        demoSetItem('latisha_pharmacy_profile', JSON.stringify(nextPharm));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('latisha_custom_metadata_updated', {
+              detail: { customAccountingCategories: map }
+            })
+          );
+        }
+      }
+    }
   } catch {}
 };
 

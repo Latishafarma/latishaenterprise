@@ -61,6 +61,10 @@ import {
 } from '../utils/transactionPrintHelper';
 import { calculateFacilityShareForCartItem } from '../utils/serviceFeeHelper';
 import {
+  reconcileTransactionWithMedicineHppGuard,
+  resolveGuardedTransactionItemUnitHpp
+} from '../utils/hppConversionGuard';
+import {
   SUPABASE_TRANSACTIONS_SQL_SCHEMA,
   DEFAULT_SALES_TABLE,
   getSupabaseConfig,
@@ -306,6 +310,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [endDate, setEndDate] = useState(() => toLocalYMD(new Date()));
   const [statusFilter, setStatusFilter] = useState<'all' | 'Selesai' | 'Dibatalkan' | 'Diretur'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR'>('all');
+  const [staffFilter, setStaffFilter] = useState<string>('all');
 
   // Smart Jalur Correction (Hari Ini / Tanggal Pilihan)
   const [showFixJalurModal, setShowFixJalurModal] = useState(false);
@@ -700,6 +705,116 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     return matched.slice(0, 50);
   }, [medicines, medSearchQuery]);
 
+  const { medicineById, medicineByName } = useMemo(() => {
+    const byId = new Map<string, Medicine>();
+    const byName = new Map<string, Medicine>();
+    medicines.forEach((m) => {
+      if (m?.id) byId.set(m.id, m);
+      const key = String(m?.name || '').trim().toLowerCase();
+      if (key && !byName.has(key)) byName.set(key, m);
+    });
+    return { medicineById: byId, medicineByName: byName };
+  }, [medicines]);
+
+  const getTransactionStaffInfo = (t: Transaction) => {
+    const kasir = String(t.kasir || '').trim();
+    const kasirLow = kasir.toLowerCase();
+    const secondaryMap = new Map<string, string>();
+    const allNormalized = new Set<string>();
+
+    if (kasir && kasir !== '-') {
+      allNormalized.add(kasirLow);
+    }
+
+    const addSecondary = (rawName?: string) => {
+      const clean = String(rawName || '').trim();
+      if (!clean || clean === '-') return;
+      const low = clean.toLowerCase();
+      allNormalized.add(low);
+      if (kasir && kasir !== '-' && low === kasirLow) return;
+      if (!secondaryMap.has(low)) {
+        secondaryMap.set(low, clean);
+      }
+    };
+
+    (t.assignedStaff || []).forEach((st) => addSecondary(st?.staffName));
+    (t.items || []).forEach((it) => {
+      addSecondary(it?.nama_petugas);
+      (it?.fee_allocations || []).forEach((fa) => addSecondary(fa?.nama_petugas));
+    });
+
+    return {
+      kasir: kasir && kasir !== '-' ? kasir : '-',
+      secondaryStaff: Array.from(secondaryMap.values()),
+      allNormalized
+    };
+  };
+
+  const staffOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    const addOption = (raw?: string) => {
+      const clean = String(raw || '').trim();
+      if (!clean || clean === '-') return;
+      const low = clean.toLowerCase();
+      if (!map.has(low)) map.set(low, clean);
+    };
+
+    staffList.forEach((s) => addOption(s?.name));
+    transactions.forEach((t) => {
+      if (isOpeningReceivableTransaction(t)) return;
+      addOption(t.kasir);
+      (t.assignedStaff || []).forEach((st) => addOption(st?.staffName));
+      (t.items || []).forEach((it) => {
+        addOption(it?.nama_petugas);
+        (it?.fee_allocations || []).forEach((fa) => addOption(fa?.nama_petugas));
+      });
+    });
+
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'id-ID'));
+  }, [staffList, transactions]);
+
+  const computeTransactionFinancials = (t: Transaction) => {
+    const guarded = reconcileTransactionWithMedicineHppGuard(
+      t,
+      medicineById,
+      medicineByName
+    ).transaction;
+
+    const guardedItemHppSum = (guarded.items || []).reduce((sum, it) => {
+      const cleanId = String(it.id || '').trim();
+      const med =
+        (cleanId ? medicineById.get(cleanId) : undefined) ||
+        medicineByName.get(String(it.name || '').trim().toLowerCase());
+      const unitHpp = resolveGuardedTransactionItemUnitHpp(it, med, it.unit);
+      return sum + unitHpp * Math.max(0, Number(it.qty) || 0);
+    }, 0);
+
+    const hpp =
+      Number(guarded.hppTotal) > 0
+        ? Math.round(Number(guarded.hppTotal))
+        : Math.round(guardedItemHppSum);
+
+    const normalizedType = String(t.type || '').trim().toUpperCase();
+    const revenueBase =
+      normalizedType === 'FAKTUR_PENJUALAN'
+        ? Number(t.dpp ?? t.subtotal ?? t.total) || 0
+        : Number(t.total) || 0;
+
+    const profitNominal = Math.round(revenueBase - hpp);
+    const markupNominal = profitNominal;
+    const markupPercent = hpp > 0 ? (markupNominal / hpp) * 100 : null;
+    const profitPercent = revenueBase > 0 ? (profitNominal / revenueBase) * 100 : 0;
+
+    return {
+      revenueBase,
+      hpp,
+      markupNominal,
+      markupPercent,
+      profitNominal,
+      profitPercent
+    };
+  };
+
   // Filter Transactions logic
   const filteredTransactions = useMemo(() => {
     const now = new Date();
@@ -717,8 +832,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         const matchesId = t.id.toLowerCase().includes(q);
         const matchesCustomer = (t.customerName || '').toLowerCase().includes(q);
         const matchesKasir = (t.kasir || '').toLowerCase().includes(q);
+        const matchesPetugas = Array.from(getTransactionStaffInfo(t).allNormalized).some((name) =>
+          name.includes(q)
+        );
         const matchesItem = t.items.some((item) => item.name.toLowerCase().includes(q));
-        if (!matchesId && !matchesCustomer && !matchesKasir && !matchesItem) {
+        if (!matchesId && !matchesCustomer && !matchesKasir && !matchesPetugas && !matchesItem) {
           return false;
         }
       }
@@ -727,6 +845,14 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       const trxStatus = t.status || 'Selesai';
       if (statusFilter !== 'all' && trxStatus !== statusFilter) {
         return false;
+      }
+
+      // Staff / Petugas
+      if (staffFilter !== 'all') {
+        const targetStaff = staffFilter.trim().toLowerCase();
+        if (!getTransactionStaffInfo(t).allNormalized.has(targetStaff)) {
+          return false;
+        }
       }
 
       // Type / Jalur
@@ -771,14 +897,14 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
       return true;
     });
-  }, [transactions, searchTerm, statusFilter, typeFilter, dateFilterPreset, startDate, endDate]);
+  }, [transactions, searchTerm, statusFilter, typeFilter, staffFilter, dateFilterPreset, startDate, endDate]);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(25);
 
   useEffect(() => {
     setPage(1);
-  }, [searchTerm, statusFilter, typeFilter, dateFilterPreset, startDate, endDate]);
+  }, [searchTerm, statusFilter, typeFilter, staffFilter, dateFilterPreset, startDate, endDate]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -790,6 +916,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   // KPI Calculations
   const stats = useMemo(() => {
     let totalOmzet = 0;
+    let totalRevenueBase = 0;
+    let totalHpp = 0;
     let countSelesai = 0;
     let countBatal = 0;
     let countRetur = 0;
@@ -798,7 +926,10 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     filteredTransactions.forEach((t) => {
       const st = t.status || 'Selesai';
       if (st === 'Selesai') {
+        const fin = computeTransactionFinancials(t);
         totalOmzet += t.total;
+        totalRevenueBase += fin.revenueBase;
+        totalHpp += fin.hpp;
         countSelesai++;
         if (t.type === 'FAKTUR_PENJUALAN') countFaktur++;
       } else if (st === 'Dibatalkan') {
@@ -808,8 +939,25 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       }
     });
 
-    return { totalOmzet, countSelesai, countBatal, countRetur, countFaktur };
-  }, [filteredTransactions]);
+    const totalProfit = Math.round(totalRevenueBase - totalHpp);
+    const totalMarkup = totalProfit;
+    const totalMarkupPct = totalHpp > 0 ? (totalMarkup / totalHpp) * 100 : null;
+    const totalProfitPct = totalRevenueBase > 0 ? (totalProfit / totalRevenueBase) * 100 : 0;
+
+    return {
+      totalOmzet,
+      totalRevenueBase,
+      totalHpp,
+      totalMarkup,
+      totalMarkupPct,
+      totalProfit,
+      totalProfitPct,
+      countSelesai,
+      countBatal,
+      countRetur,
+      countFaktur
+    };
+  }, [filteredTransactions, medicineById, medicineByName]);
 
   // Selection & Bulk Delete Logic (APJ / Owner only)
   const allFilteredIds = useMemo(() => filteredTransactions.map((t) => t.id), [filteredTransactions]);
@@ -1692,6 +1840,24 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             </select>
           </div>
 
+          {/* Petugas Filter */}
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-slate-500 font-bold">Petugas:</span>
+            <select
+              aria-label="Filter Petugas"
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value)}
+              className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium bg-slate-50 focus:outline-none max-w-[200px]"
+            >
+              <option value="all">Semua Petugas</option>
+              {staffOptions.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {isSuperAdmin && (
             <button
               type="button"
@@ -1738,8 +1904,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                 <th className="p-3">Tanggal & Waktu</th>
                 <th className="p-3">Jenis & Jalur</th>
                 <th className="p-3">Pelanggan / Faskes</th>
+                <th className="p-3">Petugas</th>
                 <th className="p-3">Rincian Obat (Item)</th>
-                <th className="p-3 text-right">Total Netto</th>
+                <th className="p-3 text-right whitespace-nowrap">Total Netto</th>
+                <th className="p-3 text-right whitespace-nowrap">HPP</th>
+                <th className="p-3 text-right whitespace-nowrap">Markup (Rp &amp; %)</th>
+                <th className="p-3 text-right whitespace-nowrap">Profit (Rp &amp; %)</th>
                 <th className="p-3 text-center">Status</th>
                 <th className="p-3 text-center">Aksi Dokumen</th>
               </tr>
@@ -1747,16 +1917,24 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {paginatedTransactions.length === 0 ? (
                 <tr>
-                  <td colSpan={isSuperAdmin ? 9 : 8} className="p-8 text-center text-slate-400">
+                  <td colSpan={isSuperAdmin ? 13 : 12} className="p-8 text-center text-slate-400">
                     <Receipt className="w-8 h-8 mx-auto mb-2 opacity-40 text-slate-400" />
                     <p className="font-bold">Tidak ada riwayat transaksi penjualan yang sesuai filter.</p>
-                    <p className="text-[11px] mt-0.5">Ubah kata kunci pencarian atau rentang tanggal di atas.</p>
+                    <p className="text-[11px] mt-0.5">Ubah kata kunci pencarian, petugas, atau rentang tanggal di atas.</p>
                   </td>
                 </tr>
               ) : (
                 paginatedTransactions.map((t) => {
                   const status = t.status || 'Selesai';
                   const isFaktur = t.type === 'FAKTUR_PENJUALAN';
+                  const isInactiveTrx = status === 'Dibatalkan' || status === 'Diretur';
+                  const staffInfo = getTransactionStaffInfo(t);
+                  const fin = computeTransactionFinancials(t);
+                  const formatPct = (val: number) =>
+                    val.toLocaleString('id-ID', {
+                      minimumFractionDigits: 1,
+                      maximumFractionDigits: 1
+                    });
 
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/80 transition-colors">
@@ -1780,7 +1958,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                           <span>{t.id}</span>
                         </div>
                         <div className="text-[10px] text-slate-400 font-sans mt-0.5">
-                          Kasir: {t.kasir}
+                          Kasir: {staffInfo.kasir}
                         </div>
                       </td>
 
@@ -1850,6 +2028,33 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                         )}
                       </td>
 
+                      <td className="p-3 min-w-[130px]">
+                        <div className="flex items-center gap-1.5 font-bold text-slate-800">
+                          <User className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="truncate max-w-[140px]" title={staffInfo.kasir}>
+                            {staffInfo.kasir}
+                          </span>
+                        </div>
+                        {staffInfo.secondaryStaff.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {staffInfo.secondaryStaff.slice(0, 2).map((secName) => (
+                              <span
+                                key={secName}
+                                className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[9px] font-semibold truncate max-w-[135px]"
+                                title={`Petugas Layanan: ${secName}`}
+                              >
+                                {secName}
+                              </span>
+                            ))}
+                            {staffInfo.secondaryStaff.length > 2 && (
+                              <span className="text-[9px] text-indigo-600 font-bold">
+                                +{staffInfo.secondaryStaff.length - 2}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
                       <td className="p-3 max-w-[220px]">
                         <div className="space-y-0.5">
                           {t.items.slice(0, 2).map((it, idx) => (
@@ -1879,7 +2084,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="p-3 text-right">
+                      <td className={`p-3 text-right whitespace-nowrap ${isInactiveTrx ? 'opacity-60 line-through' : ''}`}>
                         <div className="font-black text-slate-900 text-sm">
                           Rp {t.total.toLocaleString('id-ID')}
                         </div>
@@ -1888,6 +2093,50 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                             (Termasuk PPN 11% Rp {t.ppn.toLocaleString('id-ID')})
                           </div>
                         ) : null}
+                      </td>
+
+                      <td className={`p-3 text-right whitespace-nowrap ${isInactiveTrx ? 'opacity-60 line-through' : ''}`}>
+                        <div className="font-bold text-slate-700">
+                          Rp {fin.hpp.toLocaleString('id-ID')}
+                        </div>
+                      </td>
+
+                      <td className={`p-3 text-right whitespace-nowrap ${isInactiveTrx ? 'opacity-60 line-through' : ''}`}>
+                        <div
+                          className={`font-bold ${
+                            fin.markupNominal >= 0 ? 'text-indigo-700' : 'text-rose-600'
+                          }`}
+                        >
+                          {fin.markupNominal < 0 ? '-' : ''}Rp {Math.abs(fin.markupNominal).toLocaleString('id-ID')}
+                        </div>
+                        <div
+                          className={`text-[10px] font-bold ${
+                            fin.markupPercent === null
+                              ? 'text-slate-400'
+                              : fin.markupPercent >= 0
+                              ? 'text-indigo-500'
+                              : 'text-rose-500'
+                          }`}
+                        >
+                          {fin.markupPercent === null ? 'Non-HPP' : `${formatPct(fin.markupPercent)}%`}
+                        </div>
+                      </td>
+
+                      <td className={`p-3 text-right whitespace-nowrap ${isInactiveTrx ? 'opacity-60 line-through' : ''}`}>
+                        <div
+                          className={`font-black ${
+                            fin.profitNominal >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                          }`}
+                        >
+                          {fin.profitNominal < 0 ? '-' : ''}Rp {Math.abs(fin.profitNominal).toLocaleString('id-ID')}
+                        </div>
+                        <div
+                          className={`text-[10px] font-bold ${
+                            fin.profitPercent >= 0 ? 'text-emerald-600' : 'text-rose-500'
+                          }`}
+                        >
+                          {formatPct(fin.profitPercent)}%
+                        </div>
                       </td>
 
                       <td className="p-3 text-center">
@@ -1974,6 +2223,50 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                 })
               )}
             </tbody>
+            {filteredTransactions.length > 0 && (
+              <tfoot className="bg-slate-50 border-t-2 border-slate-200 text-xs font-bold">
+                <tr>
+                  <td
+                    colSpan={isSuperAdmin ? 7 : 6}
+                    className="p-3 text-right text-slate-600 uppercase text-[10px] tracking-wider"
+                  >
+                    Total Transaksi Aktif ({stats.countSelesai} Selesai)
+                  </td>
+                  <td className="p-3 text-right whitespace-nowrap font-black text-slate-900">
+                    Rp {stats.totalOmzet.toLocaleString('id-ID')}
+                  </td>
+                  <td className="p-3 text-right whitespace-nowrap text-slate-700">
+                    Rp {stats.totalHpp.toLocaleString('id-ID')}
+                  </td>
+                  <td className="p-3 text-right whitespace-nowrap">
+                    <div className={stats.totalMarkup >= 0 ? 'text-indigo-700' : 'text-rose-600'}>
+                      {stats.totalMarkup < 0 ? '-' : ''}Rp {Math.abs(stats.totalMarkup).toLocaleString('id-ID')}
+                    </div>
+                    <div className="text-[10px] text-indigo-500">
+                      {stats.totalMarkupPct === null
+                        ? 'Non-HPP'
+                        : `${stats.totalMarkupPct.toLocaleString('id-ID', {
+                            minimumFractionDigits: 1,
+                            maximumFractionDigits: 1
+                          })}%`}
+                    </div>
+                  </td>
+                  <td className="p-3 text-right whitespace-nowrap">
+                    <div className={`font-black ${stats.totalProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                      {stats.totalProfit < 0 ? '-' : ''}Rp {Math.abs(stats.totalProfit).toLocaleString('id-ID')}
+                    </div>
+                    <div className="text-[10px] text-emerald-600">
+                      {stats.totalProfitPct.toLocaleString('id-ID', {
+                        minimumFractionDigits: 1,
+                        maximumFractionDigits: 1
+                      })}
+                      %
+                    </div>
+                  </td>
+                  <td colSpan={2} className="p-3" />
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
         <PaginationControls

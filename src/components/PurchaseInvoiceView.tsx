@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
+import { demoGetItem, demoSetItem, isDemoMode } from '../utils/demoSandbox';
 import {
   Truck,
   Plus,
@@ -132,8 +132,50 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   useEffect(() => {
     try {
       demoSetItem('latisha_custom_debt_terms_v1', JSON.stringify(customInvoiceTerms));
+      if (!isDemoSandbox && !isDemoMode()) {
+        const savedPharm = demoGetItem('latisha_pharmacy_profile');
+        if (savedPharm) {
+          const parsedPharm = JSON.parse(savedPharm);
+          if (JSON.stringify(parsedPharm.customDebtTerms || []) !== JSON.stringify(customInvoiceTerms)) {
+            const nextPharm = { ...parsedPharm, customDebtTerms: customInvoiceTerms };
+            demoSetItem('latisha_pharmacy_profile', JSON.stringify(nextPharm));
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('latisha_custom_metadata_updated', {
+                  detail: { customDebtTerms: customInvoiceTerms }
+                })
+              );
+            }
+          }
+        }
+      }
     } catch {}
-  }, [customInvoiceTerms]);
+  }, [customInvoiceTerms, isDemoSandbox]);
+
+  useEffect(() => {
+    const syncTermsFromStorage = () => {
+      try {
+        const saved = demoGetItem('latisha_custom_debt_terms_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            const cleaned = parsed.filter(
+              (t: any) => t && typeof t.label === 'string' && t.label.trim() && Number.isFinite(Number(t.days))
+            );
+            setCustomInvoiceTerms((prev) =>
+              JSON.stringify(prev) === JSON.stringify(cleaned) ? prev : cleaned
+            );
+          }
+        }
+      } catch {}
+    };
+    window.addEventListener('latisha_profile_updated', syncTermsFromStorage);
+    window.addEventListener('storage', syncTermsFromStorage);
+    return () => {
+      window.removeEventListener('latisha_profile_updated', syncTermsFromStorage);
+      window.removeEventListener('storage', syncTermsFromStorage);
+    };
+  }, []);
 
   const parseTermDays = (termStr: string, customList = customInvoiceTerms): number => {
     const clean = (termStr || '').trim();

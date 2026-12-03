@@ -297,7 +297,14 @@ export const sanitizeLegacyDummyPharmacy = (raw: Partial<PharmacyProfile>): Phar
         ? raw.allowPosZeroOrNegativeStock
         : Boolean(DEFAULT_PHARMACY_PROFILE.allowPosZeroOrNegativeStock),
     ...(Array.isArray(raw.edAlertThresholds) ? { edAlertThresholds: raw.edAlertThresholds } : {}),
-    ...(Array.isArray(raw.paymentMethods) ? { paymentMethods: raw.paymentMethods } : {})
+    ...(Array.isArray(raw.paymentMethods) ? { paymentMethods: raw.paymentMethods } : {}),
+    ...(Array.isArray(raw.liveQueue) ? { liveQueue: raw.liveQueue } : {}),
+    ...(typeof raw.liveQueueUpdatedAt === 'string' ? { liveQueueUpdatedAt: raw.liveQueueUpdatedAt } : {}),
+    ...(Array.isArray(raw.customDebtTerms) ? { customDebtTerms: raw.customDebtTerms } : {}),
+    ...(raw.customAccountingCategories && typeof raw.customAccountingCategories === 'object'
+      ? { customAccountingCategories: raw.customAccountingCategories }
+      : {}),
+    ...(typeof raw.appReleaseVersion === 'string' ? { appReleaseVersion: raw.appReleaseVersion } : {})
   };
 
   if (
@@ -468,7 +475,12 @@ export const computeFacilityBundleHash = (
         branchLocations: pharmacy.branchLocations || {},
         allowPosZeroOrNegativeStock: Boolean(pharmacy.allowPosZeroOrNegativeStock),
         edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : [],
-        paymentMethods: Array.isArray(pharmacy.paymentMethods) ? pharmacy.paymentMethods : null
+        paymentMethods: Array.isArray(pharmacy.paymentMethods) ? pharmacy.paymentMethods : null,
+        liveQueue: Array.isArray(pharmacy.liveQueue) ? pharmacy.liveQueue : null,
+        liveQueueUpdatedAt: pharmacy.liveQueueUpdatedAt || null,
+        customDebtTerms: Array.isArray(pharmacy.customDebtTerms) ? pharmacy.customDebtTerms : null,
+        customAccountingCategories: pharmacy.customAccountingCategories || null,
+        appReleaseVersion: pharmacy.appReleaseVersion || null
       },
       apj: {
         name: apj.name || '',
@@ -531,6 +543,26 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
       : Array.isArray(currentPharm.paymentMethods)
       ? { paymentMethods: currentPharm.paymentMethods }
       : {}),
+    ...(Array.isArray(incomingPharm.liveQueue)
+      ? { liveQueue: incomingPharm.liveQueue, liveQueueUpdatedAt: incomingPharm.liveQueueUpdatedAt }
+      : Array.isArray(currentPharm.liveQueue)
+      ? { liveQueue: currentPharm.liveQueue, liveQueueUpdatedAt: currentPharm.liveQueueUpdatedAt }
+      : {}),
+    ...(Array.isArray(incomingPharm.customDebtTerms)
+      ? { customDebtTerms: incomingPharm.customDebtTerms }
+      : Array.isArray(currentPharm.customDebtTerms)
+      ? { customDebtTerms: currentPharm.customDebtTerms }
+      : {}),
+    ...(incomingPharm.customAccountingCategories && typeof incomingPharm.customAccountingCategories === 'object'
+      ? { customAccountingCategories: incomingPharm.customAccountingCategories }
+      : currentPharm.customAccountingCategories
+      ? { customAccountingCategories: currentPharm.customAccountingCategories }
+      : {}),
+    ...(typeof incomingPharm.appReleaseVersion === 'string'
+      ? { appReleaseVersion: incomingPharm.appReleaseVersion }
+      : typeof currentPharm.appReleaseVersion === 'string'
+      ? { appReleaseVersion: currentPharm.appReleaseVersion }
+      : {}),
     logoUrl:
       incomingPharm.logoUrl !== undefined ? incomingPharm.logoUrl : currentPharm.logoUrl
   };
@@ -569,6 +601,26 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
         demoSetItem('latisha_facility_logo', nextPharm.logoUrl);
       } else if (incomingPharm.logoUrl !== undefined) {
         demoRemoveItem('latisha_facility_logo');
+      }
+      if (Array.isArray(incomingPharm.customDebtTerms)) {
+        demoSetItem('latisha_custom_debt_terms_v1', JSON.stringify(incomingPharm.customDebtTerms));
+      }
+      if (incomingPharm.customAccountingCategories && typeof incomingPharm.customAccountingCategories === 'object') {
+        demoSetItem('latisha_accounting_custom_categories_v1', JSON.stringify(incomingPharm.customAccountingCategories));
+      }
+      if (Array.isArray(incomingPharm.liveQueue)) {
+        const localQTs = currentPharm.liveQueueUpdatedAt || '';
+        const incomingQTs = incomingPharm.liveQueueUpdatedAt || '';
+        if (!localQTs || !incomingQTs || incomingQTs >= localQTs) {
+          demoSetItem('latisha_queue', JSON.stringify(incomingPharm.liveQueue));
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('latisha_shared_queue_updated', {
+                detail: { queue: incomingPharm.liveQueue, updatedAt: incomingQTs }
+              })
+            );
+          }
+        }
       }
       demoSetItem('latisha_pharmacy_profile', JSON.stringify(nextPharm));
       demoSetItem('latisha_apj_profile', JSON.stringify(nextApj));

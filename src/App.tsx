@@ -126,6 +126,8 @@ import {
   StaffAttendanceRecord,
   StaffFeeLedgerEntry,
   DPJProfile,
+  DebtPaymentRecord,
+  ReceivablePaymentRecord,
   CashFlowRecord,
   MedicineOwnershipType,
   ConsignorPartyType,
@@ -186,6 +188,22 @@ import {
 
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
+import { AppUpdateNotificationBanner, AppUpdateModal } from './components/AppUpdateModal';
+import {
+  CURRENT_APP_VERSION,
+  CURRENT_APP_BUILD_ID,
+  getStaffUpdateAckRecord,
+  hasStaffAcknowledgedVersion,
+  markStaffVersionUpdated,
+  getLastFullAppSyncTimestamp,
+  setLastFullAppSyncTimestamp,
+  checkServerAppVersion,
+  refreshServiceWorkerAndRuntimeCaches
+} from './utils/appUpdateHelper';
+import {
+  syncAllAccountingEntriesWithSupabase,
+  emitAccountingEntriesUpdated
+} from './utils/accountingEntryService';
 import {
   getSavedPharmacyProfile,
   getSavedAPJProfile,
@@ -426,6 +444,15 @@ import {
   subscribeFeeLedgerRealtime,
   getSupabaseClient,
   getSupabaseConfig,
+  fetchDebtPaymentsFromSupabase,
+  seedDebtPaymentsToSupabase,
+  isDemoDebtPaymentId,
+  fetchReceivablePaymentsFromSupabase,
+  seedReceivablePaymentsToSupabase,
+  isDemoReceivablePaymentId,
+  fetchCashFlowsFromSupabase,
+  seedCashFlowsToSupabase,
+  isDemoCashFlowId,
   syncCashFlowToSupabase,
   checkOrRegisterPatientSupabase
 } from './utils/supabaseClient';
@@ -1028,11 +1055,9 @@ export default function App() {
           })
         : [];
       if (isDemoMode()) return validList;
-      // Remove AI dummy template patients (RM-001..RM-005 with template NIK 160100293029...), keep real patients
+      // Remove AI dummy template patients (RM-001..RM-005 with template NIK 160100293029...), keep all real patients across all accounts
       const cleaned = validList.filter((p) => !(p.nik?.startsWith('160100293029') && /^RM-00[1-5]$/.test(p.id)));
-      const deduped = deduplicatePatients(cleaned);
-      const supaCfg = getSupabaseConfig();
-      return supaCfg.url && supaCfg.key && deduped.length > 250 ? deduped.slice(0, 250) : deduped;
+      return deduplicatePatients(cleaned);
     } catch (e) {
       return [];
     }
@@ -2285,7 +2310,7 @@ export default function App() {
       [
         'latisha_patients',
         patients,
-        () => JSON.stringify(hasSupabase && patients.length > 250 ? patients.slice(0, 250) : patients)
+        () => JSON.stringify(patients)
       ],
       ['latisha_queue', queue, () => JSON.stringify(queue)],
       ['latisha_online_registrations', onlineRegistrations, () => JSON.stringify(onlineRegistrations)],
@@ -3188,7 +3213,7 @@ export default function App() {
             if (delRes.success) confirmCloudDeletes('patients', [delId]);
           }
         }
-        const res = await fetchPatientsFromSupabase({ limit: 100 });
+        const res = await fetchPatientsFromSupabase();
         if (cancelledPatientsEffect) return;
         if (res.data) {
           const deletedPatientSet = getDeletedIdsSet('patients');
@@ -3219,7 +3244,7 @@ export default function App() {
                   (p) => ![p.id, p.dbId, p.noRm].some((k) => k && deletedPatientSet.has(String(k).trim()))
                 ),
                 remoteClean
-              ).slice(0, 250)
+              )
             );
           }
         }
@@ -3251,7 +3276,7 @@ export default function App() {
           );
           const merged =
             filteredUpserts.length > 0 ? mergePatientLists(filteredUpserts.reverse(), nextList) : nextList;
-          return merged.length > 250 ? merged.slice(0, 250) : merged;
+          return merged;
         });
       };
 
@@ -3988,7 +4013,7 @@ export default function App() {
         }
       }
 
-      const res = await fetchOpnameRecordsFromSupabase({ forceRefresh: true, limit: 200 });
+      const res = await fetchOpnameRecordsFromSupabase({ forceRefresh: true });
       if (cancelledOpnameEffect) return;
       setOpnameRecordsNeedsTableSetup(Boolean(res.needsTableSetup));
 
@@ -6348,6 +6373,13 @@ export default function App() {
         startMarketingSync();
         startBranchTransfersSync();
         startIcdSync();
+        void handleSyncConsignmentSupabase();
+        void syncAllAccountingEntriesWithSupabase().then(() => emitAccountingEntriesUpdated()).catch(() => {});
+        void syncAllAttendanceWithSupabase()
+          .then((attRes) => {
+            if (attRes.records) setGlobalAttendanceRecords(attRes.records);
+          })
+          .catch(() => {});
       });
     }
 
@@ -6599,7 +6631,277 @@ export default function App() {
     setAuditLogs((prev) => [newLog, ...prev].slice(0, 500));
   };
 
-  // Handler: Sync Now (2-Way Real-Time Cloud Sync for Multi-Cabang & Transfer Stok)
+  // Sinkronisasi Antrean Live (queue) & Metadata Kustom (Termin Hutang, Kategori Akuntansi) lintas akun via profil_fasilitas
+  const lastRemoteQueueJsonRef = React.useRef<string>('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleRemoteQueueUpdate = (ev: Event) => {
+      const customEv = ev as CustomEvent<PatientQueue[]>;
+      if (Array.isArray(customEv?.detail)) {
+        const serialized = JSON.stringify(customEv.detail);
+        lastRemoteQueueJsonRef.current = serialized;
+        setQueue(customEv.detail);
+      }
+    };
+    const handleCustomMetadataPush = () => {
+      if (isDemoActive || isDemoMode()) return;
+      const latestPharm = getSavedPharmacyProfile();
+      syncFacilityProfilesToSupabase({
+        pharmacy: {
+          ...latestPharm,
+          liveQueue: queue,
+          liveQueueUpdatedAt: new Date().toISOString(),
+          appReleaseVersion: CURRENT_APP_VERSION
+        },
+        apj: getSavedAPJProfile(),
+        dpj: getSavedDPJProfile(),
+        rolePermissions
+      });
+    };
+    window.addEventListener('latisha_shared_queue_updated', handleRemoteQueueUpdate);
+    window.addEventListener('latisha_custom_metadata_updated', handleCustomMetadataPush);
+    return () => {
+      window.removeEventListener('latisha_shared_queue_updated', handleRemoteQueueUpdate);
+      window.removeEventListener('latisha_custom_metadata_updated', handleCustomMetadataPush);
+    };
+  }, [isDemoActive, queue, rolePermissions]);
+
+  useEffect(() => {
+    if (isDemoActive || isDemoMode() || !isLoggedIn) return;
+    const serialized = JSON.stringify(queue);
+    if (serialized === lastRemoteQueueJsonRef.current) return;
+    lastRemoteQueueJsonRef.current = serialized;
+    const timer = window.setTimeout(() => {
+      if (isDemoActive || isDemoMode()) return;
+      try {
+        const currentPharm = getSavedPharmacyProfile();
+        const updatedPharm = {
+          ...currentPharm,
+          liveQueue: queue,
+          liveQueueUpdatedAt: new Date().toISOString(),
+          appReleaseVersion: CURRENT_APP_VERSION
+        };
+        demoSetItem('latisha_pharmacy_profile', JSON.stringify(updatedPharm));
+        syncFacilityProfilesToSupabase({
+          pharmacy: updatedPharm,
+          apj: getSavedAPJProfile(),
+          dpj: getSavedDPJProfile(),
+          rolePermissions
+        });
+      } catch {}
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [queue, isDemoActive, isLoggedIn, rolePermissions]);
+
+  // Handler: Sinkronisasi Pembayaran Hutang, Piutang & Arus Kas Lintas Akun
+  const handleSyncDebtReceivableCashFlowSupabase = useCallback(async () => {
+    if (isDemoActive || isDemoMode()) return;
+    try {
+      const [dpRes, rpRes, cfRes] = await Promise.all([
+        fetchDebtPaymentsFromSupabase(),
+        fetchReceivablePaymentsFromSupabase(),
+        fetchCashFlowsFromSupabase()
+      ]);
+
+      if (!dpRes.needsTableSetup && !dpRes.error && dpRes.data) {
+        const deletedSet = getDeletedIdsSet('debt_payments');
+        let localPayments: any[] = [];
+        try {
+          const raw = demoGetItem('latisha_debt_payments');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) localPayments = parsed;
+          }
+        } catch {}
+        const map = new Map<string, any>();
+        localPayments
+          .filter((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
+          .forEach((p) => map.set(String(p.id).trim(), p));
+        dpRes.data
+          .filter((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
+          .forEach((p) => map.set(String(p.id).trim(), p));
+        const merged = Array.from(map.values());
+        demoSetItem('latisha_debt_payments', JSON.stringify(merged));
+        if (merged.length > dpRes.data.length) {
+          void seedDebtPaymentsToSupabase(merged).catch(() => {});
+        }
+      }
+
+      if (!rpRes.needsTableSetup && !rpRes.error && rpRes.data) {
+        const deletedSet = getDeletedIdsSet('receivable_payments');
+        let localPayments: any[] = [];
+        try {
+          const raw = demoGetItem('latisha_receivable_payments');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) localPayments = parsed;
+          }
+        } catch {}
+        const map = new Map<string, any>();
+        localPayments
+          .filter((p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
+          .forEach((p) => map.set(String(p.id).trim(), p));
+        rpRes.data
+          .filter((p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
+          .forEach((p) => map.set(String(p.id).trim(), p));
+        const merged = Array.from(map.values());
+        demoSetItem('latisha_receivable_payments', JSON.stringify(merged));
+        if (merged.length > rpRes.data.length) {
+          void seedReceivablePaymentsToSupabase(merged).catch(() => {});
+        }
+      }
+
+      if (!cfRes.needsTableSetup && !cfRes.error && cfRes.data) {
+        const deletedSet = getDeletedIdsSet('cash_flows');
+        let localFlows: any[] = [];
+        try {
+          const raw = demoGetItem('latisha_cash_flows');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) localFlows = parsed;
+          }
+        } catch {}
+        const map = new Map<string, any>();
+        localFlows
+          .filter((c) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim()))
+          .forEach((c) => map.set(String(c.id).trim(), c));
+        cfRes.data
+          .filter((c) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim()))
+          .forEach((c) => map.set(String(c.id).trim(), c));
+        const merged = Array.from(map.values()).sort((a, b) =>
+          String(b.date || '').localeCompare(String(a.date || ''))
+        );
+        demoSetItem('latisha_cash_flows', JSON.stringify(merged));
+        if (merged.length > cfRes.data.length) {
+          void seedCashFlowsToSupabase(merged).catch(() => {});
+        }
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('latisha_debt_receivable_synced'));
+      }
+    } catch {}
+  }, [isDemoActive]);
+
+  // Handler: Sync Facility Profiles, Payment Methods, Live Queue & Role Permissions
+  const handleSyncFacilityProfilesSupabase = useCallback(async () => {
+    if (isDemoActive || isDemoMode()) return;
+    try {
+      const res = await fetchFacilityProfilesFromSupabase();
+      if (res.data) {
+        const applied = applyRemoteFacilityProfiles(res.data);
+        if (applied.rolePermissions) {
+          setRolePermissions(applied.rolePermissions);
+        }
+        if (Array.isArray(res.data.pharmacy?.liveQueue)) {
+          lastRemoteQueueJsonRef.current = JSON.stringify(res.data.pharmacy.liveQueue);
+          setQueue(res.data.pharmacy.liveQueue);
+        }
+      }
+    } catch {}
+  }, [isDemoActive]);
+
+  // Handler: Sync Patients, Online Registrations & Prescriptions
+  const handleSyncPatientsAndFrontOfficeSupabase = useCallback(async () => {
+    if (isDemoActive || isDemoMode()) return;
+    try {
+      const [patRes, regRes, rxRes] = await Promise.all([
+        fetchPatientsFromSupabase(),
+        fetchOnlineRegistrationsFromSupabase(),
+        fetchPrescriptionsFromSupabase()
+      ]);
+      if (patRes.data) {
+        const deletedPatientSet = getDeletedIdsSet('patients');
+        const remoteClean = patRes.data.filter(
+          (p) => ![p.id, p.dbId, p.noRm].some((k) => k && deletedPatientSet.has(String(k).trim()))
+        );
+        if (remoteClean.length > 0) {
+          setPatients((prev) =>
+            mergePatientLists(
+              prev.filter(
+                (p) => ![p.id, p.dbId, p.noRm].some((k) => k && deletedPatientSet.has(String(k).trim()))
+              ),
+              remoteClean
+            )
+          );
+        }
+      }
+      if (!regRes.error && regRes.data) {
+        const deletedRegSet = getDeletedIdsSet('online_registrations');
+        const remoteClean = regRes.data.filter(
+          (r) => r.id && !deletedRegSet.has(String(r.id).trim())
+        );
+        setOnlineRegistrations((prev) => {
+          const map = new Map<string, OnlineRegistration>();
+          prev
+            .filter((r) => r.id && !deletedRegSet.has(String(r.id).trim()))
+            .forEach((r) => map.set(r.id, r));
+          remoteClean.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values());
+        });
+      }
+      if (!rxRes.needsTableSetup && rxRes.data) {
+        const deletedRxSet = getDeletedIdsSet('prescriptions');
+        const remoteClean = rxRes.data.filter(
+          (rx) => rx.id && !isDemoPrescriptionId(rx.id) && !deletedRxSet.has(String(rx.id).trim())
+        );
+        setPrescriptions((prev) => {
+          const map = new Map<string, EPrescription>();
+          prev
+            .filter((rx) => rx.id && !isDemoPrescriptionId(rx.id) && !deletedRxSet.has(String(rx.id).trim()))
+            .forEach((rx) => map.set(rx.id, rx));
+          remoteClean.forEach((rx) => map.set(rx.id, rx));
+          return Array.from(map.values());
+        });
+      }
+    } catch {}
+  }, [isDemoActive]);
+
+  // Handler: Sync Suppliers & Cashier Shifts
+  const handleSyncSuppliersAndShiftsSupabase = useCallback(async () => {
+    if (isDemoActive || isDemoMode()) return;
+    try {
+      const [supRes, shiftRes] = await Promise.all([
+        fetchSuppliersFromSupabase({ forceRefresh: true }),
+        fetchCashierShiftsFromSupabase({ forceRefresh: true })
+      ]);
+      if (!supRes.needsTableSetup && supRes.data) {
+        const deletedSupSet = getDeletedIdsSet('suppliers');
+        const remoteClean = supRes.data.filter(
+          (s) => s.id && !isDemoSupplierId(s.id) && !deletedSupSet.has(String(s.id).trim())
+        );
+        setSuppliers((prev) => {
+          const map = new Map<string, Supplier>();
+          prev
+            .filter((s) => s.id && !isDemoSupplierId(s.id) && !deletedSupSet.has(String(s.id).trim()))
+            .forEach((s) => map.set(s.id, s));
+          remoteClean.forEach((s) => map.set(s.id, s));
+          const merged = Array.from(map.values());
+          persistSuppliersNow(merged);
+          return merged;
+        });
+      }
+      if (!shiftRes.needsTableSetup && shiftRes.data) {
+        const deletedShiftSet = getDeletedIdsSet('cashier_shifts');
+        const remoteClean = shiftRes.data.filter(
+          (sh) => sh.id && !String(sh.id).startsWith('DEMO-') && !deletedShiftSet.has(String(sh.id).trim())
+        );
+        setCashierShifts((prev) => {
+          const map = new Map<string, CashierShiftSession>();
+          prev
+            .filter((sh) => sh.id && !String(sh.id).startsWith('DEMO-') && !deletedShiftSet.has(String(sh.id).trim()))
+            .forEach((sh) => map.set(sh.id, sh));
+          remoteClean.forEach((sh) => map.set(sh.id, sh));
+          return Array.from(map.values()).sort((a, b) =>
+            `${b.openDate || ''} ${b.openTime || ''}`.localeCompare(`${a.openDate || ''} ${a.openTime || ''}`)
+          );
+        });
+      }
+    } catch {}
+  }, [isDemoActive, persistSuppliersNow]);
+
+  // Handler: Sync Now (2-Way Real-Time Cloud Sync for ALL Domains Across All Employee Accounts)
   const handleSyncNow = async (): Promise<{
     success?: boolean;
     branchCount?: number;
@@ -6609,7 +6911,7 @@ export default function App() {
     error?: string;
   }> => {
     setIsSyncing(true);
-    addAuditLog('Multi-Cabang Sync', `Sinkronisasi data real-time dengan server cabang ${currentBranch.name}`);
+    addAuditLog('Sync Semua Akun', `Sinkronisasi menyeluruh seluruh data lintas akun pegawai (${currentBranch.name})`);
 
     if (isDemoActive || isDemoMode()) {
       setTimeout(() => {
@@ -6634,8 +6936,38 @@ export default function App() {
       const [brRes, trfRes] = await Promise.all([
         fetchBranchesFromSupabase({ forceRefresh: true }),
         fetchBranchTransfersFromSupabase({ forceRefresh: true }),
-        handleSyncMedicinesSupabase()
+        handleSyncMedicinesSupabase(),
+        handleSyncFacilityProfilesSupabase(),
+        refreshStaffFromCloud({ silent: true }),
+        handleSyncTransactionsSupabase(),
+        handleSyncPatientsAndFrontOfficeSupabase(),
+        handleSyncSuppliersAndShiftsSupabase(),
+        handleSyncStockMutationsSupabase(),
+        handleSyncOpnameRecordsSupabase(),
+        handleSyncPurchaseInvoicesSupabase(),
+        handleSyncPurchaseOrdersSupabase(),
+        handleSyncPurchaseReturnsSupabase(),
+        handleSyncDisposalHistorySupabase(),
+        handleSyncRmeSupabase({ silentAudit: true }),
+        handleSyncLabRecordsSupabase(),
+        handleSyncMorbiditySupabase(),
+        handleSyncMitraSupabase(),
+        handleSyncPromoDiscountSupabase(),
+        handleSyncFeeConfigSupabase(),
+        handleSyncFeeLedgerSupabase(),
+        handleSyncSchedulesSupabase(),
+        handleSyncConsignmentSupabase(),
+        handleSyncMarketingCampaignsSupabase(),
+        handleSyncDebtReceivableCashFlowSupabase(),
+        syncAllAccountingEntriesWithSupabase().then(() => emitAccountingEntriesUpdated()).catch(() => {}),
+        syncAllAttendanceWithSupabase()
+          .then((attRes) => {
+            if (attRes.records) setGlobalAttendanceRecords(attRes.records);
+          })
+          .catch(() => {})
       ]);
+
+      setLastFullAppSyncTimestamp();
 
       const needsSetup = Boolean(brRes.needsTableSetup || trfRes.needsTableSetup);
       setMultiCabangNeedsTableSetup(needsSetup);
@@ -15313,7 +15645,7 @@ export default function App() {
     }
 
     // 2. Pull authoritative rows from Supabase
-    const res = await fetchOpnameRecordsFromSupabase({ forceRefresh: true, limit: 200 });
+    const res = await fetchOpnameRecordsFromSupabase({ forceRefresh: true });
     setOpnameRecordsNeedsTableSetup(Boolean(res.needsTableSetup));
 
     if (res.needsTableSetup) {
@@ -17079,7 +17411,7 @@ export default function App() {
     }
   }, [isMobileMode]);
 
-  // Automatic silent cross-feature background sync on tab switch & window focus (zero-refresh multi-device integration)
+  // Automatic silent cross-feature background sync on tab switch, window focus & 25s interval (zero-refresh multi-device integration across all staff accounts)
   const silentDomainSyncHandlersRef = React.useRef({
     medicines: handleSyncMedicinesSupabase,
     transactions: handleSyncTransactionsSupabase,
@@ -17098,7 +17430,22 @@ export default function App() {
     feeLedger: handleSyncFeeLedgerSupabase,
     schedules: handleSyncSchedulesSupabase,
     consignment: handleSyncConsignmentSupabase,
-    marketing: handleSyncMarketingCampaignsSupabase
+    marketing: handleSyncMarketingCampaignsSupabase,
+    facilityProfiles: handleSyncFacilityProfilesSupabase,
+    staff: () => refreshStaffFromCloud({ silent: true }),
+    patientsFrontOffice: handleSyncPatientsAndFrontOfficeSupabase,
+    suppliersAndShifts: handleSyncSuppliersAndShiftsSupabase,
+    debtReceivableCashFlow: handleSyncDebtReceivableCashFlowSupabase,
+    accountingEntries: () =>
+      syncAllAccountingEntriesWithSupabase()
+        .then(() => emitAccountingEntriesUpdated())
+        .catch(() => {}),
+    attendance: () =>
+      syncAllAttendanceWithSupabase()
+        .then((attRes) => {
+          if (attRes.records) setGlobalAttendanceRecords(attRes.records);
+        })
+        .catch(() => {})
   });
   silentDomainSyncHandlersRef.current = {
     medicines: handleSyncMedicinesSupabase,
@@ -17118,7 +17465,22 @@ export default function App() {
     feeLedger: handleSyncFeeLedgerSupabase,
     schedules: handleSyncSchedulesSupabase,
     consignment: handleSyncConsignmentSupabase,
-    marketing: handleSyncMarketingCampaignsSupabase
+    marketing: handleSyncMarketingCampaignsSupabase,
+    facilityProfiles: handleSyncFacilityProfilesSupabase,
+    staff: () => refreshStaffFromCloud({ silent: true }),
+    patientsFrontOffice: handleSyncPatientsAndFrontOfficeSupabase,
+    suppliersAndShifts: handleSyncSuppliersAndShiftsSupabase,
+    debtReceivableCashFlow: handleSyncDebtReceivableCashFlowSupabase,
+    accountingEntries: () =>
+      syncAllAccountingEntriesWithSupabase()
+        .then(() => emitAccountingEntriesUpdated())
+        .catch(() => {}),
+    attendance: () =>
+      syncAllAttendanceWithSupabase()
+        .then((attRes) => {
+          if (attRes.records) setGlobalAttendanceRecords(attRes.records);
+        })
+        .catch(() => {})
   };
 
   const lastDomainSyncAtRef = React.useRef<Record<string, number>>({});
@@ -17155,61 +17517,72 @@ export default function App() {
     (tabId: string): Array<keyof typeof silentDomainSyncHandlersRef.current> => {
       switch (tabId) {
         case 'dashboard':
-          return ['medicines', 'transactions', 'opnameRecords'];
+          return ['medicines', 'transactions', 'opnameRecords', 'patientsFrontOffice', 'facilityProfiles', 'staff'];
+        case 'fo-antrean':
+        case 'fo-checkin':
+        case 'fo-pasien':
+        case 'fo-online':
+          return ['patientsFrontOffice', 'facilityProfiles', 'schedules', 'staff', 'rme'];
         case 'pos-kasir':
-          return ['medicines', 'promoDiscount', 'feeConfig'];
+        case 'pos-resep':
+          return ['medicines', 'promoDiscount', 'feeConfig', 'patientsFrontOffice', 'facilityProfiles', 'suppliersAndShifts'];
         case 'pos-riwayat':
-          return ['transactions', 'medicines'];
+          return ['transactions', 'medicines', 'patientsFrontOffice', 'rme', 'staff', 'facilityProfiles'];
         case 'pos-mitra-orders':
         case 'pos-order-mitra':
           return ['mitra', 'medicines', 'promoDiscount'];
         case 'inv-stok':
           return ['medicines'];
         case 'inv-kelola-produk':
-          return ['medicines', 'disposalHistory', 'purchaseReturns', 'purchaseInvoices'];
+          return ['medicines', 'disposalHistory', 'purchaseReturns', 'purchaseInvoices', 'suppliersAndShifts'];
         case 'inv-kartu-stok':
           return ['stockMutations', 'medicines'];
         case 'inv-stok-opname':
           return ['opnameRecords', 'medicines', 'stockMutations'];
         case 'inv-faktur-beli':
-          return ['purchaseInvoices', 'purchaseOrders', 'medicines'];
+          return ['purchaseInvoices', 'purchaseOrders', 'medicines', 'suppliersAndShifts', 'facilityProfiles'];
         case 'inv-retur-beli':
-          return ['purchaseReturns', 'purchaseInvoices', 'medicines'];
+          return ['purchaseReturns', 'purchaseInvoices', 'medicines', 'suppliersAndShifts'];
         case 'inv-defecta':
-          return ['medicines', 'purchaseOrders', 'purchaseInvoices'];
+          return ['medicines', 'purchaseOrders', 'purchaseInvoices', 'suppliersAndShifts'];
         case 'inv-konsinyasi':
-          return ['consignment', 'medicines'];
+          return ['consignment', 'medicines', 'suppliersAndShifts'];
         case 'keuangan-hutang-piutang':
-          return ['purchaseInvoices', 'transactions', 'consignment'];
+          return ['purchaseInvoices', 'transactions', 'consignment', 'debtReceivableCashFlow', 'facilityProfiles'];
         case 'keuangan-labarugi':
-          return ['transactions', 'purchaseInvoices', 'feeLedger', 'opnameRecords', 'disposalHistory', 'medicines'];
+          return ['transactions', 'purchaseInvoices', 'feeLedger', 'opnameRecords', 'disposalHistory', 'medicines', 'accountingEntries', 'debtReceivableCashFlow'];
         case 'keuangan-pencatatan':
-          return ['transactions', 'feeLedger'];
+          return ['transactions', 'feeLedger', 'accountingEntries', 'debtReceivableCashFlow', 'facilityProfiles'];
         case 'keuangan-pajak':
-          return ['transactions', 'feeConfig', 'feeLedger', 'schedules'];
+          return ['transactions', 'feeConfig', 'feeLedger', 'schedules', 'attendance', 'staff'];
         case 'rme-dokter':
         case 'rme-riwayat':
-          return ['rme', 'medicines'];
+          return ['rme', 'medicines', 'patientsFrontOffice', 'facilityProfiles', 'staff'];
         case 'rme-lab':
-          return ['labRecords', 'medicines'];
+          return ['labRecords', 'medicines', 'patientsFrontOffice'];
         case 'rme-laporan':
-          return ['rme', 'morbidity'];
+          return ['rme', 'morbidity', 'patientsFrontOffice'];
         case 'rme-jadwal':
-          return ['schedules'];
+          return ['schedules', 'staff', 'attendance'];
         case 'setup-mitra':
           return ['mitra'];
+        case 'setup-supplier':
+          return ['suppliersAndShifts'];
         case 'setup-diskon-promo':
         case 'setup-promo':
           return ['promoDiscount', 'medicines'];
         case 'setup-metode-pembayaran':
-          return [];
+          return ['facilityProfiles'];
         case 'sys-marketing':
         case 'marketing-strategi':
           return ['marketing', 'promoDiscount', 'transactions', 'stockMutations', 'medicines', 'mitra', 'rme'];
         case 'setup-jasa':
-          return ['feeConfig', 'feeLedger'];
+          return ['feeConfig', 'feeLedger', 'staff'];
+        case 'sys-cabang':
+        case 'sys-audit':
+          return ['facilityProfiles', 'staff', 'medicines', 'transactions'];
         default:
-          return ['medicines', 'transactions'];
+          return ['medicines', 'transactions', 'facilityProfiles', 'staff', 'patientsFrontOffice'];
       }
     },
     []
@@ -17219,24 +17592,141 @@ export default function App() {
   useEffect(() => {
     if (!isLoggedIn || isDemoActive) return;
     const domains = getDomainsForActiveTab(activeTab);
-    runSilentDomainSync(domains, 15000);
+    runSilentDomainSync(domains, 12000);
   }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
 
-  // Silently re-sync active feature data when returning to the browser tab/window
+  // Silently re-sync active feature data when returning to the browser tab/window or reconnecting online
   useEffect(() => {
     if (typeof window === 'undefined' || !isLoggedIn || isDemoActive) return;
     const handleReturnToApp = () => {
       if (document.visibilityState === 'hidden') return;
       const domains = getDomainsForActiveTab(activeTab);
-      runSilentDomainSync(domains, 25000);
+      runSilentDomainSync(
+        Array.from(new Set([...domains, 'facilityProfiles', 'staff', 'patientsFrontOffice'])),
+        15000
+      );
     };
     window.addEventListener('focus', handleReturnToApp);
+    window.addEventListener('online', handleReturnToApp);
     document.addEventListener('visibilitychange', handleReturnToApp);
     return () => {
       window.removeEventListener('focus', handleReturnToApp);
+      window.removeEventListener('online', handleReturnToApp);
       document.removeEventListener('visibilitychange', handleReturnToApp);
     };
   }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
+
+  // Periodic 25-second automatic background sync across all active & core domains so all employee accounts stay 100% identical
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive) return;
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      const activeDomains = getDomainsForActiveTab(activeTab);
+      const coreDomains: Array<keyof typeof silentDomainSyncHandlersRef.current> = [
+        'facilityProfiles',
+        'staff',
+        'medicines',
+        'transactions',
+        'patientsFrontOffice',
+        'rme'
+      ];
+      runSilentDomainSync(Array.from(new Set([...activeDomains, ...coreDomains])), 22000);
+    }, 25000);
+    return () => window.clearInterval(intervalId);
+  }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
+
+  // App Update & Per-Account Version Synchronization States
+  const [availableAppVersion, setAvailableAppVersion] = useState<string>(CURRENT_APP_VERSION);
+  const [isAppUpdateModalOpen, setIsAppUpdateModalOpen] = useState<boolean>(false);
+  const [isAppUpdatingAndSyncing, setIsAppUpdatingAndSyncing] = useState<boolean>(false);
+  const [appUpdateProgressText, setAppUpdateProgressText] = useState<string>('');
+  const [dismissedUpdateBannerForSession, setDismissedUpdateBannerForSession] = useState<boolean>(false);
+  const [updateAckTrigger, setUpdateAckTrigger] = useState<number>(0);
+
+  const staffUpdateAckRecord = useMemo(
+    () => getStaffUpdateAckRecord(activeStaffId),
+    [activeStaffId, updateAckTrigger]
+  );
+
+  const hasPendingAppUpdate = useMemo(
+    () => !hasStaffAcknowledgedVersion(activeStaffId, availableAppVersion),
+    [activeStaffId, availableAppVersion, updateAckTrigger]
+  );
+
+  // Periodically check server app version & cloud facility profile release version
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isLoggedIn) return;
+    let cancelled = false;
+
+    const verifyLatestVersion = async () => {
+      const serverCheck = await checkServerAppVersion();
+      if (cancelled) return;
+      if (serverCheck.version) {
+        setAvailableAppVersion(serverCheck.version);
+      }
+      try {
+        const savedPharm = getSavedPharmacyProfile();
+        if (
+          savedPharm.appReleaseVersion &&
+          savedPharm.appReleaseVersion.localeCompare(serverCheck.version || CURRENT_APP_VERSION, undefined, {
+            numeric: true,
+            sensitivity: 'base'
+          }) > 0
+        ) {
+          setAvailableAppVersion(savedPharm.appReleaseVersion);
+        }
+      } catch {}
+    };
+
+    void verifyLatestVersion();
+    const versionTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        void verifyLatestVersion();
+      }
+    }, 60000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(versionTimer);
+    };
+  }, [isLoggedIn, activeStaffId]);
+
+  const handlePerformAppUpdateAndSync = async () => {
+    if (isAppUpdatingAndSyncing) return;
+    setIsAppUpdatingAndSyncing(true);
+    try {
+      setAppUpdateProgressText('Memeriksa versi rilis terbaru & membersihkan cache browser...');
+      await refreshServiceWorkerAndRuntimeCaches();
+
+      setAppUpdateProgressText('Menyinkronkan seluruh database lintas akun pegawai (Pasien, RME, Obat, Transaksi, Keuangan, Profil)...');
+      lastDomainSyncAtRef.current = {};
+      await handleSyncNow();
+
+      setAppUpdateProgressText('Menyimpan status pembaruan untuk akun petugas...');
+      markStaffVersionUpdated(availableAppVersion, activeStaffId, userName, CURRENT_APP_BUILD_ID);
+      setLastFullAppSyncTimestamp();
+      setUpdateAckTrigger((prev) => prev + 1);
+      setDismissedUpdateBannerForSession(false);
+
+      addAuditLog(
+        'Update Aplikasi',
+        `Petugas ${userName} (${activeStaffId} - ${activeRole}) memperbaharui aplikasi ke versi ${availableAppVersion} & menyinkronkan seluruh data lintas akun.`
+      );
+
+      setDemoResetToast(
+        `Aplikasi berhasil diperbaharui ke ${availableAppVersion} & seluruh data akun ${userName} telah tersinkronisasi!`
+      );
+      window.setTimeout(() => {
+        setDemoResetToast((curr) =>
+          curr && curr.includes(availableAppVersion) ? '' : curr
+        );
+      }, 6000);
+      setIsAppUpdateModalOpen(false);
+    } finally {
+      setIsAppUpdatingAndSyncing(false);
+      setAppUpdateProgressText('');
+    }
+  };
 
   if (showMitraPortal || showPublicPortal) {
     const initialUnifiedSection: 'order' | 'pasien' = showPublicPortal ? 'pasien' : 'order';
@@ -17559,18 +18049,28 @@ export default function App() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   let candidateList = staffList;
-                  let matched = verifyStaffCredentials(loginNameInput, loginIdInput, candidateList);
-                  if (
-                    (!matched || matched.status === 'Menunggu Validasi') &&
-                    !isDemoActive &&
-                    !isDemoMode()
-                  ) {
-                    const refreshed = await refreshStaffFromCloud({ silent: true });
-                    if (refreshed && refreshed.length > 0) {
-                      candidateList = refreshed;
-                      matched = verifyStaffCredentials(loginNameInput, loginIdInput, candidateList);
+                  let latestRolePerms = rolePermissions;
+                  if (!isDemoActive && !isDemoMode()) {
+                    const [refreshedStaff, remoteProfiles] = await Promise.all([
+                      refreshStaffFromCloud({ silent: true }).catch(() => null),
+                      fetchFacilityProfilesFromSupabase().catch(() => null)
+                    ]);
+                    if (refreshedStaff && refreshedStaff.length > 0) {
+                      candidateList = refreshedStaff;
+                    }
+                    if (remoteProfiles?.data) {
+                      const applied = applyRemoteFacilityProfiles(remoteProfiles.data);
+                      if (applied.rolePermissions) {
+                        latestRolePerms = applied.rolePermissions;
+                        setRolePermissions(applied.rolePermissions);
+                      }
+                      if (Array.isArray(remoteProfiles.data.pharmacy?.liveQueue)) {
+                        lastRemoteQueueJsonRef.current = JSON.stringify(remoteProfiles.data.pharmacy.liveQueue);
+                        setQueue(remoteProfiles.data.pharmacy.liveQueue);
+                      }
                     }
                   }
+                  const matched = verifyStaffCredentials(loginNameInput, loginIdInput, candidateList);
                   if (!matched) {
                     setLoginErrorMessage(
                       'Nama atau ID tidak ditemukan. Pastikan nama petugas (boleh nama saja atau dengan gelar) dan ID pegawai sesuai dengan data yang tersimpan di sistem.'
@@ -17597,9 +18097,11 @@ export default function App() {
                   const nextPerms = resolveStaffEffectivePermissions(
                     matched,
                     primaryRole,
-                    rolePermissions
+                    latestRolePerms
                   );
 
+                  lastDomainSyncAtRef.current = {};
+                  setDismissedUpdateBannerForSession(false);
                   setLoginErrorMessage('');
                   setActiveStaffId(matched.id);
                   setUserName(matched.name);
@@ -18134,6 +18636,37 @@ export default function App() {
             return next;
           });
         }}
+        appVersion={availableAppVersion}
+        hasPendingAppUpdate={hasPendingAppUpdate}
+        onOpenAppUpdateModal={() => setIsAppUpdateModalOpen(true)}
+      />
+
+      {/* Global Application Update Notification Banner for Each Staff Account Before Transactions */}
+      {hasPendingAppUpdate && !dismissedUpdateBannerForSession && (
+        <AppUpdateNotificationBanner
+          userName={userName}
+          activeRole={activeRole}
+          availableVersion={availableAppVersion}
+          isUpdating={isAppUpdatingAndSyncing}
+          onOpenDetailModal={() => setIsAppUpdateModalOpen(true)}
+          onUpdateAndSyncNow={handlePerformAppUpdateAndSync}
+          onDismissBanner={() => setDismissedUpdateBannerForSession(true)}
+        />
+      )}
+
+      {/* Modal Detail Update Aplikasi & Catatan Rilis Fitur Terbaru */}
+      <AppUpdateModal
+        isOpen={isAppUpdateModalOpen}
+        onClose={() => setIsAppUpdateModalOpen(false)}
+        userName={userName}
+        activeRole={activeRole}
+        availableVersion={availableAppVersion}
+        hasPendingUpdate={hasPendingAppUpdate}
+        staffAckRecord={staffUpdateAckRecord}
+        lastFullSyncAt={getLastFullAppSyncTimestamp()}
+        isUpdating={isAppUpdatingAndSyncing}
+        updateProgressText={appUpdateProgressText}
+        onPerformUpdateAndSync={handlePerformAppUpdateAndSync}
       />
 
       {/* Global Super Admin Audio & Visual Alarm for Non-Clinic Psikotropik / Antibiotik Sales (All Modes) */}
@@ -18788,7 +19321,7 @@ export default function App() {
                   }}
                   onReloadFromSupabase={async () => {
                     const deletedPatientSet = getDeletedIdsSet('patients');
-                    const res = await fetchPatientsFromSupabase({ limit: 200 });
+                    const res = await fetchPatientsFromSupabase();
                     if (res.data && res.data.length > 0) {
                       const remoteClean = res.data.filter(
                         (p) =>
@@ -18805,7 +19338,7 @@ export default function App() {
                               )
                           ),
                           remoteClean
-                        ).slice(0, 250)
+                        )
                       );
                       return { success: true, count: remoteClean.length };
                     }

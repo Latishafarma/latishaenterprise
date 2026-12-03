@@ -1255,7 +1255,7 @@ export async function fetchPatientsPaginatedFromSupabase(params: {
   }
 }
 
-// Inbound: Fetch bounded recent patients from Supabase (never unbounded SELECT * on 5000+ rows)
+// Inbound: Fetch patients from Supabase using chunked .range() loop so all staff accounts see identical Master Pasien
 export async function fetchPatientsFromSupabase(options?: {
   limit?: number;
 }): Promise<{ data: Patient[] | null; error?: string }> {
@@ -1266,24 +1266,47 @@ export async function fetchPatientsFromSupabase(options?: {
   }
 
   const { patientTable } = getSupabaseConfig();
-  const safeLimit = Math.min(500, Math.max(1, options?.limit ?? 200));
-  try {
-    const { data, error } = await client
-      .from(patientTable)
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(safeLimit);
+  const maxRows = Math.min(20000, Math.max(1, options?.limit ?? 10000));
+  const chunkSize = 1000;
+  let offset = 0;
+  const collected: Patient[] = [];
+  const seenIds = new Set<string>();
 
-    if (error) {
-      console.warn('[Supabase Fetch Patients Error]:', error.message);
-      return { data: null, error: error.message };
+  try {
+    while (collected.length < maxRows) {
+      const fetchCount = Math.min(chunkSize, maxRows - collected.length);
+      const { data, error } = await client
+        .from(patientTable)
+        .select('*')
+        .order('created_at', { ascending: false })
+        .range(offset, offset + fetchCount - 1);
+
+      if (error) {
+        console.warn('[Supabase Fetch Patients Error]:', error.message);
+        if (collected.length > 0) break;
+        return { data: null, error: error.message };
+      }
+
+      const rows = data || [];
+      for (const row of rows) {
+        const mapped = supabaseRowToPatient(row);
+        const key = String(mapped.id || mapped.dbId || '').trim();
+        if (key && !seenIds.has(key)) {
+          seenIds.add(key);
+          collected.push(mapped);
+        }
+      }
+
+      if (rows.length < fetchCount) {
+        break;
+      }
+      offset += rows.length;
     }
 
-    const patients: Patient[] = (data || []).map(supabaseRowToPatient);
-    return { data: patients };
+    return { data: collected };
   } catch (err: any) {
     console.warn('[Supabase Fetch Patients Exception]:', err);
-    return { data: null, error: err?.message || String(err) };
+    return { data: collected.length > 0 ? collected : null, error: err?.message || String(err) };
   }
 }
 
@@ -1668,7 +1691,7 @@ export async function syncOnlineRegistrationToSupabase(reg: OnlineRegistration):
   }
 }
 
-// Inbound: Fetch all Online Registrations from Supabase
+// Inbound: Fetch all Online Registrations from Supabase via .range() loop
 export async function fetchOnlineRegistrationsFromSupabase(): Promise<{ data: OnlineRegistration[] | null; error?: string }> {
   if (isDemoMode()) {
     return { data: null, error: 'Mode Demo aktif (isolasi sandbox)' };
@@ -1679,22 +1702,40 @@ export async function fetchOnlineRegistrationsFromSupabase(): Promise<{ data: On
   }
 
   const { onlineRegTable } = getSupabaseConfig();
+  const chunkSize = 1000;
+  let offset = 0;
+  const collected: OnlineRegistration[] = [];
+  const seenIds = new Set<string>();
   try {
-    const { data, error } = await client
-      .from(onlineRegTable)
-      .select('*')
-      .order('created_at', { ascending: false });
+    while (offset < 10000) {
+      const { data, error } = await client
+        .from(onlineRegTable)
+        .select('*')
+        .order('created_at', { ascending: false })
+        .range(offset, offset + chunkSize - 1);
 
-    if (error) {
-      console.warn('[Supabase Online Reg Fetch Error]:', error.message);
-      return { data: null, error: error.message };
+      if (error) {
+        console.warn('[Supabase Online Reg Fetch Error]:', error.message);
+        if (collected.length > 0) break;
+        return { data: null, error: error.message };
+      }
+
+      const rows = data || [];
+      for (const r of rows) {
+        const mapped = supabaseRowToOnlineReg(r);
+        if (mapped.id && !seenIds.has(mapped.id)) {
+          seenIds.add(mapped.id);
+          collected.push(mapped);
+        }
+      }
+      if (rows.length < chunkSize) break;
+      offset += rows.length;
     }
 
-    const regs: OnlineRegistration[] = (data || []).map(supabaseRowToOnlineReg);
-    return { data: regs };
+    return { data: collected };
   } catch (err: any) {
     console.warn('[Supabase Online Reg Fetch Exception]:', err);
-    return { data: null, error: err?.message || String(err) };
+    return { data: collected.length > 0 ? collected : null, error: err?.message || String(err) };
   }
 }
 
@@ -3491,29 +3532,48 @@ export async function fetchRmeFromSupabase(options?: {
     };
   }
 
-  const safeLimit = Math.max(1, Math.min(2000, Math.round(Number(options?.limit) || 500)));
+  const maxLimit = Math.max(1, Math.min(20000, Math.round(Number(options?.limit) || 10000)));
+  const chunkSize = 1000;
+  let offset = 0;
+  const records: RMERecord[] = [];
+  const seenIds = new Set<string>();
 
   try {
-    const { data, error } = await client
-      .from(tableName)
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(safeLimit);
+    while (records.length < maxLimit) {
+      const fetchCount = Math.min(chunkSize, maxLimit - records.length);
+      const { data, error } = await client
+        .from(tableName)
+        .select('*')
+        .order('created_at', { ascending: false })
+        .range(offset, offset + fetchCount - 1);
 
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      if (needsTableSetup) missingTablesInSession.add(tableName);
-      const friendlyErr = formatSupabaseNetworkError(error.message);
-      console.warn('[Supabase Fetch RME Error]:', friendlyErr);
-      return { data: null, needsTableSetup, error: friendlyErr };
+      if (error) {
+        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+        if (needsTableSetup) missingTablesInSession.add(tableName);
+        const friendlyErr = formatSupabaseNetworkError(error.message);
+        console.warn('[Supabase Fetch RME Error]:', friendlyErr);
+        if (records.length > 0) break;
+        return { data: null, needsTableSetup, error: friendlyErr };
+      }
+
+      const rows = data || [];
+      for (const r of rows) {
+        const mapped = supabaseRowToRme(r);
+        if (mapped.id && !seenIds.has(mapped.id)) {
+          seenIds.add(mapped.id);
+          records.push(mapped);
+        }
+      }
+
+      if (rows.length < fetchCount) break;
+      offset += rows.length;
     }
 
-    const records: RMERecord[] = (data || []).map(supabaseRowToRme);
     return { data: records, isEmpty: records.length === 0 };
   } catch (err: any) {
     const friendlyErr = formatSupabaseNetworkError(err?.message || String(err));
     console.warn('[Supabase Fetch RME Exception]:', friendlyErr);
-    return { data: null, error: friendlyErr };
+    return { data: records.length > 0 ? records : null, error: friendlyErr };
   }
 }
 
@@ -6990,7 +7050,14 @@ export function facilityProfilesToSupabaseRow(bundle: {
         : {}),
       allowPosZeroOrNegativeStock: Boolean(pharmacy.allowPosZeroOrNegativeStock),
       edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : [],
-      ...(Array.isArray(pharmacy.paymentMethods) ? { paymentMethods: pharmacy.paymentMethods } : {})
+      ...(Array.isArray(pharmacy.paymentMethods) ? { paymentMethods: pharmacy.paymentMethods } : {}),
+      ...(Array.isArray(pharmacy.liveQueue) ? { liveQueue: pharmacy.liveQueue } : {}),
+      ...(typeof pharmacy.liveQueueUpdatedAt === 'string' ? { liveQueueUpdatedAt: pharmacy.liveQueueUpdatedAt } : {}),
+      ...(Array.isArray(pharmacy.customDebtTerms) ? { customDebtTerms: pharmacy.customDebtTerms } : {}),
+      ...(pharmacy.customAccountingCategories && typeof pharmacy.customAccountingCategories === 'object'
+        ? { customAccountingCategories: pharmacy.customAccountingCategories }
+        : {}),
+      ...(typeof pharmacy.appReleaseVersion === 'string' ? { appReleaseVersion: pharmacy.appReleaseVersion } : {})
     },
     apj_nama: apj.name || '',
     apj_sipa: apj.sipa || '',
@@ -7111,6 +7178,21 @@ export function supabaseRowToFacilityProfiles(row: Record<string, any>): Facilit
       : {}),
     ...(Array.isArray(pharmJson?.paymentMethods)
       ? { paymentMethods: pharmJson.paymentMethods }
+      : {}),
+    ...(Array.isArray(pharmJson?.liveQueue)
+      ? { liveQueue: pharmJson.liveQueue }
+      : {}),
+    ...(typeof pharmJson?.liveQueueUpdatedAt === 'string'
+      ? { liveQueueUpdatedAt: pharmJson.liveQueueUpdatedAt }
+      : {}),
+    ...(Array.isArray(pharmJson?.customDebtTerms)
+      ? { customDebtTerms: pharmJson.customDebtTerms }
+      : {}),
+    ...(pharmJson?.customAccountingCategories && typeof pharmJson.customAccountingCategories === 'object'
+      ? { customAccountingCategories: pharmJson.customAccountingCategories }
+      : {}),
+    ...(typeof pharmJson?.appReleaseVersion === 'string'
+      ? { appReleaseVersion: pharmJson.appReleaseVersion }
       : {})
   };
 
@@ -10393,43 +10475,27 @@ export async function fetchOpnameRecordsFromSupabase(options?: {
     };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 8000;
-  const safeLimit = options?.limit && options.limit > 0 ? Math.min(500, options.limit) : 200;
+  const timeoutMs = options?.timeoutMs ?? 12000;
+  const maxLimit = options?.limit && options.limit > 0 ? Math.min(10000, options.limit) : 5000;
   try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({
-          data: null,
-          error: { message: `Timeout mengambil data dari tabel ${tableName}` }
-        });
-      }, timeoutMs);
-    });
+    const fetchResult = await fetchAllRowsWithRangeLoop(
+      tableName,
+      'created_at',
+      Boolean(options?.forceRefresh)
+    );
 
-    const queryPromise = client
-      .from(tableName)
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(safeLimit);
-
-    const result = await Promise.race([queryPromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-
-    const { data, error } = result as {
-      data: any[] | null;
-      error: { message: string; code?: string } | null;
-    };
-
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      if (needsTableSetup) missingTablesInSession.add(tableName);
-      console.warn(`[Supabase Riwayat Opname] Fetch error (${tableName}):`, error.message);
-      return { data: null, needsTableSetup, error: error.message };
+    if (fetchResult.error) {
+      console.warn(`[Supabase Riwayat Opname] Fetch error (${tableName}):`, fetchResult.error);
+      return {
+        data: null,
+        needsTableSetup: fetchResult.needsTableSetup,
+        error: fetchResult.error
+      };
     }
 
-    const mapped = (data || [])
+    const mapped = (fetchResult.rows || [])
       .map(supabaseRowToOpnameRecord)
-      .filter((r) => !isDemoOpnameRecordId(r.id));
+      .filter((r: StockOpnameRecord) => !isDemoOpnameRecordId(r.id));
 
     if (mapped.length === 0) return { data: [], isEmpty: true };
     return { data: mapped };
@@ -15181,35 +15247,23 @@ export async function fetchFeeLedgerFromSupabase(timeoutMs = 8000): Promise<{
   const tableName = feeLedgerTable || DEFAULT_FEE_LEDGER_TABLE;
 
   try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({
-          data: null,
-          error: { message: `Timeout memuat ${tableName} (${Math.round(timeoutMs / 1000)} detik)` }
-        });
-      }, timeoutMs);
-    });
+    const fetchResult = await fetchAllRowsWithRangeLoop(
+      tableName,
+      'created_at',
+      false
+    );
 
-    const queryPromise = client
-      .from(tableName)
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(2000);
-
-    const result = await Promise.race([queryPromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-
-    const { data, error } = result as { data: any[] | null; error: { message: string; code?: string } | null };
-
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      console.warn(`[Supabase Log Fee Petugas] Fetch error (${tableName}):`, error.message);
-      return { data: null, needsTableSetup, error: error.message };
+    if (fetchResult.error) {
+      console.warn(`[Supabase Log Fee Petugas] Fetch error (${tableName}):`, fetchResult.error);
+      return {
+        data: null,
+        needsTableSetup: fetchResult.needsTableSetup,
+        error: fetchResult.error
+      };
     }
 
     return {
-      data: (data || []).map(supabaseRowToFeeLedgerEntry)
+      data: (fetchResult.rows || []).map(supabaseRowToFeeLedgerEntry)
     };
   } catch (err: any) {
     console.warn('[Supabase Log Fee Petugas] Fetch exception:', err);
@@ -16290,32 +16344,23 @@ export async function fetchMarketingCampaignsFromSupabase(options?: {
 
   const timeoutMs = options?.timeoutMs ?? 12000;
   try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({ data: null, error: { message: `Timeout mengambil data dari tabel ${tableName}` } });
-      }, timeoutMs);
-    });
+    const fetchResult = await fetchAllRowsWithRangeLoop(
+      tableName,
+      'created_at',
+      Boolean(options?.forceRefresh)
+    );
 
-    const queryPromise = client
-      .from(tableName)
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(1000);
-
-    const result = await Promise.race([queryPromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-
-    const { data, error } = result as { data: any[] | null; error: { message: string; code?: string } | null };
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      if (needsTableSetup) missingTablesInSession.add(tableName);
-      return { data: null, needsTableSetup, error: error.message };
+    if (fetchResult.error) {
+      return {
+        data: null,
+        needsTableSetup: fetchResult.needsTableSetup,
+        error: fetchResult.error
+      };
     }
 
-    const mapped = (data || [])
+    const mapped = (fetchResult.rows || [])
       .map(supabaseRowToMarketingCampaign)
-      .filter((c) => Boolean(c.id) && !isDemoMarketingCampaignId(c.id));
+      .filter((c: MarketingCampaign) => Boolean(c.id) && !isDemoMarketingCampaignId(c.id));
 
     if (mapped.length === 0) return { data: [], isEmpty: true };
     return { data: mapped };
