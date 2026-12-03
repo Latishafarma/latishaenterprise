@@ -1,8 +1,8 @@
 import { demoGetItem, demoSetItem } from './demoSandbox';
 import { safeBackendFetch } from './serverBridgeHelper';
 
-export const CURRENT_APP_VERSION = 'v4.9.0';
-export const CURRENT_APP_BUILD_ID = '2026.12.03-multi-account-sync';
+export const CURRENT_APP_VERSION = 'v4.9.1';
+export const CURRENT_APP_BUILD_ID = '2026.12.03-conflict-free-queue-sync';
 export const CURRENT_APP_RELEASE_DATE = '03 Desember 2026';
 
 export interface AppReleaseFeatureItem {
@@ -29,6 +29,43 @@ export interface AppReleaseNote {
 }
 
 export const APP_RELEASE_NOTES: AppReleaseNote[] = [
+  {
+    version: 'v4.9.1',
+    buildId: '2026.12.03-conflict-free-queue-sync',
+    releaseDate: '03 Desember 2026',
+    headline: 'Sinkronisasi Antrean Anti-Timpa Lintas Akun, Form Input Rx Baru & Filter Petugas Penjualan',
+    summary:
+      'Memperkuat sinkronisasi antrean Ruang Periksa & Front Office dengan sistem gabung otomatis (merge) + catatan selesai (tombstone) sehingga beberapa akun yang aktif bersamaan tidak akan saling menimpa.',
+    features: [
+      {
+        id: 'feat-conflict-free-queue-sync',
+        category: 'Sinkronisasi & Sistem',
+        title: 'Proteksi Antrean Anti-Timpa Lintas Akun (Merge + Tombstone)',
+        description:
+          'Setiap pasien yang selesai diperiksa atau dikeluarkan dari Ruang Periksa langsung dicatat status selesainya ke Cloud dan digabung otomatis sebelum penyimpanan, sehingga tidak akan muncul kembali meskipun akun lain sedang check-in pasien baru atau mengubah pengaturan secara bersamaan.',
+        impactRoles: ['Dokter', 'Perawat / Bidan', 'Front Office', 'APJ / Owner'],
+        isNew: true
+      },
+      {
+        id: 'feat-rme-rx-modal-etiket',
+        category: 'Klinis & e-RME',
+        title: 'Form Input Rx Lebar di e-RME & Pembaruan Otomatis Etiket Obat',
+        description:
+          'Input resep pada form e-RME kini menggunakan tombol Input Rx dengan jendela kerja lebih luas, pencarian obat otomatis, kolom QTY, Signa, dan Waktu Minum, serta memperbarui format etiket otomatis sesuai resep terbaru.',
+        impactRoles: ['Dokter', 'Apoteker / Farmasi'],
+        isNew: true
+      },
+      {
+        id: 'feat-sales-petugas-filter',
+        category: 'POS Kasir & Faktur',
+        title: 'Filter Petugas Transaksi POS & Faktur Penjualan',
+        description:
+          'Filter dan kolom Petugas pada Riwayat Penjualan kini memfilter secara akurat berdasarkan petugas/kasir yang memproses transaksi penjualan baik melalui POS maupun Faktur Penjualan.',
+        impactRoles: ['Kasir', 'APJ / Owner', 'Admin'],
+        isNew: true
+      }
+    ]
+  },
   {
     version: 'v4.9.0',
     buildId: '2026.12.03-multi-account-sync',

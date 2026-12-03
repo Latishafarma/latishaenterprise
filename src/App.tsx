@@ -62,6 +62,13 @@ import {
   INITIAL_DUTY_SCHEDULES
 } from './data/initialData';
 import {
+  mergeLiveQueues,
+  mergeQueueTombstones,
+  recordQueueTombstones,
+  pruneExpiredQueueTombstones,
+  QueueTombstoneMap
+} from './utils/queueSyncHelper';
+import {
   findLatestStokAwalMetaFromOpnameRecords,
   isStokAwalOpnameRecord,
   saveLocalMedicineInitialStockMeta
@@ -6702,26 +6709,197 @@ export default function App() {
     setAuditLogs((prev) => [newLog, ...prev].slice(0, 500));
   };
 
+  // Helper: normalisasi nama pasien & rekonsiliasi otomatis antrean Ruang Periksa vs Riwayat RME
+  const normalizeQueuePatientName = useCallback((raw?: string): string => {
+    return String(raw || '')
+      .toLowerCase()
+      .replace(/^(ny\.?|tn\.?|nn\.?|an\.?|sdr\.?|sdri\.?|by\.?|bp\.?|bpk\.?|ibu|bapak)\s+/i, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }, []);
+
+  const parseQueueTimeToMinutes = useCallback((rawTime?: string): number | null => {
+    const clean = String(rawTime || '').trim();
+    const match = clean.match(/(\d{1,2})[:.](\d{2})/);
+    if (!match) return null;
+    const h = parseInt(match[1], 10);
+    const m = parseInt(match[2], 10);
+    if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+    return h * 60 + m;
+  }, []);
+
+  const isQueueMatchedByRmeRecord = useCallback(
+    (q: PatientQueue, rec: RMERecord): boolean => {
+      const qRm = String(q.rmId || '').trim().toLowerCase();
+      const rRm = String(rec.rmId || '').trim().toLowerCase();
+      const sameRm = Boolean(qRm && rRm && qRm !== '-' && rRm !== '-' && qRm === rRm);
+
+      const qName = normalizeQueuePatientName(q.name);
+      const rName = normalizeQueuePatientName(rec.patientName);
+      const sameName = Boolean(qName && rName && qName === rName);
+
+      const qNik = String(q.nik || '').replace(/\D/g, '');
+      const rNik = String(rec.nik || '').replace(/\D/g, '');
+      const sameNik = Boolean(qNik.length >= 12 && rNik.length >= 12 && qNik === rNik);
+
+      if (!sameRm && !sameName && !sameNik) return false;
+
+      // Entri antrean lama (belum memiliki checkinDate): jika sudah tercatat di Riwayat RME, langsung bersihkan
+      const qDate = String(q.checkinDate || '').trim().slice(0, 10);
+      const rDate = String(rec.date || '').trim().slice(0, 10);
+      if (!qDate) {
+        return true;
+      }
+      if (!rDate) return false;
+      if (rDate > qDate) return true;
+      if (rDate < qDate) return false;
+
+      // Tanggal sama: cocokkan jam RME >= jam check-in (toleransi selisih jam perangkat 5 menit)
+      const qMins = parseQueueTimeToMinutes(q.checkinTime);
+      const rMins = parseQueueTimeToMinutes(rec.time);
+      if (qMins === null || rMins === null) return true;
+      return rMins >= qMins - 5;
+    },
+    [normalizeQueuePatientName, parseQueueTimeToMinutes]
+  );
+
+  const pruneCompletedQueueItems = useCallback(
+    (list: PatientQueue[], rmeList: RMERecord[]): PatientQueue[] => {
+      if (!Array.isArray(list) || list.length === 0) return [];
+      return list.filter((q) => {
+        if (!q || !q.nomor) return false;
+        if (q.status === 'Selesai' || q.status === 'Batal') return false;
+        if (rmeList.some((rec) => isQueueMatchedByRmeRecord(q, rec))) {
+          return false;
+        }
+        return true;
+      });
+    },
+    [isQueueMatchedByRmeRecord]
+  );
+
   // Sinkronisasi Antrean Live (queue) & Metadata Kustom (Termin Hutang, Kategori Akuntansi) lintas akun via profil_fasilitas
+  const queueRef = React.useRef<PatientQueue[]>(queue);
+  queueRef.current = queue;
   const lastRemoteQueueJsonRef = React.useRef<string>('');
+  const lastLocalQueueUpdatedAtRef = React.useRef<string>(
+    getSavedPharmacyProfile().liveQueueUpdatedAt || ''
+  );
+  const queueTombstonesRef = React.useRef<QueueTombstoneMap>(
+    pruneExpiredQueueTombstones(getSavedPharmacyProfile().liveQueueTombstones)
+  );
+
+  const flushQueueToCloudNow = useCallback(
+    (nextQueue: PatientQueue[], removedItems: PatientQueue[] = []) => {
+      const nowIso = new Date().toISOString();
+      const currentPharm = getSavedPharmacyProfile();
+      let nextTombstones = mergeQueueTombstones(
+        queueTombstonesRef.current,
+        currentPharm.liveQueueTombstones
+      );
+      if (removedItems.length > 0) {
+        nextTombstones = recordQueueTombstones(nextTombstones, removedItems, nowIso);
+      }
+      queueTombstonesRef.current = nextTombstones;
+
+      const serialized = JSON.stringify(nextQueue);
+      lastRemoteQueueJsonRef.current = serialized;
+      lastLocalQueueUpdatedAtRef.current = nowIso;
+      try {
+        demoSetItem('latisha_queue', serialized);
+      } catch {}
+      if (isDemoActive || isDemoMode() || !isLoggedIn) return;
+      try {
+        const updatedPharm = {
+          ...currentPharm,
+          liveQueue: nextQueue,
+          liveQueueTombstones: nextTombstones,
+          liveQueueUpdatedAt: nowIso,
+          appReleaseVersion: CURRENT_APP_VERSION
+        };
+        demoSetItem('latisha_pharmacy_profile', JSON.stringify(updatedPharm));
+        syncFacilityProfilesToSupabase({
+          pharmacy: updatedPharm,
+          apj: getSavedAPJProfile(),
+          dpj: getSavedDPJProfile(),
+          rolePermissions
+        });
+      } catch {}
+    },
+    [isDemoActive, isLoggedIn, rolePermissions]
+  );
+
+  // Otomatis bersihkan pasien yang sudah memiliki catatan di Riwayat Rekam Medis dari daftar Ruang Periksa
+  useEffect(() => {
+    setQueue((prev) => {
+      const cleaned = pruneCompletedQueueItems(prev, rmeRecords);
+      if (cleaned.length === prev.length) return prev;
+      const keptSet = new Set(cleaned);
+      const removedItems = prev.filter((item) => !keptSet.has(item));
+      flushQueueToCloudNow(cleaned, removedItems);
+      return cleaned;
+    });
+  }, [rmeRecords, pruneCompletedQueueItems, flushQueueToCloudNow]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleRemoteQueueUpdate = (ev: Event) => {
-      const customEv = ev as CustomEvent<PatientQueue[]>;
-      if (Array.isArray(customEv?.detail)) {
-        const serialized = JSON.stringify(customEv.detail);
+      const customEv = ev as CustomEvent<
+        PatientQueue[] | { queue?: PatientQueue[]; tombstones?: QueueTombstoneMap; updatedAt?: string }
+      >;
+      const incomingList = Array.isArray(customEv?.detail)
+        ? customEv.detail
+        : Array.isArray(customEv?.detail?.queue)
+        ? customEv.detail.queue
+        : null;
+      const incomingTombstones =
+        !Array.isArray(customEv?.detail) && customEv?.detail?.tombstones
+          ? customEv.detail.tombstones
+          : getSavedPharmacyProfile().liveQueueTombstones;
+      const incomingTs =
+        !Array.isArray(customEv?.detail) && typeof customEv?.detail?.updatedAt === 'string'
+          ? customEv.detail.updatedAt
+          : '';
+
+      if (incomingList) {
+        const merged = mergeLiveQueues({
+          localQueue: queueRef.current,
+          remoteQueue: incomingList,
+          localTombstones: queueTombstonesRef.current,
+          remoteTombstones: incomingTombstones,
+          localUpdatedAt: lastLocalQueueUpdatedAtRef.current,
+          remoteUpdatedAt: incomingTs
+        });
+        queueTombstonesRef.current = merged.tombstones;
+        const cleaned = pruneCompletedQueueItems(merged.queue, rmeRecordsRef.current);
+        const keptSet = new Set(cleaned);
+        const prunedByRme = merged.queue.filter((item) => !keptSet.has(item));
+        const serialized = JSON.stringify(cleaned);
         lastRemoteQueueJsonRef.current = serialized;
-        setQueue(customEv.detail);
+        if (merged.updatedAt) {
+          lastLocalQueueUpdatedAtRef.current = merged.updatedAt;
+        }
+        setQueue(cleaned);
+        if (prunedByRme.length > 0) {
+          flushQueueToCloudNow(cleaned, prunedByRme);
+        }
       }
     };
     const handleCustomMetadataPush = () => {
       if (isDemoActive || isDemoMode()) return;
       const latestPharm = getSavedPharmacyProfile();
+      const cleanedQueue = pruneCompletedQueueItems(queueRef.current, rmeRecordsRef.current);
+      const mergedTombstones = mergeQueueTombstones(
+        queueTombstonesRef.current,
+        latestPharm.liveQueueTombstones
+      );
+      queueTombstonesRef.current = mergedTombstones;
       syncFacilityProfilesToSupabase({
         pharmacy: {
           ...latestPharm,
-          liveQueue: queue,
+          liveQueue: cleanedQueue,
+          liveQueueTombstones: mergedTombstones,
           liveQueueUpdatedAt: new Date().toISOString(),
           appReleaseVersion: CURRENT_APP_VERSION
         },
@@ -6736,21 +6914,29 @@ export default function App() {
       window.removeEventListener('latisha_shared_queue_updated', handleRemoteQueueUpdate);
       window.removeEventListener('latisha_custom_metadata_updated', handleCustomMetadataPush);
     };
-  }, [isDemoActive, queue, rolePermissions]);
+  }, [isDemoActive, rolePermissions, pruneCompletedQueueItems, flushQueueToCloudNow]);
 
   useEffect(() => {
     if (isDemoActive || isDemoMode() || !isLoggedIn) return;
     const serialized = JSON.stringify(queue);
     if (serialized === lastRemoteQueueJsonRef.current) return;
     lastRemoteQueueJsonRef.current = serialized;
+    const nowIso = new Date().toISOString();
+    lastLocalQueueUpdatedAtRef.current = nowIso;
     const timer = window.setTimeout(() => {
       if (isDemoActive || isDemoMode()) return;
       try {
         const currentPharm = getSavedPharmacyProfile();
+        const mergedTombstones = mergeQueueTombstones(
+          queueTombstonesRef.current,
+          currentPharm.liveQueueTombstones
+        );
+        queueTombstonesRef.current = mergedTombstones;
         const updatedPharm = {
           ...currentPharm,
           liveQueue: queue,
-          liveQueueUpdatedAt: new Date().toISOString(),
+          liveQueueTombstones: mergedTombstones,
+          liveQueueUpdatedAt: nowIso,
           appReleaseVersion: CURRENT_APP_VERSION
         };
         demoSetItem('latisha_pharmacy_profile', JSON.stringify(updatedPharm));
@@ -6761,7 +6947,7 @@ export default function App() {
           rolePermissions
         });
       } catch {}
-    }, 600);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [queue, isDemoActive, isLoggedIn, rolePermissions]);
 
@@ -6865,13 +7051,31 @@ export default function App() {
         if (applied.rolePermissions) {
           setRolePermissions(applied.rolePermissions);
         }
-        if (Array.isArray(res.data.pharmacy?.liveQueue)) {
-          lastRemoteQueueJsonRef.current = JSON.stringify(res.data.pharmacy.liveQueue);
-          setQueue(res.data.pharmacy.liveQueue);
+        if (Array.isArray(res.data.pharmacy?.liveQueue) || res.data.pharmacy?.liveQueueTombstones) {
+          const incomingTs = res.data.pharmacy?.liveQueueUpdatedAt || '';
+          const merged = mergeLiveQueues({
+            localQueue: queueRef.current,
+            remoteQueue: res.data.pharmacy?.liveQueue,
+            localTombstones: queueTombstonesRef.current,
+            remoteTombstones: res.data.pharmacy?.liveQueueTombstones,
+            localUpdatedAt: lastLocalQueueUpdatedAtRef.current,
+            remoteUpdatedAt: incomingTs
+          });
+          queueTombstonesRef.current = merged.tombstones;
+          const cleanedRemote = pruneCompletedQueueItems(merged.queue, rmeRecordsRef.current);
+          const keptSet = new Set(cleanedRemote);
+          const prunedByRme = merged.queue.filter((item) => !keptSet.has(item));
+          lastRemoteQueueJsonRef.current = JSON.stringify(cleanedRemote);
+          if (merged.updatedAt) lastLocalQueueUpdatedAtRef.current = merged.updatedAt;
+          setQueue(cleanedRemote);
+          // Jika ada antrean selesai yang dibersihkan oleh RME, langsung sinkronkan ke cloud dengan tombstone
+          if (prunedByRme.length > 0) {
+            flushQueueToCloudNow(cleanedRemote, prunedByRme);
+          }
         }
       }
     } catch {}
-  }, [isDemoActive]);
+  }, [isDemoActive, pruneCompletedQueueItems, flushQueueToCloudNow]);
 
   // Handler: Sync Patients, Online Registrations & Prescriptions
   const handleSyncPatientsAndFrontOfficeSupabase = useCallback(async () => {
@@ -7114,9 +7318,17 @@ export default function App() {
 
   // Handler: Queue Status Update
   const handleUpdateQueueStatus = (nomor: string, newStatus: PatientQueue['status']) => {
-    setQueue((prev) =>
-      prev.map((q) => (q.nomor === nomor ? { ...q, status: newStatus } : q))
-    );
+    setQueue((prev) => {
+      if (newStatus === 'Selesai' || newStatus === 'Batal') {
+        const removedItems = prev.filter((q) => q.nomor === nomor);
+        const nextQueue = prev.filter((q) => q.nomor !== nomor);
+        if (removedItems.length > 0) {
+          flushQueueToCloudNow(nextQueue, removedItems);
+        }
+        return nextQueue;
+      }
+      return prev.map((q) => (q.nomor === nomor ? { ...q, status: newStatus } : q));
+    });
     addAuditLog('Live Antrean', `Status antrean ${nomor} diperbarui menjadi '${newStatus}'`);
   };
 
@@ -7134,6 +7346,15 @@ export default function App() {
       const next = [record, ...prev.filter((r) => r.id !== record.id)];
       persistRmeNow(next);
       return next;
+    });
+    // Otomatis bersihkan pasien yang sudah selesai diperiksa dari antrean Ruang Periksa & sinkronkan ke cloud dengan tombstone
+    setQueue((prev) => {
+      const removedItems = prev.filter((q) => isQueueMatchedByRmeRecord(q, record));
+      const nextQueue = prev.filter((q) => !isQueueMatchedByRmeRecord(q, record));
+      if (removedItems.length > 0) {
+        flushQueueToCloudNow(nextQueue, removedItems);
+      }
+      return nextQueue;
     });
     if (prescription) {
       setPrescriptions((prev) => {
@@ -7191,6 +7412,15 @@ export default function App() {
       const next = [record, ...prev.filter((r) => r.id !== record.id)];
       persistRmeNow(next);
       return next;
+    });
+    // Otomatis keluarkan pasien dari antrean Ruang Periksa jika RME manualnya sudah diinput
+    setQueue((prev) => {
+      const removedItems = prev.filter((q) => isQueueMatchedByRmeRecord(q, record));
+      const nextQueue = prev.filter((q) => !isQueueMatchedByRmeRecord(q, record));
+      if (removedItems.length > 0) {
+        flushQueueToCloudNow(nextQueue, removedItems);
+      }
+      return nextQueue;
     });
 
     if (prescription) {
@@ -7967,9 +8197,27 @@ export default function App() {
     return res;
   };
 
-  // Handler: Finish Queue from Doctor's room
+  // Handler: Finish Queue from Doctor's room (hapus nomor antrean & duplikat pasien terkait + catat tombstone, lalu langsung sinkron ke cloud)
   const handleFinishDoctorQueue = (nomor: string) => {
-    setQueue((prev) => prev.filter((q) => q.nomor !== nomor));
+    setQueue((prev) => {
+      const target = prev.find((q) => q.nomor === nomor);
+      const targetRm = String(target?.rmId || '').trim().toLowerCase();
+      const targetName = normalizeQueuePatientName(target?.name);
+      const isMatchingRemoved = (q: PatientQueue): boolean => {
+        if (q.nomor === nomor) return true;
+        if (target) {
+          const qRm = String(q.rmId || '').trim().toLowerCase();
+          const qName = normalizeQueuePatientName(q.name);
+          if (targetRm && targetRm !== '-' && qRm === targetRm) return true;
+          if (targetName && qName === targetName) return true;
+        }
+        return false;
+      };
+      const removedItems = prev.filter(isMatchingRemoved);
+      const nextQueue = prev.filter((q) => !isMatchingRemoved(q));
+      flushQueueToCloudNow(nextQueue, removedItems);
+      return nextQueue;
+    });
   };
 
   // Handler: Save Cashier Transaction (deduct FEFO stock + enrich real Batch/ED on mutations + sync to Supabase)
@@ -11866,6 +12114,11 @@ export default function App() {
       doctorId: reg.doctorId,
       doctorName: reg.doctorName,
       checkinTime: reg.appointmentTime || new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+      checkinDate: (() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      })(),
+      checkedInAtIso: new Date().toISOString(),
       source: 'Pendaftaran Online',
       complaint: reg.complaint,
       serviceType: reg.serviceType,
@@ -18236,9 +18489,28 @@ export default function App() {
                         latestRolePerms = applied.rolePermissions;
                         setRolePermissions(applied.rolePermissions);
                       }
-                      if (Array.isArray(remoteProfiles.data.pharmacy?.liveQueue)) {
-                        lastRemoteQueueJsonRef.current = JSON.stringify(remoteProfiles.data.pharmacy.liveQueue);
-                        setQueue(remoteProfiles.data.pharmacy.liveQueue);
+                      if (
+                        Array.isArray(remoteProfiles.data.pharmacy?.liveQueue) ||
+                        remoteProfiles.data.pharmacy?.liveQueueTombstones
+                      ) {
+                        const merged = mergeLiveQueues({
+                          localQueue: queueRef.current,
+                          remoteQueue: remoteProfiles.data.pharmacy?.liveQueue,
+                          localTombstones: queueTombstonesRef.current,
+                          remoteTombstones: remoteProfiles.data.pharmacy?.liveQueueTombstones,
+                          localUpdatedAt: lastLocalQueueUpdatedAtRef.current,
+                          remoteUpdatedAt: remoteProfiles.data.pharmacy?.liveQueueUpdatedAt
+                        });
+                        queueTombstonesRef.current = merged.tombstones;
+                        const cleanedRemote = pruneCompletedQueueItems(
+                          merged.queue,
+                          rmeRecordsRef.current
+                        );
+                        lastRemoteQueueJsonRef.current = JSON.stringify(cleanedRemote);
+                        if (merged.updatedAt) {
+                          lastLocalQueueUpdatedAtRef.current = merged.updatedAt;
+                        }
+                        setQueue(cleanedRemote);
                       }
                     }
                   }
@@ -19613,6 +19885,11 @@ export default function App() {
                       doctorId: currentDoctor.id,
                       doctorName: currentDoctor.name,
                       checkinTime: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+                      checkinDate: (() => {
+                        const d = new Date();
+                        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                      })(),
+                      checkedInAtIso: new Date().toISOString(),
                       source: 'Pendaftaran Langsung (Walk-in)',
                       complaint: 'Pemeriksaan Dokter Umum',
                       serviceType: 'Poli Umum',
@@ -19632,7 +19909,17 @@ export default function App() {
                   staffList={effectiveStaffList}
                   queue={queue}
                   onAddToQueue={(q) => {
-                    setQueue((prev) => [...prev, q]);
+                    const enrichedQueue: PatientQueue = {
+                      ...q,
+                      checkinDate:
+                        q.checkinDate ||
+                        (() => {
+                          const d = new Date();
+                          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                        })(),
+                      checkedInAtIso: q.checkedInAtIso || new Date().toISOString()
+                    };
+                    setQueue((prev) => [...prev, enrichedQueue]);
                     addAuditLog('Check-in', `Pasien ${q.name} check-in dengan nomor antrean ${q.nomor}`);
                   }}
                   onNavigateToMonitor={() => handleNavigateTab('fo-antrean')}

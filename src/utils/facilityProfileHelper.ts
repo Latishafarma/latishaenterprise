@@ -23,6 +23,7 @@ import {
   demoSetItem,
   demoRemoveItem
 } from './demoSandbox';
+import { mergeLiveQueues, pruneExpiredQueueTombstones } from './queueSyncHelper';
 
 export const DEFAULT_BANK_ACCOUNTS: PharmacyBankAccount[] = [
   {
@@ -478,6 +479,9 @@ export const computeFacilityBundleHash = (
         paymentMethods: Array.isArray(pharmacy.paymentMethods) ? pharmacy.paymentMethods : null,
         liveQueue: Array.isArray(pharmacy.liveQueue) ? pharmacy.liveQueue : null,
         liveQueueUpdatedAt: pharmacy.liveQueueUpdatedAt || null,
+        liveQueueTombstones: pharmacy.liveQueueTombstones
+          ? pruneExpiredQueueTombstones(pharmacy.liveQueueTombstones)
+          : null,
         customDebtTerms: Array.isArray(pharmacy.customDebtTerms) ? pharmacy.customDebtTerms : null,
         customAccountingCategories: pharmacy.customAccountingCategories || null,
         appReleaseVersion: pharmacy.appReleaseVersion || null
@@ -531,6 +535,23 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
   const beforeHash = computeFacilityBundleHash(currentPharm, currentApj, currentDpj);
   const incomingPharm = bundle.pharmacy || {};
 
+  const hasQueuePayload =
+    Array.isArray(incomingPharm.liveQueue) ||
+    Array.isArray(currentPharm.liveQueue) ||
+    Boolean(incomingPharm.liveQueueTombstones) ||
+    Boolean(currentPharm.liveQueueTombstones);
+
+  const mergedQueueState = hasQueuePayload
+    ? mergeLiveQueues({
+        localQueue: currentPharm.liveQueue,
+        remoteQueue: incomingPharm.liveQueue,
+        localTombstones: currentPharm.liveQueueTombstones,
+        remoteTombstones: incomingPharm.liveQueueTombstones,
+        localUpdatedAt: currentPharm.liveQueueUpdatedAt,
+        remoteUpdatedAt: incomingPharm.liveQueueUpdatedAt
+      })
+    : null;
+
   const mergedPharmRaw: Partial<PharmacyProfile> = {
     ...currentPharm,
     ...incomingPharm,
@@ -543,10 +564,12 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
       : Array.isArray(currentPharm.paymentMethods)
       ? { paymentMethods: currentPharm.paymentMethods }
       : {}),
-    ...(Array.isArray(incomingPharm.liveQueue)
-      ? { liveQueue: incomingPharm.liveQueue, liveQueueUpdatedAt: incomingPharm.liveQueueUpdatedAt }
-      : Array.isArray(currentPharm.liveQueue)
-      ? { liveQueue: currentPharm.liveQueue, liveQueueUpdatedAt: currentPharm.liveQueueUpdatedAt }
+    ...(mergedQueueState
+      ? {
+          liveQueue: mergedQueueState.queue,
+          liveQueueTombstones: mergedQueueState.tombstones,
+          liveQueueUpdatedAt: mergedQueueState.updatedAt
+        }
       : {}),
     ...(Array.isArray(incomingPharm.customDebtTerms)
       ? { customDebtTerms: incomingPharm.customDebtTerms }
@@ -608,18 +631,18 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
       if (incomingPharm.customAccountingCategories && typeof incomingPharm.customAccountingCategories === 'object') {
         demoSetItem('latisha_accounting_custom_categories_v1', JSON.stringify(incomingPharm.customAccountingCategories));
       }
-      if (Array.isArray(incomingPharm.liveQueue)) {
-        const localQTs = currentPharm.liveQueueUpdatedAt || '';
-        const incomingQTs = incomingPharm.liveQueueUpdatedAt || '';
-        if (!localQTs || !incomingQTs || incomingQTs >= localQTs) {
-          demoSetItem('latisha_queue', JSON.stringify(incomingPharm.liveQueue));
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('latisha_shared_queue_updated', {
-                detail: { queue: incomingPharm.liveQueue, updatedAt: incomingQTs }
-              })
-            );
-          }
+      if (mergedQueueState && (Array.isArray(incomingPharm.liveQueue) || incomingPharm.liveQueueTombstones)) {
+        demoSetItem('latisha_queue', JSON.stringify(mergedQueueState.queue));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('latisha_shared_queue_updated', {
+              detail: {
+                queue: mergedQueueState.queue,
+                tombstones: mergedQueueState.tombstones,
+                updatedAt: mergedQueueState.updatedAt
+              }
+            })
+          );
         }
       }
       demoSetItem('latisha_pharmacy_profile', JSON.stringify(nextPharm));

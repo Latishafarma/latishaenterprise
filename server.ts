@@ -419,10 +419,10 @@ async function startServer() {
 
   // API Route: App Release Version & Update Broadcast Metadata for All Staff Accounts
   let currentServerAppVersion = {
-    version: 'v4.9.0',
-    buildId: '2026.12.03-multi-account-sync',
-    releasedAt: '2026-12-03T08:00:00.000Z',
-    title: 'Sinkronisasi Otomatis Multi-Akun Real-Time & Analitik Riwayat Penjualan Lengkap',
+    version: 'v4.9.1',
+    buildId: '2026.12.03-conflict-free-queue-sync',
+    releasedAt: '2026-12-03T10:30:00.000Z',
+    title: 'Sinkronisasi Antrean Anti-Timpa Lintas Akun, Form Input Rx & Filter Petugas Penjualan',
     mandatoryBeforeTransaction: true
   };
 

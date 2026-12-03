@@ -333,6 +333,11 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
       doctorId: selectedDoctorId,
       doctorName: doctor?.name || '',
       checkinTime: currentTime,
+      checkinDate: (() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      })(),
+      checkedInAtIso: new Date().toISOString(),
       source: 'Pendaftaran Langsung (Walk-in)',
       complaint: complaint.trim(),
       serviceType,

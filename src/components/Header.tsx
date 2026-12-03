@@ -84,7 +84,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   onToggleSidebar,
   isDesktopSidebarCollapsed = false,
   onToggleDesktopSidebar,
-  appVersion = 'v4.9.0',
+  appVersion = 'v4.9.1',
   hasPendingAppUpdate = false,
   onOpenAppUpdateModal
 }) => {

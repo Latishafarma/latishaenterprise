@@ -249,6 +249,8 @@ export interface PatientQueue {
   doctorId: string;
   doctorName: string;
   checkinTime: string;
+  checkinDate?: string; // YYYY-MM-DD local date of check-in
+  checkedInAtIso?: string; // ISO timestamp of check-in
   source: 'Pendaftaran Langsung (Walk-in)' | 'Pendaftaran Online';
   complaint: string;
   serviceType: string;
@@ -1499,6 +1501,7 @@ export interface PharmacyProfile {
   paymentMethods?: PaymentMethodConfig[];
   liveQueue?: PatientQueue[];
   liveQueueUpdatedAt?: string;
+  liveQueueTombstones?: Record<string, string>;
   customDebtTerms?: { label: string; days: number }[];
   customAccountingCategories?: {
     BIAYA_LAIN?: string[];

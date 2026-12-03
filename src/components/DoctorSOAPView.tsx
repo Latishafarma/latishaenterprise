@@ -137,8 +137,16 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   onAddIcd10,
   onReloadIcd10FromSupabase
 }) => {
+  const activeQueue = useMemo(
+    () =>
+      (queue || []).filter(
+        (q) => q.status !== 'Selesai' && q.status !== 'Batal' && q.status !== 'Farmasi'
+      ),
+    [queue]
+  );
+
   const [selectedQueueNomor, setSelectedQueueNomor] = useState<string>(
-    queue.find((q) => q.status === 'Diperiksa')?.nomor || queue[0]?.nomor || ''
+    activeQueue.find((q) => q.status === 'Diperiksa')?.nomor || activeQueue[0]?.nomor || ''
   );
 
   // Multi-select Petugas Bertugas (hanya petugas yang dipilih yang dicatat jasanya)
@@ -196,22 +204,24 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     message: string;
   } | null>(null);
 
-  const currentPatient = queue.find((q) => q.nomor === selectedQueueNomor) || queue[0] || null;
+  const currentPatient =
+    activeQueue.find((q) => q.nomor === selectedQueueNomor) || activeQueue[0] || null;
   const currentDraftKey = currentPatient ? getDoctorDraftKey(currentPatient) : '';
   const currentPatientDraft = currentDraftKey ? rmeDraftsMap[currentDraftKey] : undefined;
 
-  // Keep selectedQueueNomor synced when queue updates (e.g., after finishing a patient)
+  // Keep selectedQueueNomor synced when activeQueue updates (e.g., after finishing a patient)
   useEffect(() => {
-    if (queue.length === 0) {
+    if (activeQueue.length === 0) {
       if (selectedQueueNomor !== '') setSelectedQueueNomor('');
       return;
     }
-    const stillExists = queue.some((q) => q.nomor === selectedQueueNomor);
+    const stillExists = activeQueue.some((q) => q.nomor === selectedQueueNomor);
     if (!stillExists) {
-      const nextTarget = queue.find((q) => q.status === 'Diperiksa')?.nomor || queue[0].nomor;
+      const nextTarget =
+        activeQueue.find((q) => q.status === 'Diperiksa')?.nomor || activeQueue[0].nomor;
       setSelectedQueueNomor(nextTarget);
     }
-  }, [queue, selectedQueueNomor]);
+  }, [activeQueue, selectedQueueNomor]);
 
   // Editable Vital Signs & Patient Data state for Column 1
   const [isEditingVital, setIsEditingVital] = useState(false);
@@ -1026,22 +1036,52 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-slate-400 font-medium">Antrean Pasien:</span>
           <select
             value={selectedQueueNomor}
             onChange={(e) => setSelectedQueueNomor(e.target.value)}
             className="p-2 rounded-xl bg-slate-800 text-white font-bold border border-slate-700 outline-none"
           >
-            {queue.map((q) => {
-              const hasDraft = Boolean(rmeDraftsMap[getDoctorDraftKey(q)]);
-              return (
-                <option key={q.nomor} value={q.nomor}>
-                  {q.nomor} - {q.name} ({q.status}){hasDraft ? ' · [Draft RME]' : ''}
-                </option>
-              );
-            })}
+            {activeQueue.length === 0 ? (
+              <option value="">-- Tidak ada antrean aktif --</option>
+            ) : (
+              activeQueue.map((q) => {
+                const hasDraft = Boolean(rmeDraftsMap[getDoctorDraftKey(q)]);
+                return (
+                  <option key={q.nomor} value={q.nomor}>
+                    {q.nomor} - {q.name} ({q.status}){hasDraft ? ' · [Draft RME]' : ''}
+                  </option>
+                );
+              })
+            )}
           </select>
+          {currentPatient && (
+            <button
+              type="button"
+              onClick={() => {
+                const removedName = currentPatient.name;
+                const removedNomor = currentPatient.nomor;
+                const key = getDoctorDraftKey(currentPatient);
+                if (rmeDraftsMap[key]) {
+                  const nextMap = { ...rmeDraftsMap };
+                  delete nextMap[key];
+                  setRmeDraftsMap(nextMap);
+                  saveDoctorRmeDrafts(nextMap);
+                }
+                onFinishQueue(removedNomor);
+                showRmeToast(
+                  'published',
+                  `Pasien ${removedName} (${removedNomor}) telah dikeluarkan dari daftar Ruang Periksa.`
+                );
+              }}
+              title="Keluarkan pasien ini dari daftar Ruang Periksa Dokter (misal bila pemeriksaan sudah selesai / sudah masuk Riwayat RME)"
+              className="px-2.5 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-600 text-white font-bold text-[11px] flex items-center gap-1 transition cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Keluarkan</span>
+            </button>
+          )}
         </div>
       </div>
 

@@ -13,6 +13,7 @@ import {
   stripOpnameInternalMeta
 } from './opnameVerificationHelper';
 import { calculateSafeAgeFromBirthDate, isValidHumanAge } from './patientHelper';
+import { mergeLiveQueues, pruneExpiredQueueTombstones } from './queueSyncHelper';
 
 import { CashierShiftSession, CashDenominationItem, CASH_DENOMINATIONS_LIST } from '../types';
 
@@ -7053,6 +7054,9 @@ export function facilityProfilesToSupabaseRow(bundle: {
       ...(Array.isArray(pharmacy.paymentMethods) ? { paymentMethods: pharmacy.paymentMethods } : {}),
       ...(Array.isArray(pharmacy.liveQueue) ? { liveQueue: pharmacy.liveQueue } : {}),
       ...(typeof pharmacy.liveQueueUpdatedAt === 'string' ? { liveQueueUpdatedAt: pharmacy.liveQueueUpdatedAt } : {}),
+      ...(pharmacy.liveQueueTombstones && typeof pharmacy.liveQueueTombstones === 'object'
+        ? { liveQueueTombstones: pruneExpiredQueueTombstones(pharmacy.liveQueueTombstones) }
+        : {}),
       ...(Array.isArray(pharmacy.customDebtTerms) ? { customDebtTerms: pharmacy.customDebtTerms } : {}),
       ...(pharmacy.customAccountingCategories && typeof pharmacy.customAccountingCategories === 'object'
         ? { customAccountingCategories: pharmacy.customAccountingCategories }
@@ -7185,6 +7189,9 @@ export function supabaseRowToFacilityProfiles(row: Record<string, any>): Facilit
     ...(typeof pharmJson?.liveQueueUpdatedAt === 'string'
       ? { liveQueueUpdatedAt: pharmJson.liveQueueUpdatedAt }
       : {}),
+    ...(pharmJson?.liveQueueTombstones && typeof pharmJson.liveQueueTombstones === 'object'
+      ? { liveQueueTombstones: pruneExpiredQueueTombstones(pharmJson.liveQueueTombstones) }
+      : {}),
     ...(Array.isArray(pharmJson?.customDebtTerms)
       ? { customDebtTerms: pharmJson.customDebtTerms }
       : {}),
@@ -7316,7 +7323,48 @@ export async function syncFacilityProfilesToSupabase(
 
   const { facilityProfileTable } = getSupabaseConfig();
   const tableName = facilityProfileTable || DEFAULT_FACILITY_PROFILE_TABLE;
-  const row = facilityProfilesToSupabaseRow(bundle);
+
+  // Fetch-Before-Write Conflict-Free Merge:
+  // Baca kondisi liveQueue & tombstone terbaru di cloud terlebih dulu agar penyimpanan dari akun lain
+  // (termasuk saat ubah profil, metode pembayaran, hak akses, atau antrean bersamaan) TIDAK PERNAH
+  // saling menimpa atau memunculkan kembali pasien yang sudah selesai diperiksa.
+  let mergedBundle = bundle;
+  try {
+    const cloudSnap = await fetchFacilityProfilesFromSupabase(Math.min(timeoutMs, 3500));
+    const cloudPharm = cloudSnap?.data?.pharmacy;
+    if (cloudPharm) {
+      const mergedQueueState = mergeLiveQueues({
+        localQueue: bundle.pharmacy.liveQueue,
+        remoteQueue: cloudPharm.liveQueue,
+        localTombstones: bundle.pharmacy.liveQueueTombstones,
+        remoteTombstones: cloudPharm.liveQueueTombstones,
+        localUpdatedAt: bundle.pharmacy.liveQueueUpdatedAt,
+        remoteUpdatedAt: cloudPharm.liveQueueUpdatedAt
+      });
+      mergedBundle = {
+        ...bundle,
+        pharmacy: {
+          ...bundle.pharmacy,
+          liveQueue: mergedQueueState.queue,
+          liveQueueTombstones: mergedQueueState.tombstones,
+          liveQueueUpdatedAt: new Date().toISOString(),
+          ...(!Array.isArray(bundle.pharmacy.paymentMethods) && Array.isArray(cloudPharm.paymentMethods)
+            ? { paymentMethods: cloudPharm.paymentMethods }
+            : {}),
+          ...(!Array.isArray(bundle.pharmacy.customDebtTerms) && Array.isArray(cloudPharm.customDebtTerms)
+            ? { customDebtTerms: cloudPharm.customDebtTerms }
+            : {}),
+          ...(!bundle.pharmacy.customAccountingCategories && cloudPharm.customAccountingCategories
+            ? { customAccountingCategories: cloudPharm.customAccountingCategories }
+            : {})
+        }
+      };
+    }
+  } catch {
+    // Jika gagal membaca snapshot cloud sementara, tetap lanjutkan dengan data lokal yang sudah dibersihkan
+  }
+
+  const row = facilityProfilesToSupabaseRow(mergedBundle);
 
   try {
     let currentRow: Record<string, any> = { ...row };
