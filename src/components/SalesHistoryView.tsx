@@ -716,62 +716,68 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     return { medicineById: byId, medicineByName: byName };
   }, [medicines]);
 
-  const getTransactionStaffInfo = (t: Transaction) => {
-    const kasir = String(t.kasir || '').trim();
-    const kasirLow = kasir.toLowerCase();
-    const secondaryMap = new Map<string, string>();
-    const allNormalized = new Set<string>();
-
-    if (kasir && kasir !== '-') {
-      allNormalized.add(kasirLow);
-    }
-
-    const addSecondary = (rawName?: string) => {
-      const clean = String(rawName || '').trim();
-      if (!clean || clean === '-') return;
-      const low = clean.toLowerCase();
-      allNormalized.add(low);
-      if (kasir && kasir !== '-' && low === kasirLow) return;
-      if (!secondaryMap.has(low)) {
-        secondaryMap.set(low, clean);
+  const staffByNormalizedName = useMemo(() => {
+    const map = new Map<string, Staff>();
+    staffList.forEach((s) => {
+      const clean = String(s?.name || '').trim().toLowerCase();
+      if (clean && !map.has(clean)) {
+        map.set(clean, s);
       }
-    };
-
-    (t.assignedStaff || []).forEach((st) => addSecondary(st?.staffName));
-    (t.items || []).forEach((it) => {
-      addSecondary(it?.nama_petugas);
-      (it?.fee_allocations || []).forEach((fa) => addSecondary(fa?.nama_petugas));
     });
+    return map;
+  }, [staffList]);
+
+  // Petugas Transaksi: hanya petugas yang melakukan transaksi penjualan baik melalui POS Kasir maupun Faktur Penjualan (t.kasir)
+  const getTransactionStaffInfo = (t: Transaction) => {
+    const rawKasir = String(t.kasir || '').trim();
+    const rawLow = rawKasir.toLowerCase();
+    const matchedStaff = rawLow ? staffByNormalizedName.get(rawLow) : undefined;
+    const resolvedKasir =
+      matchedStaff?.name || (rawKasir && rawKasir !== '-' ? rawKasir : '-');
+    const normalizedKasir =
+      resolvedKasir && resolvedKasir !== '-' ? resolvedKasir.toLowerCase() : '';
+    const isFaktur = String(t.type || '').trim().toUpperCase() === 'FAKTUR_PENJUALAN';
 
     return {
-      kasir: kasir && kasir !== '-' ? kasir : '-',
-      secondaryStaff: Array.from(secondaryMap.values()),
-      allNormalized
+      kasir: resolvedKasir,
+      normalizedKasir,
+      role: matchedStaff?.role || '',
+      sourceLabel: isFaktur ? 'Faktur Penjualan' : 'POS Kasir'
     };
   };
 
+  // Opsi Filter Petugas: daftar petugas yang melakukan transaksi penjualan (POS maupun Faktur Penjualan)
   const staffOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    const addOption = (raw?: string) => {
-      const clean = String(raw || '').trim();
-      if (!clean || clean === '-') return;
-      const low = clean.toLowerCase();
-      if (!map.has(low)) map.set(low, clean);
-    };
+    const map = new Map<
+      string,
+      { name: string; posCount: number; fakturCount: number; totalCount: number }
+    >();
 
-    staffList.forEach((s) => addOption(s?.name));
     transactions.forEach((t) => {
       if (isOpeningReceivableTransaction(t)) return;
-      addOption(t.kasir);
-      (t.assignedStaff || []).forEach((st) => addOption(st?.staffName));
-      (t.items || []).forEach((it) => {
-        addOption(it?.nama_petugas);
-        (it?.fee_allocations || []).forEach((fa) => addOption(fa?.nama_petugas));
-      });
+      const info = getTransactionStaffInfo(t);
+      if (!info.normalizedKasir || info.kasir === '-') return;
+
+      const isFaktur = String(t.type || '').trim().toUpperCase() === 'FAKTUR_PENJUALAN';
+      const existing = map.get(info.normalizedKasir);
+      if (existing) {
+        if (isFaktur) existing.fakturCount += 1;
+        else existing.posCount += 1;
+        existing.totalCount += 1;
+      } else {
+        map.set(info.normalizedKasir, {
+          name: info.kasir,
+          posCount: isFaktur ? 0 : 1,
+          fakturCount: isFaktur ? 1 : 0,
+          totalCount: 1
+        });
+      }
     });
 
-    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'id-ID'));
-  }, [staffList, transactions]);
+    return Array.from(map.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, 'id-ID')
+    );
+  }, [transactions, staffByNormalizedName]);
 
   const computeTransactionFinancials = (t: Transaction) => {
     const guarded = reconcileTransactionWithMedicineHppGuard(
@@ -829,14 +835,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       // Search term
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
+        const staffInfo = getTransactionStaffInfo(t);
         const matchesId = t.id.toLowerCase().includes(q);
         const matchesCustomer = (t.customerName || '').toLowerCase().includes(q);
-        const matchesKasir = (t.kasir || '').toLowerCase().includes(q);
-        const matchesPetugas = Array.from(getTransactionStaffInfo(t).allNormalized).some((name) =>
-          name.includes(q)
-        );
+        const matchesKasir = staffInfo.kasir.toLowerCase().includes(q);
         const matchesItem = t.items.some((item) => item.name.toLowerCase().includes(q));
-        if (!matchesId && !matchesCustomer && !matchesKasir && !matchesPetugas && !matchesItem) {
+        if (!matchesId && !matchesCustomer && !matchesKasir && !matchesItem) {
           return false;
         }
       }
@@ -847,10 +851,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         return false;
       }
 
-      // Staff / Petugas
+      // Filter Petugas Transaksi (petugas yang melakukan transaksi POS maupun Faktur Penjualan)
       if (staffFilter !== 'all') {
         const targetStaff = staffFilter.trim().toLowerCase();
-        if (!getTransactionStaffInfo(t).allNormalized.has(targetStaff)) {
+        const trxOperator = getTransactionStaffInfo(t).normalizedKasir;
+        if (!trxOperator || trxOperator !== targetStaff) {
           return false;
         }
       }
@@ -1840,19 +1845,19 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             </select>
           </div>
 
-          {/* Petugas Filter */}
+          {/* Petugas Transaksi Filter (POS & Faktur Penjualan) */}
           <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-slate-500 font-bold">Petugas:</span>
+            <span className="text-slate-500 font-bold">Petugas Transaksi:</span>
             <select
-              aria-label="Filter Petugas"
+              aria-label="Filter Petugas Transaksi"
               value={staffFilter}
               onChange={(e) => setStaffFilter(e.target.value)}
-              className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium bg-slate-50 focus:outline-none max-w-[200px]"
+              className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium bg-slate-50 focus:outline-none max-w-[230px]"
             >
-              <option value="all">Semua Petugas</option>
-              {staffOptions.map((name) => (
-                <option key={name} value={name}>
-                  {name}
+              <option value="all">Semua Petugas (POS &amp; Faktur)</option>
+              {staffOptions.map((opt) => (
+                <option key={opt.name} value={opt.name}>
+                  {opt.name} ({opt.totalCount} Trx)
                 </option>
               ))}
             </select>
@@ -1904,7 +1909,28 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                 <th className="p-3">Tanggal & Waktu</th>
                 <th className="p-3">Jenis & Jalur</th>
                 <th className="p-3">Pelanggan / Faskes</th>
-                <th className="p-3">Petugas</th>
+                <th className="p-3 min-w-[175px]">
+                  <div className="flex flex-col gap-1">
+                    <span>Petugas (POS / Faktur)</span>
+                    <select
+                      aria-label="Filter Kolom Petugas Transaksi"
+                      value={staffFilter}
+                      onChange={(e) => setStaffFilter(e.target.value)}
+                      className={`w-full px-2 py-1 rounded-lg border text-[10px] font-bold normal-case tracking-normal cursor-pointer focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+                        staffFilter !== 'all'
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                          : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <option value="all">Semua Petugas</option>
+                      {staffOptions.map((opt) => (
+                        <option key={opt.name} value={opt.name}>
+                          {opt.name} ({opt.totalCount})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </th>
                 <th className="p-3">Rincian Obat (Item)</th>
                 <th className="p-3 text-right whitespace-nowrap">Total Netto</th>
                 <th className="p-3 text-right whitespace-nowrap">HPP</th>
@@ -2028,31 +2054,29 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                         )}
                       </td>
 
-                      <td className="p-3 min-w-[130px]">
+                      <td className="p-3 min-w-[155px]">
                         <div className="flex items-center gap-1.5 font-bold text-slate-800">
-                          <User className="w-3 h-3 text-slate-400 shrink-0" />
-                          <span className="truncate max-w-[140px]" title={staffInfo.kasir}>
+                          <User className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span className="truncate max-w-[150px]" title={staffInfo.kasir}>
                             {staffInfo.kasir}
                           </span>
                         </div>
-                        {staffInfo.secondaryStaff.length > 0 && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {staffInfo.secondaryStaff.slice(0, 2).map((secName) => (
-                              <span
-                                key={secName}
-                                className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[9px] font-semibold truncate max-w-[135px]"
-                                title={`Petugas Layanan: ${secName}`}
-                              >
-                                {secName}
-                              </span>
-                            ))}
-                            {staffInfo.secondaryStaff.length > 2 && (
-                              <span className="text-[9px] text-indigo-600 font-bold">
-                                +{staffInfo.secondaryStaff.length - 2}
-                              </span>
-                            )}
-                          </div>
-                        )}
+                        <div className="mt-1 flex items-center gap-1 flex-wrap">
+                          <span
+                            className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                              isFaktur
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            {staffInfo.sourceLabel}
+                          </span>
+                          {staffInfo.role && (
+                            <span className="text-[9px] text-slate-500 font-medium truncate max-w-[110px]">
+                              · {staffInfo.role}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="p-3 max-w-[220px]">
