@@ -37,9 +37,11 @@ import {
   syncICD10ToSupabase,
   syncStaffToSupabase,
   seedStaffToSupabase,
+  fetchStaffFromSupabase,
   seedRmeToSupabase,
   seedSchedulesToSupabase,
   seedMedicinesToSupabase,
+  fetchMedicinesFromSupabase,
   syncMitraOrderToSupabase,
   syncFacilityProfilesToSupabase,
   seedPrescriptionsToSupabase,
@@ -145,10 +147,65 @@ export function getCompleteSupabaseMasterSqlSchema(): string {
     SUPABASE_PPH_WPOP_SQL_SCHEMA,
     SUPABASE_ACCOUNTING_ENTRIES_SQL_SCHEMA,
     CONSIGNMENT_SUPABASE_SQL,
-    `-- ============================================================================
--- PROTEKSI KUOTA REALTIME-LITE (HANYA 5 TABEL INTI YANG MASUK PUBLIKASI REALTIME)
--- Mencegah lonjakan kuota Realtime Messages >99% pada Free Plan Supabase
+    getSupabaseFixPermissionDeniedSql()
+  ];
+
+  return sections.join('\n\n');
+}
+
+/**
+ * Skrip SQL khusus untuk mengatasi error "permission denied for table / schema public" (PostgreSQL 42501)
+ * pada proyek Supabase baru (termasuk saat menggunakan Publishable Key `sb_publishable_...`),
+ * sekaligus mengunci publikasi `supabase_realtime` hanya pada 5 tabel antrean inti.
+ */
+export function getSupabaseFixPermissionDeniedSql(): string {
+  return `-- ============================================================================
+-- PERBAIKAN OTOMATIS "PERMISSION DENIED" (GRANT SCHEMA, TABEL, SEQUENCE & RLS)
+-- + PROTEKSI KUOTA REALTIME-LITE (HANYA 5 TABEL INTI)
+-- Jalankan di SQL Editor Supabase bila muncul pesan "permission denied"
 -- ============================================================================
+
+-- 1. Berikan izin penuh pada schema public, seluruh tabel, dan sequence untuk role API Supabase
+GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO postgres, anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO postgres, anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA public TO postgres, anon, authenticated, service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT ALL PRIVILEGES ON TABLES TO postgres, anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT ALL PRIVILEGES ON SEQUENCES TO postgres, anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT ALL PRIVILEGES ON ROUTINES TO postgres, anon, authenticated, service_role;
+
+-- 2. Pastikan setiap tabel public memiliki RLS Policy yang mengizinkan akses anon & authenticated
+DO $$
+DECLARE
+  tbl RECORD;
+  pol_name TEXT;
+BEGIN
+  FOR tbl IN
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname = 'public'
+  LOOP
+    BEGIN
+      EXECUTE format('GRANT ALL PRIVILEGES ON TABLE public.%I TO anon, authenticated, service_role;', tbl.tablename);
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl.tablename);
+      pol_name := 'latisha_full_access_' || tbl.tablename;
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I;', pol_name, tbl.tablename);
+      EXECUTE format(
+        'CREATE POLICY %I ON public.%I FOR ALL TO anon, authenticated, service_role USING (true) WITH CHECK (true);',
+        pol_name,
+        tbl.tablename
+      );
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END;
+  END LOOP;
+END $$;
+
+-- 3. Proteksi Kuota Realtime-Lite (Hanya 5 Tabel Inti di supabase_realtime)
 DO $$
 DECLARE
   r RECORD;
@@ -162,7 +219,6 @@ DECLARE
   ];
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    -- 1. Lepaskan semua tabel non-inti dari publikasi supabase_realtime
     FOR r IN
       SELECT schemaname, tablename
       FROM pg_publication_tables
@@ -170,26 +226,68 @@ BEGIN
         AND schemaname = 'public'
         AND NOT (tablename = ANY(core_tables))
     LOOP
-      EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE %I.%I;', r.schemaname, r.tablename);
+      BEGIN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE %I.%I;', r.schemaname, r.tablename);
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
     END LOOP;
 
-    -- 2. Pastikan 5 tabel inti terdaftar di publikasi supabase_realtime
     FOREACH core_table IN ARRAY core_tables
     LOOP
-      IF EXISTS (
-        SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = core_table
-      ) AND NOT EXISTS (
-        SELECT 1 FROM pg_publication_tables
-        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = core_table
-      ) THEN
-        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', core_table);
-      END IF;
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = core_table
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_publication_tables
+          WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = core_table
+        ) THEN
+          EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', core_table);
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
     END LOOP;
   END IF;
-END $$;`
-  ];
+END $$;
 
-  return sections.join('\n\n');
+-- 4. Segarkan schema cache PostgREST
+NOTIFY pgrst, 'reload schema';`;
+}
+
+/**
+ * Menyalin teks ke clipboard dengan aman (mendukung fallback textarea + execCommand
+ * sehingga tidak pernah gagal dengan "Write permission denied" di dalam iframe browser).
+ */
+export async function copyTextToClipboardSafe(text: string): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Lanjut ke fallback textarea di bawah bila Clipboard API diblokir iframe ("permission denied")
+  }
+
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -326,7 +424,7 @@ export async function pushAllTablesToSupabase(options?: {
   report('Master Data Pegawai & Hak Akses Akun');
   try {
     const staffList = getArray('latisha_staff');
-    if (staffList.length > 0) {
+    if (staffList.length > 1) {
       let okCount = 0;
       let lastErr: string | undefined;
       for (const st of staffList) {
@@ -343,13 +441,13 @@ export async function pushAllTablesToSupabase(options?: {
         error: okCount === 0 ? lastErr : undefined
       });
     } else {
-      const r = await seedStaffToSupabase();
+      const fRes = await fetchStaffFromSupabase();
       steps.push({
         key: 'pegawai',
         label: 'Master Pegawai / Staff',
-        rowCount: r.count || 0,
-        success: r.success,
-        error: r.error
+        rowCount: fRes.data?.length || 0,
+        success: !fRes.error,
+        error: fRes.error
       });
     }
   } catch (err: any) {
@@ -448,7 +546,15 @@ export async function pushAllTablesToSupabase(options?: {
         error: r.error
       });
     } else {
-      steps.push({ key: 'master_obat', label: 'Master Obat & Alkes', rowCount: 0, success: true });
+      const fRes = await fetchMedicinesFromSupabase({ forceFull: true, seedIfEmpty: false });
+      steps.push({
+        key: 'master_obat',
+        label: 'Master Obat & Alkes',
+        rowCount: fRes.data?.length || 0,
+        success: !fRes.error,
+        needsTableSetup: fRes.needsTableSetup,
+        error: fRes.error
+      });
     }
   } catch (err: any) {
     steps.push({

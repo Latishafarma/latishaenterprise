@@ -38,6 +38,8 @@ import {
 } from '../utils/supabaseClient';
 import {
   getCompleteSupabaseMasterSqlSchema,
+  getSupabaseFixPermissionDeniedSql,
+  copyTextToClipboardSafe,
   switchActiveSupabaseProject,
   pushAllTablesToSupabase,
   FullSupabasePushResult
@@ -114,6 +116,7 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
   const [migrationUrl, setMigrationUrl] = useState<string>(initialSupa.url || '');
   const [migrationKey, setMigrationKey] = useState<string>(initialSupa.key || '');
   const [sqlCopied, setSqlCopied] = useState<boolean>(false);
+  const [fixPermSqlCopied, setFixPermSqlCopied] = useState<boolean>(false);
   const [showMasterSqlPreview, setShowMasterSqlPreview] = useState<boolean>(false);
   const [pushAllToSupabaseOnRestore, setPushAllToSupabaseOnRestore] = useState<boolean>(true);
   const [isPushingAllToCloud, setIsPushingAllToCloud] = useState<boolean>(false);
@@ -238,17 +241,33 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
   };
 
   const handleCopyMasterSql = async () => {
-    try {
-      const sql = getCompleteSupabaseMasterSqlSchema();
-      await navigator.clipboard.writeText(sql);
+    const sql = getCompleteSupabaseMasterSqlSchema();
+    const ok = await copyTextToClipboardSafe(sql);
+    if (ok) {
       setSqlCopied(true);
       setTimeout(() => setSqlCopied(false), 3000);
       setImportStatus({
         type: 'success',
         message:
-          'Master Skema SQL Lengkap (30+ Tabel + Proteksi Realtime-Lite 5 Tabel Inti) berhasil disalin! Buka SQL Editor di proyek Supabase baru Anda, Paste, lalu klik Run.'
+          'Master Skema SQL Lengkap (30+ Tabel + GRANT Permission + Proteksi Realtime-Lite 5 Tabel Inti) berhasil disalin! Buka SQL Editor di proyek Supabase baru Anda, Paste, lalu klik Run.'
       });
-    } catch {
+    } else {
+      setShowMasterSqlPreview(true);
+    }
+  };
+
+  const handleCopyFixPermissionSql = async () => {
+    const sql = getSupabaseFixPermissionDeniedSql();
+    const ok = await copyTextToClipboardSafe(sql);
+    if (ok) {
+      setFixPermSqlCopied(true);
+      setTimeout(() => setFixPermSqlCopied(false), 3000);
+      setImportStatus({
+        type: 'success',
+        message:
+          'SQL Perbaikan "Permission Denied" (GRANT ALL TABLES, SEQUENCES & RLS Policy) berhasil disalin! Paste dan klik Run di SQL Editor Supabase Anda.'
+      });
+    } else {
       setShowMasterSqlPreview(true);
     }
   };
@@ -1298,6 +1317,18 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
                     {sqlCopied
                       ? 'Master SQL Tersalin ke Clipboard!'
                       : 'Salin Master Skema SQL Lengkap'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyFixPermissionSql}
+                  className="w-full py-2 px-3 bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-extrabold rounded-xl text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  {fixPermSqlCopied ? <Check className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                  <span>
+                    {fixPermSqlCopied
+                      ? 'SQL Fix Permission Denied Tersalin!'
+                      : 'Salin SQL Atasi "Permission Denied" (GRANT & RLS)'}
                   </span>
                 </button>
                 <div className="flex items-center gap-2">

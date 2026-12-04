@@ -84,8 +84,9 @@ export const SUPABASE_STORAGE_KEYS = {
   PURCHASE_RETURN_TABLE: 'latisha_supabase_purchase_return_table'
 };
 
-export const DEFAULT_SUPABASE_URL = 'https://aolhizbzrggatxizvenj.supabase.co';
-export const DEFAULT_SUPABASE_KEY = 'sb_publishable_-UprGGbf8Q05TuCZzRfPhA_q0eWamkW';
+export const LEGACY_DEPRECATED_SUPABASE_HOSTS = ['aolhizbzrggatxizvenj.supabase.co'];
+export const DEFAULT_SUPABASE_URL = 'https://zgkixxyyhcpquuhxswme.supabase.co';
+export const DEFAULT_SUPABASE_KEY = 'sb_publishable_Wq322GaO_zt1bPRGkCjC4Q_fmiwYH_l';
 export const DEFAULT_PATIENT_TABLE = 'pasien';
 export const DEFAULT_ONLINE_REG_TABLE = 'pendaftaran_online';
 export const DEFAULT_ICD10_TABLE = 'icd10';
@@ -207,8 +208,24 @@ export function getSupabaseConfig(): SupabaseConfig {
       purchaseReturnTable: DEFAULT_PURCHASE_RETURN_TABLE
     };
   }
-  const storedUrl = localStorage.getItem(SUPABASE_STORAGE_KEYS.URL)?.trim();
-  const storedKey = localStorage.getItem(SUPABASE_STORAGE_KEYS.KEY)?.trim();
+  let storedUrl = localStorage.getItem(SUPABASE_STORAGE_KEYS.URL)?.trim();
+  let storedKey = localStorage.getItem(SUPABASE_STORAGE_KEYS.KEY)?.trim();
+
+  // Auto-migrate any device still pointing to the old quota-restricted Supabase host
+  if (
+    storedUrl &&
+    LEGACY_DEPRECATED_SUPABASE_HOSTS.some((legacyHost) =>
+      storedUrl!.toLowerCase().includes(legacyHost)
+    )
+  ) {
+    try {
+      localStorage.removeItem(SUPABASE_STORAGE_KEYS.URL);
+      localStorage.removeItem(SUPABASE_STORAGE_KEYS.KEY);
+    } catch {}
+    storedUrl = undefined;
+    storedKey = undefined;
+  }
+
   const storedPatientTable = localStorage.getItem(SUPABASE_STORAGE_KEYS.PATIENT_TABLE)?.trim();
   const storedOnlineRegTable = localStorage.getItem(SUPABASE_STORAGE_KEYS.ONLINE_REG_TABLE)?.trim();
   const storedIcd10Table = localStorage.getItem(SUPABASE_STORAGE_KEYS.ICD10_TABLE)?.trim();
@@ -682,6 +699,33 @@ export function getSupabaseClient(): SupabaseClient | null {
     return cachedClient;
   } catch (err) {
     console.warn('[Supabase] Gagal inisialisasi client:', err);
+    return null;
+  }
+}
+
+const LEGACY_RESCUE_SUPABASE_URL = 'https://aolhizbzrggatxizvenj.supabase.co';
+const LEGACY_RESCUE_SUPABASE_KEY = 'sb_publishable_-UprGGbf8Q05TuCZzRfPhA_q0eWamkW';
+let cachedLegacyRescueClient: SupabaseClient | null = null;
+
+export function getLegacyRescueSupabaseClient(): SupabaseClient | null {
+  if (isDemoMode()) return null;
+  const cfg = getSupabaseConfig();
+  if (!cfg.url || cfg.url.toLowerCase().includes('aolhizbzrggatxizvenj.supabase.co')) {
+    return null;
+  }
+  if (cachedLegacyRescueClient) return cachedLegacyRescueClient;
+  try {
+    cachedLegacyRescueClient = createClient(LEGACY_RESCUE_SUPABASE_URL, LEGACY_RESCUE_SUPABASE_KEY, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false
+      },
+      global: {
+        fetch: resilientSupabaseFetch
+      }
+    });
+    return cachedLegacyRescueClient;
+  } catch {
     return null;
   }
 }
@@ -2927,6 +2971,32 @@ export async function fetchStaffFromSupabase(): Promise<{ data: Staff[] | null; 
     if (error) {
       console.warn('[Supabase Fetch Staff Error]:', error.message);
       return { data: null, error: error.message };
+    }
+
+    if (!data || data.length <= 1) {
+      // Auto-rescue full staff list from legacy project if new project only has 0 or 1 seeded owner row
+      const legacyClient = getLegacyRescueSupabaseClient();
+      if (legacyClient) {
+        try {
+          const { data: legacyStaffRows, error: legacyErr } = await legacyClient
+            .from(staffTable)
+            .select('*')
+            .order('id', { ascending: true });
+          if (!legacyErr && legacyStaffRows && legacyStaffRows.length > (data?.length || 0)) {
+            const rescuedStaff = legacyStaffRows
+              .map(supabaseRowToStaff)
+              .filter((s) => !deletedStaffSet.has(s.id));
+            if (rescuedStaff.length > 0) {
+              for (const st of rescuedStaff) {
+                await syncStaffToSupabase(st);
+              }
+              return { data: rescuedStaff, seeded: true };
+            }
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+      }
     }
 
     if (!data || data.length === 0) {
@@ -5204,6 +5274,61 @@ export async function fetchMedicinesFromSupabase(options?: {
     }
 
     if (allRows.length === 0) {
+      // Auto-rescue Master Obat from legacy Supabase project when migrating to a newly created project
+      // where localStorage could not hold 2,200+ medicines due to 5MB browser quota
+      const legacyClient = getLegacyRescueSupabaseClient();
+      if (legacyClient) {
+        try {
+          const legacyRows: Record<string, any>[] = [];
+          let legFrom = 0;
+          let legMore = true;
+          while (legMore) {
+            const legTo = legFrom + PAGE_SIZE - 1;
+            const { data: legBatch, error: legErr } = await legacyClient
+              .from(tableName)
+              .select('*')
+              .order('id', { ascending: true })
+              .range(legFrom, legTo);
+            if (legErr || !legBatch || legBatch.length === 0) {
+              legMore = false;
+            } else {
+              legacyRows.push(...legBatch);
+              if (legBatch.length < PAGE_SIZE) {
+                legMore = false;
+              } else {
+                legFrom += PAGE_SIZE;
+              }
+            }
+          }
+          if (legacyRows.length > 0) {
+            const uniqueLegacyMap = new Map<string, Record<string, any>>();
+            for (const r of legacyRows) {
+              const rId = String(r.id || '').trim();
+              if (rId) uniqueLegacyMap.set(rId, r);
+            }
+            const legacyData = Array.from(uniqueLegacyMap.values());
+            const rescuedMedicines = legacyData.map(supabaseRowToMedicine);
+            console.info(
+              `[Supabase Master Obat Auto-Rescue] Memindahkan ${rescuedMedicines.length} item obat dari server lama ke server baru...`
+            );
+            await seedMedicinesToSupabase(rescuedMedicines);
+            const preferredCursor = legacyData.some((r) => Boolean(r?.updated_at))
+              ? 'updated_at'
+              : 'created_at';
+            commitFullTableSnapshot<Medicine>(
+              tableName,
+              rescuedMedicines,
+              (m) => m.id,
+              legacyData,
+              preferredCursor
+            );
+            return { data: rescuedMedicines, seeded: true };
+          }
+        } catch (rescueErr) {
+          console.warn('[Supabase Master Obat Auto-Rescue Warning]:', rescueErr);
+        }
+      }
+
       if (options?.seedIfEmpty === false) {
         return { data: [] };
       }
@@ -15758,6 +15883,28 @@ export async function fetchFeeConfigFromSupabase(timeoutMs = 8000): Promise<{
 
     const rows = data || [];
     if (rows.length === 0) {
+      const legacyClient = getLegacyRescueSupabaseClient();
+      if (legacyClient) {
+        try {
+          const { data: legRows, error: legErr } = await legacyClient
+            .from(tableName)
+            .select('*')
+            .limit(10);
+          if (!legErr && legRows && legRows.length > 0) {
+            const legTarget =
+              legRows.find((r: any) => r.id === DEFAULT_FEE_CONFIG_ROW_ID) || legRows[0];
+            const rescuedCfg = supabaseRowToFeeConfig(legTarget);
+            await syncFeeConfigToSupabase(rescuedCfg);
+            return {
+              data: rescuedCfg,
+              updatedAt: legTarget?.updated_at ? String(legTarget.updated_at) : undefined,
+              updatedBy: legTarget?.updated_by ? String(legTarget.updated_by) : undefined
+            };
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
       return { data: null, isEmpty: true };
     }
 
