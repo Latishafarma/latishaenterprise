@@ -153,7 +153,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'rme-jadwal', title: 'Jadwal Dokter & Petugas Shift', group: 'Pelayanan Dokter & RME', perm: 'rme-jadwal', icon: CalendarClock },
     { id: 'pos-kasir', title: 'Form POS Kasir Multi-Tier', group: 'Farmasi & Kasir POS', perm: 'pos-kasir', icon: Receipt },
     { id: 'pos-resep', title: 'Antrean E-Resep & Skrining Apoteker', group: 'Farmasi & Kasir POS', perm: 'pos-resep', icon: FileCheck2 },
-    { id: 'pos-mitra-orders', title: 'Pesanan Penjualan Mitra', group: 'Farmasi & Kasir POS', perm: 'pos-mitra-orders', icon: ShoppingBag },
+    { id: 'pos-mitra-orders', title: 'Pesanan Penjualan', group: 'Farmasi & Kasir POS', perm: 'pos-mitra-orders', icon: ShoppingBag },
     { id: 'pos-riwayat', title: 'Penjualan', group: 'Farmasi & Kasir POS', perm: 'pos-riwayat', icon: FileText },
     { id: 'inv-master', title: 'Master Obat & Harga Bertingkat', group: 'Inventaris & Logistik Pusat', perm: 'inv-master', icon: Boxes },
     { id: 'inv-kelola-produk', title: 'Kelola Produk (ED & Mendekati ED)', group: 'Inventaris & Logistik Pusat', perm: 'inv-kelola-produk', icon: CalendarClock },
@@ -500,38 +500,24 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   </button>
                 )}
 
-                {canAccess('pos-mitra-orders') && (
+                {(canAccess('pos-riwayat') || canAccess('pos-mitra-orders')) && (
                   <button
-                    onClick={() => handleSelectTab('pos-mitra-orders')}
+                    onClick={() => handleSelectTab('pos-riwayat')}
                     className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-medium transition-colors ${
-                      activeTab === 'pos-mitra-orders'
+                      activeTab === 'pos-riwayat' || activeTab === 'pos-mitra-orders'
                         ? 'bg-slate-800 text-white font-bold'
                         : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
-                      <ShoppingBag className="w-4 h-4 text-emerald-400" />
-                      <span>Pesanan Penjualan Mitra</span>
+                      <FileText className="w-4 h-4 text-indigo-400" />
+                      <span>Penjualan</span>
                     </span>
                     {pendingMitraOrdersCount > 0 && (
                       <span className="bg-emerald-500 text-slate-950 text-[10px] px-1.5 py-0.2 rounded-full font-black font-mono tabular-nums">
                         {pendingMitraOrdersCount}
                       </span>
                     )}
-                  </button>
-                )}
-
-                {canAccess('pos-riwayat') && (
-                  <button
-                    onClick={() => handleSelectTab('pos-riwayat')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors ${
-                      activeTab === 'pos-riwayat'
-                        ? 'bg-slate-800 text-white font-bold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <FileText className="w-4 h-4 text-indigo-400" />
-                    <span>Penjualan</span>
                   </button>
                 )}
               </div>

@@ -18214,10 +18214,9 @@ export default function App() {
         case 'pos-resep':
           return ['medicines', 'promoDiscount', 'feeConfig', 'patientsFrontOffice', 'facilityProfiles', 'suppliersAndShifts'];
         case 'pos-riwayat':
-          return ['transactions', 'medicines', 'patientsFrontOffice', 'rme', 'staff', 'facilityProfiles'];
         case 'pos-mitra-orders':
         case 'pos-order-mitra':
-          return ['mitra', 'medicines', 'promoDiscount'];
+          return ['transactions', 'medicines', 'mitra', 'promoDiscount', 'patientsFrontOffice', 'rme', 'staff', 'facilityProfiles'];
         case 'inv-stok':
           return ['medicines'];
         case 'inv-kelola-produk':
@@ -20487,83 +20486,7 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'pos-mitra-orders' && (
-                <MitraOrdersView
-                  orders={mitraOrders}
-                  medicines={medicines}
-                  mitraList={mitraList}
-                  patients={patients}
-                  currentBranchId={currentBranch.id}
-                  userName={userName}
-                  onSaveManualPO={handleSaveManualCustomerPO}
-                  onUpdateStatus={handleUpdateMitraOrderStatus}
-                  onValidatePayment={handleValidateMitraOrderPayment}
-                  onConvertToPOS={handleConvertMitraOrderToPOS}
-                  onDeleteOrder={handleDeleteMitraOrder}
-                  onOpenPublicPortal={() => setShowMitraPortal(true)}
-                  onNavigateToSalesHistory={() => handleNavigateTab('pos-riwayat')}
-                  onRefreshSupabase={async () => {
-                    if (!isDemoActive && !isDemoMode()) {
-                      const pendingDeletes = getPendingDeleteIds('mitra_orders');
-                      for (const delId of pendingDeletes) {
-                        const dRes = await deleteMitraOrderFromSupabase(delId).catch(() => ({
-                          success: false
-                        }));
-                        if (dRes.success) confirmCloudDeletes('mitra_orders', [delId]);
-                      }
-                      const pendingPushIds = getPendingSyncIdsSet('mitra_orders');
-                      const pendingLocalOrders = mitraOrdersRef.current.filter(
-                        (o) => o.id && pendingPushIds.has(o.id)
-                      );
-                      if (pendingLocalOrders.length > 0) {
-                        await Promise.all(
-                          pendingLocalOrders.map((ord) =>
-                            syncMitraOrderToSupabase(ord)
-                              .then((sRes) => {
-                                if (sRes.success) confirmCloudSync('mitra_orders', [ord.id]);
-                              })
-                              .catch(() => {})
-                          )
-                        );
-                      }
-                    }
-                    const res = await fetchMitraOrdersFromSupabase();
-                    if (res.data) {
-                      const deletedSet = getDeletedIdsSet('mitra_orders');
-                      const pendingSyncSet = getPendingSyncIdsSet('mitra_orders');
-                      const stubbornIds = res.data
-                        .filter((o) => o.id && deletedSet.has(o.id))
-                        .map((o) => o.id);
-                      if (stubbornIds.length > 0 && !isDemoActive && !isDemoMode()) {
-                        await Promise.all(
-                          stubbornIds.map((sid) =>
-                            deleteMitraOrderFromSupabase(sid)
-                              .then((dRes) => {
-                                if (dRes.success) confirmCloudDeletes('mitra_orders', [sid]);
-                              })
-                              .catch(() => {})
-                          )
-                        );
-                      }
-                      const remoteClean = res.data.filter((o) => o.id && !deletedSet.has(o.id));
-                      const map = new Map<string, MitraOrder>();
-                      remoteClean.forEach((o) => map.set(o.id, o));
-                      mitraOrdersRef.current
-                        .filter((o) => o.id && !deletedSet.has(o.id) && pendingSyncSet.has(o.id))
-                        .forEach((o) => map.set(o.id, o));
-                      const authoritative = Array.from(map.values()).sort(
-                        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-                      );
-                      setMitraOrders(authoritative);
-                      persistMitraOrdersNow(authoritative);
-                      return { success: true, count: authoritative.length };
-                    }
-                    return { success: false, error: res.error || 'Gagal memuat pesanan mitra dari Supabase' };
-                  }}
-                />
-              )}
-
-              {activeTab === 'pos-riwayat' && (
+              {(activeTab === 'pos-riwayat' || activeTab === 'pos-mitra-orders') && (
                 <SalesHistoryView
                   transactions={transactions}
                   onUpdateTransaction={handleUpdateTransaction}
@@ -20585,6 +20508,88 @@ export default function App() {
                   isDemoSandbox={isDemoActive}
                   inspectTransactionId={inspectTransactionId}
                   onClearInspectTransaction={handleClearInspectTransaction}
+                  initialSubTab={
+                    activeTab === 'pos-mitra-orders' ? 'pesanan-penjualan' : 'riwayat'
+                  }
+                  pendingPesananCount={pendingMitraOrdersCount}
+                  pesananPenjualanNode={
+                    <MitraOrdersView
+                      orders={mitraOrders}
+                      medicines={medicines}
+                      mitraList={mitraList}
+                      patients={patients}
+                      currentBranchId={currentBranch.id}
+                      userName={userName}
+                      onSaveManualPO={handleSaveManualCustomerPO}
+                      onUpdateStatus={handleUpdateMitraOrderStatus}
+                      onValidatePayment={handleValidateMitraOrderPayment}
+                      onConvertToPOS={handleConvertMitraOrderToPOS}
+                      onDeleteOrder={handleDeleteMitraOrder}
+                      onOpenPublicPortal={() => setShowMitraPortal(true)}
+                      onNavigateToSalesHistory={() => handleNavigateTab('pos-riwayat')}
+                      onRefreshSupabase={async () => {
+                        if (!isDemoActive && !isDemoMode()) {
+                          const pendingDeletes = getPendingDeleteIds('mitra_orders');
+                          for (const delId of pendingDeletes) {
+                            const dRes = await deleteMitraOrderFromSupabase(delId).catch(() => ({
+                              success: false
+                            }));
+                            if (dRes.success) confirmCloudDeletes('mitra_orders', [delId]);
+                          }
+                          const pendingPushIds = getPendingSyncIdsSet('mitra_orders');
+                          const pendingLocalOrders = mitraOrdersRef.current.filter(
+                            (o) => o.id && pendingPushIds.has(o.id)
+                          );
+                          if (pendingLocalOrders.length > 0) {
+                            await Promise.all(
+                              pendingLocalOrders.map((ord) =>
+                                syncMitraOrderToSupabase(ord)
+                                  .then((sRes) => {
+                                    if (sRes.success) confirmCloudSync('mitra_orders', [ord.id]);
+                                  })
+                                  .catch(() => {})
+                              )
+                            );
+                          }
+                        }
+                        const res = await fetchMitraOrdersFromSupabase();
+                        if (res.data) {
+                          const deletedSet = getDeletedIdsSet('mitra_orders');
+                          const pendingSyncSet = getPendingSyncIdsSet('mitra_orders');
+                          const stubbornIds = res.data
+                            .filter((o) => o.id && deletedSet.has(o.id))
+                            .map((o) => o.id);
+                          if (stubbornIds.length > 0 && !isDemoActive && !isDemoMode()) {
+                            await Promise.all(
+                              stubbornIds.map((sid) =>
+                                deleteMitraOrderFromSupabase(sid)
+                                  .then((dRes) => {
+                                    if (dRes.success) confirmCloudDeletes('mitra_orders', [sid]);
+                                  })
+                                  .catch(() => {})
+                              )
+                            );
+                          }
+                          const remoteClean = res.data.filter((o) => o.id && !deletedSet.has(o.id));
+                          const map = new Map<string, MitraOrder>();
+                          remoteClean.forEach((o) => map.set(o.id, o));
+                          mitraOrdersRef.current
+                            .filter((o) => o.id && !deletedSet.has(o.id) && pendingSyncSet.has(o.id))
+                            .forEach((o) => map.set(o.id, o));
+                          const authoritative = Array.from(map.values()).sort(
+                            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+                          );
+                          setMitraOrders(authoritative);
+                          persistMitraOrdersNow(authoritative);
+                          return { success: true, count: authoritative.length };
+                        }
+                        return {
+                          success: false,
+                          error: res.error || 'Gagal memuat pesanan mitra dari Supabase'
+                        };
+                      }}
+                    />
+                  }
                 />
               )}
 

@@ -31,7 +31,8 @@ import {
   Copy,
   Check,
   ArrowRightLeft,
-  Package
+  Package,
+  ShoppingBag
 } from 'lucide-react';
 import {
   Transaction,
@@ -108,6 +109,9 @@ interface SalesHistoryViewProps {
   isDemoSandbox?: boolean;
   inspectTransactionId?: string | null;
   onClearInspectTransaction?: () => void;
+  initialSubTab?: 'riwayat' | 'per-item' | 'pesanan-penjualan';
+  pesananPenjualanNode?: React.ReactNode;
+  pendingPesananCount?: number;
 }
 
 // Terbilang helper in Indonesian
@@ -169,7 +173,10 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   needsTableSetup = false,
   isDemoSandbox = false,
   inspectTransactionId = null,
-  onClearInspectTransaction
+  onClearInspectTransaction,
+  initialSubTab = 'riwayat',
+  pesananPenjualanNode,
+  pendingPesananCount = 0
 }) => {
   const { pharmacyProfile, apjProfile } = useFacilityProfiles();
   const pharmacyFullAddress = formatPharmacyAddress(pharmacyProfile);
@@ -200,7 +207,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     return preferred?.value || 'Transfer Bank';
   }, [invoicePaymentOptions]);
   const isSuperAdmin = isOwnerAdminRole(activeRole);
-  const [activeSubTab, setActiveSubTab] = useState<'riwayat' | 'per-item'>('riwayat');
+  const [activeSubTab, setActiveSubTab] = useState<'riwayat' | 'per-item' | 'pesanan-penjualan'>(
+    initialSubTab
+  );
+  useEffect(() => {
+    setActiveSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [selectedTrxIds, setSelectedTrxIds] = useState<string[]>([]);
   const [confirmDeleteModalOpen, setConfirmDeleteModalOpen] = useState(false);
   const [isDeletingTrx, setIsDeletingTrx] = useState(false);
@@ -1624,7 +1636,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         </div>
       )}
 
-      {/* Sub-Tabs Navigation: Riwayat & Faktur Penjualan vs Penjualan Per Item */}
+      {/* Sub-Tabs Navigation: Riwayat & Faktur Penjualan vs Penjualan Per Item vs Pesanan Penjualan */}
       <div className="bg-white p-1.5 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center gap-1.5">
         <button
           type="button"
@@ -1650,9 +1662,36 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
           <Package className="w-3.5 h-3.5" />
           <span>Penjualan Per Item</span>
         </button>
+        {pesananPenjualanNode && (
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('pesanan-penjualan')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeSubTab === 'pesanan-penjualan'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <ShoppingBag className="w-3.5 h-3.5" />
+            <span>Pesanan Penjualan</span>
+            {pendingPesananCount > 0 && (
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-black font-mono tabular-nums ${
+                  activeSubTab === 'pesanan-penjualan'
+                    ? 'bg-white text-emerald-700'
+                    : 'bg-emerald-500 text-slate-950'
+                }`}
+              >
+                {pendingPesananCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
-      {activeSubTab === 'per-item' ? (
+      {activeSubTab === 'pesanan-penjualan' && pesananPenjualanNode ? (
+        pesananPenjualanNode
+      ) : activeSubTab === 'per-item' ? (
         <SalesPerItemTab
           transactions={transactions}
           medicines={medicines}

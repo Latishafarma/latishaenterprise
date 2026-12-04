@@ -453,7 +453,7 @@ export const SYSTEM_PERMISSIONS: PermissionItem[] = [
   { id: 'rme-jadwal', label: 'Jadwal Dokter & Petugas Apotek', category: '2. Pelayanan Dokter & RME' },
   { id: 'pos-kasir', label: 'Form POS Kasir Multi-Tier', category: '3. Farmasi & Kasir POS' },
   { id: 'pos-resep', label: 'Antrean E-Resep & Skrining', category: '3. Farmasi & Kasir POS' },
-  { id: 'pos-mitra-orders', label: 'Pesanan Penjualan Mitra', category: '3. Farmasi & Kasir POS' },
+  { id: 'pos-mitra-orders', label: 'Pesanan Penjualan', category: '3. Farmasi & Kasir POS' },
   { id: 'pos-riwayat', label: 'Penjualan', category: '3. Farmasi & Kasir POS' },
   { id: 'inv-master', label: 'Master Obat & Harga Bertingkat', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-kelola-produk', label: 'Kelola Produk (ED & Mendekati ED)', category: '4. Inventaris & Logistik Pusat' },
