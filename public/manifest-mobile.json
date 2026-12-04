@@ -1,0 +1,49 @@
+{
+  "id": "./?view=mobile-staff",
+  "name": "Latisha Mobile - Aplikasi Staf & Operasional Apotek",
+  "short_name": "LatishaFarma",
+  "description": "Aplikasi Mobile Staf Lapangan (Absensi GPS, Cek Stok, Stok Opname, Antrean) Apotek Latisha Farma yang ringan, cepat, dan hemat kuota Supabase.",
+  "theme_color": "#0f172a",
+  "background_color": "#0f172a",
+  "display": "standalone",
+  "orientation": "portrait",
+  "scope": "./",
+  "start_url": "./?view=mobile-staff",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Mode Mobile Pegawai (Absensi & Stok)",
+      "short_name": "Mobile Staf",
+      "description": "Buka langsung Mode Mobile Staf (Absensi GPS, Cek Stok & Stok Opname Hemat Data)",
+      "url": "./?view=mobile-staff",
+      "icons": [{ "src": "pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Portal Pelanggan & Pasien",
+      "short_name": "Order Obat",
+      "description": "Buka Portal Order Obat & Pendaftaran Pasien Online",
+      "url": "./?view=portal-pelanggan",
+      "icons": [{ "src": "pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

@@ -47,6 +47,7 @@ interface UnifiedCustomerPortalViewProps {
   onExitDemo?: () => void;
   allowReturnToStaffPreview?: boolean;
   onBackToStaffPreview?: () => void;
+  onSwitchToStaffMobileMode?: () => void;
   // Portal Order props
   mitraList?: Mitra[];
   initialMedicines?: Medicine[];
@@ -74,6 +75,7 @@ export const UnifiedCustomerPortalView: React.FC<UnifiedCustomerPortalViewProps>
   onExitDemo,
   allowReturnToStaffPreview = false,
   onBackToStaffPreview,
+  onSwitchToStaffMobileMode,
   mitraList,
   initialMedicines,
   initialPromos,
@@ -246,7 +248,18 @@ export const UnifiedCustomerPortalView: React.FC<UnifiedCustomerPortalViewProps>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <PWAInstallButton compact onOpenInstallGuide={() => setShowInstallGuide(true)} />
+            {onSwitchToStaffMobileMode && (
+              <button
+                type="button"
+                onClick={onSwitchToStaffMobileMode}
+                className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white border border-sky-400/50 text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs transition active:scale-95"
+                title="Beralih ke Mode Mobile Pegawai / Staf (Absensi GPS, Cek Stok & Stok Opname)"
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span>Mode Staf</span>
+              </button>
+            )}
+            <PWAInstallButton compact launchMode="portal-pelanggan" onOpenInstallGuide={() => setShowInstallGuide(true)} />
             {allowReturnToStaffPreview && onBackToStaffPreview && (
               <button
                 type="button"

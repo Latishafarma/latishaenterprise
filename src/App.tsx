@@ -85,6 +85,7 @@ import {
   shouldSkipLocalOpnameUpload
 } from './utils/opnameVerificationHelper';
 import { syncStoredMedicationLabelWithPrescription } from './utils/medicationLabelHelper';
+import { PWAInstallButton, PWA_LAUNCH_MODE_STORAGE_KEY, syncDocumentManifestForMode } from './components/PWAInstallBanner';
 
 import {
   Branch,
@@ -544,7 +545,7 @@ import {
   PORTAL_ACTIVITY_CHANNEL_NAME,
   PORTAL_ACTIVITY_STORAGE_KEY
 } from './utils/portalActivityLogger';
-import { Lock, ShieldCheck, KeyRound, IdCard, User, AlertCircle, AlertTriangle, ArrowRight, ClipboardCheck, CheckCircle, Globe, Store, FlaskConical, RotateCcw, Copy, Check, LogOut, Sparkles, Siren, Volume2, VolumeX, Eye, FolderArchive, X, QrCode, LogIn, UserPlus, ExternalLink, Bell, Clock, Handshake } from 'lucide-react';
+import { Lock, ShieldCheck, KeyRound, IdCard, User, AlertCircle, AlertTriangle, ArrowRight, ClipboardCheck, CheckCircle, Globe, Store, FlaskConical, RotateCcw, Copy, Check, LogOut, Sparkles, Siren, Volume2, VolumeX, Eye, FolderArchive, X, QrCode, LogIn, UserPlus, ExternalLink, Bell, Clock, Handshake, Smartphone } from 'lucide-react';
 import {
   RBAC_BROADCAST_CHANNEL_BASE,
   ROLE_PERMISSIONS_UPDATED_EVENT,
@@ -1848,6 +1849,16 @@ export default function App() {
       const search = window.location.search || '';
       const pathname = window.location.pathname || '';
       const sp = new URLSearchParams(search);
+      const viewParam = (sp.get('view') || '').toLowerCase();
+      if (
+        viewParam === 'mobile-staff' ||
+        viewParam === 'mobile-lapangan' ||
+        viewParam === 'mobile' ||
+        pathname.includes('/mobile-staff') ||
+        pathname.includes('/mobile-lapangan')
+      ) {
+        return false;
+      }
       return (
         sp.get('tab')?.toLowerCase() === 'pasien' ||
         search.includes('view=daftar') ||
@@ -1875,6 +1886,18 @@ export default function App() {
       ) {
         return false;
       }
+      try {
+        const isStandalone =
+          (typeof window.matchMedia === 'function' &&
+            window.matchMedia('(display-mode: standalone)').matches) ||
+          (window.navigator as { standalone?: boolean })?.standalone === true;
+        if (
+          isStandalone &&
+          window.localStorage.getItem(PWA_LAUNCH_MODE_STORAGE_KEY) === 'mobile-staff'
+        ) {
+          return false;
+        }
+      } catch {}
       return (
         search.includes('view=portal-pelanggan') ||
         pathname.includes('/portal-pelanggan') ||
@@ -18564,6 +18587,16 @@ export default function App() {
             setShowPublicPortal(false);
             setPortalActivityLogs(loadPortalActivityLogs());
           }}
+          onSwitchToStaffMobileMode={() => {
+            try {
+              window.localStorage.setItem(PWA_LAUNCH_MODE_STORAGE_KEY, 'mobile-staff');
+              window.sessionStorage.removeItem('latisha_mobile_manual_desktop_override');
+              syncDocumentManifestForMode('mobile-staff');
+            } catch {}
+            setShowMitraPortal(false);
+            setShowPublicPortal(false);
+            setIsMobileMode(true);
+          }}
           mitraList={mitraList}
           initialMedicines={medicines}
           initialPromos={promoAds}
@@ -19217,6 +19250,30 @@ export default function App() {
                       )}
                       <span>{copiedDemoUrl ? 'Tautan Disalin!' : 'Salin Link Demo'}</span>
                     </button>
+                  </div>
+                </div>
+
+                {/* APLIKASI MOBILE PEGAWAI / STAF LAPANGAN (PWA LITE) */}
+                <div className="p-3.5 rounded-2xl bg-gradient-to-br from-slate-900 via-sky-950 to-slate-900 text-white border border-sky-500/40 space-y-2.5 shadow-sm">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <Smartphone className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="font-black text-white text-[11px] uppercase tracking-wide">
+                        Aplikasi Mobile Pegawai (HP)
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-300 font-mono font-bold text-[9px] rounded border border-emerald-400/40 uppercase">
+                      Hemat Supabase
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-snug">
+                    Khusus Staf Apotek (Absensi GPS, Cek Stok &amp; Stok Opname). Instal dari tombol di bawah ini agar ikon aplikasi di layar HP langsung membuka <strong>Mode Mobile Pegawai</strong> (bukan Portal Pelanggan).
+                  </p>
+                  <div className="flex flex-col gap-2">
+                    <PWAInstallButton
+                      launchMode="mobile-staff"
+                      label="Instal Aplikasi Mobile Pegawai di HP"
+                    />
                   </div>
                 </div>
 

@@ -21,20 +21,22 @@ export default defineConfig(({ command }) => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'manifest-mobile.json',
+          'manifest-portal.json',
           'assets/aistudio/logo_resmi_apotek_673c56f0.png',
         ],
         manifest: {
-          id: './',
-          name: 'Latisha Farma - Aplikasi Mobile Staf & Portal Layanan',
+          id: './?view=mobile-staff',
+          name: 'Latisha Mobile - Aplikasi Staf & Operasional Apotek',
           short_name: 'LatishaFarma',
           description:
-            'Aplikasi Mobile Staf Lapangan (Absensi GPS, Cek Stok, Stok Opname, Antrean) & Portal Layanan Pelanggan Apotek Latisha Farma yang ringan dan hemat kuota.',
-          theme_color: '#059669',
-          background_color: '#ffffff',
+            'Aplikasi Mobile Staf Lapangan (Absensi GPS, Cek Stok, Stok Opname, Antrean) Apotek Latisha Farma yang ringan, cepat, dan hemat kuota Supabase.',
+          theme_color: '#0f172a',
+          background_color: '#0f172a',
           display: 'standalone',
           orientation: 'portrait',
           scope: './',
-          start_url: './',
+          start_url: './?view=mobile-staff',
           lang: 'id',
           icons: [
             {

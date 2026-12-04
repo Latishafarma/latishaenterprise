@@ -48,6 +48,33 @@ export const OfflineIndicator: React.FC = () => {
   );
 };
 
+export const syncDocumentManifestForMode = (mode: 'portal-pelanggan' | 'mobile-staff') => {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  try {
+    const targetHref = mode === 'mobile-staff' ? './manifest-mobile.json' : './manifest-portal.json';
+    const existingLink = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
+    if (existingLink) {
+      if (!existingLink.getAttribute('href')?.includes(targetHref.replace('./', ''))) {
+        existingLink.setAttribute('href', targetHref);
+      }
+    } else {
+      const link = document.createElement('link');
+      link.rel = 'manifest';
+      link.href = targetHref;
+      document.head.appendChild(link);
+    }
+    if (mode === 'mobile-staff') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('view') !== 'mobile-staff') {
+        url.searchParams.set('view', 'mobile-staff');
+        url.searchParams.delete('tab');
+        url.searchParams.delete('room');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    }
+  } catch {}
+};
+
 interface PWAInstallButtonProps {
   compact?: boolean;
   launchMode?: 'portal-pelanggan' | 'mobile-staff';
@@ -65,11 +92,16 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [justInstalledToast, setJustInstalledToast] = useState(false);
 
+  useEffect(() => {
+    syncDocumentManifestForMode(launchMode);
+  }, [launchMode]);
+
   const rememberLaunchMode = () => {
     try {
       if (typeof window !== 'undefined') {
         window.localStorage.setItem(PWA_LAUNCH_MODE_STORAGE_KEY, launchMode);
       }
+      syncDocumentManifestForMode(launchMode);
     } catch {}
   };
 

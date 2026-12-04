@@ -29,7 +29,20 @@
               break;
             }
           }
+          // If launched as an installed PWA from Home Screen and staff previously installed/used Mode Mobile,
+          // override any legacy cached ?view=portal-pelanggan start_url so it opens straight into Mode Mobile Staf.
+          var isStandalone =
+            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+            window.navigator.standalone === true;
+          var savedLaunchMode = '';
+          try {
+            savedLaunchMode = window.localStorage.getItem('latisha_pwa_launch_mode') || '';
+          } catch (e) {}
+
           if (matchedSuffix && matchedView) {
+            if (isStandalone && savedLaunchMode === 'mobile-staff' && matchedView === 'portal-pelanggan') {
+              matchedView = 'mobile-staff';
+            }
             var basePath = trimmed.slice(0, trimmed.length - matchedSuffix.length) || '';
             if (!basePath.endsWith('/')) basePath += '/';
             var sp = new URLSearchParams(window.location.search || '');
@@ -37,6 +50,16 @@
             var qs = sp.toString();
             var targetUrl = basePath + (qs ? '?' + qs : '') + (window.location.hash || '');
             window.location.replace(targetUrl);
+          } else if (isStandalone && savedLaunchMode === 'mobile-staff') {
+            var curSp = new URLSearchParams(window.location.search || '');
+            var curView = (curSp.get('view') || '').toLowerCase();
+            if (curView === 'portal-pelanggan' || !curView) {
+              curSp.set('view', 'mobile-staff');
+              curSp.delete('tab');
+              curSp.delete('room');
+              var nextUrl = window.location.pathname + '?' + curSp.toString() + (window.location.hash || '');
+              window.history.replaceState({}, '', nextUrl);
+            }
           }
         } catch (e) {}
       })();
