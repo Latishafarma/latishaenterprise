@@ -94,7 +94,9 @@ import {
   getClientOpnameSessionId,
   subscribeLiveOpnameActivityChannel,
   LiveOpnameActivityController,
-  fetchMedicineByBarcodeOrIdFromSupabase
+  fetchMedicineByBarcodeOrIdFromSupabase,
+  fetchLiteSalesHeadersForApjMobile,
+  LiteSalesHeaderRow
 } from '../utils/supabaseClient';
 import { isDemoMode, demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
@@ -183,7 +185,8 @@ interface MobileFieldStaffViewProps {
     customPetugas?: string,
     opnameKind?: StockOpnameKind
   ) => void;
-  onCloseMobileMode: () => void;
+  onCloseMobileMode?: () => void;
+  onLogout?: () => void;
   staffName?: string;
   opnameRecords?: StockOpnameRecord[];
   stockMutations?: StockMutation[];
@@ -203,7 +206,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   queue,
   transactions = [],
   onApplyStockOpname,
-  onCloseMobileMode,
+  onLogout,
   staffName = 'Petugas Lapangan',
   opnameRecords = [],
   stockMutations = [],
@@ -223,6 +226,116 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   );
   const isOwnerAdmin = useIsOwnerAdmin();
   const [dismissedPreGateBanner, setDismissedPreGateBanner] = useState(false);
+
+  // ================= KHUSUS AKUN APJ / OWNER: RINGKASAN OMZET & ESTIMASI LABA (ULTRA-LITE) =================
+  const [apjPeriodFilter, setApjPeriodFilter] = useState<'harian' | 'mingguan' | 'bulanan'>('harian');
+  const [apjLiteSalesRows, setApjLiteSalesRows] = useState<LiteSalesHeaderRow[] | null>(null);
+  const [isSyncingApjSales, setIsSyncingApjSales] = useState<boolean>(false);
+
+  const loadApjLiteSales = useCallback(
+    async (forceRefresh = false) => {
+      if (!isOwnerAdmin || isDemoSandbox || isDemoMode()) return;
+      setIsSyncingApjSales(true);
+      try {
+        const res = await fetchLiteSalesHeadersForApjMobile({ forceRefresh });
+        if (res.data) {
+          setApjLiteSalesRows(res.data);
+        }
+      } catch {
+        // Fallback to local transactions prop
+      } finally {
+        setIsSyncingApjSales(false);
+      }
+    },
+    [isOwnerAdmin, isDemoSandbox]
+  );
+
+  useEffect(() => {
+    if (!isOwnerAdmin || isDemoSandbox || isDemoMode()) return;
+    void loadApjLiteSales(false);
+  }, [isOwnerAdmin, isDemoSandbox, loadApjLiteSales]);
+
+  const apjFinancialSummary = useMemo(() => {
+    if (!isOwnerAdmin) return null;
+
+    const toLocalYMD = (d: Date): string => {
+      const year = d.getFullYear();
+      const month = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    };
+
+    const normalizeDateToYMD = (rawDate?: string): string => {
+      if (!rawDate) return '';
+      const trimmed = rawDate.trim();
+      const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+      const dmyMatch = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+      if (dmyMatch) {
+        return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+      }
+      const parsed = new Date(trimmed);
+      if (!isNaN(parsed.getTime())) {
+        return toLocalYMD(parsed);
+      }
+      return trimmed.split(' ')[0].split('T')[0];
+    };
+
+    const deletedTrxIds = getDeletedIdsSet('transactions');
+    const sourceRows: LiteSalesHeaderRow[] =
+      apjLiteSalesRows && apjLiteSalesRows.length > 0
+        ? apjLiteSalesRows
+        : transactions.map((t) => ({
+            id: String(t.id || '').trim(),
+            date: String(t.date || '').trim(),
+            type: String(t.type || 'REGULER').trim(),
+            status: String(t.status || 'Selesai').trim(),
+            total: Number(t.total) || 0,
+            profit: Number(t.profit) || 0,
+          }));
+
+    const validRows = sourceRows.filter((r) => {
+      if (!r.id || deletedTrxIds.has(r.id)) return false;
+      const upperType = r.type.toUpperCase();
+      const upperId = r.id.toUpperCase();
+      if (upperType === 'PIUTANG_AWAL' || upperId.startsWith('PTG-AWAL-')) return false;
+      if (r.status === 'Dibatalkan' || r.status === 'Diretur') return false;
+      return true;
+    });
+
+    const now = new Date();
+    const todayYMD = toLocalYMD(now);
+    const weekStartDate = new Date(now);
+    weekStartDate.setDate(weekStartDate.getDate() - 6);
+    const weekStartYMD = toLocalYMD(weekStartDate);
+    const monthStartYMD = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1));
+
+    const matched = validRows.filter((r) => {
+      const trxYMD = normalizeDateToYMD(r.date);
+      if (!trxYMD) return false;
+      if (apjPeriodFilter === 'harian') return trxYMD === todayYMD;
+      if (apjPeriodFilter === 'mingguan') return trxYMD >= weekStartYMD && trxYMD <= todayYMD;
+      return trxYMD >= monthStartYMD && trxYMD <= todayYMD;
+    });
+
+    const revenue = matched.reduce((acc, r) => acc + (Number(r.total) || 0), 0);
+    const profit = matched.reduce((acc, r) => acc + (Number(r.profit) || 0), 0);
+    const marginPct = revenue > 0 ? (profit / revenue) * 100 : 0;
+    const periodLabel =
+      apjPeriodFilter === 'harian'
+        ? 'Hari Ini'
+        : apjPeriodFilter === 'mingguan'
+        ? '7 Hari Terakhir'
+        : 'Bulan Ini';
+
+    return {
+      revenue,
+      profit,
+      marginPct,
+      receiptCount: matched.length,
+      periodLabel,
+    };
+  }, [isOwnerAdmin, apjLiteSalesRows, transactions, apjPeriodFilter]);
 
   // ================= MOBILE ATTENDANCE (KEHADIRAN, CUTI & LEMBUR MINGGU) STATE =================
   const [mobileAttendanceRecords, setMobileAttendanceRecords] = useState<StaffAttendanceRecord[]>(() =>
@@ -1909,35 +2022,51 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   }, []);
 
   return (
-    <div className="max-w-md mx-auto bg-slate-100 min-h-[780px] rounded-3xl border-4 border-slate-800 shadow-2xl overflow-hidden flex flex-col font-sans relative">
+    <div className="max-w-md mx-auto bg-slate-100 min-h-screen sm:min-h-[820px] sm:rounded-3xl sm:border-4 sm:border-slate-800 shadow-2xl overflow-hidden flex flex-col font-sans relative">
       {/* Offline Indicator Strip */}
       <OfflineIndicator />
 
-      {/* Mobile Smartphone Header */}
-      <div className="bg-slate-900 text-white p-3.5 flex items-center justify-between shadow-md shrink-0 gap-2">
-        <button
-          onClick={onCloseMobileMode}
-          className="flex items-center gap-1 text-xs text-sky-400 font-bold hover:text-white transition cursor-pointer shrink-0"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Kembali</span>
-        </button>
-
-        <div className="text-center min-w-0">
-          <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block truncate">
-            Aplikasi Lapangan &amp; Mobile
-          </span>
-          <span className="font-extrabold text-xs text-white flex items-center justify-center gap-1.5">
-            <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            <span>Latisha Mobile</span>
-            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-mono">
-              LITE
+      {/* Mobile Smartphone Header — Paten & Profesional Khusus Mode Mobile */}
+      <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between shadow-md shrink-0 gap-2.5 border-b border-slate-800">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-white p-1 flex items-center justify-center shrink-0 shadow-xs border border-slate-700 overflow-hidden">
+            <img
+              src={`${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`}
+              alt="Logo Latisha Farma"
+              className="w-full h-full object-contain"
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="font-extrabold text-xs sm:text-sm text-white tracking-tight truncate">
+                Latisha Mobile
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-mono font-bold shrink-0">
+                LITE
+              </span>
+            </div>
+            <span className="text-[10px] text-slate-400 font-semibold block truncate">
+              {currentBranch?.name || 'Apotek Latisha Farma'}
             </span>
-          </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <PWAInstallButton compact launchMode="mobile-staff" />
+          <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/90 border border-slate-700">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <span className="text-[9px] text-emerald-400 font-mono font-bold">ONLINE</span>
+          </div>
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Keluar Akun (Logout)"
+              className="p-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1946,12 +2075,18 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <User className="w-3.5 h-3.5 text-sky-300 shrink-0" />
           <span className="font-bold truncate max-w-[140px] text-[11px]">{activeOfficerName}</span>
-          <span
-            className="text-[9px] bg-sky-500/20 text-sky-200 px-1.5 py-0.5 rounded-md border border-sky-400/30 font-semibold hidden xs:inline-block"
-            title="Mode Mobile Lite aktif: Hanya memuat data stok, jadwal & absensi tanpa membebani aplikasi utama atau kuota Supabase"
-          >
-            Hemat Data
-          </span>
+          {isOwnerAdmin ? (
+            <span className="text-[9px] bg-amber-400/20 text-amber-200 px-1.5 py-0.5 rounded-md border border-amber-300/40 font-extrabold shrink-0">
+              APJ / OWNER
+            </span>
+          ) : (
+            <span
+              className="text-[9px] bg-sky-500/20 text-sky-200 px-1.5 py-0.5 rounded-md border border-sky-400/30 font-semibold hidden xs:inline-block"
+              title="Mode Mobile Lite aktif: Hanya memuat data stok, jadwal & absensi tanpa membebani aplikasi utama atau kuota Supabase"
+            >
+              Hemat Data
+            </span>
+          )}
         </div>
         {effectiveSessionStatus === 'ACTIVE' ? (
           <span
@@ -1980,6 +2115,76 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
           </span>
         )}
       </div>
+
+      {/* KHUSUS AKUN APJ / OWNER: Ringkasan Eksekutif Omzet Penjualan & Estimasi Laba (Ringan & Hemat Supabase) */}
+      {isOwnerAdmin && apjFinancialSummary && (
+        <div className="bg-slate-950 text-white px-3.5 py-2.5 border-b border-slate-800 shrink-0 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-200">
+                Ringkasan APJ ({apjFinancialSummary.periodLabel})
+              </span>
+              <span className="text-[9px] font-mono text-slate-400">
+                · {apjFinancialSummary.receiptCount} Trx
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <div className="inline-flex bg-slate-900 p-0.5 rounded-lg border border-slate-800 text-[9px] font-bold">
+                {(['harian', 'mingguan', 'bulanan'] as const).map((period) => (
+                  <button
+                    key={period}
+                    type="button"
+                    onClick={() => setApjPeriodFilter(period)}
+                    className={`px-2 py-0.5 rounded-md transition cursor-pointer ${
+                      apjPeriodFilter === period
+                        ? 'bg-emerald-600 text-white shadow-2xs'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {period === 'harian' ? 'Hari Ini' : period === 'mingguan' ? '7 Hari' : 'Bulan'}
+                  </button>
+                ))}
+              </div>
+              {!isEffectiveDemoMobile && (
+                <button
+                  type="button"
+                  onClick={() => void loadApjLiteSales(true)}
+                  disabled={isSyncingApjSales}
+                  title="Perbarui Omzet & Estimasi Laba (Hemat Kuota)"
+                  className="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isSyncingApjSales ? 'animate-spin text-emerald-400' : ''}`} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="p-2 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between">
+              <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wide">
+                Omzet Penjualan
+              </span>
+              <span className="font-mono font-black text-xs sm:text-sm text-white mt-0.5 truncate">
+                Rp {apjFinancialSummary.revenue.toLocaleString('id-ID')}
+              </span>
+            </div>
+            <div className="p-2 rounded-xl bg-emerald-950/50 border border-emerald-500/30 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[9px] font-bold text-emerald-300 uppercase tracking-wide">
+                  Estimasi Laba
+                </span>
+                <span className="text-[9px] font-mono font-bold text-emerald-400">
+                  {apjFinancialSummary.marginPct.toFixed(1)}%
+                </span>
+              </div>
+              <span className="font-mono font-black text-xs sm:text-sm text-emerald-300 mt-0.5 truncate">
+                Rp {apjFinancialSummary.profit.toLocaleString('id-ID')}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Success Notification Banner */}
       {postingSuccessMessage && (

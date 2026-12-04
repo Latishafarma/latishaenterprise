@@ -9829,6 +9829,88 @@ export async function fetchTransactionsFromSupabase(options?: {
   }
 }
 
+export interface LiteSalesHeaderRow {
+  id: string;
+  date: string;
+  type: string;
+  status: string;
+  total: number;
+  profit: number;
+}
+
+const APJ_MOBILE_SALES_CACHE_KEY = 'latisha_apj_mobile_sales_lite_cache_v1';
+const APJ_MOBILE_SALES_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes TTL to protect Supabase Egress
+
+export async function fetchLiteSalesHeadersForApjMobile(options?: {
+  forceRefresh?: boolean;
+}): Promise<{
+  data: LiteSalesHeaderRow[] | null;
+  fromCache?: boolean;
+  error?: string;
+}> {
+  if (isDemoMode()) return { data: null };
+  if (typeof window !== 'undefined' && !options?.forceRefresh) {
+    try {
+      const rawCache = window.sessionStorage.getItem(APJ_MOBILE_SALES_CACHE_KEY);
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache) as { ts: number; rows: LiteSalesHeaderRow[] };
+        if (
+          parsed &&
+          Array.isArray(parsed.rows) &&
+          Date.now() - Number(parsed.ts || 0) < APJ_MOBILE_SALES_CACHE_TTL_MS
+        ) {
+          return { data: parsed.rows, fromCache: true };
+        }
+      }
+    } catch {}
+  }
+
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
+  }
+
+  const { salesTable } = getSupabaseConfig();
+  const tableName = salesTable || DEFAULT_SALES_TABLE;
+
+  try {
+    // Only select lightweight scalar columns (skip heavy `items` & `assigned_staff` JSON arrays!)
+    const { data, error } = await client
+      .from(tableName)
+      .select('id,date,type,status,total,profit')
+      .order('date', { ascending: false })
+      .limit(1000);
+
+    if (error) {
+      return { data: null, error: error.message };
+    }
+
+    const rows: LiteSalesHeaderRow[] = (data || [])
+      .map((r: Record<string, any>) => ({
+        id: String(r.id || '').trim(),
+        date: String(r.date || '').trim(),
+        type: String(r.type || 'REGULER').trim(),
+        status: String(r.status || 'Selesai').trim(),
+        total: Number(r.total) || 0,
+        profit: Number(r.profit) || 0,
+      }))
+      .filter((r) => r.id && !DEMO_TRANSACTION_IDS.has(r.id));
+
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem(
+          APJ_MOBILE_SALES_CACHE_KEY,
+          JSON.stringify({ ts: Date.now(), rows })
+        );
+      } catch {}
+    }
+
+    return { data: rows };
+  } catch (err: any) {
+    return { data: null, error: err?.message || String(err) };
+  }
+}
+
 export async function syncTransactionToSupabase(
   trx: Transaction,
   timeoutMs = 8000

@@ -853,6 +853,33 @@ export default function App() {
   const MOBILE_DESKTOP_OVERRIDE_SESSION_KEY = 'latisha_mobile_manual_desktop_override';
   const detectSmartphoneBrowser = useCallback((): boolean => {
     if (typeof window === 'undefined') return false;
+    try {
+      const search = window.location.search || '';
+      const pathname = window.location.pathname || '';
+      const hash = window.location.hash || '';
+      const sp = new URLSearchParams(search);
+      const viewParam = (sp.get('view') || '').toLowerCase();
+      if (
+        viewParam === 'mobile-staff' ||
+        viewParam === 'mobile-lapangan' ||
+        viewParam === 'mobile' ||
+        pathname.includes('/mobile-staff') ||
+        pathname.includes('/mobile-lapangan') ||
+        hash.includes('mobile-staff')
+      ) {
+        return true;
+      }
+      const isStandalonePwa =
+        (typeof window.matchMedia === 'function' &&
+          window.matchMedia('(display-mode: standalone)').matches) ||
+        (window.navigator as { standalone?: boolean })?.standalone === true;
+      if (
+        isStandalonePwa &&
+        window.localStorage.getItem('latisha_pwa_launch_mode') === 'mobile-staff'
+      ) {
+        return true;
+      }
+    } catch {}
     const ua = String(window.navigator?.userAgent || '');
     const isPhoneUA = /Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(ua);
     const isNarrowTouchScreen =
@@ -880,9 +907,6 @@ export default function App() {
         window.sessionStorage.removeItem('latisha_mobile_manual_desktop_override');
         window.localStorage.setItem('latisha_pwa_launch_mode', 'mobile-staff');
         return true;
-      }
-      if (window.sessionStorage.getItem('latisha_mobile_manual_desktop_override') === '1') {
-        return false;
       }
       const isStandalonePwa =
         (typeof window.matchMedia === 'function' &&
@@ -18039,17 +18063,11 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [isLoggedIn, isDemoActive, attendanceGate.canAccessDesktop]);
 
-  // Otomatis aktifkan Mode Mobile saat pegawai login menggunakan browser HP (kecuali pengguna secara eksplisit memilih Mode Desktop pada sesi ini)
+  // Otomatis kunci tampilan paten Mode Mobile saat aplikasi dijalankan di HP atau PWA Latisha Mobile Lite
   useEffect(() => {
     if (!isLoggedIn || showPublicPortal || showMitraPortal || showStaffRegistration) return;
     if (!detectSmartphoneBrowser()) return;
-    let manualDesktopOverride = false;
-    try {
-      manualDesktopOverride = window.sessionStorage.getItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY) === '1';
-    } catch {}
-    if (!manualDesktopOverride) {
-      setIsMobileMode(true);
-    }
+    setIsMobileMode(true);
   }, [isLoggedIn, showPublicPortal, showMitraPortal, showStaffRegistration, detectSmartphoneBrowser]);
 
   // Enforce mobile-lapangan RBAC only on non-smartphone browsers when desktop is not gated.
@@ -19461,7 +19479,8 @@ export default function App() {
 
 
 
-      {/* Top Header */}
+      {/* Top Header (hidden in dedicated Latisha Mobile Lite mode for permanent mobile-only UX) */}
+      {!isMobileMode && (
       <Header
         currentBranch={currentBranch}
         branches={branches}
@@ -19501,7 +19520,7 @@ export default function App() {
             window.sessionStorage.removeItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY);
           } catch {}
           setIsLoggedIn(false);
-          setIsMobileMode(false);
+          setIsMobileMode(detectSmartphoneBrowser());
           setMobileInitialTab(undefined);
           setLoginNameInput('');
           setLoginIdInput('');
@@ -19551,6 +19570,7 @@ export default function App() {
         hasPendingAppUpdate={hasPendingAppUpdate}
         onOpenAppUpdateModal={() => setIsAppUpdateModalOpen(true)}
       />
+      )}
 
       {/* Global Application Update Notification Banner for Each Staff Account Before Transactions */}
       {hasPendingAppUpdate && !dismissedUpdateBannerForSession && (
@@ -19977,7 +19997,13 @@ export default function App() {
         )}
 
         {/* Viewport Content */}
-        <main className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6 pb-24 sm:pb-20 lg:pb-20 custom-scrollbar bg-slate-100 print:p-0 print:bg-white">
+        <main
+          className={
+            isMobileMode
+              ? 'flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden p-2 sm:p-4 pb-20 custom-scrollbar bg-slate-100 print:p-0 print:bg-white'
+              : 'flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6 pb-24 sm:pb-20 lg:pb-20 custom-scrollbar bg-slate-100 print:p-0 print:bg-white'
+          }
+        >
           {/* Pre-Enforcement Notice Banner (before 1 Desember 2026) for all non-APJ/Owner accounts in non-Demo mode */}
           {!isMobileMode && attendanceGate.state === 'PRE_ENFORCEMENT' && !dismissedPreGateBanner && (
             <div className="no-print print:hidden mb-4 p-3.5 rounded-2xl bg-slate-900 text-white border border-teal-500/50 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -20117,11 +20143,21 @@ export default function App() {
               transactions={transactions}
               onApplyStockOpname={handleApplyStockOpname}
               onCloseMobileMode={() => {
-                try {
-                  window.sessionStorage.setItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY, '1');
-                } catch {}
+                if (detectSmartphoneBrowser()) return;
                 setIsMobileMode(false);
                 setMobileInitialTab(undefined);
+              }}
+              onLogout={() => {
+                try {
+                  window.sessionStorage.removeItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY);
+                } catch {}
+                setIsLoggedIn(false);
+                setIsMobileMode(detectSmartphoneBrowser());
+                setMobileInitialTab(undefined);
+                setLoginNameInput('');
+                setLoginIdInput('');
+                setLoginErrorMessage('');
+                demoSetItem('latisha_is_logged_in', 'false');
               }}
               staffName={userName}
               opnameRecords={opnameRecords}

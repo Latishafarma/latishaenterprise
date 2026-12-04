@@ -105,7 +105,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     } catch {}
   };
 
-  if (isInstalled && !justInstalledToast && launchMode !== 'mobile-staff') return null;
+  if (isInstalled && !justInstalledToast) return null;
 
   const handleClick = async () => {
     rememberLaunchMode();
@@ -126,9 +126,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
   const defaultLabel = compact
     ? launchMode === 'mobile-staff'
-      ? isInstalled
-        ? 'App HP Aktif'
-        : 'Instal di HP'
+      ? 'Instal di HP'
       : 'Pasang App'
     : launchMode === 'mobile-staff'
     ? 'Instal Aplikasi Mobile di HP'
