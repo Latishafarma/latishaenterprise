@@ -628,7 +628,6 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
         (s) =>
           s.id === 'STF-001' ||
           s.id === 'STF-01' ||
-          s.id.endsWith('-01') ||
           isOwnerAdminRole(s.role)
       );
       if (apjStaff && apj.name.trim()) {
@@ -638,21 +637,27 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
           phone: apj.phone.trim() || apjStaff.phone
         });
       }
+      const doctorStaffList = staffList.filter((s) =>
+        getStaffActiveRoles(s, s.role).includes('Dokter')
+      );
+      const normalizedDpjName = dpj.name.trim().toLowerCase().replace(/\s+/g, ' ');
       const dpjStaff =
-        staffList.find((s) => s.isDpj === true && s.status === 'Aktif') ||
-        staffList.find((s) => s.isDpj === true) ||
-        staffList.find(
-          (s) =>
-            s.id === 'STF-002' ||
-            s.id === 'STF-02' ||
-            s.id.endsWith('-02') ||
-            (s.role === 'Dokter' && s.isDpj !== false)
-        );
+        doctorStaffList.find((s) => s.isDpj === true && s.status === 'Aktif') ||
+        doctorStaffList.find((s) => s.isDpj === true) ||
+        (normalizedDpjName
+          ? doctorStaffList.find(
+              (s) => s.name.trim().toLowerCase().replace(/\s+/g, ' ') === normalizedDpjName
+            )
+          : undefined) ||
+        (doctorStaffList.length === 1 && doctorStaffList[0].isDpj !== false
+          ? doctorStaffList[0]
+          : undefined);
       if (dpjStaff && dpj.name.trim()) {
         onUpdateStaff({
           ...dpjStaff,
           name: dpj.name.trim(),
           phone: dpj.phone.trim() || dpjStaff.phone,
+          isDpj: true,
           ...(dpj.sip?.trim() ? { sipNumber: dpj.sip.trim() } : {}),
           ...(dpj.idi?.trim() ? { estrNumber: dpj.idi.trim() } : {})
         });
@@ -701,16 +706,12 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
       npwpNik: editStaffForm.npwpNik.trim() || undefined,
       ptkpStatus: editStaffForm.ptkpStatus,
       taxCategory: editStaffForm.taxCategory,
-      ...(hasDoctor || hasPharmacist
-        ? {
-            sipNumber: editStaffForm.sipNumber.trim() || undefined,
-            estrNumber: editStaffForm.estrNumber.trim() || undefined
-          }
-        : {}),
-      ...(hasDoctor ? { isDpj: Boolean(editStaffForm.isDpj) } : {}),
-      ...(hasNurseOrMidwife
-        ? { sipbNumber: editStaffForm.sipbNumber.trim() || undefined }
-        : {})
+      sipNumber:
+        hasDoctor || hasPharmacist ? editStaffForm.sipNumber.trim() || undefined : undefined,
+      estrNumber:
+        hasDoctor || hasPharmacist ? editStaffForm.estrNumber.trim() || undefined : undefined,
+      isDpj: hasDoctor ? Boolean(editStaffForm.isDpj) : false,
+      sipbNumber: hasNurseOrMidwife ? editStaffForm.sipbNumber.trim() || undefined : undefined
     };
     onUpdateStaff(updated);
 
@@ -718,7 +719,6 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     if (
       st.id === 'STF-001' ||
       st.id === 'STF-01' ||
-      st.id.endsWith('-01') ||
       isOwnerAdminRole(st.role)
     ) {
       const nextApj = { ...apj, name: updated.name, phone: updated.phone };

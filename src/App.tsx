@@ -20414,6 +20414,7 @@ export default function App() {
                 <RMEHistoryView
                   rmeRecords={rmeRecords}
                   patients={patients}
+                  doctors={effectiveDoctors}
                   staffList={effectiveStaffList}
                   medicines={medicines}
                   icd10List={icd10List}

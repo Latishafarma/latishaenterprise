@@ -2757,15 +2757,15 @@ export function staffToSupabaseRow(st: Staff): Record<string, any> {
     no_hp: st.phone || '',
     status: st.status || 'Aktif',
     branch_id: st.branchId || 'BR-01',
+    no_sip: st.sipNumber || null,
+    no_sipb: st.sipbNumber || null,
+    no_estr: st.estrNumber || null,
+    is_dpj: Boolean(st.isDpj),
     updated_at: new Date().toISOString()
   };
   if (st.npwpNik !== undefined) row.npwp_nik = st.npwpNik || null;
   if (st.ptkpStatus !== undefined) row.ptkp_status = st.ptkpStatus || null;
   if (st.taxCategory !== undefined) row.tax_category = st.taxCategory || null;
-  if (st.sipNumber !== undefined) row.no_sip = st.sipNumber || null;
-  if (st.sipbNumber !== undefined) row.no_sipb = st.sipbNumber || null;
-  if (st.estrNumber !== undefined) row.no_estr = st.estrNumber || null;
-  if (st.isDpj !== undefined) row.is_dpj = Boolean(st.isDpj);
   if (st.registeredAt !== undefined) row.registered_at = st.registeredAt || null;
   if (st.validatedAt !== undefined) row.validated_at = st.validatedAt || null;
   if (st.validatedBy !== undefined) row.validated_by = st.validatedBy || null;
@@ -2850,9 +2850,15 @@ export function supabaseRowToStaff(row: Record<string, any>): Staff {
     } catch {}
   }
 
+  const normalizedPrimaryRole = normalizeStaffRole(row.peran || row.role, 'Apoteker');
   const normalizedRoles: StaffRole[] | undefined = Array.isArray(roles)
     ? Array.from(new Set(roles.map((r) => normalizeStaffRole(r, 'Apoteker'))))
     : undefined;
+  const activeRoles =
+    normalizedRoles && normalizedRoles.length > 0 ? normalizedRoles : [normalizedPrimaryRole];
+  const hasDoctorRole = activeRoles.includes('Dokter');
+  const hasDoctorOrPharmacistRole =
+    hasDoctorRole || activeRoles.includes('Apoteker') || activeRoles.includes('APJ / Owner');
 
   const rawTaxCat = String(row.tax_category || row.taxCategory || '').trim();
   const taxCategory: StaffTaxCategory | undefined =
@@ -2870,7 +2876,7 @@ export function supabaseRowToStaff(row: Record<string, any>): Staff {
   const baseStaff: Staff = {
     id: row.id_pegawai || row.id || `STF-${Date.now().toString().slice(-4)}`,
     name: row.nama_lengkap || row.nama || row.name || 'Tanpa Nama',
-    role: normalizeStaffRole(row.peran || row.role, 'Apoteker'),
+    role: normalizedPrimaryRole,
     roles: normalizedRoles,
     permissions,
     phone: row.no_hp || row.phone || row.kontak || '',
@@ -2879,10 +2885,16 @@ export function supabaseRowToStaff(row: Record<string, any>): Staff {
     npwpNik: row.npwp_nik || row.npwpNik ? String(row.npwp_nik || row.npwpNik) : undefined,
     ptkpStatus: (row.ptkp_status || row.ptkpStatus) as PtkpStatus | undefined,
     taxCategory,
-    sipNumber: row.no_sip || row.sipNumber ? String(row.no_sip || row.sipNumber) : undefined,
+    sipNumber:
+      hasDoctorOrPharmacistRole && (row.no_sip || row.sipNumber)
+        ? String(row.no_sip || row.sipNumber)
+        : undefined,
     sipbNumber: row.no_sipb || row.sipbNumber ? String(row.no_sipb || row.sipbNumber) : undefined,
-    estrNumber: row.no_estr || row.estrNumber ? String(row.no_estr || row.estrNumber) : undefined,
-    ...(typeof rawIsDpj === 'boolean' ? { isDpj: rawIsDpj } : {}),
+    estrNumber:
+      hasDoctorOrPharmacistRole && (row.no_estr || row.estrNumber)
+        ? String(row.no_estr || row.estrNumber)
+        : undefined,
+    ...(hasDoctorRole && typeof rawIsDpj === 'boolean' ? { isDpj: rawIsDpj } : { isDpj: false }),
     ...(row.registered_at || row.registeredAt
       ? { registeredAt: String(row.registered_at || row.registeredAt) }
       : {}),

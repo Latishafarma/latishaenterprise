@@ -28,7 +28,21 @@ import {
   Tag
 } from 'lucide-react';
 import { INITIAL_PATIENTS } from '../data/initialData';
-import { RMERecord, EPrescription, Staff, Medicine, ICD10Item, StaffFeeItem, PrescriptionItem, VitalSign, Patient, FeeConfig, isClinicalSupportRole } from '../types';
+import {
+  RMERecord,
+  EPrescription,
+  Staff,
+  Doctor,
+  Medicine,
+  ICD10Item,
+  StaffFeeItem,
+  PrescriptionItem,
+  VitalSign,
+  Patient,
+  FeeConfig,
+  getStaffActiveRoles,
+  isClinicalSupportRole
+} from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
@@ -165,6 +179,7 @@ export interface RmeUpdateSyncResult {
 interface RMEHistoryViewProps {
   rmeRecords: RMERecord[];
   patients?: Patient[];
+  doctors?: Doctor[];
   staffList?: Staff[];
   medicines?: Medicine[];
   icd10List?: ICD10Item[];
@@ -184,6 +199,7 @@ interface RMEHistoryViewProps {
 export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
   rmeRecords,
   patients = [],
+  doctors = [],
   staffList = [],
   medicines = [],
   icd10List = [],
@@ -270,6 +286,10 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
   const [editDoctorName, setEditDoctorName] = useState('');
+  const [isEditDoctorDropdownOpen, setIsEditDoctorDropdownOpen] = useState(false);
+  const [isEditDoctorFilterActive, setIsEditDoctorFilterActive] = useState(false);
+  const [highlightedEditDoctorIdx, setHighlightedEditDoctorIdx] = useState(0);
+  const editDoctorDropdownRef = useRef<HTMLDivElement | null>(null);
   const [editPatientAnomalyNote, setEditPatientAnomalyNote] = useState<string | null>(null);
   const [isEditPatientDropdownOpen, setIsEditPatientDropdownOpen] = useState(false);
   const [highlightedEditPatientIdx, setHighlightedEditPatientIdx] = useState(0);
@@ -317,10 +337,189 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       if (editPatientDropdownRef.current && !editPatientDropdownRef.current.contains(target)) {
         setIsEditPatientDropdownOpen(false);
       }
+      if (editDoctorDropdownRef.current && !editDoctorDropdownRef.current.contains(target)) {
+        setIsEditDoctorDropdownOpen(false);
+        setIsEditDoctorFilterActive(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // Build complete DPJP / Doctor & Medical Staff dropdown list for Edit e-RME Modal
+  const dpjpDoctorOptions = useMemo(() => {
+    let sourceStaff: Staff[] = Array.isArray(staffList) && staffList.length > 0 ? staffList : [];
+    if (sourceStaff.length === 0) {
+      try {
+        const raw = demoGetItem('latisha_staff');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) sourceStaff = parsed;
+        }
+      } catch {}
+    }
+
+    type DpjpOption = {
+      id: string;
+      name: string;
+      roleLabel: string;
+      license: string;
+      badge: string;
+      isDoctor: boolean;
+      isDpj: boolean;
+      priority: number;
+    };
+
+    const map = new Map<string, DpjpOption>();
+    const dpjNameLower = (dpjProfile?.name || '').trim().toLowerCase();
+    const apjNameLower = (apjProfile?.name || '').trim().toLowerCase();
+
+    // 1. From active Staff list (Doctors first, then other medical/facility staff)
+    sourceStaff
+      .filter((st) => st && st.status !== 'Non-Aktif' && String(st.name || '').trim())
+      .forEach((st) => {
+        const cleanName = String(st.name || '').trim();
+        const key = cleanName.toLowerCase();
+        const activeRoles = getStaffActiveRoles(st, st.role);
+        const isDoc = activeRoles.includes('Dokter');
+        const isDpjMatch = Boolean(st.isDpj || (dpjNameLower && key === dpjNameLower));
+        const isApjMatch = Boolean(apjNameLower && key === apjNameLower);
+        const isClinical =
+          isDoc ||
+          activeRoles.includes('Bidan') ||
+          activeRoles.includes('Perawat') ||
+          activeRoles.includes('Perawat / Nakes Lapangan') ||
+          activeRoles.includes('Apoteker') ||
+          activeRoles.includes('APJ / Owner');
+
+        const license =
+          st.sipNumber?.trim() ||
+          st.sipbNumber?.trim() ||
+          st.estrNumber?.trim() ||
+          (isDpjMatch && isDoc ? dpjProfile?.sip?.trim() || dpjProfile?.idi?.trim() || '' : '') ||
+          (isApjMatch ? apjProfile?.sipa?.trim() || apjProfile?.stra?.trim() || '' : '') ||
+          '';
+
+        const roleLabel = isDoc
+          ? isDpjMatch
+            ? 'Dokter Penanggung Jawab (DPJ)'
+            : 'Dokter Pemeriksa'
+          : st.role === 'APJ / Owner'
+          ? 'Apoteker Penanggung Jawab (APJ)'
+          : st.role || 'Tenaga Kesehatan';
+
+        const badge = isDoc ? (isDpjMatch ? 'DPJ · Dokter' : 'Dokter') : st.role || 'Petugas';
+        const priority = isDoc ? (isDpjMatch ? 1 : 2) : isClinical ? 3 : 4;
+
+        map.set(key, {
+          id: st.id || key,
+          name: cleanName,
+          roleLabel,
+          license,
+          badge,
+          isDoctor: isDoc,
+          isDpj: isDpjMatch && isDoc,
+          priority
+        });
+      });
+
+    // 2. Ensure DPJ Profile doctor is always present
+    if (dpjProfile?.name?.trim()) {
+      const cleanDpj = dpjProfile.name.trim();
+      const key = cleanDpj.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: 'DPJ-PROFILE',
+          name: cleanDpj,
+          roleLabel: dpjProfile.specialization
+            ? `Dokter Penanggung Jawab (${dpjProfile.specialization})`
+            : 'Dokter Penanggung Jawab (DPJ)',
+          license: dpjProfile.sip?.trim() || dpjProfile.idi?.trim() || '',
+          badge: 'DPJ · Dokter',
+          isDoctor: true,
+          isDpj: true,
+          priority: 1
+        });
+      }
+    }
+
+    // 3. Ensure all doctors from doctors prop (effectiveDoctors) are included
+    (doctors || []).forEach((doc) => {
+      const cleanDoc = String(doc?.name || '').trim();
+      if (!cleanDoc) return;
+      const key = cleanDoc.toLowerCase();
+      if (!map.has(key)) {
+        const isDpjMatch = Boolean(dpjNameLower && key === dpjNameLower);
+        map.set(key, {
+          id: doc.id || `DOC-${key}`,
+          name: cleanDoc,
+          roleLabel: doc.specialization || 'Dokter Pemeriksa',
+          license: doc.sip?.trim() || '',
+          badge: isDpjMatch ? 'DPJ · Dokter' : 'Dokter',
+          isDoctor: true,
+          isDpj: isDpjMatch,
+          priority: isDpjMatch ? 1 : 2
+        });
+      }
+    });
+
+    // 4. Ensure APJ Profile is available if not already in staffList
+    if (apjProfile?.name?.trim()) {
+      const cleanApj = apjProfile.name.trim();
+      const key = cleanApj.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: 'APJ-PROFILE',
+          name: cleanApj,
+          roleLabel: 'Apoteker Penanggung Jawab (APJ)',
+          license: apjProfile.sipa?.trim() || apjProfile.stra?.trim() || '',
+          badge: 'APJ / Owner',
+          isDoctor: false,
+          isDpj: false,
+          priority: 3
+        });
+      }
+    }
+
+    // 5. Include any historical doctor names recorded in rmeRecords
+    (rmeRecords || []).forEach((rec) => {
+      const cleanRecDoc = String(rec?.doctorName || '').trim();
+      if (!cleanRecDoc || cleanRecDoc === '-') return;
+      const key = cleanRecDoc.toLowerCase();
+      if (!map.has(key)) {
+        const looksLikeDoctor = /^dr\.?\s/i.test(cleanRecDoc);
+        map.set(key, {
+          id: `HIST-${key}`,
+          name: cleanRecDoc,
+          roleLabel: looksLikeDoctor ? 'Dokter Pemeriksa (Riwayat RME)' : 'Pemeriksa Tercatat (Riwayat RME)',
+          license: '',
+          badge: looksLikeDoctor ? 'Dokter' : 'Riwayat RME',
+          isDoctor: looksLikeDoctor,
+          isDpj: false,
+          priority: looksLikeDoctor ? 2 : 5
+        });
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return a.name.localeCompare(b.name, 'id');
+    });
+  }, [staffList, doctors, dpjProfile, apjProfile, rmeRecords]);
+
+  const filteredEditDoctorOptions = useMemo(() => {
+    if (!isEditDoctorFilterActive) return dpjpDoctorOptions;
+    const q = editDoctorName.trim().toLowerCase();
+    if (!q) return dpjpDoctorOptions;
+    const matched = dpjpDoctorOptions.filter(
+      (opt) =>
+        opt.name.toLowerCase().includes(q) ||
+        opt.roleLabel.toLowerCase().includes(q) ||
+        opt.badge.toLowerCase().includes(q) ||
+        opt.license.toLowerCase().includes(q)
+    );
+    return matched.length > 0 ? matched : dpjpDoctorOptions;
+  }, [dpjpDoctorOptions, editDoctorName, isEditDoctorFilterActive]);
 
   // Debounced remote patient search on Supabase Master Pasien when editing RME
   useEffect(() => {
@@ -1423,17 +1622,161 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                       className="w-full p-2 border rounded-xl font-mono font-bold bg-white text-slate-900"
                     />
                   </div>
-                  <div>
+                  <div className="relative" ref={editDoctorDropdownRef}>
                     <label className="block text-[10px] font-bold text-slate-500 mb-1">
                       Dokter Pemeriksa (DPJP)
                     </label>
-                    <input
-                      type="text"
-                      value={editDoctorName}
-                      onChange={(e) => setEditDoctorName(e.target.value)}
-                      placeholder="Contoh: dr. Anis Prima Dewi"
-                      className="w-full p-2 border rounded-xl font-bold bg-white text-slate-900"
-                    />
+                    <div className="relative">
+                      <input
+                        type="text"
+                        autoComplete="off"
+                        value={editDoctorName}
+                        onFocus={() => {
+                          setIsEditDoctorDropdownOpen(true);
+                          setIsEditDoctorFilterActive(false);
+                          setHighlightedEditDoctorIdx(0);
+                        }}
+                        onChange={(e) => {
+                          setEditDoctorName(e.target.value);
+                          setIsEditDoctorDropdownOpen(true);
+                          setIsEditDoctorFilterActive(true);
+                          setHighlightedEditDoctorIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                          if (!isEditDoctorDropdownOpen) {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              setIsEditDoctorDropdownOpen(true);
+                              setIsEditDoctorFilterActive(false);
+                              setHighlightedEditDoctorIdx(0);
+                            }
+                            return;
+                          }
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setHighlightedEditDoctorIdx((prev) =>
+                              Math.min(prev + 1, Math.max(0, filteredEditDoctorOptions.length - 1))
+                            );
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setHighlightedEditDoctorIdx((prev) => Math.max(prev - 1, 0));
+                          } else if (
+                            e.key === 'Enter' &&
+                            filteredEditDoctorOptions[highlightedEditDoctorIdx]
+                          ) {
+                            e.preventDefault();
+                            setEditDoctorName(
+                              filteredEditDoctorOptions[highlightedEditDoctorIdx].name
+                            );
+                            setIsEditDoctorDropdownOpen(false);
+                            setIsEditDoctorFilterActive(false);
+                          } else if (e.key === 'Escape') {
+                            setIsEditDoctorDropdownOpen(false);
+                            setIsEditDoctorFilterActive(false);
+                          }
+                        }}
+                        placeholder="Pilih / ketik nama dokter pemeriksa..."
+                        className="w-full p-2 pr-12 border rounded-xl font-bold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                        {editDoctorName && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditDoctorName('');
+                              setIsEditDoctorDropdownOpen(true);
+                              setIsEditDoctorFilterActive(false);
+                              setHighlightedEditDoctorIdx(0);
+                            }}
+                            title="Kosongkan & pilih ulang Dokter Pemeriksa"
+                            className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsEditDoctorDropdownOpen((prev) => !prev);
+                            setIsEditDoctorFilterActive(false);
+                            setHighlightedEditDoctorIdx(0);
+                          }}
+                          title="Tampilkan daftar Dokter Pemeriksa (DPJP) & Tenaga Medis"
+                          className="p-1 text-slate-500 hover:text-sky-700 rounded cursor-pointer"
+                        >
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform ${
+                              isEditDoctorDropdownOpen ? 'rotate-180 text-sky-600' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditDoctorDropdownOpen && (
+                      <div className="absolute z-50 right-0 left-0 sm:min-w-[340px] mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-64 overflow-y-auto divide-y divide-slate-100">
+                        <div className="px-3 py-1.5 bg-slate-100/90 text-[9px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center justify-between">
+                          <span>Daftar Dokter Pemeriksa (DPJP) & Nakes</span>
+                          <span className="text-sky-700 font-mono">
+                            {filteredEditDoctorOptions.length} opsi
+                          </span>
+                        </div>
+                        {filteredEditDoctorOptions.length === 0 ? (
+                          <div className="p-3 text-center text-[11px] text-slate-400 italic">
+                            Tidak ada di daftar. Anda tetap dapat mengetik manual.
+                          </div>
+                        ) : (
+                          filteredEditDoctorOptions.map((opt, idx) => {
+                            const isSelected =
+                              editDoctorName.trim().toLowerCase() === opt.name.toLowerCase();
+                            const isActive = idx === highlightedEditDoctorIdx;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onMouseEnter={() => setHighlightedEditDoctorIdx(idx)}
+                                onClick={() => {
+                                  setEditDoctorName(opt.name);
+                                  setIsEditDoctorDropdownOpen(false);
+                                  setIsEditDoctorFilterActive(false);
+                                }}
+                                className={`w-full text-left px-3 py-2 transition flex items-start justify-between gap-2 cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-emerald-50/90 hover:bg-emerald-100/80'
+                                    : isActive
+                                    ? 'bg-sky-50'
+                                    : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-extrabold text-[11px] text-slate-900 truncate flex items-center gap-1.5">
+                                    <span className="truncate">{opt.name}</span>
+                                    {isSelected && (
+                                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {opt.roleLabel}
+                                    {opt.license ? ` · SIP/STR: ${opt.license}` : ''}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+                                    opt.isDpj
+                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                      : opt.isDoctor
+                                      ? 'bg-sky-100 text-sky-800 border border-sky-200'
+                                      : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                  }`}
+                                >
+                                  {opt.badge}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 

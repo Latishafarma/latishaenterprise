@@ -193,33 +193,38 @@ export const INITIAL_STAFF: Staff[] = [
   },
   {
     id: 'STF-002',
-    name: 'dr. Anis Prima Dewi',
-    role: 'Dokter',
-    phone: '0812-7711-2233',
+    name: 'Angga Faryanto',
+    role: 'Kasir & Front Office',
+    roles: ['Kasir & Front Office'],
+    phone: '085266589990',
     status: 'Aktif',
     branchId: 'BR-01'
   },
   {
     id: 'STF-003',
-    name: 'Siti Rahma, A.Md.Far',
-    role: 'Apoteker',
-    phone: '0819-8765-4321',
+    name: 'DISTI DWISTIKA',
+    role: 'Bidan',
+    roles: ['Bidan'],
+    phone: '082269923564',
     status: 'Aktif',
     branchId: 'BR-01'
   },
   {
     id: 'STF-004',
-    name: 'Ns. Ratna Sari, S.Kep',
-    role: 'Perawat',
-    phone: '0821-3344-9988',
+    name: 'dr. Anis Prima Dewi',
+    role: 'Dokter',
+    roles: ['Dokter'],
+    isDpj: true,
+    phone: '0812-7711-2233',
     status: 'Aktif',
     branchId: 'BR-01'
   },
   {
     id: 'STF-005',
-    name: 'Dewi Lestari',
+    name: 'Tri Febriana Sari',
     role: 'Kasir & Front Office',
-    phone: '0857-1122-3344',
+    roles: ['Kasir & Front Office'],
+    phone: '085788255250',
     status: 'Aktif',
     branchId: 'BR-01'
   }
@@ -250,7 +255,7 @@ export const INITIAL_SUPPLIERS: Supplier[] = [];
 export const INITIAL_DUTY_SCHEDULES: DutySchedule[] = [
   {
     id: 'SCH-001',
-    staffId: 'STF-002',
+    staffId: 'STF-004',
     staffName: 'dr. Anis Prima Dewi',
     staffRole: 'Dokter',
     day: 'Senin',
@@ -265,7 +270,7 @@ export const INITIAL_DUTY_SCHEDULES: DutySchedule[] = [
   },
   {
     id: 'SCH-002',
-    staffId: 'STF-002',
+    staffId: 'STF-004',
     staffName: 'dr. Anis Prima Dewi',
     staffRole: 'Dokter',
     day: 'Selasa',
@@ -280,7 +285,7 @@ export const INITIAL_DUTY_SCHEDULES: DutySchedule[] = [
   },
   {
     id: 'SCH-003',
-    staffId: 'STF-002',
+    staffId: 'STF-004',
     staffName: 'dr. Anis Prima Dewi',
     staffRole: 'Dokter',
     day: 'Rabu',
@@ -295,7 +300,7 @@ export const INITIAL_DUTY_SCHEDULES: DutySchedule[] = [
   },
   {
     id: 'SCH-004',
-    staffId: 'STF-002',
+    staffId: 'STF-004',
     staffName: 'dr. Anis Prima Dewi',
     staffRole: 'Dokter',
     day: 'Kamis',
@@ -310,7 +315,7 @@ export const INITIAL_DUTY_SCHEDULES: DutySchedule[] = [
   },
   {
     id: 'SCH-005',
-    staffId: 'STF-002',
+    staffId: 'STF-004',
     staffName: 'dr. Anis Prima Dewi',
     staffRole: 'Dokter',
     day: 'Jumat',
@@ -325,7 +330,7 @@ export const INITIAL_DUTY_SCHEDULES: DutySchedule[] = [
   },
   {
     id: 'SCH-006',
-    staffId: 'STF-002',
+    staffId: 'STF-004',
     staffName: 'dr. Anis Prima Dewi',
     staffRole: 'Dokter',
     day: 'Sabtu',
@@ -340,7 +345,7 @@ export const INITIAL_DUTY_SCHEDULES: DutySchedule[] = [
   },
   {
     id: 'SCH-007',
-    staffId: 'STF-002',
+    staffId: 'STF-004',
     staffName: 'dr. Anis Prima Dewi',
     staffRole: 'Dokter',
     day: 'Minggu',
