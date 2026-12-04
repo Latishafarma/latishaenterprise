@@ -438,6 +438,9 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
         window.removeEventListener('latisha_profile_updated', handleRemoteProfileEvent);
         if (debounceSyncTimerRef.current) {
           clearTimeout(debounceSyncTimerRef.current);
+          debounceSyncTimerRef.current = null;
+          const cur = latestProfilesRef.current;
+          void pushProfilesToSupabase(cur.pharmacy, cur.apj, cur.dpj);
         }
       };
     }
@@ -445,6 +448,7 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     return () => {
       if (debounceSyncTimerRef.current) {
         clearTimeout(debounceSyncTimerRef.current);
+        debounceSyncTimerRef.current = null;
       }
     };
   }, [isOpen]);
@@ -471,23 +475,41 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     isOwnerAdminRole(activeRole) || activeStaffRoles.some((r) => isOwnerAdminRole(r));
 
   const updatePharmacyField = (patch: Partial<PharmacyProfile>) => {
-    const next = { ...pharmacy, ...patch };
-    setPharmacy(next);
-    if (isSuperAdmin) {
-      try {
-        if (patch.logoUrl !== undefined) {
-          if (patch.logoUrl) {
-            demoSetItem('latisha_facility_logo', patch.logoUrl);
-          } else {
-            demoRemoveItem('latisha_facility_logo');
-          }
+    const isZeroStockToggle = typeof patch.allowPosZeroOrNegativeStock === 'boolean';
+    const enrichedPatch: Partial<PharmacyProfile> = isZeroStockToggle
+      ? {
+          ...patch,
+          allowPosZeroOrNegativeStockUpdatedAt: new Date().toISOString()
         }
-        demoSetItem('latisha_pharmacy_profile', JSON.stringify(next));
-        syncFacilityProfileToServer({ pharmacy: next, apj, dpj });
-        window.dispatchEvent(new Event('latisha_profile_updated'));
+      : patch;
+    const next: PharmacyProfile = { ...pharmacy, ...enrichedPatch };
+    setPharmacy(next);
+    latestProfilesRef.current = {
+      ...latestProfilesRef.current,
+      pharmacy: next
+    };
+    try {
+      if (patch.logoUrl !== undefined) {
+        if (patch.logoUrl) {
+          demoSetItem('latisha_facility_logo', patch.logoUrl);
+        } else {
+          demoRemoveItem('latisha_facility_logo');
+        }
+      }
+      demoSetItem('latisha_pharmacy_profile', JSON.stringify(next));
+      syncFacilityProfileToServer({ pharmacy: next, apj, dpj });
+      window.dispatchEvent(new Event('latisha_profile_updated'));
+      onProfileUpdate?.();
+      if (isZeroStockToggle) {
+        if (debounceSyncTimerRef.current) {
+          clearTimeout(debounceSyncTimerRef.current);
+          debounceSyncTimerRef.current = null;
+        }
+        void pushProfilesToSupabase(next, apj, dpj);
+      } else {
         scheduleDebouncedSupabaseSync(next, apj, dpj);
-      } catch {}
-    }
+      }
+    } catch {}
   };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {

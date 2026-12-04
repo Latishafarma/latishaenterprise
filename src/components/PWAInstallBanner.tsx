@@ -1,6 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Share, PlusSquare, WifiOff, X, CheckCircle2, MoreVertical } from 'lucide-react';
+import {
+  Download,
+  Share,
+  PlusSquare,
+  WifiOff,
+  X,
+  CheckCircle2,
+  MoreVertical,
+  Smartphone,
+  Zap,
+  Copy,
+  Check
+} from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+
+export const PWA_LAUNCH_MODE_STORAGE_KEY = 'latisha_pwa_launch_mode';
 
 export const OfflineIndicator: React.FC = () => {
   const [isOffline, setIsOffline] = useState<boolean>(() =>
@@ -28,7 +42,7 @@ export const OfflineIndicator: React.FC = () => {
     >
       <WifiOff className="w-4 h-4 text-amber-700 shrink-0" />
       <span>
-        Koneksi internet terputus. Katalog yang tersimpan masih dapat dilihat, namun pengiriman pesanan &amp; pendaftaran membutuhkan koneksi aktif.
+        Koneksi internet terputus. Katalog &amp; draf opname yang tersimpan di HP masih dapat dilihat, dan akan otomatis tersinkron saat koneksi aktif kembali.
       </span>
     </div>
   );
@@ -36,20 +50,33 @@ export const OfflineIndicator: React.FC = () => {
 
 interface PWAInstallButtonProps {
   compact?: boolean;
+  launchMode?: 'portal-pelanggan' | 'mobile-staff';
+  label?: string;
   onOpenInstallGuide?: () => void;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   compact = false,
+  launchMode = 'portal-pelanggan',
+  label,
   onOpenInstallGuide,
 }) => {
   const { isInstalled, canPromptNatively, isIos, promptInstall } = usePWAInstall();
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [justInstalledToast, setJustInstalledToast] = useState(false);
 
-  if (isInstalled && !justInstalledToast) return null;
+  const rememberLaunchMode = () => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(PWA_LAUNCH_MODE_STORAGE_KEY, launchMode);
+      }
+    } catch {}
+  };
+
+  if (isInstalled && !justInstalledToast && launchMode !== 'mobile-staff') return null;
 
   const handleClick = async () => {
+    rememberLaunchMode();
     if (canPromptNatively) {
       const outcome = await promptInstall();
       if (outcome === 'accepted') {
@@ -65,6 +92,16 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     }
   };
 
+  const defaultLabel = compact
+    ? launchMode === 'mobile-staff'
+      ? isInstalled
+        ? 'App HP Aktif'
+        : 'Instal di HP'
+      : 'Pasang App'
+    : launchMode === 'mobile-staff'
+    ? 'Instal Aplikasi Mobile di HP'
+    : 'Pasang di Layar Utama';
+
   return (
     <>
       {justInstalledToast ? (
@@ -78,13 +115,19 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           onClick={handleClick}
           className={
             compact
-              ? 'min-h-[38px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition shadow-xs active:scale-95'
+              ? launchMode === 'mobile-staff'
+                ? 'min-h-[30px] px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition shadow-xs active:scale-95 border border-emerald-400/50'
+                : 'min-h-[38px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition shadow-xs active:scale-95'
               : 'min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-sky-600 hover:from-emerald-700 hover:to-sky-700 text-white text-xs font-bold flex items-center gap-2 cursor-pointer transition shadow-sm active:scale-95'
           }
-          title="Pasang aplikasi Latisha Farma ke layar utama HP Android & iOS"
+          title={
+            launchMode === 'mobile-staff'
+              ? 'Instal Mode Mobile Pegawai di HP (Ringan, Hemat Kuota & Tanpa Membebani Aplikasi Utama/Supabase)'
+              : 'Pasang aplikasi Latisha Farma ke layar utama HP Android & iOS'
+          }
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>{compact ? 'Pasang App' : 'Pasang di Layar Utama'}</span>
+          <span>{label || defaultLabel}</span>
         </button>
       )}
 
@@ -92,7 +135,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <PWAInstallGuideModal
           isIos={isIos}
           canPromptNatively={canPromptNatively}
+          launchMode={launchMode}
           onTriggerNative={async () => {
+            rememberLaunchMode();
             const outcome = await promptInstall();
             if (outcome === 'accepted') setShowGuideModal(false);
           }}
@@ -106,6 +151,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 interface PWAInstallGuideModalProps {
   isIos: boolean;
   canPromptNatively: boolean;
+  launchMode?: 'portal-pelanggan' | 'mobile-staff';
   onTriggerNative: () => void;
   onClose: () => void;
 }
@@ -113,11 +159,28 @@ interface PWAInstallGuideModalProps {
 export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
   isIos,
   canPromptNatively,
+  launchMode = 'portal-pelanggan',
   onTriggerNative,
   onClose,
 }) => {
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const isStaffMobile = launchMode === 'mobile-staff';
+  const mobileDirectUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}?view=mobile-staff`
+      : '?view=mobile-staff';
+
+  const handleCopyMobileUrl = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(mobileDirectUrl).catch(() => {});
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2500);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in">
         <div className="p-4 sm:p-5 bg-slate-900 text-white flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -129,9 +192,15 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
               />
             </div>
             <div>
-              <h3 className="text-sm font-extrabold">Pasang Aplikasi di Layar Utama HP</h3>
+              <h3 className="text-sm font-extrabold">
+                {isStaffMobile
+                  ? 'Instal Aplikasi Mobile Staf di HP'
+                  : 'Pasang Aplikasi di Layar Utama HP'}
+              </h3>
               <p className="text-[11px] text-slate-300">
-                Akses cepat Order Obat &amp; Layanan Pasien seperti aplikasi native
+                {isStaffMobile
+                  ? 'Absensi GPS, Cek Stok & Stok Opname — Ringan & Hemat Kuota'
+                  : 'Akses cepat Order Obat & Layanan Pasien seperti aplikasi native'}
               </p>
             </div>
           </div>
@@ -145,6 +214,34 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 text-xs text-slate-700 max-h-[75vh] overflow-y-auto">
+          {isStaffMobile && (
+            <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 space-y-2">
+              <div className="flex items-center gap-1.5 font-extrabold text-sky-950 text-xs">
+                <Zap className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Arsitektur Mobile Lite (Hemat Supabase &amp; RAM HP)</span>
+              </div>
+              <p className="text-[11px] text-slate-700 leading-relaxed">
+                Aplikasi Mobile ini dirancang khusus agar <strong>tidak membebani aplikasi utama kasir/dokter maupun kuota Supabase</strong>. Saat dibuka dari layar utama HP, aplikasi otomatis melewati unduhan tabel berat desktop (RME, histori transaksi, faktur, akuntansi) dan hanya menyinkronkan data Absensi GPS, Cek Stok &amp; Sesi Opname.
+              </p>
+              <div className="pt-1 flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={mobileDirectUrl}
+                  className="flex-1 bg-white border border-sky-200 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-700 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleCopyMobileUrl}
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedUrl ? 'Disalin' : 'Salin Link HP'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {canPromptNatively && (
             <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2.5">
               <p className="font-bold text-emerald-950">
@@ -156,10 +253,59 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
                 className="w-full min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm"
               >
                 <Download className="w-4 h-4" />
-                <span>Instal Sekarang ke Layar Utama</span>
+                <span>
+                  {isStaffMobile
+                    ? 'Instal Aplikasi Mobile Staf Sekarang'
+                    : 'Instal Sekarang ke Layar Utama'}
+                </span>
               </button>
             </div>
           )}
+
+          {/* Android Instructions */}
+          <div className={`p-3.5 rounded-2xl border space-y-2 ${!isIos ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-200'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Smartphone className="w-3.5 h-3.5 text-emerald-700" />
+                <span>HP Android (Chrome / Edge)</span>
+              </span>
+              {!isIos && (
+                <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                  Rekomendasi Chrome
+                </span>
+              )}
+            </div>
+            <ol className="space-y-2 text-[11px] text-slate-700">
+              <li className="flex items-start gap-2">
+                <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                  1
+                </span>
+                <span>
+                  Buka tautan aplikasi di browser <strong>Chrome HP</strong>, lalu ketuk menu titik tiga{' '}
+                  <strong className="inline-flex items-center text-slate-900">
+                    <MoreVertical className="w-3.5 h-3.5" />
+                  </strong>{' '}
+                  di pojok kanan atas.
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                  2
+                </span>
+                <span>
+                  Pilih <strong>Instal aplikasi</strong> (<em>Install app</em>) atau <strong>Tambahkan ke layar utama</strong>.
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                  3
+                </span>
+                <span>
+                  Konfirmasi <strong>Instal</strong>. Aplikasi <strong>LatishaFarma</strong> siap dibuka langsung dalam Mode Mobile penuh layar.
+                </span>
+              </li>
+            </ol>
+          </div>
 
           {/* iPhone / iPad Instructions */}
           <div className={`p-3.5 rounded-2xl border space-y-2 ${isIos ? 'bg-sky-50 border-sky-300 ring-2 ring-sky-200' : 'bg-slate-50 border-slate-200'}`}>
@@ -181,7 +327,7 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
                   <strong className="inline-flex items-center gap-0.5 text-sky-700">
                     <Share className="w-3.5 h-3.5" /> Bagikan (Share)
                   </strong>{' '}
-                  di bilah bawah/atas layar.
+                  di bilah bawah layar.
                 </span>
               </li>
               <li className="flex items-start gap-2">
@@ -201,49 +347,7 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
                   3
                 </span>
                 <span>
-                  Ketuk <strong>Tambah</strong>. Ikon <strong>LatishaFarma</strong> langsung muncul di Home Screen Anda.
-                </span>
-              </li>
-            </ol>
-          </div>
-
-          {/* Android Instructions */}
-          <div className={`p-3.5 rounded-2xl border space-y-2 ${!isIos ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-200'}`}>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-extrabold text-slate-900">Android (Chrome / Edge)</span>
-              {!isIos && (
-                <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
-                  Rekomendasi Chrome
-                </span>
-              )}
-            </div>
-            <ol className="space-y-2 text-[11px] text-slate-700">
-              <li className="flex items-start gap-2">
-                <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                  1
-                </span>
-                <span>
-                  Ketuk menu titik tiga{' '}
-                  <strong className="inline-flex items-center text-slate-900">
-                    <MoreVertical className="w-3.5 h-3.5" />
-                  </strong>{' '}
-                  di pojok kanan atas browser Chrome.
-                </span>
-              </li>
-              <li className="flex items-start gap-2">
-                <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                  2
-                </span>
-                <span>
-                  Pilih <strong>Tambahkan ke layar utama</strong> atau <strong>Instal aplikasi</strong>.
-                </span>
-              </li>
-              <li className="flex items-start gap-2">
-                <span className="w-5 h-5 rounded-full bg-emerald-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                  3
-                </span>
-                <span>
-                  Konfirmasi <strong>Instal</strong> dan buka langsung sebagai aplikasi mandiri penuh layar.
+                  Ketuk <strong>Tambah</strong>. Ikon <strong>LatishaFarma</strong> langsung muncul di Home Screen iPhone Anda.
                 </span>
               </li>
             </ol>
@@ -263,3 +367,4 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
     </div>
   );
 };
+

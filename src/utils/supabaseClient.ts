@@ -7442,6 +7442,10 @@ export function supabaseRowToFacilityProfiles(row: Record<string, any>): Facilit
       : typeof pickDefined('allow_pos_zero_or_negative_stock') === 'boolean'
       ? { allowPosZeroOrNegativeStock: Boolean(pickDefined('allow_pos_zero_or_negative_stock')) }
       : {}),
+    ...(typeof pharmJson?.allowPosZeroOrNegativeStockUpdatedAt === 'string' &&
+    pharmJson.allowPosZeroOrNegativeStockUpdatedAt.trim()
+      ? { allowPosZeroOrNegativeStockUpdatedAt: pharmJson.allowPosZeroOrNegativeStockUpdatedAt }
+      : {}),
     ...(Array.isArray(pharmJson?.edAlertThresholds)
       ? { edAlertThresholds: pharmJson.edAlertThresholds }
       : {}),
@@ -7595,7 +7599,8 @@ export async function syncFacilityProfilesToSupabase(
     dpj: DPJProfile;
     rolePermissions?: Record<string, string[]>;
   },
-  timeoutMs = 8000
+  timeoutMs = 8000,
+  options?: { preserveCloudPolicySettings?: boolean }
 ): Promise<{
   success: boolean;
   needsTableSetup?: boolean;
@@ -7616,12 +7621,14 @@ export async function syncFacilityProfilesToSupabase(
   const tableName = facilityProfileTable || DEFAULT_FACILITY_PROFILE_TABLE;
 
   // Fetch-Before-Write Conflict-Free Merge:
-  // Baca kondisi liveQueue & tombstone terbaru di cloud terlebih dulu agar penyimpanan dari akun lain
-  // (termasuk saat ubah profil, metode pembayaran, hak akses, atau antrean bersamaan) TIDAK PERNAH
-  // saling menimpa atau memunculkan kembali pasien yang sudah selesai diperiksa.
+  // Baca kondisi liveQueue, tombstone, dan pengaturan kebijakan POS (allowPosZeroOrNegativeStock) terbaru
+  // di cloud terlebih dulu dengan { forceFull: true } agar penyimpanan antrean/metadata dari komputer lain
+  // TIDAK PERNAH menimpa kebijakan Stok 0/Minus yang sudah diaktifkan oleh APJ / Owner.
   let mergedBundle = bundle;
   try {
-    const cloudSnap = await fetchFacilityProfilesFromSupabase(Math.min(timeoutMs, 3500));
+    const cloudSnap = await fetchFacilityProfilesFromSupabase(Math.min(timeoutMs, 3500), {
+      forceFull: true
+    });
     const cloudPharm = cloudSnap?.data?.pharmacy;
     if (cloudPharm) {
       const mergedQueueState = mergeLiveQueues({
@@ -7632,13 +7639,53 @@ export async function syncFacilityProfilesToSupabase(
         localUpdatedAt: bundle.pharmacy.liveQueueUpdatedAt,
         remoteUpdatedAt: cloudPharm.liveQueueUpdatedAt
       });
+
+      const localPolicyTs =
+        typeof bundle.pharmacy.allowPosZeroOrNegativeStockUpdatedAt === 'string'
+          ? bundle.pharmacy.allowPosZeroOrNegativeStockUpdatedAt.trim()
+          : '';
+      const cloudPolicyTs =
+        typeof cloudPharm.allowPosZeroOrNegativeStockUpdatedAt === 'string'
+          ? cloudPharm.allowPosZeroOrNegativeStockUpdatedAt.trim()
+          : '';
+
+      let resolvedAllowZeroStock = Boolean(bundle.pharmacy.allowPosZeroOrNegativeStock);
+      let resolvedAllowZeroStockTs = localPolicyTs || cloudPolicyTs || undefined;
+
+      if (options?.preserveCloudPolicySettings) {
+        if (typeof cloudPharm.allowPosZeroOrNegativeStock === 'boolean') {
+          resolvedAllowZeroStock = cloudPharm.allowPosZeroOrNegativeStock;
+          resolvedAllowZeroStockTs = cloudPolicyTs || localPolicyTs || undefined;
+        }
+      } else if (localPolicyTs && cloudPolicyTs) {
+        if (cloudPolicyTs > localPolicyTs) {
+          resolvedAllowZeroStock = Boolean(cloudPharm.allowPosZeroOrNegativeStock);
+          resolvedAllowZeroStockTs = cloudPolicyTs;
+        } else {
+          resolvedAllowZeroStock = Boolean(bundle.pharmacy.allowPosZeroOrNegativeStock);
+          resolvedAllowZeroStockTs = localPolicyTs;
+        }
+      } else if (cloudPolicyTs && !localPolicyTs) {
+        resolvedAllowZeroStock = Boolean(cloudPharm.allowPosZeroOrNegativeStock);
+        resolvedAllowZeroStockTs = cloudPolicyTs;
+      }
+
       mergedBundle = {
         ...bundle,
         pharmacy: {
           ...bundle.pharmacy,
+          allowPosZeroOrNegativeStock: resolvedAllowZeroStock,
+          ...(resolvedAllowZeroStockTs
+            ? { allowPosZeroOrNegativeStockUpdatedAt: resolvedAllowZeroStockTs }
+            : {}),
           liveQueue: mergedQueueState.queue,
           liveQueueTombstones: mergedQueueState.tombstones,
           liveQueueUpdatedAt: new Date().toISOString(),
+          ...(options?.preserveCloudPolicySettings &&
+          Array.isArray(cloudPharm.edAlertThresholds) &&
+          cloudPharm.edAlertThresholds.length > 0
+            ? { edAlertThresholds: cloudPharm.edAlertThresholds }
+            : {}),
           ...(!Array.isArray(bundle.pharmacy.paymentMethods) && Array.isArray(cloudPharm.paymentMethods)
             ? { paymentMethods: cloudPharm.paymentMethods }
             : {}),

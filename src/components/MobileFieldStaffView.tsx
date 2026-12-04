@@ -98,6 +98,7 @@ import {
 } from '../utils/supabaseClient';
 import { isDemoMode, demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
+import { PWAInstallButton, OfflineIndicator, PWA_LAUNCH_MODE_STORAGE_KEY } from './PWAInstallBanner';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
 );
@@ -1899,39 +1900,58 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     return filteredMeds.slice(startIdx, startIdx + STOCK_PAGE_SIZE);
   }, [filteredMeds, safeStockPage]);
 
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(PWA_LAUNCH_MODE_STORAGE_KEY, 'mobile-staff');
+      }
+    } catch {}
+  }, []);
+
   return (
     <div className="max-w-md mx-auto bg-slate-100 min-h-[780px] rounded-3xl border-4 border-slate-800 shadow-2xl overflow-hidden flex flex-col font-sans relative">
+      {/* Offline Indicator Strip */}
+      <OfflineIndicator />
+
       {/* Mobile Smartphone Header */}
-      <div className="bg-slate-900 text-white p-3.5 flex items-center justify-between shadow-md shrink-0">
+      <div className="bg-slate-900 text-white p-3.5 flex items-center justify-between shadow-md shrink-0 gap-2">
         <button
           onClick={onCloseMobileMode}
-          className="flex items-center gap-1 text-xs text-sky-400 font-bold hover:text-white transition"
+          className="flex items-center gap-1 text-xs text-sky-400 font-bold hover:text-white transition cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Kembali</span>
         </button>
 
-        <div className="text-center">
-          <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
-            Aplikasi Lapangan & Mobile
+        <div className="text-center min-w-0">
+          <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block truncate">
+            Aplikasi Lapangan &amp; Mobile
           </span>
           <span className="font-extrabold text-xs text-white flex items-center justify-center gap-1.5">
-            <Smartphone className="w-3.5 h-3.5 text-sky-400" />
-            Latisha Mobile
+            <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>Latisha Mobile</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-mono">
+              LITE
+            </span>
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="text-[10px] text-emerald-400 font-mono font-bold">ONLINE</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton compact launchMode="mobile-staff" />
         </div>
       </div>
 
-      {/* Staff ID & Live Opname Session Strip */}
+      {/* Staff ID, Mode Hemat Supabase Info & Live Opname Session Strip */}
       <div className="bg-gradient-to-r from-slate-900 via-sky-900 to-indigo-900 text-white px-3.5 py-2 text-xs flex justify-between items-center border-b border-slate-700/60 shrink-0 gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <User className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-          <span className="font-bold truncate max-w-[170px] text-[11px]">{activeOfficerName}</span>
+          <span className="font-bold truncate max-w-[140px] text-[11px]">{activeOfficerName}</span>
+          <span
+            className="text-[9px] bg-sky-500/20 text-sky-200 px-1.5 py-0.5 rounded-md border border-sky-400/30 font-semibold hidden xs:inline-block"
+            title="Mode Mobile Lite aktif: Hanya memuat data stok, jadwal & absensi tanpa membebani aplikasi utama atau kuota Supabase"
+          >
+            Hemat Data
+          </span>
         </div>
         {effectiveSessionStatus === 'ACTIVE' ? (
           <span

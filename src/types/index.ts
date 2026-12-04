@@ -1519,6 +1519,7 @@ export interface PharmacyProfile {
   checkInRadiusMeters?: number;
   branchLocations?: Record<string, { latitude: number; longitude: number; radiusMeters?: number }>;
   allowPosZeroOrNegativeStock?: boolean;
+  allowPosZeroOrNegativeStockUpdatedAt?: string;
   edAlertThresholds?: EdAlertThreshold[];
   paymentMethods?: PaymentMethodConfig[];
   liveQueue?: PatientQueue[];

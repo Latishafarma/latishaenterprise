@@ -24,17 +24,17 @@ export default defineConfig(({ command }) => {
           'assets/aistudio/logo_resmi_apotek_673c56f0.png',
         ],
         manifest: {
-          id: './?view=portal-pelanggan',
-          name: 'Latisha Farma - Portal Pelanggan & Pasien',
+          id: './',
+          name: 'Latisha Farma - Aplikasi Mobile Staf & Portal Layanan',
           short_name: 'LatishaFarma',
           description:
-            'Aplikasi terpadu pelanggan & pasien Apotek Latisha Farma untuk order obat reguler/mitra, pendaftaran pasien mandiri, dan pemantauan status layanan.',
+            'Aplikasi Mobile Staf Lapangan (Absensi GPS, Cek Stok, Stok Opname, Antrean) & Portal Layanan Pelanggan Apotek Latisha Farma yang ringan dan hemat kuota.',
           theme_color: '#059669',
           background_color: '#ffffff',
           display: 'standalone',
           orientation: 'portrait',
           scope: './',
-          start_url: './?view=portal-pelanggan',
+          start_url: './',
           lang: 'id',
           icons: [
             {
@@ -54,6 +54,22 @@ export default defineConfig(({ command }) => {
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
+            },
+          ],
+          shortcuts: [
+            {
+              name: 'Mode Mobile Pegawai (Absensi & Stok)',
+              short_name: 'Mobile Staf',
+              description: 'Buka langsung Mode Mobile Staf (Absensi GPS, Cek Stok & Stok Opname Hemat Data)',
+              url: './?view=mobile-staff',
+              icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Portal Pelanggan & Pasien',
+              short_name: 'Order Obat',
+              description: 'Buka Portal Order Obat & Pendaftaran Pasien Online',
+              url: './?view=portal-pelanggan',
+              icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
           ],
         },
@@ -76,12 +92,12 @@ export default defineConfig(({ command }) => {
               },
             },
             {
-              urlPattern: /^https:\/\/.*\.supabase\.co\/rest\/v1\/(master_obat|promo_iklan|diskon_penjualan).*/i,
+              urlPattern: /^https:\/\/.*\.supabase\.co\/rest\/v1\/(master_obat|promo_iklan|diskon_penjualan|cabang_apotek).*/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'public-catalog-cache',
                 networkTimeoutSeconds: 4,
-                expiration: { maxEntries: 30, maxAgeSeconds: 60 * 60 * 24 },
+                expiration: { maxEntries: 40, maxAgeSeconds: 60 * 60 * 24 },
                 cacheableResponse: { statuses: [0, 200] },
               },
             },

@@ -863,8 +863,35 @@ export default function App() {
   const [isMobileMode, setIsMobileMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
+      const search = window.location.search || '';
+      const pathname = window.location.pathname || '';
+      const hash = window.location.hash || '';
+      const sp = new URLSearchParams(search);
+      const viewParam = (sp.get('view') || '').toLowerCase();
+      if (
+        viewParam === 'mobile-staff' ||
+        viewParam === 'mobile-lapangan' ||
+        viewParam === 'mobile' ||
+        pathname.includes('/mobile-staff') ||
+        pathname.includes('/mobile-lapangan') ||
+        hash.includes('mobile-staff')
+      ) {
+        window.sessionStorage.removeItem('latisha_mobile_manual_desktop_override');
+        window.localStorage.setItem('latisha_pwa_launch_mode', 'mobile-staff');
+        return true;
+      }
       if (window.sessionStorage.getItem('latisha_mobile_manual_desktop_override') === '1') {
         return false;
+      }
+      const isStandalonePwa =
+        (typeof window.matchMedia === 'function' &&
+          window.matchMedia('(display-mode: standalone)').matches) ||
+        (window.navigator as { standalone?: boolean })?.standalone === true;
+      if (
+        isStandalonePwa &&
+        window.localStorage.getItem('latisha_pwa_launch_mode') === 'mobile-staff'
+      ) {
+        return true;
       }
     } catch {}
     const ua = String(window.navigator?.userAgent || '');
@@ -1838,6 +1865,16 @@ export default function App() {
       const pathname = window.location.pathname || '';
       const hash = window.location.hash || '';
       const sp = new URLSearchParams(search);
+      const viewParam = (sp.get('view') || '').toLowerCase();
+      if (
+        viewParam === 'mobile-staff' ||
+        viewParam === 'mobile-lapangan' ||
+        viewParam === 'mobile' ||
+        pathname.includes('/mobile-staff') ||
+        pathname.includes('/mobile-lapangan')
+      ) {
+        return false;
+      }
       return (
         search.includes('view=portal-pelanggan') ||
         pathname.includes('/portal-pelanggan') ||
@@ -4353,7 +4390,7 @@ export default function App() {
       handleSyncSchedulesSupabase().then((syncRes) => {
         if (cancelledScheduleEffect || isDemoMode()) return;
         setSchedulesNeedsTableSetup(Boolean(syncRes.needsTableSetup));
-        if (!syncRes.needsTableSetup) {
+        if (!syncRes.needsTableSetup && !isMobileMode) {
           scheduleChannel = subscribeSchedulesRealtime(
             (newSch) => {
               const pendingOps = readPendingScheduleOps();
@@ -4404,47 +4441,49 @@ export default function App() {
         }
       });
 
-      medicineChannel = subscribeMedicinesRealtime(
-        (newMed) => {
-          if (isDemoMode()) return;
-          const prevMed = medicinesRef.current.find((m) => m.id === newMed.id);
-          const priceChanged = Boolean(prevMed) && hasMedicinePricingChanged(prevMed, newMed);
-          setMedicines((prev) => {
-            const next = prev.some((m) => m.id === newMed.id)
-              ? prev.map((m) => (m.id === newMed.id ? newMed : m))
-              : normalizeUniqueMedicines([newMed, ...prev]).items;
-            medicinesRef.current = next;
-            return next;
-          });
-          if (priceChanged) {
-            syncPendingMitraOrdersRef.current?.([newMed], new Set([newMed.id]), 'Realtime Master Obat');
+      if (!isMobileMode) {
+        medicineChannel = subscribeMedicinesRealtime(
+          (newMed) => {
+            if (isDemoMode()) return;
+            const prevMed = medicinesRef.current.find((m) => m.id === newMed.id);
+            const priceChanged = Boolean(prevMed) && hasMedicinePricingChanged(prevMed, newMed);
+            setMedicines((prev) => {
+              const next = prev.some((m) => m.id === newMed.id)
+                ? prev.map((m) => (m.id === newMed.id ? newMed : m))
+                : normalizeUniqueMedicines([newMed, ...prev]).items;
+              medicinesRef.current = next;
+              return next;
+            });
+            if (priceChanged) {
+              syncPendingMitraOrdersRef.current?.([newMed], new Set([newMed.id]), 'Realtime Master Obat');
+            }
+          },
+          (updatedMed) => {
+            if (isDemoMode()) return;
+            const prevMed = medicinesRef.current.find((m) => m.id === updatedMed.id);
+            const priceChanged = hasMedicinePricingChanged(prevMed, updatedMed);
+            setMedicines((prev) => {
+              const next = prev.some((m) => m.id === updatedMed.id)
+                ? prev.map((m) => (m.id === updatedMed.id ? updatedMed : m))
+                : normalizeUniqueMedicines([updatedMed, ...prev]).items;
+              medicinesRef.current = next;
+              return next;
+            });
+            if (priceChanged) {
+              syncPendingMitraOrdersRef.current?.([updatedMed], new Set([updatedMed.id]), 'Realtime Master Obat');
+            }
+          },
+          (delId) => {
+            if (isDemoMode()) return;
+            setMedicines((prev) => {
+              const next = prev.filter((m) => m.id !== delId);
+              medicinesRef.current = next;
+              return next;
+            });
           }
-        },
-        (updatedMed) => {
-          if (isDemoMode()) return;
-          const prevMed = medicinesRef.current.find((m) => m.id === updatedMed.id);
-          const priceChanged = hasMedicinePricingChanged(prevMed, updatedMed);
-          setMedicines((prev) => {
-            const next = prev.some((m) => m.id === updatedMed.id)
-              ? prev.map((m) => (m.id === updatedMed.id ? updatedMed : m))
-              : normalizeUniqueMedicines([updatedMed, ...prev]).items;
-            medicinesRef.current = next;
-            return next;
-          });
-          if (priceChanged) {
-            syncPendingMitraOrdersRef.current?.([updatedMed], new Set([updatedMed.id]), 'Realtime Master Obat');
-          }
-        },
-        (delId) => {
-          if (isDemoMode()) return;
-          setMedicines((prev) => {
-            const next = prev.filter((m) => m.id !== delId);
-            medicinesRef.current = next;
-            return next;
-          });
-        }
-      );
-      medicineChannelRef.current = medicineChannel;
+        );
+        medicineChannelRef.current = medicineChannel;
+      }
     };
 
     // 8. Initial Inbound Sync & Realtime: Mitra Orders from Supabase (tombstone-safe + replay pending deletes)
@@ -6521,10 +6560,9 @@ export default function App() {
         });
       }
     } else if (isFullAppView && isMobileMode) {
-      // Mode Mobile Lapangan (Jalur Super Hemat Supabase khusus HP):
-      // Hanya unduh data yang benar-benar dipakai di HP (profil/antrean, pegawai, cabang, obat, jadwal, opname, ringkasan omzet, absensi)
-      // dan hanya membuka 1 channel Realtime ringan (profil_fasilitas).
-      // Melewati unduhan & 4 channel Realtime desktop (pasien ribuan baris, pendaftaran_online, e-resep, pesanan_mitra, mitra, promo, icd10).
+      // Mode Mobile Lapangan (Jalur Super Hemat Supabase khusus HP / PWA Mobile):
+      // Hanya unduh data ringan yang benar-benar dipakai di HP (profil/antrean, pegawai, cabang, obat via probe timestamp, jadwal, opname, absensi).
+      // Melewati unduhan tabel berat desktop (transaksi ribuan baris, pasien, RME, lab, pendaftaran_online, e-resep, pesanan_mitra, mitra, promo, icd10, faktur, akuntansi).
       startFacilityProfileSync();
       startStaffSync();
       startBranchesSync();
@@ -6533,7 +6571,6 @@ export default function App() {
 
       scheduleWave(400, () => {
         startOpnameSync();
-        startTransactionsSync();
         void syncAllAttendanceWithSupabase()
           .then((attRes) => {
             if (attRes.records) setGlobalAttendanceRecords(attRes.records);
@@ -17283,21 +17320,9 @@ export default function App() {
       fetchFacilityProfilesFromSupabase().catch(() => ({ data: null }))
     ]);
 
-    if (facRes && facRes.data && facRes.data.pharmacy) {
+    if (facRes && facRes.data) {
       try {
-        const currentPharm = getSavedPharmacyProfile();
-        const mergedPharm = {
-          ...currentPharm,
-          ...facRes.data.pharmacy,
-          ...(Array.isArray(facRes.data.pharmacy.edAlertThresholds)
-            ? { edAlertThresholds: facRes.data.pharmacy.edAlertThresholds }
-            : {}),
-          ...(Array.isArray(facRes.data.pharmacy.paymentMethods)
-            ? { paymentMethods: facRes.data.pharmacy.paymentMethods }
-            : {})
-        };
-        demoSetItem('latisha_pharmacy_profile', JSON.stringify(mergedPharm));
-        window.dispatchEvent(new Event('latisha_profile_updated'));
+        applyRemoteFacilityProfiles(facRes.data);
       } catch {}
     }
 
@@ -18336,7 +18361,7 @@ export default function App() {
   const lastBootSeedModeRef = React.useRef<'mobile' | 'desktop' | null>(null);
 
   const MOBILE_LITE_SYNC_DOMAINS = useMemo<Array<keyof typeof silentDomainSyncHandlersRef.current>>(
-    () => ['medicines', 'opnameRecords', 'schedules', 'attendance', 'facilityProfiles', 'transactions'],
+    () => ['medicines', 'opnameRecords', 'schedules', 'attendance', 'facilityProfiles'],
     []
   );
 
@@ -18351,7 +18376,7 @@ export default function App() {
       lastBootSeedModeRef.current = currentBootMode;
       const now = Date.now();
       const bootSeededDomains: Array<keyof typeof silentDomainSyncHandlersRef.current> = isMobileMode
-        ? ['facilityProfiles', 'staff', 'medicines', 'schedules', 'transactions', 'opnameRecords', 'attendance']
+        ? ['facilityProfiles', 'staff', 'medicines', 'schedules', 'opnameRecords', 'attendance']
         : [
             'facilityProfiles',
             'staff',

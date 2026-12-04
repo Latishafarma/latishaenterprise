@@ -475,6 +475,7 @@ export const computeFacilityBundleHash = (
         checkInRadiusMeters: pharmacy.checkInRadiusMeters ?? 50,
         branchLocations: pharmacy.branchLocations || {},
         allowPosZeroOrNegativeStock: Boolean(pharmacy.allowPosZeroOrNegativeStock),
+        allowPosZeroOrNegativeStockUpdatedAt: pharmacy.allowPosZeroOrNegativeStockUpdatedAt || null,
         edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : [],
         paymentMethods: Array.isArray(pharmacy.paymentMethods) ? pharmacy.paymentMethods : null,
         liveQueue: Array.isArray(pharmacy.liveQueue) ? pharmacy.liveQueue : null,
@@ -507,6 +508,53 @@ export const computeFacilityBundleHash = (
   } catch {
     return String(Date.now());
   }
+};
+
+export const resolveAllowPosZeroOrNegativeStock = (
+  localPharm?: Partial<PharmacyProfile> | null,
+  remotePharm?: Partial<PharmacyProfile> | null
+): { allowPosZeroOrNegativeStock: boolean; allowPosZeroOrNegativeStockUpdatedAt?: string } => {
+  const localTs =
+    typeof localPharm?.allowPosZeroOrNegativeStockUpdatedAt === 'string'
+      ? localPharm.allowPosZeroOrNegativeStockUpdatedAt.trim()
+      : '';
+  const remoteTs =
+    typeof remotePharm?.allowPosZeroOrNegativeStockUpdatedAt === 'string'
+      ? remotePharm.allowPosZeroOrNegativeStockUpdatedAt.trim()
+      : '';
+
+  if (localTs && remoteTs) {
+    if (localTs > remoteTs) {
+      return {
+        allowPosZeroOrNegativeStock: Boolean(localPharm?.allowPosZeroOrNegativeStock),
+        allowPosZeroOrNegativeStockUpdatedAt: localTs
+      };
+    }
+    return {
+      allowPosZeroOrNegativeStock: Boolean(remotePharm?.allowPosZeroOrNegativeStock),
+      allowPosZeroOrNegativeStockUpdatedAt: remoteTs
+    };
+  }
+
+  if (localTs && !remoteTs) {
+    return {
+      allowPosZeroOrNegativeStock: Boolean(localPharm?.allowPosZeroOrNegativeStock),
+      allowPosZeroOrNegativeStockUpdatedAt: localTs
+    };
+  }
+
+  if (remoteTs && !localTs) {
+    return {
+      allowPosZeroOrNegativeStock: Boolean(remotePharm?.allowPosZeroOrNegativeStock),
+      allowPosZeroOrNegativeStockUpdatedAt: remoteTs
+    };
+  }
+
+  const fallbackVal =
+    typeof remotePharm?.allowPosZeroOrNegativeStock === 'boolean'
+      ? remotePharm.allowPosZeroOrNegativeStock
+      : Boolean(localPharm?.allowPosZeroOrNegativeStock);
+  return { allowPosZeroOrNegativeStock: fallbackVal };
 };
 
 export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
@@ -552,9 +600,18 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
       })
     : null;
 
+  const resolvedZeroStockPolicy = resolveAllowPosZeroOrNegativeStock(currentPharm, incomingPharm);
+
   const mergedPharmRaw: Partial<PharmacyProfile> = {
     ...currentPharm,
     ...incomingPharm,
+    allowPosZeroOrNegativeStock: resolvedZeroStockPolicy.allowPosZeroOrNegativeStock,
+    ...(resolvedZeroStockPolicy.allowPosZeroOrNegativeStockUpdatedAt
+      ? {
+          allowPosZeroOrNegativeStockUpdatedAt:
+            resolvedZeroStockPolicy.allowPosZeroOrNegativeStockUpdatedAt
+        }
+      : {}),
     bankAccounts:
       Array.isArray(incomingPharm.bankAccounts) && incomingPharm.bankAccounts.length > 0
         ? incomingPharm.bankAccounts
@@ -699,7 +756,6 @@ export const useFacilityProfiles = () => {
             if (!currentPharm.logoUrl && serverData.pharmacy.logoUrl) {
               const mergedPharm = {
                 ...currentPharm,
-                ...serverData.pharmacy,
                 logoUrl: serverData.pharmacy.logoUrl
               };
               try {
