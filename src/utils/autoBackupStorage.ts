@@ -49,7 +49,17 @@ export const SYSTEM_BACKUP_STORAGE_KEYS: string[] = [
   'latisha_icd10_list',
   'latisha_pharmacy_profile',
   'latisha_apj_profile',
-  'latisha_dpj_profile'
+  'latisha_dpj_profile',
+  'latisha_debt_payments',
+  'latisha_receivable_payments',
+  'latisha_cash_flows',
+  'latisha_accounting_entries_v1',
+  'latisha_accounting_custom_categories_v1',
+  'latisha_consignment_receipts_v1',
+  'latisha_consignment_sales_ledger_v1',
+  'latisha_consignment_settlements_v1',
+  'latisha_consignment_returns_v1',
+  'latisha_medicine_consignment_meta_v1'
 ];
 
 export type BackupStorageBackend = 'opfs' | 'indexeddb';

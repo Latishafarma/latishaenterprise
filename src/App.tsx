@@ -849,7 +849,31 @@ export default function App() {
       setActiveTab(nextTab);
     });
   }, []);
-  const [isMobileMode, setIsMobileMode] = useState<boolean>(false);
+  const MOBILE_DESKTOP_OVERRIDE_SESSION_KEY = 'latisha_mobile_manual_desktop_override';
+  const detectSmartphoneBrowser = useCallback((): boolean => {
+    if (typeof window === 'undefined') return false;
+    const ua = String(window.navigator?.userAgent || '');
+    const isPhoneUA = /Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(ua);
+    const isNarrowTouchScreen =
+      window.innerWidth <= 767 &&
+      (typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)').matches : true);
+    return isPhoneUA || isNarrowTouchScreen;
+  }, []);
+
+  const [isMobileMode, setIsMobileMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      if (window.sessionStorage.getItem('latisha_mobile_manual_desktop_override') === '1') {
+        return false;
+      }
+    } catch {}
+    const ua = String(window.navigator?.userAgent || '');
+    const isPhoneUA = /Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(ua);
+    const isNarrowTouchScreen =
+      window.innerWidth <= 767 &&
+      (typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)').matches : true);
+    return isPhoneUA || isNarrowTouchScreen;
+  });
   const [mobileInitialTab, setMobileInitialTab] = useState<'stokopname' | 'cekstok' | 'antrean' | 'absensi' | undefined>(undefined);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => {
@@ -6496,8 +6520,28 @@ export default function App() {
           startOnlineRegSync();
         });
       }
+    } else if (isFullAppView && isMobileMode) {
+      // Mode Mobile Lapangan (Jalur Super Hemat Supabase khusus HP):
+      // Hanya unduh data yang benar-benar dipakai di HP (profil/antrean, pegawai, cabang, obat, jadwal, opname, ringkasan omzet, absensi)
+      // dan hanya membuka 1 channel Realtime ringan (profil_fasilitas).
+      // Melewati unduhan & 4 channel Realtime desktop (pasien ribuan baris, pendaftaran_online, e-resep, pesanan_mitra, mitra, promo, icd10).
+      startFacilityProfileSync();
+      startStaffSync();
+      startBranchesSync();
+      startMedicinesSync();
+      startSchedulesSync();
+
+      scheduleWave(400, () => {
+        startOpnameSync();
+        startTransactionsSync();
+        void syncAllAttendanceWithSupabase()
+          .then((attRes) => {
+            if (attRes.records) setGlobalAttendanceRecords(attRes.records);
+          })
+          .catch(() => {});
+      });
     } else if (isFullAppView) {
-      // Mode ERP Terautentikasi (Fase 3 Egress-Optimized Boot):
+      // Mode ERP Terautentikasi Desktop (Fase 3 Egress-Optimized Boot):
       // Hanya unduh tabel inti operasional & dashboard pada saat boot/F5.
       // 15 tabel historis/setup per-tab (kartu_stok, medical_records, cek_lab, laporan_morbiditas,
       // faktur_pembelian, surat_pesanan, pemusnahan_obat, retur_pembelian, strategi_marketing,
@@ -6626,7 +6670,7 @@ export default function App() {
         if (feeLedgerChannel) activeClient.removeChannel(feeLedgerChannel);
       }
     };
-  }, [isDemoActive, isLoggedIn, showMitraPortal, showPublicPortal, showStaffRegistration]);
+  }, [isDemoActive, isLoggedIn, isMobileMode, showMitraPortal, showPublicPortal, showStaffRegistration]);
 
   // Cross-tab instant sync for staffList & rolePermissions (including ?view=registrasi-pegawai in another tab)
   useEffect(() => {
@@ -17808,7 +17852,14 @@ export default function App() {
     latisha_promo_ads: promoAds,
     latisha_marketing_campaigns: marketingCampaigns,
     latisha_cashier_shifts: cashierShifts,
-    latisha_icd10_list: icd10List
+    latisha_icd10_list: icd10List,
+    latisha_consignment_receipts_v1: consignmentReceipts,
+    latisha_consignment_sales_ledger_v1: consignmentSalesLedger,
+    latisha_consignment_settlements_v1: consignmentSettlements,
+    latisha_consignment_returns_v1: consignmentReturns,
+    latisha_pharmacy_profile: getSavedPharmacyProfile(),
+    latisha_apj_profile: getSavedAPJProfile(),
+    latisha_dpj_profile: getSavedDPJProfile()
   };
 
   useEffect(() => {
@@ -17889,14 +17940,31 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [isLoggedIn, isDemoActive, attendanceGate.canAccessDesktop]);
 
-  // Enforce mobile-lapangan RBAC only when desktop is not gated.
-  // When desktop is gated (NEEDS_CHECKIN / CHECKED_OUT / ON_LEAVE), all non-APJ/Owner accounts
-  // are allowed to enter Mode Mobile (for Check-In or post-Check-Out Cek Stok).
+  // Otomatis aktifkan Mode Mobile saat pegawai login menggunakan browser HP (kecuali pengguna secara eksplisit memilih Mode Desktop pada sesi ini)
   useEffect(() => {
-    if (isMobileMode && attendanceGate.canAccessDesktop && !allowedPermissions.includes('mobile-lapangan')) {
+    if (!isLoggedIn || showPublicPortal || showMitraPortal || showStaffRegistration) return;
+    if (!detectSmartphoneBrowser()) return;
+    let manualDesktopOverride = false;
+    try {
+      manualDesktopOverride = window.sessionStorage.getItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY) === '1';
+    } catch {}
+    if (!manualDesktopOverride) {
+      setIsMobileMode(true);
+    }
+  }, [isLoggedIn, showPublicPortal, showMitraPortal, showStaffRegistration, detectSmartphoneBrowser]);
+
+  // Enforce mobile-lapangan RBAC only on non-smartphone browsers when desktop is not gated.
+  // On smartphones, all staff accounts are allowed to use Mode Mobile automatically (for hemat Supabase & UX HP).
+  useEffect(() => {
+    if (
+      isMobileMode &&
+      attendanceGate.canAccessDesktop &&
+      !allowedPermissions.includes('mobile-lapangan') &&
+      !detectSmartphoneBrowser()
+    ) {
       setIsMobileMode(false);
     }
-  }, [isMobileMode, attendanceGate.canAccessDesktop, allowedPermissions]);
+  }, [isMobileMode, attendanceGate.canAccessDesktop, allowedPermissions, detectSmartphoneBrowser]);
 
   useEffect(() => {
     if (!isLoggedIn || showPublicPortal || showMitraPortal) {
@@ -18210,55 +18278,69 @@ export default function App() {
     []
   );
 
-  // Catat domain inti yang sudah otomatis diunduh pada Wave 1 & 2 saat boot agar useEffect(activeTab)
-  // tidak memicu unduhan ganda (double-fetch) bersamaan di detik pertama membuka aplikasi.
-  const didSeedBootDomainsRef = React.useRef<boolean>(false);
+  // Catat mode boot terakhir ('mobile' | 'desktop' | null) agar useEffect(activeTab) tidak memicu double-fetch
+  // bersamaan dengan Wave 1 & 2 pada detik pertama boot atau saat berpindah mode.
+  const lastBootSeedModeRef = React.useRef<'mobile' | 'desktop' | null>(null);
+
+  const MOBILE_LITE_SYNC_DOMAINS = useMemo<Array<keyof typeof silentDomainSyncHandlersRef.current>>(
+    () => ['medicines', 'opnameRecords', 'schedules', 'attendance', 'facilityProfiles', 'transactions'],
+    []
+  );
 
   // Silently synchronize relevant domain datasets when navigating between features (cooldown 3 menit untuk mencegah Egress berulang)
   useEffect(() => {
     if (!isLoggedIn || isDemoActive) {
-      didSeedBootDomainsRef.current = false;
+      lastBootSeedModeRef.current = null;
       return;
     }
-    if (!didSeedBootDomainsRef.current) {
-      didSeedBootDomainsRef.current = true;
+    const currentBootMode: 'mobile' | 'desktop' = isMobileMode ? 'mobile' : 'desktop';
+    if (lastBootSeedModeRef.current !== currentBootMode) {
+      lastBootSeedModeRef.current = currentBootMode;
       const now = Date.now();
-      const bootSeededDomains: Array<keyof typeof silentDomainSyncHandlersRef.current> = [
-        'facilityProfiles',
-        'staff',
-        'medicines',
-        'schedules',
-        'patientsFrontOffice',
-        'transactions',
-        'promoDiscount',
-        'mitra',
-        'opnameRecords',
-        'attendance'
-      ];
+      const bootSeededDomains: Array<keyof typeof silentDomainSyncHandlersRef.current> = isMobileMode
+        ? ['facilityProfiles', 'staff', 'medicines', 'schedules', 'transactions', 'opnameRecords', 'attendance']
+        : [
+            'facilityProfiles',
+            'staff',
+            'medicines',
+            'schedules',
+            'patientsFrontOffice',
+            'transactions',
+            'promoDiscount',
+            'mitra',
+            'opnameRecords',
+            'attendance'
+          ];
       bootSeededDomains.forEach((d) => {
         if (!lastDomainSyncAtRef.current[d]) {
           lastDomainSyncAtRef.current[d] = now;
         }
       });
     }
-    const domains = getDomainsForActiveTab(activeTab);
+    const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
     runSilentDomainSync(domains, 180000);
-  }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
+  }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
 
   // Silently re-sync active feature data when returning to the browser tab/window (cooldown 5 menit) atau segera saat koneksi internet pulih ('online')
   useEffect(() => {
     if (typeof window === 'undefined' || !isLoggedIn || isDemoActive) return;
     const handleReturnToApp = () => {
       if (document.visibilityState === 'hidden') return;
-      const domains = getDomainsForActiveTab(activeTab);
+      const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
       runSilentDomainSync(domains, 300000);
     };
     const handleReconnectOnline = () => {
-      const domains = getDomainsForActiveTab(activeTab);
-      runSilentDomainSync(
-        Array.from(new Set([...domains, 'patientsFrontOffice', 'medicines', 'transactions'])),
-        15000
-      );
+      const domains: Array<keyof typeof silentDomainSyncHandlersRef.current> = isMobileMode
+        ? MOBILE_LITE_SYNC_DOMAINS
+        : Array.from(
+            new Set<keyof typeof silentDomainSyncHandlersRef.current>([
+              ...getDomainsForActiveTab(activeTab),
+              'patientsFrontOffice',
+              'medicines',
+              'transactions'
+            ])
+          );
+      runSilentDomainSync(domains, 15000);
     };
     window.addEventListener('focus', handleReturnToApp);
     window.addEventListener('online', handleReconnectOnline);
@@ -18268,7 +18350,7 @@ export default function App() {
       window.removeEventListener('online', handleReconnectOnline);
       document.removeEventListener('visibilitychange', handleReturnToApp);
     };
-  }, [activeTab, isLoggedIn, isDemoActive, getDomainsForActiveTab, runSilentDomainSync]);
+  }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
 
   // App Update & Per-Account Version Synchronization States
   const [availableAppVersion, setAvailableAppVersion] = useState<string>(CURRENT_APP_VERSION);
@@ -19248,10 +19330,21 @@ export default function App() {
             }
             return;
           }
+          const nextMobile = !isMobileMode;
+          try {
+            if (nextMobile) {
+              window.sessionStorage.removeItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY);
+            } else {
+              window.sessionStorage.setItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY, '1');
+            }
+          } catch {}
           setMobileInitialTab(undefined);
-          setIsMobileMode(!isMobileMode);
+          setIsMobileMode(nextMobile);
         }}
         onLogout={() => {
+          try {
+            window.sessionStorage.removeItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY);
+          } catch {}
           setIsLoggedIn(false);
           setIsMobileMode(false);
           setMobileInitialTab(undefined);
@@ -19869,6 +19962,9 @@ export default function App() {
               transactions={transactions}
               onApplyStockOpname={handleApplyStockOpname}
               onCloseMobileMode={() => {
+                try {
+                  window.sessionStorage.setItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY, '1');
+                } catch {}
                 setIsMobileMode(false);
                 setMobileInitialTab(undefined);
               }}
@@ -19903,6 +19999,9 @@ export default function App() {
                 setIsMobileMode(true);
               }}
               onLogout={() => {
+                try {
+                  window.sessionStorage.removeItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY);
+                } catch {}
                 setIsLoggedIn(false);
                 setIsMobileMode(false);
                 setMobileInitialTab(undefined);
