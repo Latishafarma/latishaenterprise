@@ -1,15 +1,15 @@
-import { isDemoMode } from './demoSandbox';
+import { isDemoMode, demoGetItem } from './demoSandbox';
 
 /**
- * In-memory incremental delta-sync cache & static-table TTL cache for Supabase.
+ * Persistent & in-memory incremental delta-sync cache & static-table TTL cache for Supabase.
  *
  * Goals:
  * 1. Keep full historical accuracy for reports (Laba Rugi, Pajak, Kartu Stok, RME)
- *    without re-downloading 1,000-10,000 full rows on every tab switch / focus / sync.
- * 2. Use updated_at / created_at watermarks with a 2-minute safety overlap so subsequent
- *    syncs only download newly created or modified rows (reducing Egress by >90%).
+ *    without re-downloading 1,000-10,000 full rows on every tab switch, focus, or browser reload (F5 / Reload icon).
+ * 2. Persist lightweight delta cursor metadata in localStorage so after a browser refresh/reload,
+ *    the cache rehydrates from localStorage and only downloads newly created or modified rows (>90% less Egress).
  * 3. Keep local writes and deletes immediately reflected in the cache.
- * 4. Periodically (or on explicit full sync) allow full reconciliation.
+ * 4. Periodically (every 6 hours) or on explicit manual sync allow full reconciliation.
  */
 
 interface TableDeltaCacheEntry<T> {
@@ -19,12 +19,130 @@ interface TableDeltaCacheEntry<T> {
   lastFullSyncAt: number;
 }
 
+interface PersistedDeltaCursorMeta {
+  maxCursorIso: string;
+  cursorColumn: 'updated_at' | 'created_at';
+  lastFullSyncAt: number;
+  rowCount: number;
+}
+
+interface PersistentDeltaSource {
+  storageBaseKey: string;
+  getId: (item: any) => string;
+}
+
 const tableCaches = new Map<string, TableDeltaCacheEntry<any>>();
+const persistentSources = new Map<string, PersistentDeltaSource>();
+
 const FULL_RECONCILE_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const CURSOR_OVERLAP_MS = 2 * 60 * 1000; // 2-minute safety window for clock skew
 
-const getScopedKey = (key: string): string =>
-  `${isDemoMode() ? 'demo_' : 'prod_'}latisha_sync_cache_${key}`;
+const getScopedPrefix = (): string => `${isDemoMode() ? 'demo_' : 'prod_'}latisha_`;
+const getScopedKey = (key: string): string => `${getScopedPrefix()}sync_cache_${key}`;
+const getDeltaCursorKey = (tableKey: string): string => `${getScopedPrefix()}delta_cursor_${tableKey}`;
+const getBootCooldownKey = (domainKey: string): string => `${getScopedPrefix()}boot_sync_ts_${domainKey}`;
+
+export function registerPersistentDeltaSource<T = any>(
+  tableKey: string,
+  storageBaseKey: string,
+  getId: (item: T) => string
+): void {
+  if (!tableKey || !storageBaseKey) return;
+  persistentSources.set(tableKey, { storageBaseKey, getId });
+}
+
+function readPersistedCursorMeta(tableKey: string): PersistedDeltaCursorMeta | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(getDeltaCursorKey(tableKey));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedDeltaCursorMeta>;
+    if (
+      typeof parsed.maxCursorIso === 'string' &&
+      parsed.maxCursorIso.length > 0 &&
+      (parsed.cursorColumn === 'updated_at' || parsed.cursorColumn === 'created_at') &&
+      typeof parsed.lastFullSyncAt === 'number' &&
+      typeof parsed.rowCount === 'number'
+    ) {
+      return {
+        maxCursorIso: parsed.maxCursorIso,
+        cursorColumn: parsed.cursorColumn,
+        lastFullSyncAt: parsed.lastFullSyncAt,
+        rowCount: parsed.rowCount
+      };
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return null;
+}
+
+function writePersistedCursorMeta(tableKey: string, meta: PersistedDeltaCursorMeta): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getDeltaCursorKey(tableKey), JSON.stringify(meta));
+  } catch {
+    // ignore quota warning for tiny ~120B metadata
+  }
+}
+
+function removePersistedCursorMeta(tableKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(getDeltaCursorKey(tableKey));
+  } catch {
+    // ignore
+  }
+}
+
+function tryRehydrateTableCacheFromLocalStorage<T>(tableKey: string): TableDeltaCacheEntry<T> | null {
+  if (typeof window === 'undefined') return null;
+  const source = persistentSources.get(tableKey);
+  if (!source) return null;
+
+  const meta = readPersistedCursorMeta(tableKey);
+  if (!meta) return null;
+
+  const now = Date.now();
+  if (now - meta.lastFullSyncAt > FULL_RECONCILE_INTERVAL_MS) {
+    return null;
+  }
+
+  try {
+    const rawList = demoGetItem(source.storageBaseKey);
+    if (!rawList) return null;
+    const parsed = JSON.parse(rawList);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+
+    // Safeguard: jika localStorage terpotong oleh batas 5MB (mis. eviksi QuotaExceededError),
+    // jangan gunakan rehidrasi parsial untuk delta sync — biarkan fallback full fetch memulihkan data penuh.
+    const minAcceptableCount = Math.max(1, meta.rowCount - 5);
+    if (parsed.length < minAcceptableCount) {
+      return null;
+    }
+
+    const rowsById = new Map<string, T>();
+    for (const item of parsed) {
+      const id = String(source.getId(item) || '').trim();
+      if (id) rowsById.set(id, item as T);
+    }
+
+    if (rowsById.size < minAcceptableCount) {
+      return null;
+    }
+
+    const entry: TableDeltaCacheEntry<T> = {
+      rowsById,
+      maxCursorIso: meta.maxCursorIso,
+      cursorColumn: meta.cursorColumn,
+      lastFullSyncAt: meta.lastFullSyncAt
+    };
+    tableCaches.set(tableKey, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
 
 export function extractBestRowTimestamp(
   row: Record<string, any> | null | undefined,
@@ -51,7 +169,16 @@ export function getDeltaSyncState<T>(
   cursorColumn: 'updated_at' | 'created_at';
   cachedItems: T[];
 } {
-  const entry = tableCaches.get(tableKey) as TableDeltaCacheEntry<T> | undefined;
+  let entry = tableCaches.get(tableKey) as TableDeltaCacheEntry<T> | undefined;
+
+  // Rehydrate from localStorage after a browser refresh/reload when cursor metadata is still valid
+  if ((!entry || entry.rowsById.size === 0) && !options?.forceFull) {
+    const rehydrated = tryRehydrateTableCacheFromLocalStorage<T>(tableKey);
+    if (rehydrated) {
+      entry = rehydrated;
+    }
+  }
+
   if (!entry || entry.rowsById.size === 0 || !entry.maxCursorIso) {
     return {
       canUseDelta: false,
@@ -105,12 +232,24 @@ export function commitFullTableSnapshot<T>(
     }
   }
 
+  const maxCursorIso = maxTsMs > 0 ? new Date(maxTsMs).toISOString() : new Date().toISOString();
+  const lastFullSyncAt = Date.now();
+
   tableCaches.set(tableKey, {
     rowsById,
-    maxCursorIso: maxTsMs > 0 ? new Date(maxTsMs).toISOString() : new Date().toISOString(),
+    maxCursorIso,
     cursorColumn,
-    lastFullSyncAt: Date.now()
+    lastFullSyncAt
   });
+
+  if (persistentSources.has(tableKey) && rowsById.size > 0) {
+    writePersistedCursorMeta(tableKey, {
+      maxCursorIso,
+      cursorColumn,
+      lastFullSyncAt,
+      rowCount: rowsById.size
+    });
+  }
 }
 
 export function mergeDeltaTableRows<T>(
@@ -137,12 +276,24 @@ export function mergeDeltaTableRows<T>(
     }
   }
 
+  const maxCursorIso = maxTsMs > 0 ? new Date(maxTsMs).toISOString() : new Date().toISOString();
+  const lastFullSyncAt = existing?.lastFullSyncAt || Date.now();
+
   tableCaches.set(tableKey, {
     rowsById,
-    maxCursorIso: maxTsMs > 0 ? new Date(maxTsMs).toISOString() : new Date().toISOString(),
+    maxCursorIso,
     cursorColumn,
-    lastFullSyncAt: existing?.lastFullSyncAt || Date.now()
+    lastFullSyncAt
   });
+
+  if (persistentSources.has(tableKey) && rowsById.size > 0) {
+    writePersistedCursorMeta(tableKey, {
+      maxCursorIso,
+      cursorColumn,
+      lastFullSyncAt,
+      rowCount: rowsById.size
+    });
+  }
 
   return Array.from(rowsById.values());
 }
@@ -153,6 +304,14 @@ export function upsertCachedTableItem<T>(tableKey: string, id: string, item: T):
   const entry = tableCaches.get(tableKey) as TableDeltaCacheEntry<T> | undefined;
   if (!entry) return;
   entry.rowsById.set(cleanId, item);
+  if (persistentSources.has(tableKey) && entry.maxCursorIso) {
+    writePersistedCursorMeta(tableKey, {
+      maxCursorIso: entry.maxCursorIso,
+      cursorColumn: entry.cursorColumn,
+      lastFullSyncAt: entry.lastFullSyncAt,
+      rowCount: entry.rowsById.size
+    });
+  }
 }
 
 export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
@@ -162,14 +321,64 @@ export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
     const cleanId = String(id || '').trim();
     if (cleanId) entry.rowsById.delete(cleanId);
   });
+  if (persistentSources.has(tableKey) && entry.maxCursorIso) {
+    writePersistedCursorMeta(tableKey, {
+      maxCursorIso: entry.maxCursorIso,
+      cursorColumn: entry.cursorColumn,
+      lastFullSyncAt: entry.lastFullSyncAt,
+      rowCount: entry.rowsById.size
+    });
+  }
 }
 
 export function invalidateTableDeltaCache(tableKey: string): void {
   tableCaches.delete(tableKey);
+  removePersistedCursorMeta(tableKey);
 }
 
 export function clearAllTableDeltaCaches(): void {
   tableCaches.clear();
+  if (typeof window === 'undefined') return;
+  try {
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k) continue;
+      if (k.includes('latisha_delta_cursor_') || k.includes('latisha_boot_sync_ts_')) {
+        keysToDelete.push(k);
+      }
+    }
+    keysToDelete.forEach((k) => {
+      try {
+        window.localStorage.removeItem(k);
+      } catch {}
+    });
+  } catch {
+    // ignore
+  }
+}
+
+// Rapid-reload cooldown helpers for low-churn reference tables (staff, branches, schedules, promo, mitra)
+export function isBootDomainFresh(domainKey: string, ttlMs: number): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.localStorage.getItem(getBootCooldownKey(domainKey));
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || ts <= 0) return false;
+    return Date.now() - ts < ttlMs;
+  } catch {
+    return false;
+  }
+}
+
+export function markBootDomainSynced(domainKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getBootCooldownKey(domainKey), String(Date.now()));
+  } catch {
+    // ignore
+  }
 }
 
 // Lightweight persistent TTL helpers for rarely changing tables (icd10, profil_fasilitas, interaksi_obat)

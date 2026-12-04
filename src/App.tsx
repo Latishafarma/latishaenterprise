@@ -73,7 +73,7 @@ import {
   isStokAwalOpnameRecord,
   saveLocalMedicineInitialStockMeta
 } from './utils/initialStockMeta';
-import { clearAllTableDeltaCaches } from './utils/supabaseSyncCache';
+import { clearAllTableDeltaCaches, isBootDomainFresh, markBootDomainSynced } from './utils/supabaseSyncCache';
 import {
   buildPendingOpnameMedicineMap,
   getMedicineMasterHppBesar,
@@ -1294,6 +1294,7 @@ function LatishaMainApp() {
         const nextList = Array.from(mergedMap.values());
         if (nextList.length > 0) {
           markInitialCloudSyncCompleted('staff');
+          markBootDomainSynced('staff');
           saveStaffListLocally(nextList, { broadcast: false });
           setStaffList(nextList);
           return nextList;
@@ -3571,10 +3572,18 @@ function LatishaMainApp() {
     // 4. Initial Inbound Sync & Realtime: Staff (safe against reused STF-XXX IDs)
     const startStaffSync = () => {
       if (effectDisposed || isDemoMode()) return;
-      (async () => {
-        if (cancelledStaffEffect) return;
-        await refreshStaffFromCloud({ silent: true });
-      })();
+      const skipInitialStaffFetch =
+        isBootDomainFresh('staff', 180_000) &&
+        hasCompletedInitialCloudSync('staff') &&
+        staffListRef.current.length > 0 &&
+        getPendingDeleteIds('staff').length === 0 &&
+        getPendingSyncIdsSet('staff').size === 0;
+      if (!skipInitialStaffFetch) {
+        (async () => {
+          if (cancelledStaffEffect) return;
+          await refreshStaffFromCloud({ silent: true });
+        })();
+      }
 
       staffChannel = subscribeStaffRealtime(
         (newStaff) => {
@@ -4444,46 +4453,63 @@ function LatishaMainApp() {
     // 6. Initial Inbound/Outbound Two-Way Sync: Flush pending offline ops & pull authoritative schedules from Supabase
     const startSchedulesSync = () => {
       if (effectDisposed || isDemoMode()) return;
+      const pendingOps = readPendingScheduleOps();
+      const skipInitialScheduleFetch =
+        isBootDomainFresh('schedules', 180_000) &&
+        schedulesRef.current.length > 0 &&
+        pendingOps.deletes.length === 0 &&
+        pendingOps.upserts.length === 0;
+
+      const attachScheduleRealtime = () => {
+        if (cancelledScheduleEffect || isDemoMode() || isMobileMode) return;
+        scheduleChannel = subscribeSchedulesRealtime(
+          (newSch) => {
+            const currentPendingOps = readPendingScheduleOps();
+            if (currentPendingOps.deletes.includes(newSch.id)) return;
+            setSchedules((prev) => {
+              const next = prev.some((s) => s.id === newSch.id)
+                ? prev.map((s) => (s.id === newSch.id ? newSch : s))
+                : [newSch, ...prev];
+              try {
+                demoSetItem('latisha_schedules', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+          },
+          (updatedSch) => {
+            const currentPendingOps = readPendingScheduleOps();
+            if (currentPendingOps.deletes.includes(updatedSch.id)) return;
+            setSchedules((prev) => {
+              const next = prev.map((s) => (s.id === updatedSch.id ? updatedSch : s));
+              try {
+                demoSetItem('latisha_schedules', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+          },
+          (delId) => {
+            dequeueScheduleDelete(delId);
+            setSchedules((prev) => {
+              const next = prev.filter((s) => s.id !== delId);
+              try {
+                demoSetItem('latisha_schedules', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+          }
+        );
+      };
+
+      if (skipInitialScheduleFetch) {
+        attachScheduleRealtime();
+        return;
+      }
+
       handleSyncSchedulesSupabase().then((syncRes) => {
         if (cancelledScheduleEffect || isDemoMode()) return;
         setSchedulesNeedsTableSetup(Boolean(syncRes.needsTableSetup));
-        if (!syncRes.needsTableSetup && !isMobileMode) {
-          scheduleChannel = subscribeSchedulesRealtime(
-            (newSch) => {
-              const pendingOps = readPendingScheduleOps();
-              if (pendingOps.deletes.includes(newSch.id)) return;
-              setSchedules((prev) => {
-                const next = prev.some((s) => s.id === newSch.id)
-                  ? prev.map((s) => (s.id === newSch.id ? newSch : s))
-                  : [newSch, ...prev];
-                try {
-                  demoSetItem('latisha_schedules', JSON.stringify(next));
-                } catch {}
-                return next;
-              });
-            },
-            (updatedSch) => {
-              const pendingOps = readPendingScheduleOps();
-              if (pendingOps.deletes.includes(updatedSch.id)) return;
-              setSchedules((prev) => {
-                const next = prev.map((s) => (s.id === updatedSch.id ? updatedSch : s));
-                try {
-                  demoSetItem('latisha_schedules', JSON.stringify(next));
-                } catch {}
-                return next;
-              });
-            },
-            (delId) => {
-              dequeueScheduleDelete(delId);
-              setSchedules((prev) => {
-                const next = prev.filter((s) => s.id !== delId);
-                try {
-                  demoSetItem('latisha_schedules', JSON.stringify(next));
-                } catch {}
-                return next;
-              });
-            }
-          );
+        if (!syncRes.needsTableSetup) {
+          attachScheduleRealtime();
         }
       });
     };
@@ -4771,7 +4797,14 @@ function LatishaMainApp() {
     // 10b. Initial Inbound Sync & Realtime: Diskon & Promo Portal Mitra (tombstone-safe + replay pending deletes)
     const startPromoDiscountSync = () => {
       if (effectDisposed || isDemoMode()) return;
-      (async () => {
+      const skipInitialPromoFetch =
+        isBootDomainFresh('discounts_promos', 180_000) &&
+        hasCompletedInitialCloudSync('discounts_promos') &&
+        (salesDiscountsRef.current.length > 0 || promoAdsRef.current.length > 0) &&
+        getPendingDeleteIds('discounts_promos').length === 0 &&
+        getPendingSyncIdsSet('discounts_promos').size === 0;
+      if (!skipInitialPromoFetch) {
+        (async () => {
       const pendingDelPromoIds = getPendingDeleteIds('discounts_promos');
       if (pendingDelPromoIds.length > 0 && !isDemoMode()) {
         for (const delId of pendingDelPromoIds) {
@@ -4848,6 +4881,7 @@ function LatishaMainApp() {
         setSalesDiscounts(Array.from(discMap.values()));
         setPromoAds(Array.from(promoMap.values()));
         markInitialCloudSyncCompleted('discounts_promos');
+        markBootDomainSynced('discounts_promos');
       } else {
         // Fallback ke bridge server lokal jika tabel Supabase belum dibuat
         const deletedSet = getDeletedIdsSet('discounts_promos');
@@ -4861,7 +4895,8 @@ function LatishaMainApp() {
           }
         });
       }
-    })();
+        })();
+      }
 
       promoDiscountChannel = subscribeDiscountsPromosRealtime(
         (item) => {
@@ -5112,7 +5147,14 @@ function LatishaMainApp() {
     // 10. Initial Inbound Sync & Realtime: Pull Master Data Mitra dari Supabase (tombstone-safe + replay pending deletes)
     const startMitraSync = () => {
       if (effectDisposed || isDemoMode()) return;
-      (async () => {
+      const skipInitialMitraFetch =
+        isBootDomainFresh('mitra', 180_000) &&
+        hasCompletedInitialCloudSync('mitra') &&
+        mitraListRef.current.length > 0 &&
+        getPendingDeleteIds('mitra').length === 0 &&
+        getPendingSyncIdsSet('mitra').size === 0;
+      if (!skipInitialMitraFetch) {
+        (async () => {
       const demoMitraIds = ['MTR-001', 'MTR-002', 'MTR-003'];
       const pendingDeleteMitraIds = getPendingDeleteIds('mitra');
       if (pendingDeleteMitraIds.length > 0 && !isDemoMode()) {
@@ -5234,6 +5276,7 @@ function LatishaMainApp() {
         setMitraList(authoritative);
         persistMitraListNow(authoritative);
         markInitialCloudSyncCompleted('mitra');
+        markBootDomainSynced('mitra');
       } else if (Array.isArray(bridgeItems) && bridgeItems.length > 0) {
         const deletedSet = getDeletedIdsSet('mitra');
         const bridgeClean: Mitra[] = bridgeItems.filter(
@@ -5252,7 +5295,8 @@ function LatishaMainApp() {
           });
         }
       }
-    })();
+        })();
+      }
 
       mitraChannel = subscribeMitraRealtime(
         (newMitra) => {
@@ -5451,6 +5495,48 @@ function LatishaMainApp() {
     // 10c. Initial Inbound Sync & Safe Realtime: Pull Multi-Cabang (cabang & transfer_stok_cabang, tombstone-safe)
     const startBranchesSync = () => {
       if (effectDisposed || isDemoMode()) return;
+      const attachBranchRealtime = () => {
+        if (cancelledBranchEffect || isDemoMode()) return;
+        branchChannel = subscribeBranchesRealtime(
+          (newBr) => {
+            if (isDemoMode() || isDemoBranchId(newBr.id)) return;
+            if (getDeletedIdsSet('branches').has(newBr.id)) return;
+            setBranches((prev) => {
+              const next = prev.some((b) => b.id === newBr.id)
+                ? prev.map((b) => (b.id === newBr.id ? newBr : b))
+                : [...prev, newBr];
+              return next;
+            });
+          },
+          (updatedBr) => {
+            if (isDemoMode() || isDemoBranchId(updatedBr.id)) return;
+            if (getDeletedIdsSet('branches').has(updatedBr.id)) return;
+            setBranches((prev) => prev.map((b) => (b.id === updatedBr.id ? updatedBr : b)));
+            setCurrentBranch((curr) => (curr.id === updatedBr.id ? updatedBr : curr));
+          },
+          (delId) => {
+            if (isDemoMode()) return;
+            recordRemoteDeletedId('branches', delId);
+            setBranches((prev) => {
+              const remaining = prev.filter((b) => b.id !== delId);
+              return remaining.length > 0 ? remaining : prev;
+            });
+          }
+        );
+      };
+
+      const skipInitialBranchFetch =
+        isBootDomainFresh('branches', 180_000) &&
+        hasCompletedInitialCloudSync('branches') &&
+        branchesRef.current.length > 0 &&
+        getPendingDeleteIds('branches').length === 0 &&
+        getPendingSyncIdsSet('branches').size === 0;
+
+      if (skipInitialBranchFetch) {
+        attachBranchRealtime();
+        return;
+      }
+
       (async () => {
       if (isDemoMode()) return;
       const pendingDeleteBranchIds = getPendingDeleteIds('branches');
@@ -5525,35 +5611,11 @@ function LatishaMainApp() {
           setCurrentBranch((curr) => merged.find((b) => b.id === curr.id) || merged[0] || curr);
         }
         markInitialCloudSyncCompleted('branches');
+        markBootDomainSynced('branches');
       }
 
       if (!res.needsTableSetup && !cancelledBranchEffect) {
-        branchChannel = subscribeBranchesRealtime(
-          (newBr) => {
-            if (isDemoMode() || isDemoBranchId(newBr.id)) return;
-            if (getDeletedIdsSet('branches').has(newBr.id)) return;
-            setBranches((prev) => {
-              const next = prev.some((b) => b.id === newBr.id)
-                ? prev.map((b) => (b.id === newBr.id ? newBr : b))
-                : [...prev, newBr];
-              return next;
-            });
-          },
-          (updatedBr) => {
-            if (isDemoMode() || isDemoBranchId(updatedBr.id)) return;
-            if (getDeletedIdsSet('branches').has(updatedBr.id)) return;
-            setBranches((prev) => prev.map((b) => (b.id === updatedBr.id ? updatedBr : b)));
-            setCurrentBranch((curr) => (curr.id === updatedBr.id ? updatedBr : curr));
-          },
-          (delId) => {
-            if (isDemoMode()) return;
-            recordRemoteDeletedId('branches', delId);
-            setBranches((prev) => {
-              const remaining = prev.filter((b) => b.id !== delId);
-              return remaining.length > 0 ? remaining : prev;
-            });
-          }
-        );
+        attachBranchRealtime();
       }
     })();
     };
@@ -7492,6 +7554,9 @@ function LatishaMainApp() {
           .catch(() => {})
       ]);
 
+      if (!brRes.error && !brRes.needsTableSetup && brRes.data !== null) {
+        markBootDomainSynced('branches');
+      }
       setLastFullAppSyncTimestamp();
 
       const needsSetup = Boolean(brRes.needsTableSetup || trfRes.needsTableSetup);
@@ -12833,6 +12898,7 @@ function LatishaMainApp() {
     setMitraList(merged);
     persistMitraListNow(merged);
     markInitialCloudSyncCompleted('mitra');
+    markBootDomainSynced('mitra');
     return { success: true, count: merged.length };
   };
 
@@ -13056,6 +13122,7 @@ function LatishaMainApp() {
     broadcastPromoDiscounts(mergedDiscounts, mergedPromos);
     setPromoDiscountNeedsTableSetup(false);
     markInitialCloudSyncCompleted('discounts_promos');
+    markBootDomainSynced('discounts_promos');
     return { success: true, count: mergedDiscounts.length + mergedPromos.length };
   };
 
@@ -15274,6 +15341,7 @@ function LatishaMainApp() {
         demoSetItem('latisha_schedules', JSON.stringify(authoritativeList));
         demoSetItem(SCHEDULES_CLOUD_SYNCED_KEY, 'true');
       } catch {}
+      markBootDomainSynced('schedules');
 
       return { success: true, count: authoritativeList.length };
     } catch (err: any) {

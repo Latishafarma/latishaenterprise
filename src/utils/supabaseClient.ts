@@ -22,6 +22,7 @@ import {
   upsertCachedTableItem,
   deleteCachedTableIds,
   invalidateTableDeltaCache,
+  registerPersistentDeltaSource,
   getCachedTimestampMeta,
   setCachedTimestampMeta,
   isStaticCacheFresh,
@@ -1345,7 +1346,11 @@ export async function fetchPatientsFromSupabase(options?: {
   const maxRows = Math.min(20000, Math.max(1, options?.limit ?? 10000));
   const chunkSize = 1000;
 
-  // Incremental delta fetch when full snapshot is already warm in memory
+  registerPersistentDeltaSource<Patient>(tableName, 'latisha_patients', (p) =>
+    String(p?.id || p?.dbId || '').trim()
+  );
+
+  // Incremental delta fetch when full snapshot is already warm in memory or rehydrated from localStorage after reload
   const deltaState = getDeltaSyncState<Patient>(tableName, { forceFull: options?.forceFull });
   if (deltaState.canUseDelta && deltaState.sinceIso) {
     try {
@@ -3669,6 +3674,10 @@ export async function fetchRmeFromSupabase(options?: {
   const maxLimit = Math.max(1, Math.min(20000, Math.round(Number(options?.limit) || 10000)));
   const chunkSize = 1000;
 
+  registerPersistentDeltaSource<RMERecord>(tableName, 'latisha_rme_records', (rec) =>
+    String(rec?.id || '').trim()
+  );
+
   const deltaState = getDeltaSyncState<RMERecord>(tableName, { forceFull: options?.forceFull });
   if (deltaState.canUseDelta && deltaState.sinceIso) {
     try {
@@ -5222,6 +5231,10 @@ export async function fetchMedicinesFromSupabase(options?: {
   const { medicineTable } = getSupabaseConfig();
   const tableName = medicineTable || DEFAULT_MEDICINE_TABLE;
   const PAGE_SIZE = 1000;
+
+  registerPersistentDeltaSource<Medicine>(tableName, 'latisha_medicines', (m) =>
+    String(m?.id || '').trim()
+  );
 
   const deltaState = getDeltaSyncState<Medicine>(tableName, { forceFull: options?.forceFull });
   if (deltaState.canUseDelta && deltaState.sinceIso) {
@@ -9711,6 +9724,10 @@ export async function fetchTransactionsFromSupabase(options?: {
   const timeoutMs = options?.timeoutMs ?? 12000;
   const PAGE_SIZE = 1000;
 
+  registerPersistentDeltaSource<Transaction>(tableName, 'latisha_transactions', (trx) =>
+    String(trx?.id || '').trim()
+  );
+
   const deltaState = getDeltaSyncState<Transaction>(tableName, { forceFull: options?.forceFull });
   if (deltaState.canUseDelta && deltaState.sinceIso) {
     try {
@@ -10364,6 +10381,10 @@ export async function fetchStockMutationsFromSupabase(options?: {
 
   const timeoutMs = options?.timeoutMs ?? 12000;
   const PAGE_SIZE = 1000;
+
+  registerPersistentDeltaSource<StockMutation>(tableName, 'latisha_stock_mutations', (m) =>
+    String(m?.id || '').trim()
+  );
 
   const deltaState = getDeltaSyncState<StockMutation>(tableName, { forceFull: options?.forceFull });
   if (deltaState.canUseDelta && deltaState.sinceIso) {
