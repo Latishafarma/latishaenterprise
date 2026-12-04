@@ -3740,9 +3740,35 @@ export async function fetchRmeFromSupabase(options?: {
     if (records.length > 0) {
       const preferredCursor = rawRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
       commitFullTableSnapshot<RMERecord>(tableName, records, (rec) => rec.id, rawRows, preferredCursor);
+      return { data: records, isEmpty: false };
     }
 
-    return { data: records, isEmpty: records.length === 0 };
+    const legacyClient = getLegacyRescueSupabaseClient();
+    if (legacyClient) {
+      try {
+        const { data: legacyRows, error: legacyErr } = await legacyClient
+          .from(tableName)
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(2000);
+        if (!legacyErr && Array.isArray(legacyRows) && legacyRows.length > 0) {
+          const rescuedRme = legacyRows
+            .map(supabaseRowToRme)
+            .filter((r) => r.id && !isDemoRmeId(r.id));
+          if (rescuedRme.length > 0) {
+            console.info(
+              `[Supabase Auto-Rescue] Berhasil menyelamatkan ${rescuedRme.length} rekam medis e-RME dari proyek lama, menyalin ke proyek baru...`
+            );
+            void seedRmeToSupabase(rescuedRme).catch(() => {});
+            return { data: rescuedRme, isEmpty: false };
+          }
+        }
+      } catch (rescueErr) {
+        console.warn('[Supabase Auto-Rescue] Gagal mengambil e-RME dari proyek lama:', rescueErr);
+      }
+    }
+
+    return { data: records, isEmpty: true };
   } catch (err: any) {
     const friendlyErr = formatSupabaseNetworkError(err?.message || String(err));
     console.warn('[Supabase Fetch RME Exception]:', friendlyErr);
@@ -3756,7 +3782,7 @@ export function subscribeRmeRealtime(
   onUpdate: (rec: RMERecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode() || REALTIME_LITE_MODE) return null;
+  if (isDemoMode()) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 
@@ -10757,7 +10783,32 @@ export async function fetchLabRecordsFromSupabase(options?: {
       .map(supabaseRowToLabRecord)
       .filter((r) => !isDemoLabRecordId(r.id));
 
-    if (mapped.length === 0) return { data: [], isEmpty: true };
+    if (mapped.length === 0) {
+      const legacyClient = getLegacyRescueSupabaseClient();
+      if (legacyClient) {
+        try {
+          const { data: legacyRows, error: legacyErr } = await legacyClient
+            .from(tableName)
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (!legacyErr && Array.isArray(legacyRows) && legacyRows.length > 0) {
+            const rescuedLab = legacyRows
+              .map(supabaseRowToLabRecord)
+              .filter((r) => !isDemoLabRecordId(r.id));
+            if (rescuedLab.length > 0) {
+              console.info(
+                `[Supabase Auto-Rescue] Berhasil menyelamatkan ${rescuedLab.length} dokumen Cek Lab dari proyek lama, menyalin ke proyek baru...`
+              );
+              void seedLabRecordsToSupabase(rescuedLab).catch(() => {});
+              return { data: rescuedLab };
+            }
+          }
+        } catch (rescueErr) {
+          console.warn('[Supabase Auto-Rescue] Gagal mengambil Cek Lab dari proyek lama:', rescueErr);
+        }
+      }
+      return { data: [], isEmpty: true };
+    }
     return { data: mapped };
   } catch (err: any) {
     return { data: null, error: err?.message || String(err) };
@@ -10965,7 +11016,7 @@ export function subscribeLabRecordsRealtime(
   onUpdate: (record: LabTestRecord) => void,
   onDelete: (id: string) => void
 ): RealtimeChannel | null {
-  if (isDemoMode() || REALTIME_LITE_MODE) return null;
+  if (isDemoMode()) return null;
   const client = getSupabaseClient();
   if (!client) return null;
 

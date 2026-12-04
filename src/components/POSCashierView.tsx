@@ -180,6 +180,13 @@ interface POSCashierViewProps {
     isDemo?: boolean;
     error?: string;
   }>;
+  onSyncLabRecordsSupabase?: () => Promise<{
+    success: boolean;
+    count?: number;
+    needsTableSetup?: boolean;
+    isDemo?: boolean;
+    error?: string;
+  }>;
 }
 
 export const POSCashierView: React.FC<POSCashierViewProps> = ({
@@ -211,7 +218,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   salesDiscounts = [],
   prescriptions = [],
   onSelectPrescriptionFromQueue,
-  onSyncPrescriptionsSupabase
+  onSyncPrescriptionsSupabase,
+  onSyncLabRecordsSupabase
 }) => {
   const { pharmacyProfile } = useFacilityProfiles();
   const [posJalur, setPosJalur] = useState<'REGULER' | 'KLINIK' | 'MITRA'>('REGULER');
@@ -622,7 +630,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               item.id === targetCartItemId ||
               (item.name &&
                 item.name.toLowerCase().includes('biaya cek lab') &&
-                (!item.id.startsWith('LAB-FEE-') || item.id === targetCartItemId))
+                (!item.id.startsWith('LAB-FEE-') ? trx.date === rec.date : item.id === targetCartItemId))
           );
           if (hasLabFeeItem) return true;
         }
@@ -631,23 +639,46 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     };
   }, [transactions]);
 
+  const lastSilentLabSyncAtRef = useRef<number>(0);
+  const triggerSilentLabSync = () => {
+    if (!onSyncLabRecordsSupabase || isDemoSandbox || isDemoMode()) return;
+    const now = Date.now();
+    if (now - lastSilentLabSyncAtRef.current < 8000) return;
+    lastSilentLabSyncAtRef.current = now;
+    void onSyncLabRecordsSupabase().catch(() => {});
+  };
+
+  useEffect(() => {
+    triggerSilentLabSync();
+  }, [activePrescription?.id]);
+
+  // All unpaid lab test records (ordered newest first)
+  const allUnpaidLabRecords = useMemo(() => {
+    if (!labRecords || labRecords.length === 0) return [];
+    return labRecords.filter((rec) => !isLabRecordPaidInPOS(rec));
+  }, [labRecords, isLabRecordPaidInPOS]);
+
   // Match only UNPAID lab test records for the currently selected customer / patient
   const matchingCustomerLabRecords = useMemo(() => {
-    if (!labRecords || labRecords.length === 0 || !customer) return [];
+    if (!allUnpaidLabRecords || allUnpaidLabRecords.length === 0) return [];
     const q = customer.trim().toLowerCase();
-    if (!q || q === 'pelanggan umum' || q === 'reguler') return [];
+    const rmTarget = (selectedCustomerRmId || '').trim().toLowerCase();
+    if ((!q || q === 'pelanggan umum' || q === 'reguler') && !rmTarget) return [];
 
-    return labRecords.filter((rec) => {
+    return allUnpaidLabRecords.filter((rec) => {
       const pName = (rec.patientName || '').trim().toLowerCase();
       const rm = (rec.rmId || '').trim().toLowerCase();
+      if (rm && rmTarget && rm === rmTarget) return true;
+      if (!q || q === 'pelanggan umum' || q === 'reguler') return false;
       const matchesCustomer =
-        pName === q || (rm && rm === q) || pName.includes(q) || (rm && q.includes(rm));
-      if (!matchesCustomer) return false;
-
-      // Hanya tampilkan jika belum pernah dilakukan pembayaran di POS Kasir
-      return !isLabRecordPaidInPOS(rec);
+        pName === q ||
+        (rm && rm === q) ||
+        (pName && pName.includes(q)) ||
+        (pName && q.length >= 3 && q.includes(pName)) ||
+        (rm && q.includes(rm));
+      return Boolean(matchesCustomer);
     });
-  }, [labRecords, customer, isLabRecordPaidInPOS]);
+  }, [allUnpaidLabRecords, customer, selectedCustomerRmId]);
 
   const [pluInput, setPluInput] = useState('');
   const deferredPluInput = useDeferredValue(pluInput);
@@ -716,6 +747,67 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     );
   }, [cart, matchingCustomerLabRecords]);
 
+  const buildLabCartItemFromRecord = (rec: LabTestRecord): CartItem => {
+    const feeAmount =
+      rec.cost && rec.cost > 0
+        ? rec.cost
+        : rec.items.reduce((s, it) => s + (Number(it.price) || 0), 0) || 50000;
+
+    const consumedMap = new Map<string, LabConsumedProduct>();
+    rec.items.forEach((it) => {
+      if (!it.productId) return;
+      const itemQty = Math.max(1, Number(it.productQty) || 1);
+      const med = medicines.find((m) => m.id === it.productId);
+      const existing = consumedMap.get(it.productId);
+      if (existing) {
+        existing.qty += itemQty;
+      } else {
+        consumedMap.set(it.productId, {
+          medicineId: it.productId,
+          medicineName: it.productName || med?.name || 'Produk Lab',
+          qty: itemQty,
+          unit: it.productUnit || med?.satuanKecil || med?.unit || 'Pcs',
+          unitPrice:
+            it.productUnitPrice !== undefined && it.productUnitPrice > 0
+              ? it.productUnitPrice
+              : Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0,
+          hpp: resolveMedicineItemUnitHpp(
+            med,
+            it.productUnit || med?.satuanKecil || med?.unit || 'Pcs',
+            0
+          )
+        });
+      }
+    });
+    const labConsumedProducts = Array.from(consumedMap.values());
+    const totalLabHpp = labConsumedProducts.reduce(
+      (sum, lp) => sum + (Number(lp.hpp) || 0) * (Number(lp.qty) || 0),
+      0
+    );
+
+    const paramSummary = rec.items
+      .map((i) => i.parameter)
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(', ');
+    const itemName = `Biaya Cek Lab: ${paramSummary || 'Pemeriksaan POCT'}${
+      rec.items.length > 3 ? '...' : ''
+    } (${rec.patientName})`;
+
+    return {
+      id: `LAB-FEE-${rec.id}`,
+      name: itemName,
+      qty: 1,
+      unit: 'Pemeriksaan',
+      tuslah: 0,
+      price: feeAmount,
+      discount: 0,
+      subtotal: feeAmount,
+      hpp: totalLabHpp,
+      labConsumedProducts: labConsumedProducts.length > 0 ? labConsumedProducts : undefined
+    };
+  };
+
   const handleAddLabFeeToCart = () => {
     if (matchingCustomerLabRecords.length === 0) {
       return;
@@ -729,68 +821,25 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       return;
     }
 
-    const newLabCartItems: CartItem[] = unpaidNotInCart.map((rec) => {
-      const feeAmount =
-        rec.cost && rec.cost > 0
-          ? rec.cost
-          : rec.items.reduce((s, it) => s + (Number(it.price) || 0), 0) || 50000;
-
-      const consumedMap = new Map<string, LabConsumedProduct>();
-      rec.items.forEach((it) => {
-        if (!it.productId) return;
-        const itemQty = Math.max(1, Number(it.productQty) || 1);
-        const med = medicines.find((m) => m.id === it.productId);
-        const existing = consumedMap.get(it.productId);
-        if (existing) {
-          existing.qty += itemQty;
-        } else {
-          consumedMap.set(it.productId, {
-            medicineId: it.productId,
-            medicineName: it.productName || med?.name || 'Produk Lab',
-            qty: itemQty,
-            unit: it.productUnit || med?.satuanKecil || med?.unit || 'Pcs',
-            unitPrice:
-              it.productUnitPrice !== undefined && it.productUnitPrice > 0
-                ? it.productUnitPrice
-                : Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0,
-            hpp: resolveMedicineItemUnitHpp(
-              med,
-              it.productUnit || med?.satuanKecil || med?.unit || 'Pcs',
-              0
-            )
-          });
-        }
-      });
-      const labConsumedProducts = Array.from(consumedMap.values());
-      const totalLabHpp = labConsumedProducts.reduce(
-        (sum, lp) => sum + (Number(lp.hpp) || 0) * (Number(lp.qty) || 0),
-        0
-      );
-
-      const paramSummary = rec.items
-        .map((i) => i.parameter)
-        .filter(Boolean)
-        .slice(0, 3)
-        .join(', ');
-      const itemName = `Biaya Cek Lab: ${paramSummary || 'Pemeriksaan POCT'}${
-        rec.items.length > 3 ? '...' : ''
-      } (${rec.patientName})`;
-
-      return {
-        id: `LAB-FEE-${rec.id}`,
-        name: itemName,
-        qty: 1,
-        unit: 'Pemeriksaan',
-        tuslah: 0,
-        price: feeAmount,
-        discount: 0,
-        subtotal: feeAmount,
-        hpp: totalLabHpp,
-        labConsumedProducts: labConsumedProducts.length > 0 ? labConsumedProducts : undefined
-      };
-    });
-
+    const newLabCartItems: CartItem[] = unpaidNotInCart.map(buildLabCartItemFromRecord);
     setCart((prev) => [...prev, ...newLabCartItems]);
+  };
+
+  const handleQuickPickUnpaidLabRecord = (rec: LabTestRecord) => {
+    if (rec.patientName) {
+      setCustomer(rec.patientName);
+    }
+    if (rec.rmId) {
+      setSelectedCustomerRmId(rec.rmId);
+    }
+    if (rec.doctorName && doctors.some((d) => d.name === rec.doctorName)) {
+      setDoctor(rec.doctorName);
+    }
+    setShowCustomerDropdown(false);
+    setCart((prev) => {
+      if (prev.some((c) => c.id === `LAB-FEE-${rec.id}`)) return prev;
+      return [...prev, buildLabCartItemFromRecord(rec)];
+    });
   };
 
   const posPaymentMethods = useMemo(
@@ -887,12 +936,40 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           if (localMatches.length >= 25 && remoteCustomerPatients.length === 0) break;
         }
       }
-      if (remoteCustomerPatients.length === 0) {
+      const labWalkInMatches: Patient[] = [];
+      for (const rec of labRecords) {
+        const pName = (rec.patientName || '').trim();
+        const rm = (rec.rmId || '').trim();
+        if (!pName) continue;
+        if (pName.toLowerCase().includes(q) || rm.toLowerCase().includes(q)) {
+          const alreadyExists =
+            localMatches.some((p) => p.name.toLowerCase() === pName.toLowerCase()) ||
+            remoteCustomerPatients.some((p) => p.name.toLowerCase() === pName.toLowerCase()) ||
+            labWalkInMatches.some((p) => p.name.toLowerCase() === pName.toLowerCase());
+          if (!alreadyExists) {
+            labWalkInMatches.push({
+              id: rm || `LAB-PT-${rec.id}`,
+              noRm: rm || undefined,
+              nik: '-',
+              name: pName,
+              age: 30,
+              gender: 'Laki-laki',
+              birthDate: rec.date || '-',
+              phone: '-',
+              address: 'Pasien Pemeriksaan Cek Lab',
+              allergy: 'Tidak Ada',
+              category: 'Pasien Umum',
+              registrationDate: rec.date || '-'
+            });
+          }
+        }
+      }
+      if (remoteCustomerPatients.length === 0 && labWalkInMatches.length === 0) {
         return localMatches.slice(0, 25);
       }
-      return deduplicatePatients([...remoteCustomerPatients, ...localMatches]).slice(0, 25);
+      return deduplicatePatients([...remoteCustomerPatients, ...localMatches, ...labWalkInMatches]).slice(0, 25);
     }
-  }, [posJalur, customer, mitraList, patients, remoteCustomerPatients]);
+  }, [posJalur, customer, mitraList, patients, remoteCustomerPatients, labRecords]);
 
   // List of medical services corresponding to Submenu Pengaturan Jasa Medis & Fee Layanan
   const availableServices: ResolvedTariffItem[] = useMemo(
@@ -960,6 +1037,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setRxQueueSyncNotice(null);
     setShowPrescriptionQueueModal(true);
     void handleSyncRxQueueFromSupabase(true);
+    triggerSilentLabSync();
   };
 
   const handlePickRxFromQueue = (rx: EPrescription, forceReplace = false) => {
@@ -2712,6 +2790,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   setShowCustomerDropdown(true);
                 }}
                 onFocus={() => {
+                  triggerSilentLabSync();
                   if (customer.trim().length > 0) setShowCustomerDropdown(true);
                 }}
                 className="w-full p-2 border rounded-xl font-bold bg-white text-slate-800"
@@ -2806,7 +2885,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           </div>
         </div>
 
-        {/* Notifikasi Cek Lab Pasien jika ada */}
+        {/* Notifikasi Cek Lab Pasien jika pelanggan sudah dipilih */}
         {matchingCustomerLabRecords.length > 0 && (
           <div className="p-2.5 bg-gradient-to-r from-purple-50 via-purple-50/70 to-indigo-50 border border-purple-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs animate-in fade-in">
             <div className="flex items-center gap-2">
@@ -2838,6 +2917,57 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               <Plus className="w-3.5 h-3.5" />
               <span>{isLabFeeAlreadyInCart ? 'Sudah di Keranjang' : '+ Masukkan ke Keranjang Kasir'}</span>
             </button>
+          </div>
+        )}
+
+        {/* Antrean Cek Lab Belum Dibayar (Muncul otomatis di POS Kasir meskipun nama pasien belum diketik) */}
+        {matchingCustomerLabRecords.length === 0 && allUnpaidLabRecords.length > 0 && posJalur !== 'MITRA' && (
+          <div className="p-2.5 bg-gradient-to-r from-purple-50 via-purple-50/70 to-indigo-50 border border-purple-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs animate-in fade-in">
+            <div className="flex items-center gap-2">
+              <span className="w-7 h-7 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
+                <FlaskConical className="w-4 h-4" />
+              </span>
+              <div>
+                <span className="font-extrabold text-purple-950">
+                  Pemeriksaan Cek Lab Belum Dibayar ({allUnpaidLabRecords.length}):
+                </span>
+                <span className="text-slate-600 ml-1.5 text-[11px]">
+                  Klik pasien untuk langsung memuat ke keranjang kasir
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {allUnpaidLabRecords.slice(0, 4).map((rec) => {
+                const alreadyInCart = cart.some((c) => c.id === `LAB-FEE-${rec.id}`);
+                const feeAmount =
+                  rec.cost && rec.cost > 0
+                    ? rec.cost
+                    : rec.items.reduce((s, it) => s + (Number(it.price) || 0), 0) || 50000;
+                const paramSummary = rec.items
+                  .map((i) => i.parameter)
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .join(', ');
+                return (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    onClick={() => handleQuickPickUnpaidLabRecord(rec)}
+                    className={`px-2.5 py-1 rounded-lg font-extrabold text-[11px] transition shadow-xs flex items-center gap-1 cursor-pointer ${
+                      alreadyInCart
+                        ? 'bg-purple-100 text-purple-800 border border-purple-300'
+                        : 'bg-purple-600 hover:bg-purple-700 text-white'
+                    }`}
+                    title={`${rec.patientName} — ${paramSummary || 'Pemeriksaan Lab'} (Rp ${feeAmount.toLocaleString('id-ID')})`}
+                  >
+                    <Plus className="w-3 h-3 shrink-0" />
+                    <span>
+                      {rec.patientName} ({paramSummary || 'Lab'} · Rp {feeAmount.toLocaleString('id-ID')})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 

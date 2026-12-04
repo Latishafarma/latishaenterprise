@@ -205,7 +205,7 @@ BEGIN
   END LOOP;
 END $$;
 
--- 3. Proteksi Kuota Realtime-Lite (Hanya 5 Tabel Inti di supabase_realtime)
+-- 3. Proteksi Kuota Realtime-Lite (7 Tabel Antrean & Klinis Inti di supabase_realtime)
 DO $$
 DECLARE
   r RECORD;
@@ -213,7 +213,9 @@ DECLARE
   core_tables TEXT[] := ARRAY[
     'pasien',
     'pendaftaran_online',
+    'medical_records',
     'riwayat_skrining_resep',
+    'cek_lab',
     'pesanan_mitra',
     'profil_fasilitas'
   ];

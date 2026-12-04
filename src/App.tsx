@@ -3577,7 +3577,7 @@ export default function App() {
         const localToUpload = localValid.filter((r) => {
           const cleanId = String(r.id).trim();
           if (pendingSyncRmeSet.has(cleanId)) return true;
-          if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
+          if ((!syncedOnceBefore || remoteClean.length === 0) && !remoteIds.has(cleanId)) return true;
           return false;
         });
 
@@ -3996,7 +3996,7 @@ export default function App() {
         const localToUpload = localValid.filter((r) => {
           const cleanId = String(r.id).trim();
           if (pendingSyncLabSet.has(cleanId)) return true;
-          if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
+          if ((!syncedOnceBefore || remoteClean.length === 0) && !remoteIds.has(cleanId)) return true;
           return false;
         });
 
@@ -6559,6 +6559,8 @@ export default function App() {
 
       scheduleWave(400, () => {
         startTransactionsSync();
+        startRmeSync();
+        startLabSync();
         startCashierShiftsSync();
         startPromoDiscountSync();
         startMitraSync();
@@ -6677,6 +6679,10 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const staffStorageKey = getScopedStorageKey('latisha_staff');
     const rolePermStorageKey = getScopedStorageKey('latisha_role_permissions');
+    const labRecordsStorageKey = getScopedStorageKey('latisha_lab_records');
+    const queueStorageKey = getScopedStorageKey('latisha_queue');
+    const rmeStorageKey = getScopedStorageKey('latisha_rme');
+    const prescriptionsStorageKey = getScopedStorageKey('latisha_prescriptions');
 
     const applySyncedStaffList = (parsed: unknown) => {
       if (!Array.isArray(parsed) || parsed.length === 0) return;
@@ -6697,6 +6703,46 @@ export default function App() {
           const parsed = JSON.parse(e.newValue);
           if (parsed && typeof parsed === 'object') {
             setRolePermissions(normalizeRolePermissionsMap(parsed));
+          }
+        } catch {}
+      } else if (e.key === labRecordsStorageKey && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            const deletedLabSet = getDeletedIdsSet('lab_records');
+            const validLab = parsed.filter(
+              (r: LabTestRecord) => r?.id && !deletedLabSet.has(String(r.id).trim())
+            );
+            setLabRecords(validLab);
+          }
+        } catch {}
+      } else if (e.key === queueStorageKey && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            setQueue(parsed);
+          }
+        } catch {}
+      } else if (e.key === rmeStorageKey && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            const deletedRmeSet = getDeletedIdsSet('rme_records');
+            const validRme = parsed.filter(
+              (r: RMERecord) => r?.id && !deletedRmeSet.has(String(r.id).trim())
+            );
+            setRmeRecords(validRme);
+          }
+        } catch {}
+      } else if (e.key === prescriptionsStorageKey && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            const deletedRxSet = getDeletedIdsSet('prescriptions');
+            const validRx = parsed.filter(
+              (p: EPrescription) => p?.id && !deletedRxSet.has(String(p.id).trim())
+            );
+            setPrescriptions(validRx);
           }
         } catch {}
       }
@@ -8230,11 +8276,16 @@ export default function App() {
     return bulkDelRes;
   };
 
-  // Handler: Update Patient in Queue (e.g. vital signs, complaint from Doctor SOAP Workspace)
+  // Handler: Update Patient in Queue (e.g. vital signs, complaint, RME draft from Doctor SOAP Workspace)
   const handleUpdateQueuePatient = (nomor: string, updatedData: Partial<PatientQueue>) => {
-    setQueue((prev) =>
-      prev.map((q) => (q.nomor === nomor ? { ...q, ...updatedData } : q))
-    );
+    const nowIso = updatedData.updatedAtIso || new Date().toISOString();
+    setQueue((prev) => {
+      const nextQueue = prev.map((q) =>
+        q.nomor === nomor ? { ...q, ...updatedData, updatedAtIso: nowIso } : q
+      );
+      flushQueueToCloudNow(nextQueue);
+      return nextQueue;
+    });
     addAuditLog('Antrean Pasien', `Data pemeriksaan antrean #${nomor} diperbarui oleh Dokter.`);
   };
 
@@ -15304,7 +15355,7 @@ export default function App() {
     const localToUpload = localValid.filter((r) => {
       const cleanId = String(r.id).trim();
       if (pendingSyncSet.has(cleanId)) return true;
-      if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
+      if ((!syncedOnceBefore || remoteClean.length === 0) && !remoteIds.has(cleanId)) return true;
       return false;
     });
 
@@ -16162,7 +16213,7 @@ export default function App() {
     const localToUpload = localValid.filter((r) => {
       const cleanId = String(r.id).trim();
       if (pendingSyncSet.has(cleanId)) return true;
-      if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
+      if ((!syncedOnceBefore || remoteClean.length === 0) && !remoteIds.has(cleanId)) return true;
       return false;
     });
 
@@ -18098,6 +18149,7 @@ export default function App() {
     disposalHistory: handleSyncDisposalHistorySupabase,
     rme: () => handleSyncRmeSupabase({ silentAudit: true }),
     labRecords: handleSyncLabRecordsSupabase,
+    prescriptions: handleSyncPrescriptionsSupabase,
     morbidity: handleSyncMorbiditySupabase,
     mitra: handleSyncMitraSupabase,
     promoDiscount: handleSyncPromoDiscountSupabase,
@@ -18139,6 +18191,7 @@ export default function App() {
     disposalHistory: handleSyncDisposalHistorySupabase,
     rme: () => handleSyncRmeSupabase({ silentAudit: true }),
     labRecords: handleSyncLabRecordsSupabase,
+    prescriptions: handleSyncPrescriptionsSupabase,
     morbidity: handleSyncMorbiditySupabase,
     mitra: handleSyncMitraSupabase,
     promoDiscount: handleSyncPromoDiscountSupabase,
@@ -18209,10 +18262,10 @@ export default function App() {
         case 'fo-checkin':
         case 'fo-pasien':
         case 'fo-online':
-          return ['patientsFrontOffice', 'facilityProfiles', 'schedules', 'staff', 'rme'];
+          return ['patientsFrontOffice', 'facilityProfiles', 'schedules', 'staff', 'rme', 'labRecords'];
         case 'pos-kasir':
         case 'pos-resep':
-          return ['medicines', 'promoDiscount', 'feeConfig', 'patientsFrontOffice', 'facilityProfiles', 'suppliersAndShifts'];
+          return ['medicines', 'promoDiscount', 'feeConfig', 'patientsFrontOffice', 'facilityProfiles', 'suppliersAndShifts', 'labRecords', 'prescriptions'];
         case 'pos-riwayat':
         case 'pos-mitra-orders':
         case 'pos-order-mitra':
@@ -18243,11 +18296,12 @@ export default function App() {
           return ['transactions', 'feeConfig', 'feeLedger', 'schedules', 'attendance', 'staff'];
         case 'rme-dokter':
         case 'rme-riwayat':
-          return ['rme', 'medicines', 'patientsFrontOffice', 'facilityProfiles', 'staff'];
+          return ['rme', 'labRecords', 'medicines', 'patientsFrontOffice', 'facilityProfiles', 'staff'];
+        case 'rme-cek-lab':
         case 'rme-lab':
           return ['labRecords', 'medicines', 'patientsFrontOffice'];
         case 'rme-laporan':
-          return ['rme', 'morbidity', 'patientsFrontOffice'];
+          return ['rme', 'labRecords', 'morbidity', 'patientsFrontOffice'];
         case 'rme-jadwal':
           return ['schedules', 'staff', 'attendance'];
         case 'setup-mitra':
@@ -18318,7 +18372,27 @@ export default function App() {
     }
     const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
     runSilentDomainSync(domains, 180000);
+    if (!isMobileMode && (activeTab === 'pos-kasir' || activeTab === 'rme-cek-lab' || activeTab === 'rme-dokter')) {
+      runSilentDomainSync(['labRecords', 'prescriptions', 'facilityProfiles', 'rme'], 4000);
+    }
   }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
+
+  // Lightweight fallback sync for Ruang Periksa Dokter & Antrean Front Office when tab is actively visible (only reads 3-row profil_fasilitas < 2KB)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isMobileMode) return;
+    if (activeTab !== 'rme-dokter' && activeTab !== 'fo-antrean' && activeTab !== 'pos-resep' && activeTab !== 'pos-kasir') {
+      return;
+    }
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      if (activeTab === 'rme-dokter' || activeTab === 'fo-antrean') {
+        runSilentDomainSync(['facilityProfiles', 'labRecords'], 10000);
+      } else if (activeTab === 'pos-kasir' || activeTab === 'pos-resep') {
+        runSilentDomainSync(['labRecords', 'prescriptions'], 12000);
+      }
+    }, 12000);
+    return () => window.clearInterval(intervalId);
+  }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, runSilentDomainSync]);
 
   // Silently re-sync active feature data when returning to the browser tab/window (cooldown 5 menit) atau segera saat koneksi internet pulih ('online')
   useEffect(() => {
@@ -20435,6 +20509,7 @@ export default function App() {
                   prescriptions={prescriptions}
                   onSelectPrescriptionFromQueue={handleSelectPrescriptionForPOS}
                   onSyncPrescriptionsSupabase={handleSyncPrescriptionsSupabase}
+                  onSyncLabRecordsSupabase={handleSyncLabRecordsSupabase}
                 />
               )}
 

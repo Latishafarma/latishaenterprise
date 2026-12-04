@@ -237,6 +237,25 @@ export interface VitalSign {
   respirasi?: number; // x/menit
 }
 
+export interface QueueRMEDraftSnapshot {
+  draftKey: string;
+  draftRmeId: string;
+  queueNomor: string;
+  rmId: string;
+  patientName: string;
+  soapS: string;
+  soapO: string;
+  soapA: string;
+  soapP: string;
+  selectedIcds: ICD10Item[];
+  presItems: PrescriptionItem[];
+  editedVital: VitalSign;
+  editedComplaint: string;
+  selectedStaffIds: string[];
+  savedAtLabel: string;
+  updatedAtIso: string;
+}
+
 export interface PatientQueue {
   nomor: string; // A-001, A-002
   rmId: string;
@@ -251,6 +270,8 @@ export interface PatientQueue {
   checkinTime: string;
   checkinDate?: string; // YYYY-MM-DD local date of check-in
   checkedInAtIso?: string; // ISO timestamp of check-in
+  updatedAtIso?: string; // ISO timestamp of last clinical / vital / RME draft save
+  rmeDraft?: QueueRMEDraftSnapshot; // Cross-device saved RME draft snapshot from Ruang Periksa Dokter
   source: 'Pendaftaran Langsung (Walk-in)' | 'Pendaftaran Online';
   complaint: string;
   serviceType: string;

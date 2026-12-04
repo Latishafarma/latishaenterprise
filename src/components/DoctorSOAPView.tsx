@@ -280,19 +280,59 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     setTimeout(() => setCopiedIcdSchema(false), 2500);
   };
 
+  const lastAppliedCloudTsRef = useRef<Record<string, string>>({});
+
   const handleSaveVitalChanges = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!currentPatient) return;
 
+    const key = getDoctorDraftKey(currentPatient);
+    const nowIso = new Date().toISOString();
+    const savedAtLabel = new Date().toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+    const existingDraft = rmeDraftsMap[key] || currentPatient.rmeDraft;
+    const draftRmeId = existingDraft?.draftRmeId || `RME-${Date.now().toString().slice(-6)}`;
+
+    const nextDraft: DoctorRMEDraft = {
+      draftKey: key,
+      draftRmeId,
+      queueNomor: currentPatient.nomor,
+      rmId: currentPatient.rmId,
+      patientName: currentPatient.name,
+      soapS,
+      soapO,
+      soapA,
+      soapP,
+      selectedIcds,
+      presItems,
+      editedVital,
+      editedComplaint,
+      selectedStaffIds,
+      savedAtLabel,
+      updatedAtIso: nowIso
+    };
+
+    lastAppliedCloudTsRef.current[key] = nowIso;
+    const nextMap = {
+      ...rmeDraftsMap,
+      [key]: nextDraft
+    };
+    setRmeDraftsMap(nextMap);
+    saveDoctorRmeDrafts(nextMap);
+
     if (onUpdateQueuePatient) {
       onUpdateQueuePatient(currentPatient.nomor, {
         vital: editedVital,
-        complaint: editedComplaint
+        complaint: editedComplaint,
+        updatedAtIso: nowIso,
+        rmeDraft: nextDraft
       });
     }
 
     setIsEditingVital(false);
-    setSaveVitalToast(`Tanda-tanda vital ${currentPatient.name} berhasil diperbarui!`);
+    setSaveVitalToast(`Tanda-tanda vital ${currentPatient.name} berhasil disimpan & disinkronkan!`);
     setTimeout(() => setSaveVitalToast(null), 3000);
   };
 
@@ -383,30 +423,67 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   const [showRacikanModal, setShowRacikanModal] = useState(false);
   const [editingRacikanIdx, setEditingRacikanIdx] = useState<number | null>(null);
 
-  // Restore saved RME draft or reset to fresh blank form whenever active queue patient changes
+  const activeLoadedNomorRef = useRef<string>('');
+
+  // Restore saved RME draft or apply incoming cloud RME draft/vital update from another computer/account
   useEffect(() => {
     if (!currentPatient) return;
     const key = getDoctorDraftKey(currentPatient);
-    const savedDraft = loadDoctorRmeDrafts()[key];
+    const isSwitchingPatient = activeLoadedNomorRef.current !== currentPatient.nomor;
+    const localDraft = loadDoctorRmeDrafts()[key];
+    const remoteDraft = currentPatient.rmeDraft;
 
-    if (savedDraft) {
-      const draftTd = savedDraft.editedVital?.td ?? currentPatient.vital.td ?? '';
+    // Pick whichever draft snapshot is newer (cloud vs local storage)
+    const winningDraft: DoctorRMEDraft | undefined =
+      remoteDraft && localDraft
+        ? (remoteDraft.updatedAtIso || '') >= (localDraft.updatedAtIso || '')
+          ? remoteDraft
+          : localDraft
+        : remoteDraft || localDraft;
+
+    const incomingCloudTs =
+      remoteDraft?.updatedAtIso ||
+      currentPatient.updatedAtIso ||
+      winningDraft?.updatedAtIso ||
+      '';
+    const lastAppliedTs = lastAppliedCloudTsRef.current[key] || '';
+    const hasNewerCloudUpdate = Boolean(incomingCloudTs && incomingCloudTs > lastAppliedTs);
+
+    if (!isSwitchingPatient && !hasNewerCloudUpdate) {
+      return;
+    }
+
+    activeLoadedNomorRef.current = currentPatient.nomor;
+    if (incomingCloudTs) {
+      lastAppliedCloudTsRef.current[key] = incomingCloudTs;
+    }
+
+    if (winningDraft) {
+      const draftTd = winningDraft.editedVital?.td ?? currentPatient.vital.td ?? '';
       setEditedVital({
         td: draftTd === '-' ? '' : draftTd,
-        suhu: savedDraft.editedVital?.suhu ?? currentPatient.vital.suhu ?? 0,
-        nadi: savedDraft.editedVital?.nadi ?? currentPatient.vital.nadi ?? 0,
-        spo2: savedDraft.editedVital?.spo2 ?? currentPatient.vital.spo2 ?? 0,
-        bb: savedDraft.editedVital?.bb ?? currentPatient.vital.bb,
-        tb: savedDraft.editedVital?.tb ?? currentPatient.vital.tb
+        suhu: winningDraft.editedVital?.suhu ?? currentPatient.vital.suhu ?? 0,
+        nadi: winningDraft.editedVital?.nadi ?? currentPatient.vital.nadi ?? 0,
+        spo2: winningDraft.editedVital?.spo2 ?? currentPatient.vital.spo2 ?? 0,
+        bb: winningDraft.editedVital?.bb ?? currentPatient.vital.bb,
+        tb: winningDraft.editedVital?.tb ?? currentPatient.vital.tb
       });
-      setEditedComplaint(savedDraft.editedComplaint ?? currentPatient.complaint ?? '');
-      setSoapS(savedDraft.soapS || '');
-      setSoapO(savedDraft.soapO || '');
-      setSoapA(savedDraft.soapA || '');
-      setSoapP(savedDraft.soapP || '');
-      setSelectedIcds(Array.isArray(savedDraft.selectedIcds) ? savedDraft.selectedIcds : []);
-      setPresItems(Array.isArray(savedDraft.presItems) ? savedDraft.presItems : []);
-      setSelectedStaffIds(Array.isArray(savedDraft.selectedStaffIds) ? savedDraft.selectedStaffIds : []);
+      setEditedComplaint(winningDraft.editedComplaint ?? currentPatient.complaint ?? '');
+      setSoapS(winningDraft.soapS || '');
+      setSoapO(winningDraft.soapO || '');
+      setSoapA(winningDraft.soapA || '');
+      setSoapP(winningDraft.soapP || '');
+      setSelectedIcds(Array.isArray(winningDraft.selectedIcds) ? winningDraft.selectedIcds : []);
+      setPresItems(Array.isArray(winningDraft.presItems) ? winningDraft.presItems : []);
+      setSelectedStaffIds(
+        Array.isArray(winningDraft.selectedStaffIds) ? winningDraft.selectedStaffIds : []
+      );
+      setRmeDraftsMap((prev) => {
+        if (prev[key]?.updatedAtIso === winningDraft.updatedAtIso) return prev;
+        const next = { ...prev, [key]: winningDraft };
+        saveDoctorRmeDrafts(next);
+        return next;
+      });
     } else {
       const initialTd = currentPatient.vital.td ?? '';
       setEditedVital({
@@ -418,21 +495,36 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
         tb: currentPatient.vital.tb
       });
       setEditedComplaint(currentPatient.complaint || '');
-      setSoapS('');
-      setSoapO('');
-      setSoapA('');
-      setSoapP('');
-      setSelectedIcds([]);
-      setPresItems([]);
-      setSelectedStaffIds([]);
+      if (isSwitchingPatient) {
+        setSoapS('');
+        setSoapO('');
+        setSoapA('');
+        setSoapP('');
+        setSelectedIcds([]);
+        setPresItems([]);
+        setSelectedStaffIds([]);
+      }
     }
 
-    setIcdSearch('');
-    setMedSearch('');
-    setShowIcdDropdown(false);
-    setShowMedDropdown(false);
-    setIsEditingVital(false);
-  }, [currentPatient?.nomor]);
+    if (isSwitchingPatient) {
+      setIcdSearch('');
+      setMedSearch('');
+      setShowIcdDropdown(false);
+      setShowMedDropdown(false);
+      setIsEditingVital(false);
+    }
+  }, [
+    currentPatient?.nomor,
+    currentPatient?.updatedAtIso,
+    currentPatient?.rmeDraft?.updatedAtIso,
+    currentPatient?.complaint,
+    currentPatient?.vital?.td,
+    currentPatient?.vital?.suhu,
+    currentPatient?.vital?.nadi,
+    currentPatient?.vital?.spo2,
+    currentPatient?.vital?.bb,
+    currentPatient?.vital?.tb
+  ]);
 
   // Resolve full master Patient record for current queue patient
   const matchedPatient = useMemo(() => {
@@ -690,7 +782,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     }, 5500);
   };
 
-  // Tombol 1: SIMPAN RME (Simpan data sementara agar dapat dilakukan penginputan ulang di Ruang Periksa Dokter)
+  // Tombol 1: SIMPAN RME (Simpan data sementara & sinkronkan otomatis ke komputer/akun lain saat tombol diklik)
   const handleSaveTemporaryRME = () => {
     if (!currentPatient) {
       showRmeToast('warning', 'Pilih pasien dari antrean terlebih dahulu!');
@@ -698,11 +790,12 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     }
 
     const key = getDoctorDraftKey(currentPatient);
+    const nowIso = new Date().toISOString();
     const savedAtLabel = new Date().toLocaleTimeString('id-ID', {
       hour: '2-digit',
       minute: '2-digit'
     });
-    const existingDraft = rmeDraftsMap[key];
+    const existingDraft = rmeDraftsMap[key] || currentPatient.rmeDraft;
     const draftRmeId = existingDraft?.draftRmeId || `RME-${Date.now().toString().slice(-6)}`;
 
     const nextDraft: DoctorRMEDraft = {
@@ -721,27 +814,31 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       editedComplaint,
       selectedStaffIds,
       savedAtLabel,
-      updatedAtIso: new Date().toISOString()
+      updatedAtIso: nowIso
     };
 
+    lastAppliedCloudTsRef.current[key] = nowIso;
     const nextMap = {
       ...rmeDraftsMap,
       [key]: nextDraft
     };
     setRmeDraftsMap(nextMap);
     saveDoctorRmeDrafts(nextMap);
+    setIsEditingVital(false);
 
     if (onUpdateQueuePatient) {
       onUpdateQueuePatient(currentPatient.nomor, {
         vital: editedVital,
         complaint: editedComplaint,
-        status: 'Diperiksa'
+        status: 'Diperiksa',
+        updatedAtIso: nowIso,
+        rmeDraft: nextDraft
       });
     }
 
     showRmeToast(
       'draft',
-      `Data sementara RME ${currentPatient.name} (${currentPatient.nomor}) tersimpan pukul ${savedAtLabel}. Anda dapat melanjutkan pengisian kapan saja di Ruang Periksa Dokter.`
+      `Data RME ${currentPatient.name} (${currentPatient.nomor}) tersimpan pukul ${savedAtLabel} & otomatis tersinkron ke perangkat/akun lain.`
     );
   };
 

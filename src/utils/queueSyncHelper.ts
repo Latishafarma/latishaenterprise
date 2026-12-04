@@ -194,22 +194,47 @@ function mergeSameQueueItem(
   const localRank = getStatusRank(localItem.status);
   const remoteRank = getStatusRank(remoteItem.status);
 
-  const primary =
-    remoteRank > localRank
-      ? remoteItem
-      : localRank > remoteRank
-      ? localItem
-      : preferRemoteOnTie
-      ? remoteItem
-      : localItem;
+  const localTs = localItem.updatedAtIso || localItem.rmeDraft?.updatedAtIso || '';
+  const remoteTs = remoteItem.updatedAtIso || remoteItem.rmeDraft?.updatedAtIso || '';
+
+  const preferRemoteByTs =
+    remoteTs && localTs
+      ? remoteTs >= localTs
+      : remoteTs
+      ? true
+      : localTs
+      ? false
+      : preferRemoteOnTie;
+
+  const primary = preferRemoteByTs ? remoteItem : localItem;
   const secondary = primary === remoteItem ? localItem : remoteItem;
+
+  const winningStatus =
+    remoteRank > localRank
+      ? remoteItem.status
+      : localRank > remoteRank
+      ? localItem.status
+      : primary.status;
+
+  const localDraftTs = localItem.rmeDraft?.updatedAtIso || '';
+  const remoteDraftTs = remoteItem.rmeDraft?.updatedAtIso || '';
+  const winningDraft =
+    remoteDraftTs && localDraftTs
+      ? remoteDraftTs >= localDraftTs
+        ? remoteItem.rmeDraft
+        : localItem.rmeDraft
+      : remoteItem.rmeDraft || localItem.rmeDraft;
 
   return {
     ...secondary,
     ...primary,
+    status: winningStatus,
     checkinDate: primary.checkinDate || secondary.checkinDate,
     checkedInAtIso: primary.checkedInAtIso || secondary.checkedInAtIso,
-    vital: primary.vital || secondary.vital
+    updatedAtIso: [localTs, remoteTs].filter(Boolean).sort().pop() || undefined,
+    vital: primary.vital || secondary.vital,
+    complaint: primary.complaint ?? secondary.complaint,
+    rmeDraft: winningDraft
   };
 }
 

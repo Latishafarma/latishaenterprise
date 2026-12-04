@@ -292,9 +292,25 @@ export function setClearAllPending(domain: SyncRegistryDomain, pending: boolean)
   } catch {}
 }
 
+function getCurrentSupabaseSyncProjectToken(): string {
+  try {
+    const rawUrl =
+      typeof window !== 'undefined'
+        ? (window.localStorage.getItem('latisha_supabase_url') || '').trim().toLowerCase()
+        : '';
+    const activeUrl =
+      !rawUrl || rawUrl.includes('aolhizbzrggatxizvenj.supabase.co')
+        ? 'https://zgkixxyyhcpquuhxswme.supabase.co'
+        : rawUrl.replace(/\/+$/, '');
+    return `synced::${activeUrl}`;
+  } catch {
+    return 'synced::https://zgkixxyyhcpquuhxswme.supabase.co';
+  }
+}
+
 export function hasCompletedInitialCloudSync(domain: SyncRegistryDomain): boolean {
   try {
-    return demoGetItem(STORAGE_KEYS[domain].syncedOnce) === 'true';
+    return demoGetItem(STORAGE_KEYS[domain].syncedOnce) === getCurrentSupabaseSyncProjectToken();
   } catch {
     return false;
   }
@@ -302,7 +318,7 @@ export function hasCompletedInitialCloudSync(domain: SyncRegistryDomain): boolea
 
 export function markInitialCloudSyncCompleted(domain: SyncRegistryDomain): void {
   try {
-    demoSetItem(STORAGE_KEYS[domain].syncedOnce, 'true');
+    demoSetItem(STORAGE_KEYS[domain].syncedOnce, getCurrentSupabaseSyncProjectToken());
   } catch {}
 }
 
