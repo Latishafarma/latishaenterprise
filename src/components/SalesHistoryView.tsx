@@ -54,6 +54,8 @@ import {
   formatInvoicePaymentLabel
 } from '../utils/paymentMethodHelper';
 import { openPrintWindow } from '../utils/printHelper';
+import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
+import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
 import { PaginationControls } from './PaginationControls';
 import {
   summarizeTransactionForDocument,
@@ -490,22 +492,42 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     nextType: 'REGULER' | 'KLINIK' | 'MITRA'
   ) => {
     if (trx.type === nextType) return;
-    const updated: Transaction = {
-      ...trx,
-      type: nextType,
-      doctorName:
-        nextType === 'KLINIK'
-          ? trx.doctorName
-          : trx.doctorName === 'Internal'
-          ? undefined
-          : trx.doctorName
-    };
-    onUpdateTransaction(updated);
+    const windowCheck = evaluate24HourEditWindow({ date: trx.date, id: trx.id });
     const labelMap = { REGULER: 'Reguler', KLINIK: 'Klinik / Resep', MITRA: 'Mitra' };
-    setSyncToast({
-      type: 'success',
-      message: `Jalur transaksi #${trx.id} berhasil diubah ke ${labelMap[nextType]} dan disinkronkan ke Supabase.`
-    });
+    const executeJalurChange = (approval?: ApjApprovalResult) => {
+      const updated: Transaction = {
+        ...trx,
+        type: nextType,
+        doctorName:
+          nextType === 'KLINIK'
+            ? trx.doctorName
+            : trx.doctorName === 'Internal'
+            ? undefined
+            : trx.doctorName
+      };
+      onUpdateTransaction(updated);
+      const apjNote = approval
+        ? ` (Disetujui APJ/Owner: ${approval.approverName})`
+        : '';
+      setSyncToast({
+        type: 'success',
+        message: `Jalur transaksi #${trx.id} berhasil diubah ke ${labelMap[nextType]}${apjNote} dan disinkronkan ke Supabase.`
+      });
+    };
+
+    if (windowCheck.isOlderThan24h && !isSuperAdmin) {
+      setPendingApjSalesAction({
+        moduleTitle: 'Edit Jalur Transaksi Penjualan / POS',
+        recordTitle: `Transaksi #${trx.id} (${trx.customerName || 'Reguler'})`,
+        initialInputLabel: windowCheck.initialInputLabel,
+        elapsedLabel: windowCheck.elapsedLabel,
+        defaultReason: `Perubahan jalur transaksi ke ${labelMap[nextType]}`,
+        onExecute: executeJalurChange
+      });
+      return;
+    }
+
+    executeJalurChange();
   };
 
   const pendingFixChangesCount = useMemo(() => {
@@ -581,6 +603,30 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [trxToReturn, setTrxToReturn] = useState<Transaction | null>(null);
   const [returnReason, setReturnReason] = useState('Barang Rusak / Cacat Kemasan');
   const [returnNotes, setReturnNotes] = useState('');
+  const [pendingApjSalesAction, setPendingApjSalesAction] = useState<{
+    moduleTitle: string;
+    recordTitle: string;
+    initialInputLabel: string;
+    elapsedLabel: string;
+    defaultReason: string;
+    onExecute: (approval: ApjApprovalResult) => void;
+  } | null>(null);
+
+  const returnTrxWindow = useMemo(
+    () =>
+      trxToReturn
+        ? evaluate24HourEditWindow({ date: trxToReturn.date, id: trxToReturn.id })
+        : null,
+    [trxToReturn]
+  );
+
+  const cancelTrxWindow = useMemo(
+    () =>
+      trxToCancel
+        ? evaluate24HourEditWindow({ date: trxToCancel.date, id: trxToCancel.id })
+        : null,
+    [trxToCancel]
+  );
 
   useEffect(() => {
     if (selectedTrxForPrint) {
@@ -1409,57 +1455,123 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       return;
     }
     setCancelErrorMsg(null);
+    const targetTrx = trxToCancel;
+    const reasonText = cancelReason.trim();
 
-    const updated: Transaction = {
-      ...trxToCancel,
-      status: 'Dibatalkan',
-      cancelReason
+    const executeCancel = (approval?: ApjApprovalResult) => {
+      const effectiveReason = approval
+        ? `${reasonText} [Otorisasi APJ/Owner: ${approval.approverName}]`
+        : reasonText;
+      const updated: Transaction = {
+        ...targetTrx,
+        status: 'Dibatalkan',
+        cancelReason: effectiveReason
+      };
+
+      onRestockFromCancelOrReturn(targetTrx.items, effectiveReason, targetTrx.id, 'Batal');
+      onUpdateTransaction(updated);
+
+      setTrxToCancel(null);
+      setCancelReason('');
+      setSyncToast({
+        type: 'success',
+        message: `Transaksi #${updated.id} dibatalkan${
+          approval ? ` (Disetujui APJ/Owner: ${approval.approverName})` : ''
+        }, stok dikembalikan & disinkronkan ke Supabase.`
+      });
     };
 
-    // Restock items
-    onRestockFromCancelOrReturn(trxToCancel.items, cancelReason, trxToCancel.id, 'Batal');
-    onUpdateTransaction(updated);
+    if (cancelTrxWindow?.isOlderThan24h && !isSuperAdmin) {
+      setPendingApjSalesAction({
+        moduleTitle: 'Pembatalan Transaksi Penjualan / POS',
+        recordTitle: `Transaksi #${targetTrx.id} (${targetTrx.customerName || 'Reguler'})`,
+        initialInputLabel: cancelTrxWindow.initialInputLabel,
+        elapsedLabel: cancelTrxWindow.elapsedLabel,
+        defaultReason: reasonText,
+        onExecute: executeCancel
+      });
+      return;
+    }
 
-    setTrxToCancel(null);
-    setCancelReason('');
-    setSyncToast({
-      type: 'success',
-      message: `Transaksi #${updated.id} dibatalkan, stok dikembalikan & disinkronkan ke Supabase.`
-    });
+    executeCancel();
   };
 
   // Confirm Return Transaction
   const handleConfirmReturn = () => {
     if (!trxToReturn) return;
+    const targetTrx = trxToReturn;
     const finalReason = returnNotes.trim() ? `${returnReason} (${returnNotes.trim()})` : returnReason;
 
-    const updated: Transaction = {
-      ...trxToReturn,
-      status: 'Diretur',
-      returnReason: finalReason,
-      returnDate: new Date().toISOString().split('T')[0]
+    const executeReturn = (approval?: ApjApprovalResult) => {
+      const effectiveReason = approval
+        ? `${finalReason} [Otorisasi APJ/Owner: ${approval.approverName} — ${approval.reason}]`
+        : finalReason;
+      const updated: Transaction = {
+        ...targetTrx,
+        status: 'Diretur',
+        returnReason: effectiveReason,
+        returnDate: new Date().toISOString().split('T')[0]
+      };
+
+      onRestockFromCancelOrReturn(targetTrx.items, effectiveReason, targetTrx.id, 'Retur');
+      onUpdateTransaction(updated);
+
+      setTrxToReturn(null);
+      setReturnReason('Barang Rusak / Cacat Kemasan');
+      setReturnNotes('');
+      setSyncToast({
+        type: 'success',
+        message: `Retur Penjualan / POS #${updated.id} berhasil diproses${
+          approval ? ` (Disetujui APJ/Owner: ${approval.approverName})` : ''
+        } & stok dikembalikan.`
+      });
     };
 
-    // Restock items
-    onRestockFromCancelOrReturn(trxToReturn.items, finalReason, trxToReturn.id, 'Retur');
-    onUpdateTransaction(updated);
+    if (returnTrxWindow?.isOlderThan24h && !isSuperAdmin) {
+      setPendingApjSalesAction({
+        moduleTitle: 'Retur Penjualan / POS',
+        recordTitle: `Transaksi #${targetTrx.id} (${targetTrx.customerName || 'Reguler'})`,
+        initialInputLabel: returnTrxWindow.initialInputLabel,
+        elapsedLabel: returnTrxWindow.elapsedLabel,
+        defaultReason: finalReason,
+        onExecute: executeReturn
+      });
+      return;
+    }
 
-    setTrxToReturn(null);
-    setReturnReason('Barang Rusak / Cacat Kemasan');
-    setReturnNotes('');
+    executeReturn();
   };
 
   const handleSaveKwitansiKeterangan = () => {
     if (!selectedTrxForPrint) return;
+    const targetTrx = selectedTrxForPrint;
     const trimmed = kwitansiKeterangan.trim();
-    const updatedTrx: Transaction = {
-      ...selectedTrxForPrint,
-      description: trimmed
+    const windowCheck = evaluate24HourEditWindow({ date: targetTrx.date, id: targetTrx.id });
+
+    const executeSaveKet = () => {
+      const updatedTrx: Transaction = {
+        ...targetTrx,
+        description: trimmed
+      };
+      onUpdateTransaction(updatedTrx);
+      setSelectedTrxForPrint(updatedTrx);
+      setKeteranganSavedToast(true);
+      setTimeout(() => setKeteranganSavedToast(false), 2500);
     };
-    onUpdateTransaction(updatedTrx);
-    setSelectedTrxForPrint(updatedTrx);
-    setKeteranganSavedToast(true);
-    setTimeout(() => setKeteranganSavedToast(false), 2500);
+
+    if (windowCheck.isOlderThan24h && !isSuperAdmin) {
+      setPendingApjSalesAction({
+        moduleTitle: 'Edit Keterangan Faktur / Kwitansi Penjualan',
+        recordTitle: `Transaksi #${targetTrx.id} (${targetTrx.customerName || 'Reguler'})`,
+        initialInputLabel: windowCheck.initialInputLabel,
+        elapsedLabel: windowCheck.elapsedLabel,
+        defaultReason: `Perubahan keterangan kwitansi transaksi #${targetTrx.id}`,
+        onExecute: () => executeSaveKet()
+      });
+      return;
+    }
+
+    executeSaveKet();
   };
 
   // Execute Print with fallback and bypass iframe sandbox
@@ -3750,6 +3862,37 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
               Retur penjualan akan memulihkan kuantitas stok barang di gudang inventori farmasi dan memperbarui status faktur menjadi <strong>Diretur</strong>.
             </p>
 
+            {returnTrxWindow?.isOlderThan24h && (
+              <div
+                className={`p-3 rounded-xl border text-[11px] flex items-start gap-2 ${
+                  isSuperAdmin
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}
+              >
+                <AlertCircle
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    isSuperAdmin ? 'text-emerald-600' : 'text-amber-600'
+                  }`}
+                />
+                <div>
+                  <strong className="block font-black uppercase text-[10px]">
+                    {isSuperAdmin
+                      ? 'Transaksi > 24 Jam (Akses Langsung APJ / Owner Aktif)'
+                      : 'Proteksi Retur > 24 Jam — Wajib Persetujuan APJ / Owner'}
+                  </strong>
+                  <span>
+                    Transaksi ini diinput pada{' '}
+                    <strong className="font-mono">{returnTrxWindow.initialInputLabel}</strong> (
+                    <strong>{returnTrxWindow.elapsedLabel} yang lalu</strong>).{' '}
+                    {isSuperAdmin
+                      ? 'Sebagai APJ / Owner, retur akan langsung diproses.'
+                      : 'Menekan tombol konfirmasi akan meminta otorisasi kredensial APJ / Owner.'}
+                  </span>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -4100,6 +4243,26 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Persetujuan APJ / Owner untuk Retur / Edit Penjualan > 24 Jam */}
+      <ApjOver24hApprovalModal
+        isOpen={Boolean(pendingApjSalesAction)}
+        onClose={() => setPendingApjSalesAction(null)}
+        moduleTitle={pendingApjSalesAction?.moduleTitle || 'Retur Penjualan / POS'}
+        recordTitle={pendingApjSalesAction?.recordTitle || '-'}
+        initialInputLabel={pendingApjSalesAction?.initialInputLabel || '-'}
+        elapsedLabel={pendingApjSalesAction?.elapsedLabel || '> 24 jam'}
+        requestedByName={userName}
+        defaultReason={pendingApjSalesAction?.defaultReason || ''}
+        staffList={staffList}
+        onApproved={(approval) => {
+          const action = pendingApjSalesAction;
+          setPendingApjSalesAction(null);
+          if (action) {
+            action.onExecute(approval);
+          }
+        }}
+      />
     </div>
   );
 };

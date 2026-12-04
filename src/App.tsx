@@ -86,6 +86,7 @@ import {
 } from './utils/opnameVerificationHelper';
 import { syncStoredMedicationLabelWithPrescription } from './utils/medicationLabelHelper';
 import { PWAInstallButton, PWA_LAUNCH_MODE_STORAGE_KEY, syncDocumentManifestForMode } from './components/PWAInstallBanner';
+import { SingleTabGuard } from './components/SingleTabGuard';
 
 import {
   Branch,
@@ -793,6 +794,15 @@ export default function App() {
       </Suspense>
     );
   }
+
+  return (
+    <SingleTabGuard>
+      <LatishaMainApp />
+    </SingleTabGuard>
+  );
+}
+
+function LatishaMainApp() {
 
   const [isDemoActive, setIsDemoActive] = useState<boolean>(() => isDemoMode());
 
@@ -21062,6 +21072,8 @@ export default function App() {
                   returns={purchaseReturns}
                   invoices={purchaseInvoices}
                   userName={userName}
+                  staffList={effectiveStaffList}
+                  activeRole={activeRole}
                   onDeleteReturn={handleDeletePurchaseReturn}
                   onProcessReturn={handleProcessReturn}
                   onUpdateReturn={handleUpdatePurchaseReturn}

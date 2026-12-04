@@ -971,11 +971,10 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       ({ qtyPerDoseInput: _a, totalQtyInput: _b, autoFilledFromCalc: _c, ...rest }) => rest
     );
 
-    const compSummary = cleanIngredients
-      .map((ing) => `${ing.name} (${ing.totalQty} ${ing.unit})`)
-      .join(' + ');
     const cleanTitle = racikanName.trim() || `${racikanType} Kombinasi`;
-    const fullName = `${cleanTitle} [${compSummary}]`;
+    const fullName = cleanIngredients
+      .map((ing) => `• ${ing.name} (${ing.totalQty} ${ing.unit})`)
+      .join('\n');
 
     const builtItem: PrescriptionItem = {
       medicineId:

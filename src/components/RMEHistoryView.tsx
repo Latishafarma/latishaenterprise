@@ -71,11 +71,15 @@ import {
   MedicationLabelLayout,
   buildMedicationLabelItems,
   formatPrescriptionSignaAndWaktu,
+  getRacikanIngredientBulletLines,
+  isRacikanPrescriptionItem,
   normalizePrescriptionItemForRx,
   saveMedicationLabelPrintPayload,
   syncStoredMedicationLabelWithPrescription
 } from '../utils/medicationLabelHelper';
 import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
+import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
+import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
 
 function toRomanNumeral(num: number): string {
   const n = Math.max(1, Math.round(num || 1));
@@ -278,6 +282,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
   // Edit Modal State
   const [editingRecord, setEditingRecord] = useState<RMERecord | null>(null);
+  const [pendingApjEditRecord, setPendingApjEditRecord] = useState<RMERecord | null>(null);
   const [editPatientName, setEditPatientName] = useState('');
   const [editRmId, setEditRmId] = useState('');
   const [editAge, setEditAge] = useState<number>(0);
@@ -894,6 +899,65 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     setHighlightedEditPatientIdx(0);
   };
 
+  const editingRecordWindow = useMemo(
+    () =>
+      editingRecord
+        ? evaluate24HourEditWindow({
+            date: editingRecord.date,
+            time: editingRecord.time,
+            id: editingRecord.id
+          })
+        : null,
+    [editingRecord]
+  );
+
+  const commitSaveEditRecord = async (updatedRecord: RMERecord, approval?: ApjApprovalResult) => {
+    const syncResult = onUpdateRecord ? await Promise.resolve(onUpdateRecord(updatedRecord)) : undefined;
+
+    // Otomatis perbaharui format etiket lama agar sinkron dengan resep terbaru
+    const rebuiltLabels = buildMedicationLabelItems(updatedRecord.prescription || [], medicines);
+    syncStoredMedicationLabelWithPrescription({
+      rxIds: [updatedRecord.id, `CRX/${updatedRecord.id}`],
+      rmId: updatedRecord.rmId,
+      patientName: updatedRecord.patientName,
+      patientAge: updatedRecord.age ? String(updatedRecord.age) : undefined,
+      patientGender: updatedRecord.gender,
+      doctorName: updatedRecord.doctorName,
+      date: updatedRecord.date,
+      prescription: updatedRecord.prescription || [],
+      medicines
+    });
+    if (selectedRecord && selectedRecord.id === updatedRecord.id) {
+      setSelectedRecord(updatedRecord);
+      setEtiketLabels(rebuiltLabels);
+    }
+
+    setPendingApjEditRecord(null);
+    setEditingRecord(null);
+    setIsEditPatientDropdownOpen(false);
+
+    const apjNote = approval
+      ? ` (Disetujui APJ/Owner: ${approval.approverName} — Alasan: ${approval.reason})`
+      : '';
+
+    if (syncResult && (syncResult.updatedPosIds?.length || syncResult.updatedFakturIds?.length)) {
+      const posCount = syncResult.updatedPosIds?.length || 0;
+      const fakturCount = syncResult.updatedFakturIds?.length || 0;
+      const parts: string[] = [];
+      if (posCount > 0) parts.push(`${posCount} transaksi POS Kasir (${syncResult.updatedPosIds!.join(', ')})`);
+      if (fakturCount > 0) parts.push(`${fakturCount} Faktur Penjualan (${syncResult.updatedFakturIds!.join(', ')})`);
+      setSyncRmeNotice({
+        type: 'success',
+        message: `Catatan RME ${updatedRecord.patientName} (${updatedRecord.rmId}) diperbarui & otomatis disesuaikan pada ${parts.join(' dan ')}${apjNote}.`
+      });
+    } else {
+      setSyncRmeNotice({
+        type: 'success',
+        message: `Catatan RME ${updatedRecord.patientName} (${updatedRecord.rmId}) berhasil diperbarui${apjNote}.`
+      });
+    }
+  };
+
   // Save Edit Form
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -971,45 +1035,12 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       adminFee: hasAssignedAdmin ? effectiveAdminFee : 0
     };
 
-    const syncResult = onUpdateRecord ? await Promise.resolve(onUpdateRecord(updatedRecord)) : undefined;
-
-    // Otomatis perbaharui format etiket lama agar sinkron dengan resep terbaru
-    const rebuiltLabels = buildMedicationLabelItems(updatedRecord.prescription || [], medicines);
-    syncStoredMedicationLabelWithPrescription({
-      rxIds: [updatedRecord.id, `CRX/${updatedRecord.id}`],
-      rmId: updatedRecord.rmId,
-      patientName: updatedRecord.patientName,
-      patientAge: updatedRecord.age ? String(updatedRecord.age) : undefined,
-      patientGender: updatedRecord.gender,
-      doctorName: updatedRecord.doctorName,
-      date: updatedRecord.date,
-      prescription: updatedRecord.prescription || [],
-      medicines
-    });
-    if (selectedRecord && selectedRecord.id === updatedRecord.id) {
-      setSelectedRecord(updatedRecord);
-      setEtiketLabels(rebuiltLabels);
+    if (editingRecordWindow?.isOlderThan24h && !isOwnerAdmin) {
+      setPendingApjEditRecord(updatedRecord);
+      return;
     }
 
-    setEditingRecord(null);
-    setIsEditPatientDropdownOpen(false);
-
-    if (syncResult && (syncResult.updatedPosIds?.length || syncResult.updatedFakturIds?.length)) {
-      const posCount = syncResult.updatedPosIds?.length || 0;
-      const fakturCount = syncResult.updatedFakturIds?.length || 0;
-      const parts: string[] = [];
-      if (posCount > 0) parts.push(`${posCount} transaksi POS Kasir (${syncResult.updatedPosIds!.join(', ')})`);
-      if (fakturCount > 0) parts.push(`${fakturCount} Faktur Penjualan (${syncResult.updatedFakturIds!.join(', ')})`);
-      setSyncRmeNotice({
-        type: 'success',
-        message: `Catatan RME ${updatedRecord.patientName} (${updatedRecord.rmId}) diperbarui & otomatis disesuaikan pada ${parts.join(' dan ')}.`
-      });
-    } else {
-      setSyncRmeNotice({
-        type: 'success',
-        message: `Catatan RME ${updatedRecord.patientName} (${updatedRecord.rmId}) berhasil diperbarui.`
-      });
-    }
+    await commitSaveEditRecord(updatedRecord);
   };
 
   return (
@@ -1466,6 +1497,36 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
             {/* Modal Form */}
             <form onSubmit={handleSaveEdit} className="p-6 space-y-5 text-xs text-slate-800 max-h-[80vh] overflow-y-auto">
+              {editingRecordWindow?.isOlderThan24h && (
+                <div
+                  className={`p-3.5 rounded-2xl border flex items-start gap-2.5 text-xs ${
+                    isOwnerAdmin
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                      : 'bg-amber-50 border-amber-300 text-amber-950'
+                  }`}
+                >
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      isOwnerAdmin ? 'text-emerald-600' : 'text-amber-600'
+                    }`}
+                  />
+                  <div>
+                    <div className="font-black text-xs uppercase tracking-wide">
+                      {isOwnerAdmin
+                        ? 'Proteksi Data > 24 Jam (Akses Langsung APJ / Owner Aktif)'
+                        : 'Proteksi Data > 24 Jam — Wajib Persetujuan APJ / Owner'}
+                    </div>
+                    <p className="text-[11px] mt-0.5 leading-relaxed">
+                      Catatan e-RME ini diinput pada{' '}
+                      <strong className="font-mono">{editingRecordWindow.initialInputLabel}</strong> (
+                      <strong>{editingRecordWindow.elapsedLabel} yang lalu</strong>).{' '}
+                      {isOwnerAdmin
+                        ? 'Karena Anda login sebagai APJ / Owner, perubahan akan langsung diotorisasi saat disimpan.'
+                        : 'Saat menekan Simpan Perubahan e-RME, sistem akan meminta otorisasi persetujuan dari APJ / Owner.'}
+                    </p>
+                  </div>
+                </div>
+              )}
               {/* Section 1: Data Pasien & Waktu Layanan */}
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
                 <span className="font-black text-[11px] text-slate-700 uppercase tracking-wider block">
@@ -2389,13 +2450,29 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                       </thead>
                       <tbody>
                         {selectedRecord.prescription && selectedRecord.prescription.length > 0 ? (
-                          selectedRecord.prescription.map((item, idx) => (
-                            <tr key={idx} className="border-b">
-                              <td className="p-2 border font-bold">{item.name}</td>
-                              <td className="p-2 border text-center font-mono font-bold">{item.qty} {item.unit}</td>
-                              <td className="p-2 border italic">{formatPrescriptionSignaAndWaktu(item)}</td>
-                            </tr>
-                          ))
+                          selectedRecord.prescription.map((item, idx) => {
+                            const isRacik = isRacikanPrescriptionItem(item);
+                            const bulletLines = isRacik ? getRacikanIngredientBulletLines(item) : [];
+                            return (
+                              <tr key={idx} className="border-b">
+                                <td className="p-2 border font-bold">
+                                  {isRacik && bulletLines.length > 0 ? (
+                                    <div className="space-y-0.5">
+                                      {bulletLines.map((line, i) => (
+                                        <div key={i} className="leading-snug">
+                                          • {line}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    item.name
+                                  )}
+                                </td>
+                                <td className="p-2 border text-center font-mono font-bold">{item.qty} {item.unit}</td>
+                                <td className="p-2 border italic">{formatPrescriptionSignaAndWaktu(item)}</td>
+                              </tr>
+                            );
+                          })
                         ) : (
                           <tr>
                             <td colSpan={3} className="p-3 text-center text-slate-400 italic">
@@ -2496,9 +2573,24 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                                       <div className="flex-1 space-y-1">
                                         {/* Praescriptio / Ordonatio: Nama Sediaan + Numero Angka Romawi */}
                                         <div className="flex flex-wrap items-baseline justify-between gap-2">
-                                          <span className="font-bold text-sm text-slate-900">
-                                            {item.name}
-                                          </span>
+                                          <div className="font-bold text-sm text-slate-900">
+                                            {(() => {
+                                              const isRacik = isRacikanPrescriptionItem(item);
+                                              const bulletLines = isRacik ? getRacikanIngredientBulletLines(item) : [];
+                                              if (isRacik && bulletLines.length > 0) {
+                                                return (
+                                                  <div className="space-y-0.5">
+                                                    {bulletLines.map((line, i) => (
+                                                      <div key={i} className="leading-snug">
+                                                        • {line}
+                                                      </div>
+                                                    ))}
+                                                  </div>
+                                                );
+                                              }
+                                              return item.name;
+                                            })()}
+                                          </div>
                                           <span className="font-serif font-black text-sm text-slate-900 tracking-wide">
                                             No. {romanQty}{' '}
                                             <span className="font-sans font-normal text-[11px] text-slate-600">
@@ -2856,6 +2948,26 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
           }}
         />
       )}
+
+      {/* Modal Persetujuan APJ / Owner untuk Edit e-RME > 24 Jam */}
+      <ApjOver24hApprovalModal
+        isOpen={Boolean(pendingApjEditRecord && editingRecord)}
+        onClose={() => setPendingApjEditRecord(null)}
+        moduleTitle="Edit Arsip e-RME (Rekam Medis Elektronik) Pasien"
+        recordTitle={
+          editingRecord
+            ? `${editingRecord.patientName} (${editingRecord.rmId}) · #${editingRecord.id}`
+            : '-'
+        }
+        initialInputLabel={editingRecordWindow?.initialInputLabel || '-'}
+        elapsedLabel={editingRecordWindow?.elapsedLabel || '> 24 jam'}
+        staffList={staffList}
+        onApproved={(approval) => {
+          if (pendingApjEditRecord) {
+            void commitSaveEditRecord(pendingApjEditRecord, approval);
+          }
+        }}
+      />
     </div>
   );
 };

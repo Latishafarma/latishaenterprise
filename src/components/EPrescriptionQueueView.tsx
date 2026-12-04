@@ -41,6 +41,8 @@ import {
   MedicationLabelItem,
   MedicationLabelLayout,
   buildMedicationLabelItems,
+  getRacikanIngredientBulletLines,
+  isRacikanPrescriptionItem,
   saveMedicationLabelPrintPayload
 } from '../utils/medicationLabelHelper';
 import {
@@ -56,12 +58,10 @@ import {
 import {
   INITIAL_INTERAKSI_OBAT,
   SEVERITY_META,
-  matchDrugInteractions,
-  normalizeDrugText
+  matchDrugInteractions
 } from '../data/drugInteractions';
 import {
   fetchDrugInteractionsFromSupabase,
-  queryBidirectionalDrugInteractionsSupabase,
   seedDrugInteractionsToSupabase,
   SUPABASE_INTERAKSI_OBAT_SQL_SCHEMA,
   fetchPrescriptionsFromSupabase,
@@ -226,6 +226,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
         setInteraksiRlsBlocked(false);
         try {
           demoSetItem('latisha_interaksi_obat_v2', JSON.stringify(data));
+          demoSetItem('latisha_interaksi_obat_synced_at', String(Date.now()));
         } catch {
           // Ignore storage quota warning
         }
@@ -242,6 +243,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
               setInteraksiRlsBlocked(false);
               try {
                 demoSetItem('latisha_interaksi_obat_v2', JSON.stringify(refetch.data));
+                demoSetItem('latisha_interaksi_obat_synced_at', String(Date.now()));
               } catch {}
               return;
             }
@@ -254,6 +256,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
         setInteractionSourceMode('supabase');
         try {
           demoSetItem('latisha_interaksi_obat_v2', JSON.stringify(INITIAL_INTERAKSI_OBAT));
+          demoSetItem('latisha_interaksi_obat_synced_at', String(Date.now()));
         } catch {}
       }
     } finally {
@@ -261,14 +264,23 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     }
   };
 
-  // Sinkronisasi awal tabel interaksi_obat (426 data) sekali per sesi agar perpindahan submenu tetap instan
+  // Sinkronisasi awal tabel interaksi_obat (426 data) hemat kuota (maks 1x per 24 jam jika cache lokal sudah terisi)
   useEffect(() => {
     try {
-      if (
+      const sessionSynced =
         typeof sessionStorage !== 'undefined' &&
-        sessionStorage.getItem('latisha_interaksi_session_synced') === '1' &&
-        interaksiObatList.length >= INITIAL_INTERAKSI_OBAT.length
-      ) {
+        sessionStorage.getItem('latisha_interaksi_session_synced') === '1';
+      const lastSyncedAtRaw = demoGetItem('latisha_interaksi_obat_synced_at');
+      const lastSyncedAt = lastSyncedAtRaw ? Number(lastSyncedAtRaw) : 0;
+      const cacheStillFresh =
+        Number.isFinite(lastSyncedAt) &&
+        lastSyncedAt > 0 &&
+        Date.now() - lastSyncedAt < 24 * 60 * 60 * 1000;
+
+      if ((sessionSynced || cacheStillFresh) && interaksiObatList.length >= INITIAL_INTERAKSI_OBAT.length) {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('latisha_interaksi_session_synced', '1');
+        }
         return;
       }
     } catch {}
@@ -405,8 +417,10 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     );
   };
 
-  // Fungsi pencocokan real-time dua arah (bidirectional) daftar obat pada Form Rx Luar ke tabel interaksi_obat di Supabase
-  const runExternalRxInteractionAnalysis = async (): Promise<{
+  // Fungsi pencocokan daftar obat pada Form Rx Luar menggunakan cache interaksi_obat (0 kueri Supabase berulang)
+  const runExternalRxInteractionAnalysis = async (
+    forceLiveRefresh = false
+  ): Promise<{
     result: InteractionCheckResult;
     formattedNote: string;
   } | null> => {
@@ -433,62 +447,61 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
         };
       });
 
-      let rulesToScan = interaksiObatList;
+      const getCachedRules = (): DrugInteractionRecord[] => {
+        try {
+          const latestRaw = demoGetItem('latisha_interaksi_obat_v2');
+          if (latestRaw) {
+            const parsed = JSON.parse(latestRaw);
+            if (Array.isArray(parsed) && parsed.length >= INITIAL_INTERAKSI_OBAT.length) {
+              return parsed;
+            }
+          }
+        } catch {
+          // ignore
+        }
+        return interaksiObatList.length >= INITIAL_INTERAKSI_OBAT.length
+          ? interaksiObatList
+          : INITIAL_INTERAKSI_OBAT;
+      };
+
+      let rulesToScan = getCachedRules();
       let currentSourceMode: 'supabase' | 'lokal' | 'hybrid' = interactionSourceMode;
       let liveFetchStatus: InteractionCheckResult['liveFetchStatus'] = 'demo-sandbox';
-      let supabaseRowCount = 0;
+      let supabaseRowCount = rulesToScan.length;
       let liveErrorMessage: string | undefined;
       const demoActive = isDemoMode();
 
       if (!demoActive && getSupabaseClient()) {
-        const drugNamesList = rxItemsForCheck.map((it) => it.name);
-        const [pairQueryRes, fullTableRes] = await Promise.all([
-          queryBidirectionalDrugInteractionsSupabase(drugNamesList, medicines),
-          fetchDrugInteractionsFromSupabase()
-        ]);
-
-        const { data, error } = fullTableRes;
-        if (error && pairQueryRes.matchedRules.length === 0) {
-          liveFetchStatus = 'fallback-error';
-          liveErrorMessage = error;
-          currentSourceMode = 'supabase';
-          rulesToScan =
-            interaksiObatList.length >= INITIAL_INTERAKSI_OBAT.length
-              ? interaksiObatList
-              : INITIAL_INTERAKSI_OBAT;
-        } else if ((data && data.length > 0) || pairQueryRes.matchedRules.length > 0) {
-          const mergedMap = new Map<string, DrugInteractionRecord>();
-          // Prioritaskan hasil query pasangan dua arah (obat_a ILIKE Ox & obat_b ILIKE Oy ATAU sebaliknya)
-          for (const r of pairQueryRes.matchedRules) {
-            mergedMap.set(r.id, r);
-          }
-          for (const r of data || []) {
-            if (!mergedMap.has(r.id)) {
-              mergedMap.set(r.id, r);
-            }
-          }
-          const combinedRules = Array.from(mergedMap.values());
-          supabaseRowCount = combinedRules.length;
+        // Hemat kuota Supabase: gunakan data interaksi_obat yang sudah tersimpan di memori/cache;
+        // hanya tarik dari Supabase bila cache belum ada atau user meminta refresh manual.
+        if (!forceLiveRefresh && rulesToScan.length > 0) {
           liveFetchStatus = 'supabase-live';
-          rulesToScan = combinedRules;
+          supabaseRowCount = rulesToScan.length;
           currentSourceMode = 'supabase';
-          if (data && data.length > 0) {
+        } else {
+          const { data, error } = await fetchDrugInteractionsFromSupabase();
+          if (error) {
+            liveFetchStatus = 'fallback-error';
+            liveErrorMessage = error;
+            currentSourceMode = 'supabase';
+          } else if (data && data.length > 0) {
+            supabaseRowCount = data.length;
+            liveFetchStatus = 'supabase-live';
+            rulesToScan = data;
+            currentSourceMode = 'supabase';
             setInteraksiObatList(data);
             setInteractionSourceMode('supabase');
             try {
               demoSetItem('latisha_interaksi_obat_v2', JSON.stringify(data));
+              demoSetItem('latisha_interaksi_obat_synced_at', String(Date.now()));
             } catch {
               // ignore
             }
+          } else {
+            supabaseRowCount = rulesToScan.length;
+            liveFetchStatus = 'supabase-live';
+            currentSourceMode = 'supabase';
           }
-        } else {
-          rulesToScan =
-            interaksiObatList.length >= INITIAL_INTERAKSI_OBAT.length
-              ? interaksiObatList
-              : INITIAL_INTERAKSI_OBAT;
-          supabaseRowCount = rulesToScan.length;
-          liveFetchStatus = 'supabase-live';
-          currentSourceMode = 'supabase';
         }
       } else if (!demoActive) {
         liveFetchStatus = 'fallback-error';
@@ -1051,8 +1064,8 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     });
   };
 
-  // TRIGGER: Interaction Checker live query langsung terhadap tabel Supabase interaksi_obat (Tanpa AI/LLM)
-  const handleRunInteractionChecker = async (rx: EPrescription) => {
+  // TRIGGER: Interaction Checker hemat kuota (memakai cache memori/lokal; query ke Supabase hanya saat forceLiveRefresh / cache kosong)
+  const handleRunInteractionChecker = async (rx: EPrescription, forceLiveRefresh = false) => {
     if (checkingRxId) return;
     setCheckingRxId(rx.id);
 
@@ -1077,15 +1090,6 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       const patient = getPatientData(rx.rmId, rx.patientName);
       const rme = getRmeData(rx);
 
-      console.log(`[Interaction Checker][Start] Memeriksa E-Resep #${rx.id}:`, {
-        pasien: rx.patientName,
-        daftarObatResep: (rx.items || []).map((it) => ({
-          asli: it.name,
-          normal: normalizeDrugText(it.name)
-        })),
-        modeDemoAktif: isDemoMode()
-      });
-
       // 1. Isolasi Mode Demo / Sandbox: tidak melakukan query/write ke Supabase produksi
       if (isDemoMode()) {
         const demoRules = getCachedLocalRules().map((r) => ({ ...r, source: 'lokal' as const }));
@@ -1107,45 +1111,50 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
         return;
       }
 
-      // 2. Live Query Dua Arah (Bidirectional Pair ILIKE + Full 426 Rows) ke tabel interaksi_obat di Supabase
-      const drugNamesList = (rx.items || []).map((it) => it.name);
-      const [pairQueryRes, fullTableRes] = await Promise.all([
-        queryBidirectionalDrugInteractionsSupabase(drugNamesList, medicines),
-        fetchDrugInteractionsFromSupabase()
-      ]);
-      const { data, error } = fullTableRes;
+      // 2. Hemat Kuota Supabase: gunakan cache interaksi_obat yang sudah tersimpan di memori/localStorage
+      const cachedRules = getCachedLocalRules();
+      if (!forceLiveRefresh && cachedRules.length > 0) {
+        const sourceMode: 'supabase' | 'lokal' = getSupabaseClient() ? 'supabase' : 'lokal';
+        const matched = matchDrugInteractions(rx.items, cachedRules, sourceMode, medicines);
+        const finalResult: InteractionCheckResult = {
+          ...matched,
+          rxId: rx.id,
+          isDemoSandbox: false,
+          liveFetchStatus: getSupabaseClient() ? 'supabase-live' : 'fallback-error',
+          supabaseRowCount: cachedRules.length
+        };
+        setLiveScanByRxId((prev) => ({ ...prev, [rx.id]: finalResult }));
+        setInteractionResult({
+          rx,
+          patient: patient || undefined,
+          rme: rme || undefined,
+          result: finalResult
+        });
+        return;
+      }
 
-      if ((!error && data && data.length > 0) || pairQueryRes.matchedRules.length > 0) {
+      // 3. Hanya fetch ke Supabase jika user menekan Refresh Query manual atau cache benar-benar kosong
+      const { data, error } = await fetchDrugInteractionsFromSupabase();
+
+      if (!error && data && data.length > 0) {
         const sourceMode: 'supabase' = 'supabase';
-        const mergedMap = new Map<string, DrugInteractionRecord>();
-        for (const r of pairQueryRes.matchedRules) {
-          mergedMap.set(r.id, r);
-        }
-        for (const r of data || []) {
-          if (!mergedMap.has(r.id)) {
-            mergedMap.set(r.id, r);
-          }
-        }
-        const combinedRules = Array.from(mergedMap.values());
-
-        if (data && data.length > 0) {
-          setInteraksiObatList(data);
-          setInteractionSourceMode(sourceMode);
-          setInteraksiRlsBlocked(false);
-          try {
-            demoSetItem('latisha_interaksi_obat_v2', JSON.stringify(data));
-          } catch {
-            // Ignore storage quota warning
-          }
+        setInteraksiObatList(data);
+        setInteractionSourceMode(sourceMode);
+        setInteraksiRlsBlocked(false);
+        try {
+          demoSetItem('latisha_interaksi_obat_v2', JSON.stringify(data));
+          demoSetItem('latisha_interaksi_obat_synced_at', String(Date.now()));
+        } catch {
+          // Ignore storage quota warning
         }
 
-        const matched = matchDrugInteractions(rx.items, combinedRules, sourceMode, medicines);
+        const matched = matchDrugInteractions(rx.items, data, sourceMode, medicines);
         const finalResult: InteractionCheckResult = {
           ...matched,
           rxId: rx.id,
           isDemoSandbox: false,
           liveFetchStatus: 'supabase-live',
-          supabaseRowCount: combinedRules.length
+          supabaseRowCount: data.length
         };
         setLiveScanByRxId((prev) => ({ ...prev, [rx.id]: finalResult }));
         setInteractionResult({
@@ -1174,7 +1183,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
           result: finalResult
         });
       } else {
-        // 3. Network / Query Error Fallback ke cache & data lokal
+        // Fallback ke cache & data lokal bila jaringan terkendala
         console.warn('[Interaction Checker][Supabase Error Fallback]', error);
         const fallbackRules = getCachedLocalRules();
         setInteractionSourceMode('lokal');
@@ -1560,6 +1569,14 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={handleOpenExternalRxModal}
+            className="px-4 py-2 rounded-xl text-xs font-black bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Input Resep Luar (Rx Luar)</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('antrean')}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
               activeTab === 'antrean'
@@ -1862,20 +1879,34 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                       </button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                      {rx.items.map((it, idx) => (
-                        <div
-                          key={idx}
-                          className="bg-white p-3 rounded-xl border border-sky-100 shadow-2xs space-y-1"
-                        >
-                          <div className="font-black text-slate-900">{it.name}</div>
-                          <div className="text-[11px] text-slate-600 font-medium">
-                            Jumlah: <strong className="font-mono">{it.qty} {it.unit}</strong>
+                      {rx.items.map((it, idx) => {
+                        const isRacik = isRacikanPrescriptionItem(it);
+                        const bulletLines = isRacik ? getRacikanIngredientBulletLines(it) : [];
+                        return (
+                          <div
+                            key={idx}
+                            className="bg-white p-3 rounded-xl border border-sky-100 shadow-2xs space-y-1"
+                          >
+                            {isRacik && bulletLines.length > 0 ? (
+                              <div className="space-y-0.5">
+                                {bulletLines.map((line, i) => (
+                                  <div key={i} className="font-black text-slate-900 text-xs leading-snug">
+                                    • {line}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="font-black text-slate-900">{it.name}</div>
+                            )}
+                            <div className="text-[11px] text-slate-600 font-medium">
+                              Jumlah: <strong className="font-mono">{it.qty} {it.unit}</strong>
+                            </div>
+                            <div className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md inline-block">
+                              Aturan: {it.dosage}
+                            </div>
                           </div>
-                          <div className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md inline-block">
-                            Aturan: {it.dosage}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -2223,7 +2254,17 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                   </span>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {savedExtRxBanner.status === 'Diterima (Tidak Ada DRPs)' && onGoToPOSCashier && (
+                  <button
+                    type="button"
+                    onClick={onGoToPOSCashier}
+                    className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Buka POS Kasir</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => openRxDetailPreview(savedExtRxBanner, 'etiket')}
@@ -2322,21 +2363,40 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                           )}
                         </td>
                         <td className="p-3.5">
-                          <ul className="list-disc list-inside text-slate-700 space-y-1">
-                            {item.items.map((it, idx) => (
-                              <li key={idx}>
-                                <span className="font-semibold text-slate-900">{it.name}</span>{' '}
-                                <span className="text-slate-600">
-                                  ({it.qty} {it.unit})
-                                </span>
-                                {it.dosage && (
-                                  <span className="block pl-4 text-[10px] text-slate-500 italic">
-                                    ∫ {it.dosage}
-                                  </span>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
+                          <div className="text-slate-700 space-y-1.5">
+                            {item.items.map((it, idx) => {
+                              const isRacik = isRacikanPrescriptionItem(it);
+                              const bulletLines = isRacik ? getRacikanIngredientBulletLines(it) : [];
+                              return (
+                                <div key={idx}>
+                                  {isRacik && bulletLines.length > 0 ? (
+                                    <div className="space-y-0.5">
+                                      {bulletLines.map((line, i) => (
+                                        <div key={i} className="font-semibold text-slate-900 leading-snug">
+                                          • {line}
+                                        </div>
+                                      ))}
+                                      <div className="pl-3 text-slate-600 text-[11px]">
+                                        ({it.qty} {it.unit})
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div>
+                                      <span className="font-semibold text-slate-900">• {it.name}</span>{' '}
+                                      <span className="text-slate-600">
+                                        ({it.qty} {it.unit})
+                                      </span>
+                                    </div>
+                                  )}
+                                  {it.dosage && (
+                                    <span className="block pl-4 text-[10px] text-slate-500 italic">
+                                      ∫ {it.dosage}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         </td>
                         <td className="p-3.5 text-slate-600 max-w-xs space-y-1">
                           <p className="italic whitespace-pre-line text-[11px]">
@@ -2541,19 +2601,18 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
 
             {/* Modal Body */}
             <div className="p-6 space-y-5 text-xs max-h-[75vh] overflow-y-auto">
-              {/* Banner Status Koneksi Live Supabase / Mode Demo / Fallback Jaringan */}
+              {/* Banner Status Cache / Sinkron Supabase / Mode Demo / Fallback Jaringan */}
               {interactionResult.result.liveFetchStatus === 'supabase-live' && (
                 <div className="px-4 py-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 text-emerald-950 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-2 font-bold">
                     <Wifi className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>
-                      Terhubung Live ke Supabase (<span className="font-mono">interaksi_obat</span>):{' '}
-                      <strong>{interactionResult.result.supabaseRowCount || 0} aturan</strong> berhasil diambil real-time.
+                      Database <span className="font-mono">interaksi_obat</span> ({interactionResult.result.supabaseRowCount || 0} aturan) aktif dari cache sinkronisasi (hemat kuota Supabase).
                     </span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleRunInteractionChecker(interactionResult.rx)}
+                    onClick={() => handleRunInteractionChecker(interactionResult.rx, true)}
                     disabled={checkingRxId === interactionResult.rx.id}
                     className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-800 font-bold flex items-center gap-1 cursor-pointer"
                   >
@@ -2586,7 +2645,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleRunInteractionChecker(interactionResult.rx)}
+                    onClick={() => handleRunInteractionChecker(interactionResult.rx, true)}
                     disabled={checkingRxId === interactionResult.rx.id}
                     className="px-2.5 py-1 rounded-lg bg-white border border-amber-400 hover:bg-amber-100 text-amber-900 font-bold flex items-center gap-1 cursor-pointer"
                   >
@@ -2606,7 +2665,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleRunInteractionChecker(interactionResult.rx)}
+                    onClick={() => handleRunInteractionChecker(interactionResult.rx, true)}
                     disabled={checkingRxId === interactionResult.rx.id}
                     className="px-2.5 py-1 rounded-lg bg-white border border-sky-300 hover:bg-sky-100 text-sky-900 font-bold flex items-center gap-1 cursor-pointer"
                   >
@@ -3336,7 +3395,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                   <button
                     type="button"
                     disabled={extInteractionLoading}
-                    onClick={runExternalRxInteractionAnalysis}
+                    onClick={() => runExternalRxInteractionAnalysis(false)}
                     className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-black text-xs flex items-center gap-2 cursor-pointer shadow-sm transition shrink-0"
                   >
                     <RefreshCw className={`w-4 h-4 ${extInteractionLoading ? 'animate-spin' : ''}`} />
@@ -3507,7 +3566,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                 <button
                   type="button"
                   disabled={extInteractionLoading}
-                  onClick={runExternalRxInteractionAnalysis}
+                  onClick={() => runExternalRxInteractionAnalysis(false)}
                   className="px-4 py-2 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-300 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <GitCompare className="w-3.5 h-3.5" />
@@ -3759,24 +3818,46 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                         </button>
                       </div>
                       <div className="divide-y divide-dashed divide-slate-200">
-                        {previewPrintRx.items.map((it, idx) => (
-                          <div key={idx} className="py-2 flex justify-between items-start gap-3">
-                            <div>
-                              <div className="font-black text-slate-900 text-xs">
-                                R/ {it.name}{' '}
-                                <span className="font-mono font-bold text-slate-700">
-                                  No. {it.qty} ({it.unit})
-                                </span>
+                        {previewPrintRx.items.map((it, idx) => {
+                          const isRacik = isRacikanPrescriptionItem(it);
+                          const bulletLines = isRacik ? getRacikanIngredientBulletLines(it) : [];
+                          return (
+                            <div key={idx} className="py-2 flex justify-between items-start gap-3">
+                              <div>
+                                {isRacik && bulletLines.length > 0 ? (
+                                  <div className="space-y-0.5">
+                                    <div className="font-black text-slate-900 text-xs">
+                                      R/{' '}
+                                      <span className="font-mono font-bold text-slate-700">
+                                        No. {it.qty} ({it.unit})
+                                      </span>
+                                    </div>
+                                    <div className="pl-3 space-y-0.5">
+                                      {bulletLines.map((line, i) => (
+                                        <div key={i} className="font-black text-slate-900 text-xs leading-snug">
+                                          • {line}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="font-black text-slate-900 text-xs">
+                                    R/ {it.name}{' '}
+                                    <span className="font-mono font-bold text-slate-700">
+                                      No. {it.qty} ({it.unit})
+                                    </span>
+                                  </div>
+                                )}
+                                <div className="pl-4 text-[11px] text-slate-700 italic font-medium">
+                                  ∫ {it.dosage || 'Sesuai aturan pakai'}
+                                </div>
                               </div>
-                              <div className="pl-4 text-[11px] text-slate-700 italic font-medium">
-                                ∫ {it.dosage || 'Sesuai aturan pakai'}
-                              </div>
+                              <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 border border-slate-300">
+                                det / orig
+                              </span>
                             </div>
-                            <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 border border-slate-300">
-                              det / orig
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
 

@@ -36,12 +36,58 @@ export function isRacikanPrescriptionItem(
   item: Partial<PrescriptionItem> | Partial<MedicationLabelItem>
 ): boolean {
   const notes = 'notes' in item ? item.notes : undefined;
+  const hasIngredients =
+    'racikanIngredients' in item &&
+    Array.isArray(item.racikanIngredients) &&
+    item.racikanIngredients.length > 0;
   return Boolean(
     item.isRacikan ||
+      hasIngredients ||
       (item.medicineId && item.medicineId.startsWith('RACIKAN-')) ||
       /\bm\.f\.?\s*(pulv|caps|ungt|potio|crem|sol)/i.test(notes || '') ||
-      (/\b(puyer|racikan)\b/i.test(item.name || '') && /\[.+\]/.test(item.name || ''))
+      (/\b(puyer|racikan)\b/i.test(item.name || '') && /\[.+\]/.test(item.name || '')) ||
+      (item.name || '').trim().startsWith('•')
   );
+}
+
+export function getRacikanIngredientBulletLines(
+  item: Partial<PrescriptionItem> | Partial<MedicationLabelItem>
+): string[] {
+  if (
+    'racikanIngredients' in item &&
+    Array.isArray(item.racikanIngredients) &&
+    item.racikanIngredients.length > 0
+  ) {
+    return item.racikanIngredients
+      .map((ing) => `${ing.name} (${ing.totalQty} ${ing.unit})`.trim())
+      .filter(Boolean);
+  }
+  const rawName = (item.name || '').trim();
+  if (!rawName) return [];
+  const bracketMatch = /\[(.+)\]/s.exec(rawName);
+  if (bracketMatch && bracketMatch[1]) {
+    return bracketMatch[1]
+      .split(/\s+\+\s+/)
+      .map((s) => s.replace(/^[•\-\s]+/, '').trim())
+      .filter(Boolean);
+  }
+  if (rawName.includes('•') || rawName.includes('\n')) {
+    return rawName
+      .split(/\r?\n|(?=•)/)
+      .map((s) => s.replace(/^[•\-\s]+/, '').trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function formatRacikanBulletMultiline(
+  item: Partial<PrescriptionItem> | Partial<MedicationLabelItem>
+): string {
+  const lines = getRacikanIngredientBulletLines(item);
+  if (lines.length > 0) {
+    return lines.map((line) => `• ${line}`).join('\n');
+  }
+  return (item.name || '').trim();
 }
 
 export interface MedicationLabelPrintPayload {
@@ -340,7 +386,7 @@ export function buildMedicationLabelItems(
     return {
       id: `LBL-${idx + 1}-${item.medicineId || idx}`,
       medicineId: item.medicineId,
-      name: item.name || 'Obat',
+      name: isRacikan ? formatRacikanBulletMultiline(item) || item.name || 'Obat' : item.name || 'Obat',
       qty: Number(item.qty) > 0 ? Number(item.qty) : 1,
       unit: item.unit || matchedMed?.unit || 'Tablet',
       dosage: (item.dosage || '').trim(),

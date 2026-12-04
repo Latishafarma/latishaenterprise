@@ -70,6 +70,10 @@ import {
   isClinicalSupportRole
 } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
+import {
+  getRacikanIngredientBulletLines,
+  isRacikanPrescriptionItem
+} from '../utils/medicationLabelHelper';
 import { findBestCartDiscount } from '../utils/discountHelper';
 import { RupiahInput } from './RupiahInput';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
@@ -5344,24 +5348,38 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                           <span>Daftar Obat Resep ({rx.items.length} item):</span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-                          {rx.items.map((it, idx) => (
-                            <div
-                              key={`${rx.id}-it-${idx}`}
-                              className="px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-bold text-slate-800 truncate">{it.name}</div>
-                                {it.dosage && (
-                                  <div className="text-[10px] text-slate-500 italic truncate">
-                                    ∫ {it.dosage}
-                                  </div>
-                                )}
+                          {rx.items.map((it, idx) => {
+                            const isRacik = isRacikanPrescriptionItem(it);
+                            const bulletLines = isRacik ? getRacikanIngredientBulletLines(it) : [];
+                            return (
+                              <div
+                                key={`${rx.id}-it-${idx}`}
+                                className="px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 flex items-start justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  {isRacik && bulletLines.length > 0 ? (
+                                    <div className="space-y-0.5">
+                                      {bulletLines.map((line, i) => (
+                                        <div key={i} className="font-bold text-slate-800 leading-snug">
+                                          • {line}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <div className="font-bold text-slate-800 truncate">{it.name}</div>
+                                  )}
+                                  {it.dosage && (
+                                    <div className="text-[10px] text-slate-500 italic truncate">
+                                      ∫ {it.dosage}
+                                    </div>
+                                  )}
+                                </div>
+                                <span className="font-mono font-bold text-sky-800 shrink-0">
+                                  {it.qty} {it.unit}
+                                </span>
                               </div>
-                              <span className="font-mono font-bold text-sky-800 shrink-0">
-                                {it.qty} {it.unit}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
 

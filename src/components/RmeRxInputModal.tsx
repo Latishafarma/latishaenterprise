@@ -17,7 +17,11 @@ import { Medicine, PrescriptionItem } from '../types';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { RacikanBuilderModal } from './RacikanBuilderModal';
 import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
-import { normalizePrescriptionItemForRx } from '../utils/medicationLabelHelper';
+import {
+  getRacikanIngredientBulletLines,
+  isRacikanPrescriptionItem,
+  normalizePrescriptionItemForRx
+} from '../utils/medicationLabelHelper';
 
 export const COMMON_SIGNA_SUGGESTIONS = [
   '3x1 Tablet',
@@ -469,12 +473,12 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
 
                           {/* Kolom Nama Obat dengan Pencarian Otomatis */}
                           <td className="py-3 px-3.5 relative">
-                            {row.isRacikan ? (
+                            {isRacikanPrescriptionItem(row) ? (
                               <div className="p-2.5 rounded-xl bg-white border border-purple-200 space-y-1.5">
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-purple-600 text-white">
-                                      {row.racikanType || 'Racikan'}
+                                      {row.racikanType || 'Puyer'}
                                     </span>
                                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
                                       {row.racikanMethod === 'non-dtd' ? 'Non-DTD' : 'DTD'}
@@ -497,21 +501,16 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                     <Edit className="w-3 h-3" /> Edit Racikan
                                   </button>
                                 </div>
-                                <div className="font-extrabold text-slate-900 text-xs">
-                                  {row.name}
+                                <div className="space-y-1 pt-0.5">
+                                  {getRacikanIngredientBulletLines(row).map((line, ingIdx) => (
+                                    <div
+                                      key={ingIdx}
+                                      className="font-extrabold text-slate-900 text-xs leading-snug"
+                                    >
+                                      • {line}
+                                    </div>
+                                  ))}
                                 </div>
-                                {row.racikanIngredients && row.racikanIngredients.length > 0 && (
-                                  <div className="flex flex-wrap gap-1 pt-0.5">
-                                    {row.racikanIngredients.map((ing, ingIdx) => (
-                                      <span
-                                        key={ingIdx}
-                                        className="px-2 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-[10px] font-semibold text-purple-900"
-                                      >
-                                        • {ing.name} ({ing.totalQty} {ing.unit})
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
                               </div>
                             ) : (
                               <div className="relative">
@@ -1057,33 +1056,39 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
                       {idx + 1}
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {item.isRacikan && (
-                          <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-purple-600 text-white">
-                            {item.racikanType || 'Racikan'}
-                          </span>
-                        )}
-                        <span className="font-extrabold text-slate-900">{item.name}</span>
-                        {item.isRacikan && item.budDate && (
-                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 font-mono">
-                            BUD: {formatDateDDMMYYYY(item.budDate)}
-                          </span>
-                        )}
-                      </div>
-                      {item.isRacikan &&
-                        item.racikanIngredients &&
-                        item.racikanIngredients.length > 0 && (
-                          <div className="flex flex-wrap gap-1 mt-1">
-                            {item.racikanIngredients.map((ing, i) => (
-                              <span
-                                key={i}
-                                className="px-1.5 py-0.5 rounded bg-white border border-purple-200 text-[10px] font-semibold text-purple-800"
-                              >
-                                • {ing.name} ({ing.totalQty} {ing.unit})
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                      {(() => {
+                        const isRacik = isRacikanPrescriptionItem(item);
+                        const bulletLines = isRacik ? getRacikanIngredientBulletLines(item) : [];
+                        if (isRacik && bulletLines.length > 0) {
+                          return (
+                            <div className="space-y-1">
+                              {(item.racikanType || item.budDate) && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-purple-600 text-white">
+                                    {item.racikanType || 'Puyer'}
+                                  </span>
+                                  {item.budDate && (
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 font-mono">
+                                      BUD: {formatDateDDMMYYYY(item.budDate)}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              <div className="space-y-0.5">
+                                {bulletLines.map((line, i) => (
+                                  <div
+                                    key={i}
+                                    className="font-extrabold text-slate-900 text-xs leading-snug"
+                                  >
+                                    • {line}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        }
+                        return <span className="font-extrabold text-slate-900">{item.name}</span>;
+                      })()}
                     </td>
                     <td className="py-2.5 px-3 text-center font-mono font-black text-slate-800">
                       {item.qty} {item.unit}

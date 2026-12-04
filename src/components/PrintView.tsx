@@ -64,6 +64,7 @@ import {
   MEDICATION_LABEL_PRINT_KEY,
   MedicationLabelLayout,
   MedicationLabelPrintPayload,
+  getRacikanIngredientBulletLines,
   isRacikanPrescriptionItem,
   loadMedicationLabelPrintPayload,
   normalizeMedicationLabelLayout
@@ -2201,9 +2202,24 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                               <div className="flex-1 space-y-1">
                                 {/* Praescriptio / Ordonatio: Nama Sediaan + Numero Angka Romawi */}
                                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                                  <span className="font-bold text-sm text-slate-900">
-                                    {item.name}
-                                  </span>
+                                  <div className="font-bold text-sm text-slate-900">
+                                    {(() => {
+                                      const isRacik = isRacikanPrescriptionItem(item);
+                                      const bulletLines = isRacik ? getRacikanIngredientBulletLines(item) : [];
+                                      if (isRacik && bulletLines.length > 0) {
+                                        return (
+                                          <div className="space-y-0.5">
+                                            {bulletLines.map((line, i) => (
+                                              <div key={i} className="leading-snug">
+                                                • {line}
+                                              </div>
+                                            ))}
+                                          </div>
+                                        );
+                                      }
+                                      return item.name;
+                                    })()}
+                                  </div>
                                   <span className="font-serif font-black text-sm text-slate-900 tracking-wide">
                                     No. {romanQty}{' '}
                                     <span className="font-sans font-normal text-[11px] text-slate-600">
@@ -2918,20 +2934,32 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                       {idx + 1}
                     </td>
                     <td className="py-1.5 px-2 border-r border-slate-400 align-top">
-                      <div className="font-extrabold text-slate-900">
-                        <span className="font-serif italic mr-1">R/</span>
-                        {item.isRacikan ? item.racikanName || item.name : item.name}
-                        {item.isRacikan && item.racikanType ? ` [${item.racikanType}]` : ''}
-                      </div>
-                      {item.isRacikan && item.racikanIngredients && item.racikanIngredients.length > 0 && (
-                        <div className="text-[9.5px] text-slate-700 pl-3 mt-0.5">
-                          Komposisi:{' '}
-                          {item.racikanIngredients
-                            .map((ing) => `${ing.name} (${ing.totalQty} ${ing.unit})`)
-                            .join(', ')}
-                          {item.budDate ? ` · BUD: ${formatDateDDMMYYYY(item.budDate)}` : ''}
-                        </div>
-                      )}
+                      {(() => {
+                        const isRacik = isRacikanPrescriptionItem(item);
+                        const bulletLines = isRacik ? getRacikanIngredientBulletLines(item) : [];
+                        if (isRacik && bulletLines.length > 0) {
+                          return (
+                            <div className="space-y-0.5">
+                              {bulletLines.map((line, i) => (
+                                <div key={i} className="font-extrabold text-slate-900 leading-snug">
+                                  • {line}
+                                </div>
+                              ))}
+                              {item.budDate && (
+                                <div className="text-[9.5px] text-slate-700 pl-3">
+                                  BUD: {formatDateDDMMYYYY(item.budDate)}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="font-extrabold text-slate-900">
+                            <span className="font-serif italic mr-1">R/</span>
+                            {item.name}
+                          </div>
+                        );
+                      })()}
                       {item.notes && (
                         <div className="text-[9.5px] text-slate-600 italic pl-3">{item.notes}</div>
                       )}

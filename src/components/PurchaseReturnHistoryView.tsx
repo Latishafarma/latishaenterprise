@@ -1,14 +1,19 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { demoSetItem } from '../utils/demoSandbox';
-import { Truck, Search, Printer, Trash2, RotateCcw, Calendar, Receipt, Plus, X, Edit2 } from 'lucide-react';
-import { PurchaseReturnRecord, PurchaseReturnItem, PurchaseInvoice } from '../types';
+import { Truck, Search, Printer, Trash2, RotateCcw, Calendar, Receipt, Plus, X, Edit2, AlertCircle } from 'lucide-react';
+import { PurchaseReturnRecord, PurchaseReturnItem, PurchaseInvoice, Staff } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import { isOpeningDebtInvoice } from '../utils/supabaseClient';
+import { useIsOwnerAdmin } from '../utils/roleAccess';
+import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
+import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
 
 interface PurchaseReturnHistoryViewProps {
   returns: PurchaseReturnRecord[];
   invoices: PurchaseInvoice[];
   userName?: string;
+  staffList?: Staff[];
+  activeRole?: string;
   onDeleteReturn?: (id: string) => void;
   onProcessReturn?: (invoiceId: string, returnedItems: Array<{ medicineId: string; name?: string; qty: number; unit: string; batchNo?: string; expDate?: string; price?: number; subtotal?: number; reason?: string }>) => void;
   onUpdateReturn?: (returnId: string, returnedItems: Array<{ medicineId: string; name?: string; qty: number; unit: string; batchNo?: string; expDate?: string; price?: number; subtotal?: number; reason?: string }>) => void;
@@ -18,10 +23,13 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
   returns,
   invoices,
   userName = 'Apoteker',
+  staffList = [],
+  activeRole,
   onDeleteReturn,
   onProcessReturn,
   onUpdateReturn
 }) => {
+  const isOwnerAdmin = useIsOwnerAdmin(activeRole);
   const [searchTerm, setSearchTerm] = useState('');
 
   // Return Modal State
@@ -34,6 +42,14 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
   const [isReturnProcessed, setIsReturnProcessed] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<PurchaseReturnRecord | null>(null);
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [pendingApjApprovalAction, setPendingApjApprovalAction] = useState<{
+    moduleTitle: string;
+    recordTitle: string;
+    initialInputLabel: string;
+    elapsedLabel: string;
+    defaultReason: string;
+    onExecute: (approval: ApjApprovalResult) => void;
+  } | null>(null);
   const [returnItems, setReturnItems] = useState<Array<{
     medicineId: string;
     name: string;
@@ -46,6 +62,37 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
     reason: string;
     alasan: string;
   }>>([]);
+
+  const editingReturnRecord = useMemo(
+    () => (editingReturnId ? returns.find((r) => r.id === editingReturnId) || null : null),
+    [returns, editingReturnId]
+  );
+
+  const editingReturnWindow = useMemo(
+    () =>
+      editingReturnRecord
+        ? evaluate24HourEditWindow({
+            date: editingReturnRecord.date,
+            time: editingReturnRecord.time,
+            createdAt: editingReturnRecord.createdAt,
+            id: editingReturnRecord.id
+          })
+        : null,
+    [editingReturnRecord]
+  );
+
+  const deleteTargetWindow = useMemo(
+    () =>
+      deleteTarget
+        ? evaluate24HourEditWindow({
+            date: deleteTarget.date,
+            time: deleteTarget.time,
+            createdAt: deleteTarget.createdAt,
+            id: deleteTarget.id
+          })
+        : null,
+    [deleteTarget]
+  );
 
   const showNotification = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
     setNotification({ message, type });
@@ -78,12 +125,33 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
 
   const handleConfirmDelete = () => {
     if (!deleteTarget) return;
-    const targetId = deleteTarget.id;
-    if (onDeleteReturn) {
-      onDeleteReturn(targetId);
+    const targetRec = deleteTarget;
+    const executeDelete = (approval?: ApjApprovalResult) => {
+      if (onDeleteReturn) {
+        onDeleteReturn(targetRec.id);
+      }
+      showNotification(
+        `Riwayat retur #${targetRec.id} berhasil dihapus${
+          approval ? ` (Disetujui APJ/Owner: ${approval.approverName})` : ''
+        }.`,
+        'success'
+      );
+      setDeleteTarget(null);
+    };
+
+    if (deleteTargetWindow?.isOlderThan24h && !isOwnerAdmin) {
+      setPendingApjApprovalAction({
+        moduleTitle: 'Hapus Dokumen Retur Pembelian',
+        recordTitle: `Retur #${targetRec.id} · Faktur ${targetRec.invoiceNo} (${targetRec.pbfName})`,
+        initialInputLabel: deleteTargetWindow.initialInputLabel,
+        elapsedLabel: deleteTargetWindow.elapsedLabel,
+        defaultReason: `Penghapusan dokumen retur pembelian #${targetRec.id}`,
+        onExecute: executeDelete
+      });
+      return;
     }
-    showNotification(`Riwayat retur #${targetId} berhasil dihapus.`, 'success');
-    setDeleteTarget(null);
+
+    executeDelete();
   };
 
   // Sinkronisasi reaktif (two-way binding) data retur langsung ke active print session
@@ -221,14 +289,33 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
     const isEditModeActive = Boolean(isEditing || editingReturnId);
 
     if (isEditModeActive && editingReturnId) {
-      // 1. Mencegah Pembuatan Data Baru Saat Edit:
-      // Sistem TIDAK BOLEH menambahkan baris baru (duplikasi). Wajib overwrite data lama via onUpdateReturn.
-      if (onUpdateReturn) {
-        onUpdateReturn(editingReturnId, payloadItems);
+      const targetReturnId = editingReturnId;
+      const executeSaveEditReturn = (approval?: ApjApprovalResult) => {
+        if (onUpdateReturn) {
+          onUpdateReturn(targetReturnId, payloadItems);
+        }
+        showNotification(
+          `Data riwayat retur #${targetReturnId} berhasil diperbarui${
+            approval ? ` (Disetujui APJ/Owner: ${approval.approverName})` : ''
+          }. Tidak ada baris duplikat baru yang dibuat.`,
+          'success'
+        );
+        handleCloseModal();
+      };
+
+      if (editingReturnWindow?.isOlderThan24h && !isOwnerAdmin) {
+        setPendingApjApprovalAction({
+          moduleTitle: 'Edit Retur Pembelian PBF',
+          recordTitle: `Retur #${targetReturnId} · Faktur ${activeReturnInvoice.invoiceNo}`,
+          initialInputLabel: editingReturnWindow.initialInputLabel,
+          elapsedLabel: editingReturnWindow.elapsedLabel,
+          defaultReason: payloadItems.map((it) => it.reason).filter(Boolean).join('; ') || `Perubahan data retur #${targetReturnId}`,
+          onExecute: executeSaveEditReturn
+        });
+        return;
       }
-      showNotification(`Data riwayat retur #${editingReturnId} berhasil diperbarui (overwrite / update). Tidak ada baris duplikat baru yang dibuat.`, 'success');
-      // 2. Reset status form ke mode normal, bersihkan state, dan tutup modal
-      handleCloseModal();
+
+      executeSaveEditReturn();
       return;
     }
 
@@ -280,11 +367,33 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
     syncActivePrintStorage(activeReturnInvoice, returnItems, editingReturnId);
 
     if (isEditModeActive && editingReturnId) {
-      if (onUpdateReturn) {
-        onUpdateReturn(editingReturnId, payloadItems);
+      const targetReturnId = editingReturnId;
+      const executeProcessEditReturn = (approval?: ApjApprovalResult) => {
+        if (onUpdateReturn) {
+          onUpdateReturn(targetReturnId, payloadItems);
+        }
+        showNotification(
+          `Pembaruan retur #${targetReturnId} berhasil diproses dan disimpan${
+            approval ? ` (Disetujui APJ/Owner: ${approval.approverName})` : ''
+          }!`,
+          'success'
+        );
+        handleCloseModal();
+      };
+
+      if (editingReturnWindow?.isOlderThan24h && !isOwnerAdmin) {
+        setPendingApjApprovalAction({
+          moduleTitle: 'Edit Retur Pembelian PBF',
+          recordTitle: `Retur #${targetReturnId} · Faktur ${activeReturnInvoice.invoiceNo}`,
+          initialInputLabel: editingReturnWindow.initialInputLabel,
+          elapsedLabel: editingReturnWindow.elapsedLabel,
+          defaultReason: payloadItems.map((it) => it.reason).filter(Boolean).join('; ') || `Pembaruan data retur #${targetReturnId}`,
+          onExecute: executeProcessEditReturn
+        });
+        return;
       }
-      showNotification(`Pembaruan retur #${editingReturnId} berhasil diproses dan disimpan!`, 'success');
-      handleCloseModal();
+
+      executeProcessEditReturn();
       return;
     }
 
@@ -663,16 +772,49 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
             <div className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
               {/* Edit Mode Notice Banner */}
               {editingReturnId && (
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-amber-950 text-xs flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="text-amber-600 font-bold text-sm">✏️</span>
-                    <span>
-                      <strong>Mode Edit Aktif:</strong> Anda sedang memperbarui data riwayat retur <strong>#{editingReturnId}</strong>. Menekan tombol <strong>Simpan Perubahan</strong> akan memperbarui data riwayat yang sudah ada secara langsung tanpa membuat baris baru.
+                <div className="space-y-2.5">
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-amber-950 text-xs flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="text-amber-600 font-bold text-sm">✏️</span>
+                      <span>
+                        <strong>Mode Edit Aktif:</strong> Anda sedang memperbarui data riwayat retur <strong>#{editingReturnId}</strong>. Menekan tombol <strong>Simpan Perubahan</strong> akan memperbarui data riwayat yang sudah ada secara langsung tanpa membuat baris baru.
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 bg-amber-200 text-amber-900 rounded-md font-mono text-[10px] font-bold shrink-0 ml-2">
+                      ID: {editingReturnId}
                     </span>
                   </div>
-                  <span className="px-2 py-0.5 bg-amber-200 text-amber-900 rounded-md font-mono text-[10px] font-bold shrink-0 ml-2">
-                    ID: {editingReturnId}
-                  </span>
+
+                  {editingReturnWindow?.isOlderThan24h && (
+                    <div
+                      className={`p-3 rounded-2xl border flex items-start gap-2 text-xs ${
+                        isOwnerAdmin
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                          : 'bg-rose-50 border-rose-300 text-rose-950'
+                      }`}
+                    >
+                      <AlertCircle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          isOwnerAdmin ? 'text-emerald-600' : 'text-rose-600'
+                        }`}
+                      />
+                      <div>
+                        <strong className="block font-black uppercase text-[10px]">
+                          {isOwnerAdmin
+                            ? 'Proteksi Data > 24 Jam (Akses Langsung APJ / Owner Aktif)'
+                            : 'Proteksi Retur Pembelian > 24 Jam — Wajib Persetujuan APJ / Owner'}
+                        </strong>
+                        <span className="text-[11px]">
+                          Dokumen retur ini diinput pada{' '}
+                          <strong className="font-mono">{editingReturnWindow.initialInputLabel}</strong> (
+                          <strong>{editingReturnWindow.elapsedLabel} yang lalu</strong>).{' '}
+                          {isOwnerAdmin
+                            ? 'Sebagai APJ / Owner, perubahan akan langsung disahkan saat disimpan.'
+                            : 'Menyimpan perubahan pada data > 24 jam akan meminta otorisasi APJ / Owner.'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
               {/* Invoice Selector */}
@@ -955,6 +1097,26 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
           </div>
         </div>
       )}
+
+      {/* Modal Persetujuan APJ / Owner untuk Edit/Hapus Retur Pembelian > 24 Jam */}
+      <ApjOver24hApprovalModal
+        isOpen={Boolean(pendingApjApprovalAction)}
+        onClose={() => setPendingApjApprovalAction(null)}
+        moduleTitle={pendingApjApprovalAction?.moduleTitle || 'Retur Pembelian PBF'}
+        recordTitle={pendingApjApprovalAction?.recordTitle || '-'}
+        initialInputLabel={pendingApjApprovalAction?.initialInputLabel || '-'}
+        elapsedLabel={pendingApjApprovalAction?.elapsedLabel || '> 24 jam'}
+        requestedByName={userName}
+        defaultReason={pendingApjApprovalAction?.defaultReason || ''}
+        staffList={staffList}
+        onApproved={(approval) => {
+          const action = pendingApjApprovalAction;
+          setPendingApjApprovalAction(null);
+          if (action) {
+            action.onExecute(approval);
+          }
+        }}
+      />
     </div>
   );
 };

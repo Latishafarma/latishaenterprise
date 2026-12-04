@@ -4,6 +4,7 @@ import {
   MedicationLabelItem,
   MedicationLabelLayout,
   MedicationRouteType,
+  getRacikanIngredientBulletLines,
   isRacikanPrescriptionItem,
   normalizeMedicationLabelLayout
 } from '../utils/medicationLabelHelper';
@@ -175,10 +176,20 @@ export const MedicationLabelConfigurator: React.FC<MedicationLabelConfiguratorPr
                     className="w-4 h-4 rounded text-sky-600 cursor-pointer shrink-0"
                   />
                   <div className="min-w-0">
-                    <div className="font-black text-slate-900 text-xs flex flex-wrap items-center gap-1.5">
-                      <span>
-                        {idx + 1}. {item.name}
-                      </span>
+                    <div className="font-black text-slate-900 text-xs flex flex-wrap items-start gap-1.5">
+                      {isRacikan && getRacikanIngredientBulletLines(item).length > 0 ? (
+                        <div className="space-y-0.5">
+                          {getRacikanIngredientBulletLines(item).map((line, i) => (
+                            <div key={i} className="leading-snug">
+                              • {line}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span>
+                          {idx + 1}. {item.name}
+                        </span>
+                      )}
                       <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-700">
                         {item.qty} {item.unit}
                       </span>
