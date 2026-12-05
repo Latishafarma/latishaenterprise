@@ -80,6 +80,7 @@ import {
 import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
 import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
+import { resolveExaminerCredentials } from '../utils/examinerHelper';
 
 function toRomanNumeral(num: number): string {
   const n = Math.max(1, Math.round(num || 1));
@@ -2378,7 +2379,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                     <div className="text-right">
                       <span className="text-[10px] text-slate-400 font-bold uppercase">Waktu Pemeriksaan</span>
                       <div className="font-bold text-slate-800 mt-0.5">{selectedRecord.date} · {selectedRecord.time} WIB</div>
-                      <div className="text-slate-600">Dokter: <strong>{selectedRecord.doctorName}</strong></div>
+                      <div className="text-slate-600">Dokter/Petugas Pemeriksa: <strong>{selectedRecord.doctorName || dpjProfile.name}</strong></div>
                     </div>
                   </div>
 
@@ -2497,6 +2498,11 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                   const patientAddress = patientInfo?.address || `${pharmacyProfile.city} (Sesuai Data Rekam Medis)`;
                   const patientPhone = patientInfo?.phone || '-';
                   const patientAllergy = patientInfo?.allergy || 'Tidak ada riwayat alergi obat';
+                  const examinerCreds = resolveExaminerCredentials(selectedRecord.doctorName, {
+                    staffList,
+                    doctors,
+                    dpjProfile
+                  });
 
                   return (
                     <div className="space-y-4 text-xs text-slate-900">
@@ -2504,19 +2510,19 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-slate-50 rounded-xl border border-slate-300 text-[11px]">
                         <div className="space-y-1 border-b sm:border-b-0 sm:border-r border-slate-300 pb-2 sm:pb-0 sm:pr-3">
                           <div className="text-[10px] font-black uppercase tracking-wider text-indigo-900 mb-1">
-                            I. Inscriptio (Asal Resep & Dokter Penulis)
+                            I. Inscriptio (Asal Resep &amp; Dokter/Petugas Penulis)
                           </div>
                           <div className="grid grid-cols-12">
                             <span className="col-span-5 text-slate-600 font-semibold">No. Salinan Resep</span>
                             <span className="col-span-7 font-mono font-black text-slate-900">: CRX/{selectedRecord.id}</span>
                           </div>
                           <div className="grid grid-cols-12">
-                            <span className="col-span-5 text-slate-600 font-semibold">Dari Dokter</span>
-                            <span className="col-span-7 font-bold text-slate-900">: {selectedRecord.doctorName || dpjProfile.name}</span>
+                            <span className="col-span-5 text-slate-600 font-semibold">Dari Pemeriksa</span>
+                            <span className="col-span-7 font-bold text-slate-900">: {examinerCreds.name}</span>
                           </div>
                           <div className="grid grid-cols-12">
-                            <span className="col-span-5 text-slate-600 font-semibold">No. SIP Dokter</span>
-                            <span className="col-span-7 font-mono text-slate-800">: {dpjProfile.sip}</span>
+                            <span className="col-span-5 text-slate-600 font-semibold">No. {examinerCreds.regLabel}</span>
+                            <span className="col-span-7 font-mono text-slate-800">: {examinerCreds.regNumber}</span>
                           </div>
                           <div className="grid grid-cols-12">
                             <span className="col-span-5 text-slate-600 font-semibold">Tertanggal Resep</span>
@@ -2668,34 +2674,43 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                 })()
               ) : (
                 /* Surat Sakit Format */
-                <div className="space-y-4 py-4 text-xs leading-relaxed">
-                  <p>
-                    Yang bertanda tangan di bawah ini, Dokter Pemeriksa <strong>{pharmacyProfile.name}</strong> ({dpjProfile.name} · {dpjProfile.specialization}) menerangkan bahwa:
-                  </p>
-                  <div className="pl-6 space-y-1.5 font-medium">
-                    <div className="grid grid-cols-4">
-                      <span className="text-slate-500">Nama Pasien</span>
-                      <span className="col-span-3 font-bold text-slate-900">: {selectedRecord.patientName}</span>
-                    </div>
-                    <div className="grid grid-cols-4">
-                      <span className="text-slate-500">No. Rekam Medis</span>
-                      <span className="col-span-3 font-mono font-bold">: {selectedRecord.rmId}</span>
-                    </div>
-                    <div className="grid grid-cols-4">
-                      <span className="text-slate-500">Umur / Gender</span>
-                      <span className="col-span-3">: {selectedRecord.age} tahun / {selectedRecord.gender}</span>
-                    </div>
-                    <div className="grid grid-cols-4">
-                      <span className="text-slate-500">Diagnosis Medis</span>
-                      <span className="col-span-3 font-bold text-emerald-800">: {selectedRecord.soapA}</span>
-                    </div>
-                  </div>
+                (() => {
+                  const examinerCreds = resolveExaminerCredentials(selectedRecord.doctorName, {
+                    staffList,
+                    doctors,
+                    dpjProfile
+                  });
+                  return (
+                    <div className="space-y-4 py-4 text-xs leading-relaxed">
+                      <p>
+                        Yang bertanda tangan di bawah ini, Dokter/Petugas Pemeriksa <strong>{pharmacyProfile.name}</strong> ({examinerCreds.name} · {examinerCreds.roleLabel}) menerangkan bahwa:
+                      </p>
+                      <div className="pl-6 space-y-1.5 font-medium">
+                        <div className="grid grid-cols-4">
+                          <span className="text-slate-500">Nama Pasien</span>
+                          <span className="col-span-3 font-bold text-slate-900">: {selectedRecord.patientName}</span>
+                        </div>
+                        <div className="grid grid-cols-4">
+                          <span className="text-slate-500">No. Rekam Medis</span>
+                          <span className="col-span-3 font-mono font-bold">: {selectedRecord.rmId}</span>
+                        </div>
+                        <div className="grid grid-cols-4">
+                          <span className="text-slate-500">Umur / Gender</span>
+                          <span className="col-span-3">: {selectedRecord.age} tahun / {selectedRecord.gender}</span>
+                        </div>
+                        <div className="grid grid-cols-4">
+                          <span className="text-slate-500">Diagnosis Medis</span>
+                          <span className="col-span-3 font-bold text-emerald-800">: {selectedRecord.soapA}</span>
+                        </div>
+                      </div>
 
-                  <p>
-                    Berdasarkan hasil pemeriksaan klinis kami, yang bersangkutan dalam keadaan <strong>SAKIT</strong> dan memerlukan istirahat selama <strong>2 (dua) hari</strong> terhitung sejak tanggal <strong>{selectedRecord.date}</strong> sampai dengan <strong>{new Date(Date.now() + 86400000).toISOString().split('T')[0]}</strong>.
-                  </p>
-                  <p>Demikian surat keterangan ini dibuat dengan sebenarnya untuk dipergunakan sebagaimana mestinya.</p>
-                </div>
+                      <p>
+                        Berdasarkan hasil pemeriksaan klinis kami, yang bersangkutan dalam keadaan <strong>SAKIT</strong> dan memerlukan istirahat selama <strong>2 (dua) hari</strong> terhitung sejak tanggal <strong>{selectedRecord.date}</strong> sampai dengan <strong>{new Date(Date.now() + 86400000).toISOString().split('T')[0]}</strong>.
+                      </p>
+                      <p>Demikian surat keterangan ini dibuat dengan sebenarnya untuk dipergunakan sebagaimana mestinya.</p>
+                    </div>
+                  );
+                })()
               )}
 
               {/* Signature Block: Copy Resep (APJ p.c.c only) vs RME / Surat Sakit */}
@@ -2715,20 +2730,31 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 pt-6 text-xs">
-                  <div />
-                  <div className="text-center space-y-14">
-                    <p className="font-semibold text-slate-700">
-                      {pharmacyProfile.city}, {selectedRecord.date}<br />
-                      Dokter Pemeriksa / Penanggung Jawab Klinis,
-                    </p>
-                    <div>
-                      <p className="font-extrabold underline text-slate-900">{selectedRecord.doctorName || dpjProfile.name}</p>
-                      <p className="text-[10px] text-slate-600 font-mono">SIP: {dpjProfile.sip}</p>
-                      <p className="text-[10px] text-slate-500 font-mono">{dpjProfile.idi}</p>
+                (() => {
+                  const examinerCreds = resolveExaminerCredentials(selectedRecord.doctorName, {
+                    staffList,
+                    doctors,
+                    dpjProfile
+                  });
+                  return (
+                    <div className="grid grid-cols-2 pt-6 text-xs">
+                      <div />
+                      <div className="text-center space-y-14">
+                        <p className="font-semibold text-slate-700">
+                          {pharmacyProfile.city}, {selectedRecord.date}<br />
+                          Dokter/Petugas Pemeriksa,
+                        </p>
+                        <div>
+                          <p className="font-extrabold underline text-slate-900">{examinerCreds.name}</p>
+                          <p className="text-[10px] text-slate-600 font-mono">{examinerCreds.regLabel}: {examinerCreds.regNumber}</p>
+                          {examinerCreds.orgLabel && (
+                            <p className="text-[10px] text-slate-500 font-mono">{examinerCreds.orgLabel}</p>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  );
+                })()
               )}
             </div>
               </>

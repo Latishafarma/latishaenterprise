@@ -22,6 +22,7 @@ import {
   isRacikanPrescriptionItem,
   normalizePrescriptionItemForRx
 } from '../utils/medicationLabelHelper';
+import { getMedicineUnitOptions, resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
 
 export const COMMON_SIGNA_SUGGESTIONS = [
   '3x1 Tablet',
@@ -59,7 +60,26 @@ interface RmeRxInputModalProps {
   doctorName?: string;
   patientAllergy?: string;
   openRacikanOnMount?: boolean;
+  requireAtLeastOneItem?: boolean;
+  priceTier?: 'Harga Jual 1' | 'Harga Jual 2' | 'Harga Jual 3';
+  modalTitle?: string;
+  saveButtonLabel?: string;
 }
+
+const resolveMedPriceByTier = (
+  med: Medicine,
+  priceTier: 'Harga Jual 1' | 'Harga Jual 2' | 'Harga Jual 3',
+  targetUnit?: string
+): number => {
+  const factor = resolveMedicineUnitFactor(med, targetUnit);
+  let baseKecil = Number(med.sellPrice) || 0;
+  if (priceTier === 'Harga Jual 3') {
+    baseKecil = Number(med.sellPriceMitra) || Math.round(baseKecil * 0.9);
+  } else if (priceTier === 'Harga Jual 2') {
+    baseKecil = Number(med.sellPriceKlinik) || Math.round(baseKecil * 0.95);
+  }
+  return factor > 1 ? Math.round(baseKecil * factor) : baseKecil;
+};
 
 const createEmptyPrescriptionRow = (): PrescriptionItem => ({
   medicineId: '',
@@ -82,7 +102,11 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   rmId,
   doctorName,
   patientAllergy,
-  openRacikanOnMount = false
+  openRacikanOnMount = false,
+  requireAtLeastOneItem = false,
+  priceTier = 'Harga Jual 2',
+  modalTitle = 'Form Input Resep (Rx) — Terapi Obat Pasien',
+  saveButtonLabel = 'Simpan Resep (Rx)'
 }) => {
   const [draftRows, setDraftRows] = useState<PrescriptionItem[]>([]);
   const [activeSearchRowIdx, setActiveSearchRowIdx] = useState<number | null>(null);
@@ -189,7 +213,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   const handleSelectMedicineForRow = (rowIdx: number, med: Medicine) => {
     setValidationError(null);
     const resolvedUnit = med.satuanKecil || med.unit || 'Tablet';
-    const resolvedPrice = med.sellPriceKlinik || med.sellPrice || 0;
+    const resolvedPrice = resolveMedPriceByTier(med, priceTier, resolvedUnit);
 
     setDraftRows((prev) =>
       prev.map((row, i) => {
@@ -262,6 +286,13 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         Number(r.qty) > 0
     );
 
+    if (requireAtLeastOneItem && nonEmptyRows.length === 0) {
+      setValidationError(
+        'Resep minimal harus memiliki 1 item obat. Jika ingin menghapus seluruh E-Resep dari antrian, gunakan tombol Hapus di kartu antrian.'
+      );
+      return;
+    }
+
     for (let i = 0; i < nonEmptyRows.length; i++) {
       const r = nonEmptyRows[i];
       if (!(r.name || '').trim()) {
@@ -283,6 +314,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
               m.name.toLowerCase().trim() === trimmedName.toLowerCase()
           )
         : undefined;
+      const finalUnit = (r.unit || matchedMed?.satuanKecil || matchedMed?.unit || 'Tablet').trim();
 
       return {
         ...r,
@@ -292,8 +324,10 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
           `CUSTOM-RX-${Date.now()}-${idx + 1}`,
         name: matchedMed ? matchedMed.name : trimmedName,
         qty: Math.max(1, Number(r.qty) || 1),
-        unit: (r.unit || matchedMed?.satuanKecil || matchedMed?.unit || 'Tablet').trim(),
-        price: Number(r.price) || matchedMed?.sellPriceKlinik || matchedMed?.sellPrice || 0,
+        unit: finalUnit,
+        price: matchedMed
+          ? resolveMedPriceByTier(matchedMed, priceTier, finalUnit)
+          : Number(r.price) || 0,
         dosage: (r.dosage || '').trim(),
         waktuMinum: (r.waktuMinum || '').trim()
       };
@@ -317,7 +351,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base sm:text-lg font-black tracking-tight text-white">
-                  Form Input Resep (Rx) — Terapi Obat Pasien
+                  {modalTitle}
                 </h3>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
                   Auto-Sync Etiket &amp; Salinan Resep
@@ -531,14 +565,15 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                       const exactMed = medicines.find(
                                         (m) => m.name.toLowerCase() === val.trim().toLowerCase()
                                       );
+                                      const nextUnit = exactMed
+                                        ? exactMed.satuanKecil || exactMed.unit || row.unit
+                                        : row.unit;
                                       handleUpdateRow(idx, {
                                         name: val,
                                         medicineId: exactMed ? exactMed.id : '',
-                                        unit: exactMed
-                                          ? exactMed.satuanKecil || exactMed.unit || row.unit
-                                          : row.unit,
+                                        unit: nextUnit,
                                         price: exactMed
-                                          ? exactMed.sellPriceKlinik || exactMed.sellPrice || 0
+                                          ? resolveMedPriceByTier(exactMed, priceTier, nextUnit)
                                           : row.price
                                       });
                                       setActiveSearchRowIdx(idx);
@@ -605,12 +640,12 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                       <span>·</span>
                                       <span className="font-mono text-indigo-700">
                                         Rp{' '}
-                                        {(
-                                          matchedMed.sellPriceKlinik ||
-                                          matchedMed.sellPrice ||
-                                          0
+                                        {resolveMedPriceByTier(
+                                          matchedMed,
+                                          priceTier,
+                                          row.unit || matchedMed.satuanKecil || matchedMed.unit
                                         ).toLocaleString('id-ID')}
-                                        /{matchedMed.satuanKecil || matchedMed.unit}
+                                        /{row.unit || matchedMed.satuanKecil || matchedMed.unit}
                                       </span>
                                     </div>
                                   ) : row.name.trim() ? (
@@ -637,7 +672,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                       filteredMeds.map((m, mIdx) => {
                                         const isHighlighted = mIdx === highlightedMedIdx;
                                         const unitDisplay = m.satuanKecil || m.unit || 'Tablet';
-                                        const priceDisplay = m.sellPriceKlinik || m.sellPrice || 0;
+                                        const priceDisplay = resolveMedPriceByTier(m, priceTier, unitDisplay);
                                         return (
                                           <button
                                             key={m.id}
@@ -714,15 +749,50 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                 placeholder="0"
                                 className="w-18 px-2.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-black text-center text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                               />
-                              <input
-                                type="text"
-                                value={row.unit}
-                                onChange={(e) =>
-                                  handleUpdateRow(idx, { unit: e.target.value })
+                              {(() => {
+                                const unitOptions =
+                                  matchedMed && !row.isRacikan
+                                    ? getMedicineUnitOptions(matchedMed, { order: 'smallest-first' })
+                                    : [];
+                                if (unitOptions.length > 1 && matchedMed) {
+                                  const hasCurrentUnit = unitOptions.some(
+                                    (opt) => opt.unit.toLowerCase() === (row.unit || '').trim().toLowerCase()
+                                  );
+                                  return (
+                                    <select
+                                      value={row.unit}
+                                      onChange={(e) => {
+                                        const nextUnit = e.target.value;
+                                        handleUpdateRow(idx, {
+                                          unit: nextUnit,
+                                          price: resolveMedPriceByTier(matchedMed, priceTier, nextUnit)
+                                        });
+                                      }}
+                                      className="w-24 px-2 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                                    >
+                                      {!hasCurrentUnit && row.unit && (
+                                        <option value={row.unit}>{row.unit}</option>
+                                      )}
+                                      {unitOptions.map((opt) => (
+                                        <option key={opt.unit} value={opt.unit}>
+                                          {opt.unit}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  );
                                 }
-                                placeholder="Satuan"
-                                className="w-20 px-2 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                              />
+                                return (
+                                  <input
+                                    type="text"
+                                    value={row.unit}
+                                    onChange={(e) =>
+                                      handleUpdateRow(idx, { unit: e.target.value })
+                                    }
+                                    placeholder="Satuan"
+                                    className="w-20 px-2 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                  />
+                                );
+                              })()}
                             </div>
                             {row.qty > 0 && row.price > 0 && (
                               <div className="text-[10px] font-mono font-bold text-slate-500 text-center mt-1">
@@ -904,7 +974,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
               onClick={handleConfirmSave}
               className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition flex items-center gap-2 shadow-md shadow-indigo-600/20 cursor-pointer"
             >
-              <Check className="w-4 h-4" /> Simpan Resep (Rx)
+              <Check className="w-4 h-4" /> {saveButtonLabel}
             </button>
           </div>
         </div>

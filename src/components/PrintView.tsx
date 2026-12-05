@@ -71,6 +71,7 @@ import {
 } from '../utils/medicationLabelHelper';
 import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
 import { hasLocalServerBackend, safeBackendFetch } from '../utils/serverBridgeHelper';
+import { resolveExaminerCredentials } from '../utils/examinerHelper';
 
 interface PrintViewProps {
   mode: string;
@@ -865,6 +866,12 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <div className="flex justify-between">
                 <span className="text-slate-500">No. RM:</span>
                 <span className="font-bold text-sky-800">{selectedTrx.rmId}</span>
+              </div>
+            )}
+            {selectedTrx.doctorName && selectedTrx.doctorName.trim().toLowerCase() !== 'internal' && (
+              <div className="flex justify-between">
+                <span className="text-slate-500">Dokter/Petugas Pemeriksa:</span>
+                <span className="font-semibold text-slate-800">{selectedTrx.doctorName}</span>
               </div>
             )}
             <div className="flex justify-between">
@@ -1665,6 +1672,12 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                   <span className="text-slate-500">Petugas / Kasir:</span>
                   <strong>{selectedTrx.kasir}</strong>
                 </div>
+                {selectedTrx.doctorName && selectedTrx.doctorName.trim().toLowerCase() !== 'internal' && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Dokter/Petugas Pemeriksa:</span>
+                    <strong className="text-slate-800">{selectedTrx.doctorName}</strong>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1886,10 +1899,14 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
           record = parsed;
         }
       }
-      if (!record) {
-        const savedList = demoGetItem('latisha_rme_records');
-        const list: RMERecord[] = savedList ? JSON.parse(savedList) : INITIAL_RME_RECORDS;
-        record = list.find((r) => r.id === rmeId) || list[0] || null;
+      const savedList = demoGetItem('latisha_rme_records');
+      const list: RMERecord[] = savedList ? JSON.parse(savedList) : INITIAL_RME_RECORDS;
+      const targetId = rmeId || record?.id;
+      const latestRecord = targetId ? list.find((r) => r.id === targetId) : list[0];
+      if (latestRecord) {
+        record = latestRecord;
+      } else if (!record) {
+        record = list[0] || null;
       }
     } catch (e) {
       record = INITIAL_RME_RECORDS.find((r) => r.id === rmeId) || INITIAL_RME_RECORDS[0] || null;
@@ -1992,6 +2009,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const patientAddress = patientInfo?.address || `${pharmacyProfile.city} (Sesuai Data Rekam Medis)`;
     const patientPhone = patientInfo?.phone || '-';
     const patientAllergy = patientInfo?.allergy || 'Tidak ada riwayat alergi obat';
+    const rmeExaminerCreds = resolveExaminerCredentials(record.doctorName, { dpjProfile });
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-4xl mx-auto font-sans text-xs">
@@ -2070,7 +2088,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 <div className="text-right">
                   <span className="text-[10px] text-slate-400 font-bold uppercase">Waktu Pemeriksaan</span>
                   <div className="font-bold text-slate-800 mt-0.5">{record.date} · {record.time} WIB</div>
-                  <div className="text-slate-600">Dokter: <strong>{record.doctorName}</strong></div>
+                  <div className="text-slate-600">Dokter/Petugas Pemeriksa: <strong>{rmeExaminerCreds.name}</strong></div>
                 </div>
               </div>
 
@@ -2134,19 +2152,19 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-slate-50 rounded-xl border border-slate-300 text-[11px]">
                 <div className="space-y-1 border-b sm:border-b-0 sm:border-r border-slate-300 pb-2 sm:pb-0 sm:pr-3">
                   <div className="text-[10px] font-black uppercase tracking-wider text-indigo-900 mb-1">
-                    I. Inscriptio (Asal Resep & Dokter Penulis)
+                    I. Inscriptio (Asal Resep &amp; Dokter/Petugas Penulis)
                   </div>
                   <div className="grid grid-cols-12">
                     <span className="col-span-5 text-slate-600 font-semibold">No. Salinan Resep</span>
                     <span className="col-span-7 font-mono font-black text-slate-900">: CRX/{record.id}</span>
                   </div>
                   <div className="grid grid-cols-12">
-                    <span className="col-span-5 text-slate-600 font-semibold">Dari Dokter</span>
-                    <span className="col-span-7 font-bold text-slate-900">: {record.doctorName || dpjProfile.name}</span>
+                    <span className="col-span-5 text-slate-600 font-semibold">Dari Pemeriksa</span>
+                    <span className="col-span-7 font-bold text-slate-900">: {rmeExaminerCreds.name}</span>
                   </div>
                   <div className="grid grid-cols-12">
-                    <span className="col-span-5 text-slate-600 font-semibold">No. SIP Dokter</span>
-                    <span className="col-span-7 font-mono text-slate-800">: {dpjProfile.sip}</span>
+                    <span className="col-span-5 text-slate-600 font-semibold">No. {rmeExaminerCreds.regLabel}</span>
+                    <span className="col-span-7 font-mono text-slate-800">: {rmeExaminerCreds.regNumber}</span>
                   </div>
                   <div className="grid grid-cols-12">
                     <span className="col-span-5 text-slate-600 font-semibold">Tertanggal Resep</span>
@@ -2294,7 +2312,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
           ) : (
             <div className="space-y-4 py-4 text-xs leading-relaxed">
               <p>
-                Yang bertanda tangan di bawah ini, Dokter Pemeriksa <strong>{pharmacyProfile.name}</strong> ({dpjProfile.name} · {dpjProfile.specialization}) menerangkan bahwa:
+                Yang bertanda tangan di bawah ini, Dokter/Petugas Pemeriksa <strong>{pharmacyProfile.name}</strong> ({rmeExaminerCreds.name} · {rmeExaminerCreds.roleLabel}) menerangkan bahwa:
               </p>
               <div className="pl-6 space-y-1.5 font-medium">
                 <div className="grid grid-cols-4">
@@ -2344,12 +2362,14 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <div className="text-center space-y-14">
                 <p className="font-semibold text-slate-700">
                   {pharmacyProfile.city}, {record.date}<br />
-                  Dokter Pemeriksa / Penanggung Jawab Klinis (DPJ),
+                  Dokter/Petugas Pemeriksa,
                 </p>
                 <div>
-                  <p className="font-extrabold underline text-slate-900">{record.doctorName || dpjProfile.name}</p>
-                  <p className="text-[10px] text-slate-600 font-mono">SIP: {dpjProfile.sip}</p>
-                  <p className="text-[10px] text-slate-500 font-mono">{dpjProfile.idi}</p>
+                  <p className="font-extrabold underline text-slate-900">{rmeExaminerCreds.name}</p>
+                  <p className="text-[10px] text-slate-600 font-mono">{rmeExaminerCreds.regLabel}: {rmeExaminerCreds.regNumber}</p>
+                  {rmeExaminerCreds.orgLabel && (
+                    <p className="text-[10px] text-slate-500 font-mono">{rmeExaminerCreds.orgLabel}</p>
+                  )}
                 </div>
               </div>
             </div>
@@ -3384,15 +3404,17 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 II. Pelaksana &amp; Pemberi Informasi
               </div>
               <div className="grid grid-cols-12">
-                <span className="col-span-5 text-slate-600 font-semibold">Dokter Pelaksana</span>
+                <span className="col-span-5 text-slate-600 font-semibold">Dokter/Petugas Pelaksana</span>
                 <span className="col-span-7 font-black text-slate-900">
                   : {payload.doctor?.name || dpjProfile.name}
                 </span>
               </div>
               <div className="grid grid-cols-12">
-                <span className="col-span-5 text-slate-600 font-semibold">No. SIP Dokter</span>
+                <span className="col-span-5 text-slate-600 font-semibold">
+                  No. {resolveExaminerCredentials(payload.doctor?.name, { dpjProfile, examinerRole: payload.doctor?.specialization }).regLabel}
+                </span>
                 <span className="col-span-7 font-mono text-slate-800">
-                  : {payload.doctor?.sip || dpjProfile.sip}
+                  : {payload.doctor?.sip || resolveExaminerCredentials(payload.doctor?.name, { dpjProfile, examinerRole: payload.doctor?.specialization }).regNumber}
                 </span>
               </div>
               <div className="grid grid-cols-12">
@@ -3463,10 +3485,10 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             {/* Konfirmasi Pemberian & Penerimaan Informasi */}
             <div className="grid grid-cols-12 border-t border-slate-800 text-[9.5px]">
               <div className="col-span-9 p-2 border-r border-slate-400">
-                Dengan ini menyatakan bahwa saya (Dokter) telah menerangkan hal-hal di atas secara benar dan jelas serta memberikan kesempatan untuk bertanya dan/atau berdiskusi.
+                Dengan ini menyatakan bahwa saya (Dokter/Petugas Pemeriksa) telah menerangkan hal-hal di atas secara benar dan jelas serta memberikan kesempatan untuk bertanya dan/atau berdiskusi.
               </div>
               <div className="col-span-3 p-2 text-center flex flex-col justify-between">
-                <span className="font-bold text-slate-700">Paraf Dokter</span>
+                <span className="font-bold text-slate-700">Paraf Pemeriksa</span>
                 <span className="text-slate-400 mt-3">( .................... )</span>
               </div>
             </div>
@@ -3567,7 +3589,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
               <div className="flex flex-col justify-between min-h-[76px] border border-slate-300 rounded-lg p-2">
                 <p className="font-bold text-slate-800 leading-tight">
-                  Dokter Pelaksana /
+                  Dokter/Petugas Pelaksana /
                   <br />
                   <span className="font-normal text-[8.5px] text-slate-500">Pemberi Informasi</span>
                 </p>
@@ -3577,7 +3599,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     {payload.doctor?.name || dpjProfile.name}
                   </p>
                   <p className="text-[8px] font-mono text-slate-600">
-                    SIP: {payload.doctor?.sip || dpjProfile.sip}
+                    {resolveExaminerCredentials(payload.doctor?.name, { dpjProfile, examinerRole: payload.doctor?.specialization }).regLabel}:{' '}
+                    {payload.doctor?.sip || resolveExaminerCredentials(payload.doctor?.name, { dpjProfile, examinerRole: payload.doctor?.specialization }).regNumber}
                   </p>
                 </div>
               </div>
@@ -5338,10 +5361,39 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       console.warn('Error reading active print DRP:', e);
     }
 
-    const rx = drpPayload?.rx;
+    let rx = drpPayload?.rx;
     const patient = drpPayload?.patient;
-    const rme = drpPayload?.rme;
+    let rme = drpPayload?.rme;
     const drpData = drpPayload?.data;
+
+    try {
+      const targetRxId = rx?.id || searchParams.get('rxId');
+      if (targetRxId) {
+        const savedRx = demoGetItem('latisha_prescriptions');
+        if (savedRx) {
+          const rxList = JSON.parse(savedRx);
+          const freshRx = Array.isArray(rxList) ? rxList.find((r: any) => r.id === targetRxId) : null;
+          if (freshRx) rx = freshRx;
+        }
+      }
+      const targetRmeId = rme?.id || rx?.rmeRecordId;
+      if (targetRmeId) {
+        const savedRme = demoGetItem('latisha_rme_records');
+        if (savedRme) {
+          const rmeList = JSON.parse(savedRme);
+          const freshRme = Array.isArray(rmeList) ? rmeList.find((r: any) => r.id === targetRmeId) : null;
+          if (freshRme) rme = freshRme;
+        }
+      }
+    } catch {}
+
+    const drpIsExtRx = Boolean(
+      rx?.isExternalRx || rx?.screeningChecks?.externalMeta?.isExternalRx || String(rx?.id || '').startsWith('RXL-')
+    );
+    const drpExaminerCreds = resolveExaminerCredentials(
+      drpIsExtRx ? rx?.doctorName : (rx?.doctorName || rme?.doctorName),
+      { dpjProfile }
+    );
 
     return (
       <div className="min-h-screen bg-slate-100 p-4 sm:p-8 flex flex-col items-center">
@@ -5416,8 +5468,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <span className="font-bold text-slate-900">{patient?.rmId || rx?.rmId || '-'} ({patient?.age || '-'} th)</span>
             </div>
             <div>
-              <span className="text-[10px] text-slate-500 font-bold block uppercase">Dokter Peresep</span>
-              <span className="font-bold text-slate-900">{rx?.doctorName || dpjProfile.name}</span>
+              <span className="text-[10px] text-slate-500 font-bold block uppercase">Dokter/Petugas Peresep</span>
+              <span className="font-bold text-slate-900">{drpExaminerCreds.name}</span>
             </div>
 
             <div className="col-span-2">
@@ -5559,7 +5611,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
           {/* Rekomendasi Apoteker */}
           <div className="p-4 bg-slate-50 rounded-2xl border border-slate-300 space-y-1.5 text-xs">
             <h4 className="font-black text-slate-900 uppercase text-[11px]">
-              3. Poin Konsultasi Apoteker ke Dokter Peresep:
+              3. Poin Konsultasi Apoteker ke Dokter/Petugas Peresep:
             </h4>
             <ul className="list-disc list-inside space-y-1 text-slate-800 font-medium">
               {drpData?.pharmacistRecommendations?.map((rec: string, idx: number) => (
@@ -5568,18 +5620,24 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             </ul>
           </div>
 
-          {/* Tanda Tangan Pengesahan Terintegrasi DPJ & APJ */}
+          {/* Tanda Tangan Pengesahan Terintegrasi Pemeriksa & APJ */}
           <div className="grid grid-cols-2 pt-8 text-xs">
             <div className="text-center space-y-12">
               <p className="font-bold text-slate-800">
-                Dokter Penulis Resep (DPJ),
+                Dokter/Petugas Penulis Resep,
               </p>
               <div>
                 <p className="font-bold border-b border-slate-400 pb-1 text-slate-900">
-                  {rx?.doctorName || dpjProfile.name}
+                  {drpExaminerCreds.name}
                 </p>
-                <p className="text-[10px] text-slate-600 font-mono mt-0.5">SIP: {dpjProfile.sip}</p>
-                <p className="text-[10px] text-slate-500 font-mono">{dpjProfile.idi}</p>
+                {!drpIsExtRx && (
+                  <p className="text-[10px] text-slate-600 font-mono mt-0.5">
+                    {drpExaminerCreds.regLabel}: {drpExaminerCreds.regNumber}
+                  </p>
+                )}
+                {!drpIsExtRx && drpExaminerCreds.orgLabel && (
+                  <p className="text-[10px] text-slate-500 font-mono">{drpExaminerCreds.orgLabel}</p>
+                )}
               </div>
             </div>
 
@@ -5809,7 +5867,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                   <th className="p-2 border text-center w-20">Usia</th>
                   <th className="p-2 border">Diagnosa ICD-10</th>
                   <th className="p-2 border">Terapi / Obat</th>
-                  <th className="p-2 border w-32">Dokter Pemeriksa</th>
+                  <th className="p-2 border w-36">Dokter/Petugas Pemeriksa</th>
                 </tr>
               </thead>
               <tbody className="divide-y text-slate-700 font-medium">
@@ -5865,15 +5923,19 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       if (savedActive) {
         labRecord = JSON.parse(savedActive);
       }
-      if (!labRecord) {
-        const labId = searchParams.get('labId');
-        const savedList = demoGetItem('latisha_lab_records');
-        if (savedList && labId) {
-          const list = JSON.parse(savedList);
-          labRecord = list.find((r: any) => r.id === labId);
+      const labId = searchParams.get('labId') || labRecord?.id;
+      const savedList = demoGetItem('latisha_lab_records');
+      if (savedList && labId) {
+        const list = JSON.parse(savedList);
+        const freshLab = Array.isArray(list) ? list.find((r: any) => r.id === labId) : null;
+        if (freshLab) {
+          labRecord = freshLab;
         }
       }
     } catch {}
+    const labExaminerCreds = labRecord
+      ? resolveExaminerCredentials(labRecord.doctorName, { dpjProfile })
+      : null;
 
     return (
       <div className="p-8 bg-white min-h-screen text-slate-900 font-sans max-w-3xl mx-auto">
@@ -5943,8 +6005,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     <span className="font-mono">: {labRecord.date} ({labRecord.time} WIB)</span>
                   </div>
                   <div className="flex">
-                    <span className="w-28 text-slate-500">Dokter Pengirim</span>
-                    <span>: {labRecord.doctorName || dpjProfile.name}</span>
+                    <span className="w-28 text-slate-500">Dokter/Petugas Pengirim</span>
+                    <span>: {labExaminerCreds?.name || dpjProfile.name}</span>
                   </div>
                   <div className="flex">
                     <span className="w-28 text-slate-500">Petugas Analis</span>
@@ -6019,17 +6081,19 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 <div>
                   <span className="text-slate-500 block mb-12">
                     {pharmacyProfile.city}, {labRecord.date}<br />
-                    Dokter Pemeriksa / Penanggung Jawab (DPJ),
+                    Dokter/Petugas Pemeriksa / Penanggung Jawab,
                   </span>
                   <strong className="text-slate-900 underline block">
-                    {labRecord.doctorName || dpjProfile.name}
+                    {labExaminerCreds?.name || dpjProfile.name}
                   </strong>
                   <span className="text-[10px] text-slate-600 font-mono block">
-                    SIP: {dpjProfile.sip}
+                    {labExaminerCreds?.regLabel || 'SIP'}: {labExaminerCreds?.regNumber || dpjProfile.sip}
                   </span>
-                  <span className="text-[10px] text-slate-400 font-mono block">
-                    {dpjProfile.idi}
-                  </span>
+                  {labExaminerCreds?.orgLabel && (
+                    <span className="text-[10px] text-slate-400 font-mono block">
+                      {labExaminerCreds.orgLabel}
+                    </span>
+                  )}
                 </div>
               </div>
             </>
@@ -6059,10 +6123,36 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       console.warn('Error reading active print skrining resep:', e);
     }
 
-    const rx = skriningPayload?.rx || skriningPayload || {};
+    let rx = skriningPayload?.rx || skriningPayload || {};
+    let rme = skriningPayload?.rme;
+    try {
+      const targetRxId = rx?.id || searchParams.get('rxId');
+      if (targetRxId) {
+        const savedRx = demoGetItem('latisha_prescriptions');
+        if (savedRx) {
+          const rxList = JSON.parse(savedRx);
+          const freshRx = Array.isArray(rxList) ? rxList.find((r: any) => r.id === targetRxId) : null;
+          if (freshRx) rx = freshRx;
+        }
+      }
+      const targetRmeId = rme?.id || rx?.rmeRecordId;
+      if (targetRmeId) {
+        const savedRme = demoGetItem('latisha_rme_records');
+        if (savedRme) {
+          const rmeList = JSON.parse(savedRme);
+          const freshRme = Array.isArray(rmeList) ? rmeList.find((r: any) => r.id === targetRmeId) : null;
+          if (freshRme) rme = freshRme;
+        }
+      }
+    } catch {}
     const patient = skriningPayload?.patient;
     const extMeta = rx?.screeningChecks?.externalMeta;
     const isExtRx = Boolean(rx?.isExternalRx || extMeta?.isExternalRx || String(rx?.id || '').startsWith('RXL-'));
+    const skriningDoctorName = isExtRx ? (rx?.doctorName || '-') : (rx?.doctorName || rme?.doctorName || '-');
+    const skriningExaminerCreds =
+      !isExtRx && skriningDoctorName !== '-'
+        ? resolveExaminerCredentials(skriningDoctorName, { dpjProfile })
+        : null;
     const resolvedOriginFacility = rx?.originFacility || extMeta?.originFacility || '';
     const resolvedPatientAge =
       rx?.patientAge !== undefined && rx?.patientAge !== ''
@@ -6158,8 +6248,15 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 <span className="font-mono text-slate-800">: {rx?.timestamp || '-'}</span>
               </div>
               <div className="flex">
-                <span className="w-32 text-slate-500 font-semibold">Dokter Peresep</span>
-                <span className="font-bold text-slate-900">: {rx?.doctorName || '-'}</span>
+                <span className="w-32 text-slate-500 font-semibold">Dokter/Petugas Peresep</span>
+                <span className="font-bold text-slate-900">
+                  : {skriningDoctorName}
+                  {skriningExaminerCreds && skriningExaminerCreds.regNumber !== '-' ? (
+                    <span className="font-mono font-normal text-[10px] text-slate-600">
+                      {' '}({skriningExaminerCreds.regLabel}: {skriningExaminerCreds.regNumber})
+                    </span>
+                  ) : null}
+                </span>
               </div>
               {resolvedOriginFacility && (
                 <div className="flex">
@@ -6609,6 +6706,11 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                               </span>
                             )}
                           </div>
+                          {!is58mm && payload?.doctorName && String(payload.doctorName).trim().toLowerCase() !== 'internal' && (
+                            <div className="text-[8px] text-slate-600 truncate">
+                              Pemeriksa: <strong className="text-slate-800">{payload.doctorName}</strong>
+                            </div>
+                          )}
                         </div>
 
                         <div

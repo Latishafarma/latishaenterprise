@@ -59,6 +59,7 @@ import {
 } from '../utils/supabaseClient';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import { isDemoMode } from '../utils/demoSandbox';
+import { resolveExaminerCredentials } from '../utils/examinerHelper';
 
 interface LabTestViewProps {
   labRecords: LabTestRecord[];
@@ -2055,7 +2056,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                     <span className="font-mono">: {printRecord.date} ({printRecord.time} WIB)</span>
                   </div>
                   <div className="flex">
-                    <span className="w-28 text-slate-500">Dokter Pengirim</span>
+                    <span className="w-28 text-slate-500">Dokter/Petugas Pengirim</span>
                     <span>: {printRecord.doctorName || dpjProfile.name}</span>
                   </div>
                   <div className="flex">
@@ -2131,21 +2132,32 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                   <span className="text-[10px] text-slate-400">Petugas Laboratorium</span>
                 </div>
 
-                <div>
-                  <span className="text-slate-500 block mb-12">
-                    {pharmacyProfile.city}, {printRecord.date}<br />
-                    Dokter Pemeriksa / Penanggung Jawab (DPJ),
-                  </span>
-                  <strong className="text-slate-900 underline block">
-                    {printRecord.doctorName || dpjProfile.name}
-                  </strong>
-                  <span className="text-[10px] text-slate-600 font-mono block">
-                    SIP: {dpjProfile.sip}
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono block">
-                    {dpjProfile.idi}
-                  </span>
-                </div>
+                {(() => {
+                  const examinerCreds = resolveExaminerCredentials(printRecord.doctorName, {
+                    staffList,
+                    doctors,
+                    dpjProfile
+                  });
+                  return (
+                    <div>
+                      <span className="text-slate-500 block mb-12">
+                        {pharmacyProfile.city}, {printRecord.date}<br />
+                        Dokter/Petugas Pemeriksa / Penanggung Jawab,
+                      </span>
+                      <strong className="text-slate-900 underline block">
+                        {examinerCreds.name}
+                      </strong>
+                      <span className="text-[10px] text-slate-600 font-mono block">
+                        {examinerCreds.regLabel}: {examinerCreds.regNumber}
+                      </span>
+                      {examinerCreds.orgLabel && (
+                        <span className="text-[10px] text-slate-400 font-mono block">
+                          {examinerCreds.orgLabel}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

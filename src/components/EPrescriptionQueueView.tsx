@@ -684,13 +684,19 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     const matchedPatient = patients.find(
       (pt) => pt.id === rx.rmId || pt.name.toLowerCase() === rx.patientName.toLowerCase()
     );
-    const matchedRme = rmeRecords.find(
-      (r) =>
-        (rx.rmeRecordId && r.id === rx.rmeRecordId) ||
-        (r.rmId === rx.rmId && r.patientName === rx.patientName)
+    const matchedRme = getRmeData(rx);
+    const isExtRx = Boolean(
+      rx.isExternalRx || rx.screeningChecks?.externalMeta?.isExternalRx || String(rx.id || '').startsWith('RXL-')
     );
+    const syncedDoctorName = !isExtRx && matchedRme?.doctorName?.trim()
+      ? matchedRme.doctorName.trim()
+      : rx.doctorName;
+    const syncedRx =
+      syncedDoctorName && syncedDoctorName !== rx.doctorName
+        ? { ...rx, doctorName: syncedDoctorName }
+        : rx;
     const payload = {
-      rx,
+      rx: syncedRx,
       patient: matchedPatient,
       rme: matchedRme,
       timestamp: new Date().toISOString()
@@ -714,6 +720,13 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     const matchedPatient = patients.find(
       (pt) => pt.id === rx.rmId || pt.name.toLowerCase() === rx.patientName.toLowerCase()
     );
+    const matchedRme = getRmeData(rx);
+    const isExtRx = Boolean(
+      rx.isExternalRx || rx.screeningChecks?.externalMeta?.isExternalRx || String(rx.id || '').startsWith('RXL-')
+    );
+    const syncedDoctorName = !isExtRx && matchedRme?.doctorName?.trim()
+      ? matchedRme.doctorName.trim()
+      : rx.doctorName;
     const extMeta = rx.screeningChecks?.externalMeta;
     const resolvedAge =
       rx.patientAge !== undefined && rx.patientAge !== ''
@@ -735,7 +748,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       patientAge: resolvedAge,
       patientGender: matchedPatient?.gender,
       patientAddress: resolvedAddress,
-      doctorName: rx.doctorName,
+      doctorName: syncedDoctorName,
       date: dateLabel,
       screenedBy: rx.screenedBy || apjProfile.name,
       layout: layoutChoice,
@@ -849,6 +862,21 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       rmeRecords.find((r) => r.rmId === rx.rmId || r.patientName.toLowerCase() === rx.patientName.toLowerCase()) ||
       null
     );
+  };
+
+  const resolveSyncedRxDoctorName = (rx: EPrescription): string => {
+    const isExtRx = Boolean(
+      rx.isExternalRx ||
+        rx.screeningChecks?.externalMeta?.isExternalRx ||
+        String(rx.id || '').startsWith('RXL-')
+    );
+    if (!isExtRx) {
+      const matchedRme = getRmeData(rx);
+      if (matchedRme?.doctorName && matchedRme.doctorName.trim()) {
+        return matchedRme.doctorName.trim();
+      }
+    }
+    return rx.doctorName || dpjProfile.name;
   };
 
   // SMART RX REVIEW: Sinkron langsung dengan tabel interaksi_obat Supabase + Duplikasi Terapi & Alergi
@@ -1500,8 +1528,16 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       interactionResult: interactionResult.result
     };
 
+    const syncedDrpDoctor = interactionResult.rx
+      ? resolveSyncedRxDoctorName(interactionResult.rx)
+      : '';
+    const syncedDrpRx =
+      interactionResult.rx && syncedDrpDoctor && syncedDrpDoctor !== interactionResult.rx.doctorName
+        ? { ...interactionResult.rx, doctorName: syncedDrpDoctor }
+        : interactionResult.rx;
+
     const printPayload = {
-      rx: interactionResult.rx,
+      rx: syncedDrpRx,
       patient: interactionResult.patient,
       rme: interactionResult.rme,
       data: compatiblePrintData,
@@ -1749,7 +1785,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                         </span>
                       </h4>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        Dokter Peresep: <strong className="text-slate-900">{rx.doctorName}</strong>
+                        Dokter/Petugas Peresep: <strong className="text-slate-900">{resolveSyncedRxDoctorName(rx)}</strong>
                       </p>
                       {activeAssignedStaff.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
@@ -2299,7 +2335,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                 <tr>
                   <th className="p-3.5">No. Resep &amp; Waktu</th>
                   <th className="p-3.5">Pasien &amp; Identitas</th>
-                  <th className="p-3.5">Dokter Peresep &amp; Instansi</th>
+                  <th className="p-3.5">Dokter/Petugas Peresep &amp; Instansi</th>
                   <th className="p-3.5">Daftar Obat &amp; Signa</th>
                   <th className="p-3.5">Catatan Skrining &amp; Verifikator</th>
                   <th className="p-3.5 text-center">Status</th>
@@ -2328,6 +2364,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                         : extMeta?.patientAge;
                     const resolvedAddress = item.patientAddress || extMeta?.patientAddress;
                     const resolvedOrigin = item.originFacility || extMeta?.originFacility;
+                    const resolvedDoctorName = resolveSyncedRxDoctorName(item);
 
                     return (
                       <tr key={item.id} className="hover:bg-slate-50 transition-colors">
@@ -2355,8 +2392,8 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                           )}
                         </td>
                         <td className="p-3.5 text-slate-800">
-                          <span className="font-semibold block">{item.doctorName}</span>
-                          {resolvedOrigin && !item.doctorName.includes(resolvedOrigin) && (
+                          <span className="font-semibold block">{resolvedDoctorName}</span>
+                          {resolvedOrigin && !resolvedDoctorName.includes(resolvedOrigin) && (
                             <span className="text-[10px] text-indigo-700 font-medium block mt-0.5">
                               {resolvedOrigin}
                             </span>
@@ -3770,8 +3807,8 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                           <span className="font-mono">{previewPrintRx.timestamp}</span>
                         </div>
                         <div>
-                          <span className="text-slate-500 font-semibold">Dokter Peresep: </span>
-                          <strong className="text-slate-900">{previewPrintRx.doctorName}</strong>
+                          <span className="text-slate-500 font-semibold">Dokter/Petugas Peresep: </span>
+                          <strong className="text-slate-900">{resolveSyncedRxDoctorName(previewPrintRx)}</strong>
                         </div>
                         {resolvedOrigin && (
                           <div>

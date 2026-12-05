@@ -8259,6 +8259,85 @@ function LatishaMainApp() {
       }
     }
 
+    // Sinkronkan dokumen hasil pemeriksaan Lab (jika ada pada kunjungan & pasien yang sama)
+    const updatedLabRecordsList: LabTestRecord[] = [];
+    labRecordsRef.current.forEach((lab) => {
+      const labRmNorm = normText(lab.rmId);
+      const labNameNorm = normText(lab.patientName);
+      const labDateYmd = normalizeTrxYmd(lab.date);
+      const sameVisitByRm =
+        Boolean(prevRmNorm) &&
+        labRmNorm === prevRmNorm &&
+        (!prevDateYmd || !labDateYmd || labDateYmd === prevDateYmd);
+      const sameVisitByName =
+        !labRmNorm &&
+        Boolean(prevNameNorm) &&
+        !isGenericPrevName &&
+        labNameNorm === prevNameNorm &&
+        Boolean(prevDateYmd && labDateYmd === prevDateYmd);
+
+      if (!sameVisitByRm && !sameVisitByName) return;
+
+      const nextLabDoctor =
+        doctorChanged || !lab.doctorName || lab.doctorName === 'Internal'
+          ? finalRecord.doctorName || lab.doctorName
+          : lab.doctorName;
+      const nextLabRm = finalRecord.rmId || lab.rmId;
+      const nextLabPatient = finalRecord.patientName || lab.patientName;
+      const nextLabDate = dateChanged && labDateYmd === prevDateYmd ? finalRecord.date : lab.date;
+
+      if (
+        (lab.doctorName || '') === (nextLabDoctor || '') &&
+        (lab.rmId || '') === (nextLabRm || '') &&
+        (lab.patientName || '') === (nextLabPatient || '') &&
+        (lab.date || '') === (nextLabDate || '')
+      ) {
+        return;
+      }
+
+      updatedLabRecordsList.push({
+        ...lab,
+        rmId: nextLabRm,
+        patientName: nextLabPatient,
+        doctorName: nextLabDoctor,
+        date: nextLabDate
+      });
+    });
+
+    if (updatedLabRecordsList.length > 0) {
+      const labMap = new Map(updatedLabRecordsList.map((l) => [l.id, l]));
+      setLabRecords((prev) => {
+        const next = prev.map((l) => labMap.get(l.id) || l);
+        persistLabRecordsNow(next);
+        return next;
+      });
+      if (!isDemoActive && !isDemoMode()) {
+        const labIds = updatedLabRecordsList.map((l) => l.id);
+        markIdsPendingSync('lab_records', labIds);
+        updatedLabRecordsList.forEach((lab) => {
+          syncLabRecordToSupabase(lab)
+            .then((lRes) => {
+              if (lRes.needsTableSetup) setLabRecordsNeedsTableSetup(true);
+              if (lRes.success) confirmCloudSync('lab_records', [lab.id]);
+            })
+            .catch((err) => console.warn('Supabase linked lab sync error:', err));
+        });
+      }
+    }
+
+    // Perbaharui payload cetak RME aktif bila menunjuk ke RME yang baru diperbarui
+    try {
+      const savedActivePrintRme = demoGetItem('latisha_active_print_rme');
+      if (savedActivePrintRme) {
+        const parsedPrintRme = JSON.parse(savedActivePrintRme);
+        if (parsedPrintRme?.id === finalRecord.id) {
+          demoSetItem('latisha_active_print_rme', JSON.stringify(finalRecord));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
     // Sinkronkan antrean aktif jika pasien masih ada di antrean hari ini
     setQueue((prev) => {
       let changed = false;
@@ -9227,6 +9306,24 @@ function LatishaMainApp() {
       persistTransactionsNow(next);
       return next;
     });
+    try {
+      const activePrintTrx = demoGetItem('latisha_active_print_trx');
+      if (activePrintTrx) {
+        const parsed = JSON.parse(activePrintTrx);
+        if (parsed?.id === updated.id) {
+          demoSetItem('latisha_active_print_trx', JSON.stringify(updated));
+        }
+      }
+      const activePrintReceipt = demoGetItem('latisha_active_print_receipt');
+      if (activePrintReceipt) {
+        const parsed = JSON.parse(activePrintReceipt);
+        if (parsed?.id === updated.id) {
+          demoSetItem('latisha_active_print_receipt', JSON.stringify(updated));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
     if (updated.status === 'Dibatalkan' || updated.status === 'Diretur') {
       setRestrictedSaleAlarms((prev) => prev.filter((a) => a.trxId !== updated.id));
       const cancelReason = updated.cancelReason || updated.returnReason || updated.status;
@@ -10823,6 +10920,10 @@ function LatishaMainApp() {
     const cleanId = String(rxId || '').trim();
     if (!cleanId) return { success: false, error: 'ID resep tidak valid' };
 
+    if (activePrescriptionForPOS?.id === cleanId) {
+      setActivePrescriptionForPOS(null);
+    }
+
     markIdsDeleted('prescriptions', [cleanId]);
     setPrescriptions((prev) => {
       const next = prev.filter((p) => String(p.id).trim() !== cleanId);
@@ -10845,6 +10946,167 @@ function LatishaMainApp() {
     if (res.success) {
       confirmCloudDeletes('prescriptions', [cleanId]);
     }
+    return res;
+  };
+
+  // Helper: Find linked non-external RME Record for a queued POS E-Resep
+  const findLinkedRmeForPrescription = (rx: EPrescription): RMERecord | undefined => {
+    if (!rx || rx.isExternalRx) return undefined;
+    const records = rmeRecordsRef.current;
+    if (rx.rmeRecordId) {
+      const byId = records.find((rec) => rec.id === rx.rmeRecordId);
+      if (byId) return byId;
+    }
+    const cleanTs = String(rx.timestamp || '').trim();
+    if (cleanTs && rx.rmId) {
+      const byTs = records.find(
+        (rec) => rec.rmId === rx.rmId && `${rec.date} ${rec.time}`.trim() === cleanTs
+      );
+      if (byTs) return byTs;
+      const datePart = cleanTs.split(' ')[0];
+      if (datePart) {
+        return records.find((rec) => rec.rmId === rx.rmId && rec.date === datePart);
+      }
+    }
+    return undefined;
+  };
+
+  // Handler: Update E-Resep medicine items directly from POS Kasir Antrian E-Resep & sync related records
+  const handleUpdatePrescriptionInPosQueue = async (updatedRx: EPrescription) => {
+    const cleanId = String(updatedRx.id || '').trim();
+    if (!cleanId) {
+      return { success: false, error: 'ID E-Resep tidak valid.' };
+    }
+
+    const normalizedRx: EPrescription = {
+      ...updatedRx,
+      id: cleanId,
+      items: (updatedRx.items || []).map((item) => ({ ...item }))
+    };
+
+    setPrescriptions((prev) => {
+      const next = prev.map((p) => (String(p.id).trim() === cleanId ? normalizedRx : p));
+      persistPrescriptionsNow(next);
+      return next;
+    });
+
+    if (activePrescriptionForPOS?.id === cleanId) {
+      setActivePrescriptionForPOS(normalizedRx);
+    }
+
+    const linkedRme = findLinkedRmeForPrescription(normalizedRx);
+    if (linkedRme) {
+      const nextRme: RMERecord = {
+        ...linkedRme,
+        prescription: [...normalizedRx.items]
+      };
+      setRmeRecords((prev) => {
+        const next = prev.map((rec) => (rec.id === nextRme.id ? nextRme : rec));
+        persistRmeNow(next);
+        return next;
+      });
+      if (!isDemoActive && !isDemoMode()) {
+        markIdsPendingSync('rme_records', [nextRme.id]);
+        syncRmeToSupabase(nextRme)
+          .then((rRes) => {
+            if (rRes.needsTableSetup) setRmeNeedsTableSetup(true);
+            if (rRes.success) confirmCloudSync('rme_records', [nextRme.id]);
+          })
+          .catch((err) => console.warn('Supabase RME sync error after POS Rx edit:', err));
+      }
+    }
+
+    syncStoredMedicationLabelWithPrescription({
+      rxIds: [
+        cleanId,
+        linkedRme?.id || '',
+        linkedRme ? `CRX/${linkedRme.id}` : ''
+      ].filter(Boolean),
+      rmId: normalizedRx.rmId,
+      patientName: normalizedRx.patientName,
+      patientAge: linkedRme?.age ? String(linkedRme.age) : undefined,
+      patientGender: linkedRme?.gender,
+      doctorName: normalizedRx.doctorName,
+      date: linkedRme?.date,
+      prescription: normalizedRx.items,
+      medicines
+    });
+
+    addAuditLog(
+      'Edit Antrian E-Resep POS',
+      `Edit item obat E-Resep #${cleanId} pasien ${normalizedRx.patientName} menjadi ${normalizedRx.items.length} item obat${linkedRme ? ` (tersinkron ke e-RME #${linkedRme.id})` : ''}.`
+    );
+
+    if (isDemoActive || isDemoMode()) {
+      return { success: true, isDemo: true };
+    }
+
+    markIdsPendingSync('prescriptions', [cleanId]);
+    const res = await syncPrescriptionToSupabase(normalizedRx).catch((err) => ({
+      success: false,
+      needsTableSetup: false,
+      error: err?.message || String(err)
+    }));
+    if (res.success) {
+      confirmCloudSync('prescriptions', [cleanId]);
+    }
+    return res;
+  };
+
+  // Handler: Delete E-Resep from POS Kasir Antrian E-Resep & sync linked RME / active POS / labels / Supabase
+  const handleDeletePrescriptionFromPosQueue = async (rxId: string) => {
+    const cleanId = String(rxId || '').trim();
+    if (!cleanId) return { success: false, error: 'ID E-Resep tidak valid.' };
+
+    const targetRx = prescriptionsRef.current.find((p) => String(p.id).trim() === cleanId);
+    const linkedRme = targetRx ? findLinkedRmeForPrescription(targetRx) : undefined;
+
+    const res = await handleDeletePrescriptionHistory(cleanId);
+
+    if (linkedRme) {
+      const nextRme: RMERecord = {
+        ...linkedRme,
+        prescription: []
+      };
+      setRmeRecords((prev) => {
+        const next = prev.map((rec) => (rec.id === nextRme.id ? nextRme : rec));
+        persistRmeNow(next);
+        return next;
+      });
+      if (!isDemoActive && !isDemoMode()) {
+        markIdsPendingSync('rme_records', [nextRme.id]);
+        syncRmeToSupabase(nextRme)
+          .then((rRes) => {
+            if (rRes.needsTableSetup) setRmeNeedsTableSetup(true);
+            if (rRes.success) confirmCloudSync('rme_records', [nextRme.id]);
+          })
+          .catch((err) => console.warn('Supabase RME sync error after POS Rx delete:', err));
+      }
+    }
+
+    if (targetRx || linkedRme) {
+      syncStoredMedicationLabelWithPrescription({
+        rxIds: [
+          cleanId,
+          linkedRme?.id || '',
+          linkedRme ? `CRX/${linkedRme.id}` : ''
+        ].filter(Boolean),
+        rmId: linkedRme?.rmId || targetRx?.rmId,
+        patientName: linkedRme?.patientName || targetRx?.patientName,
+        patientAge: linkedRme?.age ? String(linkedRme.age) : undefined,
+        patientGender: linkedRme?.gender,
+        doctorName: linkedRme?.doctorName || targetRx?.doctorName,
+        date: linkedRme?.date,
+        prescription: [],
+        medicines
+      });
+    }
+
+    addAuditLog(
+      'Hapus Antrian E-Resep POS',
+      `E-Resep #${cleanId}${targetRx ? ` (${targetRx.patientName})` : ''} dihapus dari Antrian POS Kasir${linkedRme ? ` & item resep di e-RME #${linkedRme.id} disinkronkan` : ''}.`
+    );
+
     return res;
   };
 
@@ -20726,6 +20988,8 @@ function LatishaMainApp() {
                   salesDiscounts={salesDiscounts}
                   prescriptions={prescriptions}
                   onSelectPrescriptionFromQueue={handleSelectPrescriptionForPOS}
+                  onUpdatePrescriptionInQueue={handleUpdatePrescriptionInPosQueue}
+                  onDeletePrescriptionFromQueue={handleDeletePrescriptionFromPosQueue}
                   onSyncPrescriptionsSupabase={handleSyncPrescriptionsSupabase}
                   onSyncLabRecordsSupabase={handleSyncLabRecordsSupabase}
                 />

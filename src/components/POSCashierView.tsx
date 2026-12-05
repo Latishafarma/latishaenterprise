@@ -40,7 +40,8 @@ import {
   Camera,
   ScanBarcode,
   ClipboardList,
-  Pill
+  Pill,
+  Edit
 } from 'lucide-react';
 import {
   Medicine,
@@ -51,6 +52,7 @@ import {
   CartItem,
   LabConsumedProduct,
   EPrescription,
+  PrescriptionItem,
   StockMutation,
   isConsignmentMedicine,
   FeeConfig,
@@ -96,6 +98,9 @@ const CameraBarcodeScannerModal = lazy(() =>
 );
 const MasterMedicineFormModal = lazy(() =>
   import('./MasterMedicineFormModal').then((m) => ({ default: m.MasterMedicineFormModal }))
+);
+const RmeRxInputModal = lazy(() =>
+  import('./RmeRxInputModal').then((m) => ({ default: m.RmeRxInputModal }))
 );
 import {
   SUPABASE_CASHIER_SHIFT_SQL_SCHEMA,
@@ -182,6 +187,18 @@ interface POSCashierViewProps {
   salesDiscounts?: SalesDiscount[];
   prescriptions?: EPrescription[];
   onSelectPrescriptionFromQueue?: (rx: EPrescription) => void;
+  onUpdatePrescriptionInQueue?: (updatedRx: EPrescription) => Promise<{
+    success: boolean;
+    needsTableSetup?: boolean;
+    isDemo?: boolean;
+    error?: string;
+  }>;
+  onDeletePrescriptionFromQueue?: (rxId: string) => Promise<{
+    success?: boolean;
+    needsTableSetup?: boolean;
+    isDemo?: boolean;
+    error?: string;
+  }>;
   onSyncPrescriptionsSupabase?: () => Promise<{
     success: boolean;
     count?: number;
@@ -229,6 +246,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   salesDiscounts = [],
   prescriptions = [],
   onSelectPrescriptionFromQueue,
+  onUpdatePrescriptionInQueue,
+  onDeletePrescriptionFromQueue,
   onSyncPrescriptionsSupabase,
   onSyncLabRecordsSupabase
 }) => {
@@ -843,8 +862,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     if (rec.rmId) {
       setSelectedCustomerRmId(rec.rmId);
     }
-    if (rec.doctorName && doctors.some((d) => d.name === rec.doctorName)) {
-      setDoctor(rec.doctorName);
+    if (rec.doctorName && rec.doctorName.trim()) {
+      setDoctor(rec.doctorName.trim());
     }
     setShowCustomerDropdown(false);
     setCart((prev) => {
@@ -1012,6 +1031,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   const [isSyncingRxQueue, setIsSyncingRxQueue] = useState(false);
   const [rxQueueSyncNotice, setRxQueueSyncNotice] = useState<string | null>(null);
   const [pendingConfirmLoadRx, setPendingConfirmLoadRx] = useState<EPrescription | null>(null);
+  const [editingQueueRx, setEditingQueueRx] = useState<EPrescription | null>(null);
+  const [confirmDeleteQueueRxId, setConfirmDeleteQueueRxId] = useState<string | null>(null);
+  const [isMutatingRxQueue, setIsMutatingRxQueue] = useState(false);
 
   const posPrescriptionQueue = useMemo(
     () => prescriptions.filter((rx) => isPrescriptionInPosQueue(rx)),
@@ -1061,6 +1083,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
   const handleOpenPrescriptionQueueModal = () => {
     setPendingConfirmLoadRx(null);
+    setConfirmDeleteQueueRxId(null);
     setRxQueueSyncNotice(null);
     setShowPrescriptionQueueModal(true);
     void handleSyncRxQueueFromSupabase(true);
@@ -1075,8 +1098,92 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     lastLoadedPrescriptionSigRef.current = null;
     lastLoadedPrescriptionIdRef.current = null;
     setPendingConfirmLoadRx(null);
+    setConfirmDeleteQueueRxId(null);
     setShowPrescriptionQueueModal(false);
     onSelectPrescriptionFromQueue?.(rx);
+  };
+
+  const handleSaveEditedQueueRx = async (updatedItems: PrescriptionItem[]) => {
+    if (!editingQueueRx || !onUpdatePrescriptionInQueue) {
+      setEditingQueueRx(null);
+      return;
+    }
+    const targetRx = editingQueueRx;
+    const updatedRx: EPrescription = {
+      ...targetRx,
+      items: updatedItems
+    };
+    setEditingQueueRx(null);
+    setIsMutatingRxQueue(true);
+    try {
+      const res = await onUpdatePrescriptionInQueue(updatedRx);
+      let noticeMsg = `Item obat E-Resep #${updatedRx.id} berhasil diperbarui (${updatedItems.length} item) & tersinkron ke POS, e-RME, Etiket, serta Supabase.`;
+      let noticeType: 'success' | 'warning' = 'success';
+      if (res?.isDemo) {
+        noticeMsg = `Item obat E-Resep #${updatedRx.id} diperbarui (${updatedItems.length} item) & disinkronkan lokal (Mode Demo).`;
+      } else if (res?.needsTableSetup) {
+        noticeMsg = `Item obat E-Resep #${updatedRx.id} diperbarui secara lokal & tersinkron ke POS/e-RME (tabel riwayat_skrining_resep Supabase belum siap).`;
+        noticeType = 'warning';
+      } else if (res && !res.success) {
+        noticeMsg = `Item obat E-Resep #${updatedRx.id} diperbarui di lokal & POS/e-RME, namun gagal sync cloud: ${res.error || 'Koneksi terganggu'}.`;
+        noticeType = 'warning';
+      }
+      setRxQueueSyncNotice(noticeMsg);
+      if (!showPrescriptionQueueModal) {
+        setPosScanNotice({ type: noticeType, text: noticeMsg });
+      }
+    } finally {
+      setIsMutatingRxQueue(false);
+    }
+  };
+
+  const handleConfirmDeleteQueueRx = async (rx: EPrescription) => {
+    if (!onDeletePrescriptionFromQueue) return;
+    setIsMutatingRxQueue(true);
+    try {
+      const wasActiveInPos = activePrescription?.id === rx.id;
+      const res = await onDeletePrescriptionFromQueue(rx.id);
+      if (wasActiveInPos) {
+        lastLoadedPrescriptionSigRef.current = null;
+        lastLoadedPrescriptionIdRef.current = null;
+        const remainingCart = cart.filter(
+          (c) => c.id !== `ERESEP-${rx.id}` && c.prescriptionId !== rx.id
+        );
+        setCart(remainingCart);
+        if (remainingCart.length === 0) {
+          setPosJalur('REGULER');
+          setCustomer('');
+          setSelectedCustomerRmId('');
+          setDoctor('Internal');
+          setAssignedStaff([]);
+          setDescription('');
+        }
+      }
+      if (pendingConfirmLoadRx?.id === rx.id) {
+        setPendingConfirmLoadRx(null);
+      }
+      setConfirmDeleteQueueRxId(null);
+
+      if (res?.isDemo) {
+        setRxQueueSyncNotice(
+          `E-Resep #${rx.id} (${rx.patientName}) dihapus dari Antrian POS & disinkronkan lokal (Mode Demo).`
+        );
+      } else if (res?.needsTableSetup) {
+        setRxQueueSyncNotice(
+          `E-Resep #${rx.id} dihapus dari antrian lokal & disinkronkan ke POS/e-RME (tabel Supabase belum siap).`
+        );
+      } else if (res && !res.success) {
+        setRxQueueSyncNotice(
+          `E-Resep #${rx.id} dihapus lokal & di POS/e-RME, namun penghapusan cloud tertunda: ${res.error || 'Koneksi terganggu'}.`
+        );
+      } else {
+        setRxQueueSyncNotice(
+          `E-Resep #${rx.id} (${rx.patientName}) berhasil dihapus & disinkronkan ke Antrean Skrining, POS, e-RME, Etiket, dan Supabase.`
+        );
+      }
+    } finally {
+      setIsMutatingRxQueue(false);
+    }
   };
 
   const allowZeroOrNegativeStock = Boolean(pharmacyProfile.allowPosZeroOrNegativeStock);
@@ -2770,12 +2877,23 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   )}
                 </div>
                 <span className="text-[11px] text-emerald-800">
-                  Pasien: <strong>{activePrescription.patientName}</strong> · Dokter:{' '}
+                  Pasien: <strong>{activePrescription.patientName}</strong> · Dokter/Petugas Pemeriksa:{' '}
                   <strong>{activePrescription.doctorName}</strong> ({activePrescription.items.length} item R/)
                 </span>
               </div>
             </div>
             <div className="flex items-center gap-2">
+              {onUpdatePrescriptionInQueue && (
+                <button
+                  type="button"
+                  onClick={() => setEditingQueueRx(activePrescription)}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer transition"
+                  title="Edit item obat pada E-Resep yang sedang diproses"
+                >
+                  <Edit className="w-3.5 h-3.5" />
+                  <span>Edit Obat</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleOpenPrescriptionQueueModal}
@@ -5363,6 +5481,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   onClick={() => {
                     setShowPrescriptionQueueModal(false);
                     setPendingConfirmLoadRx(null);
+                    setConfirmDeleteQueueRxId(null);
                   }}
                   className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 cursor-pointer"
                 >
@@ -5436,12 +5555,15 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               ) : (
                 filteredPosPrescriptionQueue.map((rx) => {
                   const isCurrentlyActive = activePrescription?.id === rx.id;
+                  const isConfirmingDelete = confirmDeleteQueueRxId === rx.id;
                   return (
                     <div
                       key={rx.id}
                       className={`p-4 rounded-2xl border bg-white shadow-2xs space-y-2.5 transition ${
                         isCurrentlyActive
                           ? 'border-emerald-400 ring-2 ring-emerald-200'
+                          : isConfirmingDelete
+                          ? 'border-rose-300 ring-2 ring-rose-100'
                           : 'border-slate-200 hover:border-amber-300'
                       }`}
                     >
@@ -5470,25 +5592,84 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-600">
-                            Dokter: <strong>{rx.doctorName}</strong>
+                            Dokter/Petugas Pemeriksa: <strong>{rx.doctorName}</strong>
                             {rx.screenedBy ? ` · Skrining: ${rx.screenedBy}` : ''}
                             {rx.timestamp ? ` · ${rx.timestamp}` : ''}
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handlePickRxFromQueue(rx)}
-                          className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-1.5 cursor-pointer transition shrink-0 ${
-                            isCurrentlyActive
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200'
-                              : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
-                          }`}
-                        >
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          <span>{isCurrentlyActive ? 'Muat Ulang ke Kasir' : 'Proses di Kasir POS'}</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {onUpdatePrescriptionInQueue && (
+                            <button
+                              type="button"
+                              disabled={isMutatingRxQueue}
+                              onClick={() => {
+                                setConfirmDeleteQueueRxId(null);
+                                setEditingQueueRx(rx);
+                              }}
+                              className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 border border-indigo-200 font-bold text-xs flex items-center gap-1 cursor-pointer transition"
+                              title="Edit item obat pada E-Resep ini"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                              <span>Edit Obat</span>
+                            </button>
+                          )}
+                          {onDeletePrescriptionFromQueue && !isConfirmingDelete && (
+                            <button
+                              type="button"
+                              disabled={isMutatingRxQueue}
+                              onClick={() => {
+                                setPendingConfirmLoadRx(null);
+                                setConfirmDeleteQueueRxId(rx.id);
+                              }}
+                              className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 font-bold text-xs flex items-center gap-1 cursor-pointer transition"
+                              title="Hapus E-Resep dari antrian POS Kasir"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Hapus</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isMutatingRxQueue}
+                            onClick={() => handlePickRxFromQueue(rx)}
+                            className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-1.5 cursor-pointer transition shrink-0 disabled:opacity-50 ${
+                              isCurrentlyActive
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200'
+                                : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                            }`}
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>{isCurrentlyActive ? 'Muat Ulang ke Kasir' : 'Proses di Kasir POS'}</span>
+                          </button>
+                        </div>
                       </div>
+
+                      {isConfirmingDelete && (
+                        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-950 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold">
+                            Hapus E-Resep <strong className="font-mono">#{rx.id}</strong> ({rx.patientName}) dari Antrian POS &amp; sinkronkan data terkait?
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isMutatingRxQueue}
+                              onClick={() => setConfirmDeleteQueueRxId(null)}
+                              className="px-3 py-1 rounded-lg bg-white border border-rose-200 text-rose-800 font-bold text-[11px] cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isMutatingRxQueue}
+                              onClick={() => void handleConfirmDeleteQueueRx(rx)}
+                              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-black text-[11px] cursor-pointer"
+                            >
+                              {isMutatingRxQueue ? 'Menghapus...' : 'Ya, Hapus E-Resep'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200 space-y-1">
                         <div className="text-[10px] font-bold uppercase text-slate-500 flex items-center gap-1">
@@ -5548,6 +5729,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 onClick={() => {
                   setShowPrescriptionQueueModal(false);
                   setPendingConfirmLoadRx(null);
+                  setConfirmDeleteQueueRxId(null);
                 }}
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs cursor-pointer"
               >
@@ -5556,6 +5738,35 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {editingQueueRx && (
+        <Suspense fallback={null}>
+          <RmeRxInputModal
+            isOpen={true}
+            onClose={() => setEditingQueueRx(null)}
+            items={editingQueueRx.items || []}
+            onSave={(updatedItems) => {
+              void handleSaveEditedQueueRx(updatedItems);
+            }}
+            medicines={medicines}
+            patientName={editingQueueRx.patientName}
+            rmId={editingQueueRx.rmId}
+            doctorName={editingQueueRx.doctorName}
+            patientAllergy={
+              patients.find(
+                (p) =>
+                  (editingQueueRx.rmId &&
+                    (p.noRm === editingQueueRx.rmId || p.id === editingQueueRx.rmId)) ||
+                  p.name.toLowerCase() === editingQueueRx.patientName.toLowerCase()
+              )?.allergy
+            }
+            requireAtLeastOneItem={true}
+            priceTier={editingQueueRx.isExternalRx ? 'Harga Jual 1' : 'Harga Jual 2'}
+            modalTitle={`Edit Item Obat E-Resep #${editingQueueRx.id}`}
+            saveButtonLabel="Simpan Perubahan Resep"
+          />
+        </Suspense>
       )}
 
       {showPosBarcodeScanner && (

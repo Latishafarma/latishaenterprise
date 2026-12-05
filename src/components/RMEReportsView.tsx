@@ -1198,7 +1198,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
               <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
                 <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
                   <Stethoscope className="w-3.5 h-3.5 text-indigo-600" />
-                  Sebaran Kunjungan per Dokter Pemeriksa
+                  Sebaran Kunjungan per Dokter/Petugas Pemeriksa
                 </h4>
                 <div className="w-full" style={{ height: Math.max(150, kunjunganChartsData.doctorBreakdown.length * 36 + 32) }}>
                   <ResponsiveContainer width="100%" height={Math.max(150, kunjunganChartsData.doctorBreakdown.length * 36 + 32)} minWidth={0} debounce={80}>
@@ -1233,7 +1233,7 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
                     <th className="p-2 border">Nama Pasien</th>
                     <th className="p-2 border text-center w-16">Umur</th>
                     <th className="p-2 border">Diagnosa Utama</th>
-                    <th className="p-2 border w-32">Dokter</th>
+                    <th className="p-2 border w-36">Dokter/Petugas Pemeriksa</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y font-medium text-slate-700">
