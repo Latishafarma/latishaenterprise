@@ -85,6 +85,7 @@ import {
   shouldSkipLocalOpnameUpload
 } from './utils/opnameVerificationHelper';
 import { syncStoredMedicationLabelWithPrescription } from './utils/medicationLabelHelper';
+import { resolveMedicineUnitFactor } from './utils/unitConversionHelper';
 import { PWAInstallButton, PWA_LAUNCH_MODE_STORAGE_KEY, syncDocumentManifestForMode } from './components/PWAInstallBanner';
 import { SingleTabGuard } from './components/SingleTabGuard';
 
@@ -8626,9 +8627,13 @@ function LatishaMainApp() {
     const enrichedTrx: Transaction = {
       ...trx,
       items: trx.items.map((it) => {
-        const matchedMut = enrichedMutations.find(
-          (m) => m.medicineId === it.id && m.outQty === it.qty
-        ) || enrichedMutations.find((m) => m.medicineId === it.id);
+        const med = workingMedMap.get(it.id);
+        const unitFactor = med ? resolveMedicineUnitFactor(med, it.unit) : 1;
+        const expectedOut = Math.round((Number(it.qty) || 0) * unitFactor);
+        const matchedMut =
+          enrichedMutations.find(
+            (m) => m.medicineId === it.id && (m.outQty === expectedOut || m.outQty === it.qty)
+          ) || enrichedMutations.find((m) => m.medicineId === it.id);
         if (matchedMut && (matchedMut.batchNo || matchedMut.expDate)) {
           return {
             ...it,
@@ -8648,19 +8653,36 @@ function LatishaMainApp() {
       prev.map((m) => {
         const directOut = enrichedTrx.items
           .filter((i) => i.id === m.id)
-          .reduce((sum, i) => sum + (Number(i.qty) || 0), 0);
+          .reduce(
+            (sum, i) => sum + (Number(i.qty) || 0) * resolveMedicineUnitFactor(m, i.unit),
+            0
+          );
         const labOut = enrichedTrx.items.reduce((sum, i) => {
           if (!i.labConsumedProducts || i.labConsumedProducts.length === 0) return sum;
           const matchedLabQty = i.labConsumedProducts
             .filter((lp) => lp.medicineId === m.id)
-            .reduce((s, lp) => s + (Number(lp.qty) || 0) * (Number(i.qty) || 1), 0);
+            .reduce(
+              (s, lp) =>
+                s +
+                (Number(lp.qty) || 0) *
+                  (Number(i.qty) || 1) *
+                  resolveMedicineUnitFactor(m, lp.unit),
+              0
+            );
           return sum + matchedLabQty;
         }, 0);
         const racikanOut = enrichedTrx.items.reduce((sum, i) => {
           if (!i.racikanConsumedProducts || i.racikanConsumedProducts.length === 0) return sum;
           const matchedRacikQty = i.racikanConsumedProducts
             .filter((rc) => rc.medicineId === m.id)
-            .reduce((s, rc) => s + (Number(rc.qty) || 0) * (Number(i.qty) || 1), 0);
+            .reduce(
+              (s, rc) =>
+                s +
+                (Number(rc.qty) || 0) *
+                  (Number(i.qty) || 1) *
+                  resolveMedicineUnitFactor(m, rc.unit),
+              0
+            );
           return sum + matchedRacikQty;
         }, 0);
         const eresepOut = enrichedTrx.items.reduce((sum, i) => {
@@ -8668,12 +8690,7 @@ function LatishaMainApp() {
           const matchedEresepQty = i.prescriptionConsumedProducts
             .filter((pc) => pc.medicineId === m.id)
             .reduce((s, pc) => {
-              const mult =
-                pc.unit &&
-                m.satuanBesar &&
-                pc.unit.trim().toLowerCase() === m.satuanBesar.trim().toLowerCase()
-                  ? Math.max(1, Number(m.rasioKonversi) || 1)
-                  : 1;
+              const mult = resolveMedicineUnitFactor(m, pc.unit);
               return s + (Number(pc.qty) || 0) * (Number(i.qty) || 1) * mult;
             }, 0);
           return sum + matchedEresepQty;
@@ -9973,13 +9990,7 @@ function LatishaMainApp() {
           (it.prescriptionConsumedProducts || []).forEach((pc) => {
             if (!pc.medicineId) return;
             const matchedMed = workingMeds.find((wm) => wm.id === pc.medicineId);
-            const mult =
-              matchedMed &&
-              pc.unit &&
-              matchedMed.satuanBesar &&
-              pc.unit.trim().toLowerCase() === matchedMed.satuanBesar.trim().toLowerCase()
-                ? Math.max(1, Number(matchedMed.rasioKonversi) || 1)
-                : 1;
+            const mult = matchedMed ? resolveMedicineUnitFactor(matchedMed, pc.unit) : 1;
             const qtyRx = Math.max(0, Number(pc.qty) || 0) * Math.max(1, Number(it.qty) || 1) * mult;
             if (qtyRx <= 0) return;
             restoreOneItem(
@@ -9994,7 +10005,9 @@ function LatishaMainApp() {
           return;
         }
         if (it.id.startsWith('JASA-')) return;
-        restoreOneItem(it.id, it.name, Number(it.qty) || 0, it.batchNo, it.expDate);
+        const matchedDirectMed = workingMeds.find((wm) => wm.id === it.id);
+        const directMult = matchedDirectMed ? resolveMedicineUnitFactor(matchedDirectMed, it.unit) : 1;
+        restoreOneItem(it.id, it.name, (Number(it.qty) || 0) * directMult, it.batchNo, it.expDate);
       });
     });
 
@@ -10653,13 +10666,7 @@ function LatishaMainApp() {
         (it.prescriptionConsumedProducts || []).forEach((pc) => {
           if (!pc.medicineId) return;
           const matchedMed = workingMeds.find((wm) => wm.id === pc.medicineId);
-          const mult =
-            matchedMed &&
-            pc.unit &&
-            matchedMed.satuanBesar &&
-            pc.unit.trim().toLowerCase() === matchedMed.satuanBesar.trim().toLowerCase()
-              ? Math.max(1, Number(matchedMed.rasioKonversi) || 1)
-              : 1;
+          const mult = matchedMed ? resolveMedicineUnitFactor(matchedMed, pc.unit) : 1;
           const qtyRx = Math.max(0, Number(pc.qty) || 0) * Math.max(1, Number(it.qty) || 1) * mult;
           if (qtyRx <= 0) return;
           restoreLine(
@@ -10674,7 +10681,9 @@ function LatishaMainApp() {
         return;
       }
       if (it.id.startsWith('JASA-')) return;
-      restoreLine(it.id, it.name, Number(it.qty) || 0, it.batchNo, it.expDate);
+      const matchedDirectMed = workingMeds.find((wm) => wm.id === it.id);
+      const directMult = matchedDirectMed ? resolveMedicineUnitFactor(matchedDirectMed, it.unit) : 1;
+      restoreLine(it.id, it.name, (Number(it.qty) || 0) * directMult, it.batchNo, it.expDate);
     });
 
     const updatedMedsToSync = workingMeds.filter((m) => modifiedMedIds.has(m.id));
@@ -11005,14 +11014,12 @@ function LatishaMainApp() {
         : 1;
     const effectiveInvoiceUnitPrice = priceAfterItemDisc * globalDiscMultiplier;
 
-    // 2. Convert invoice unit price to Satuan Besar (HNA Besar before PPN)
-    const isPurchasedInBesar =
-      !invItem ||
-      !m.satuanBesar ||
-      (invItem.unit || '').trim().toLowerCase() === m.satuanBesar.trim().toLowerCase();
-    const invoiceHnaBesar = isPurchasedInBesar
-      ? effectiveInvoiceUnitPrice
-      : effectiveInvoiceUnitPrice * ratio;
+    // 2. Convert invoice unit price to Satuan Besar (HNA Besar before PPN) for any multi-level unit
+    const invUnitFactor = invItem ? resolveMedicineUnitFactor(m, invItem.unit) : ratio;
+    const invoiceHnaBesar =
+      invUnitFactor > 0
+        ? (effectiveInvoiceUnitPrice * ratio) / invUnitFactor
+        : effectiveInvoiceUnitPrice * ratio;
 
     // 3. Incoming cost (HPP Besar) includes 11% PPN if invoice uses PPN
     const incomingHppBesar =
@@ -11222,11 +11229,8 @@ function LatishaMainApp() {
     // Add mutations
     const newMutations: StockMutation[] = invoice.items.map((it) => {
       const med = currentMedsSnapshot.find((m) => m.id === it.medicineId);
-      const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
-      const isBesar =
-        !med?.satuanBesar ||
-        (it.unit || '').trim().toLowerCase() === med.satuanBesar.trim().toLowerCase();
-      const inQtyKecil = it.qty * (isBesar ? ratio : 1);
+      const multiplier = med ? resolveMedicineUnitFactor(med, it.unit) : 1;
+      const inQtyKecil = it.qty * multiplier;
       const bNo = (it.batchNo || med?.batchNo || '-').trim() || '-';
       const eDate = (it.expDate || med?.expDate || '').trim();
       return {
@@ -11322,11 +11326,8 @@ function LatishaMainApp() {
             it.medicineId === m.id || it.name.toLowerCase().trim() === m.name.toLowerCase().trim()
         );
         if (oldItem) {
-          const ratio = Math.max(1, Number(m.rasioKonversi) || 1);
-          const isBesar =
-            !m.satuanBesar ||
-            (oldItem.unit || '').trim().toLowerCase() === m.satuanBesar.trim().toLowerCase();
-          const qtyToRemove = oldItem.qty * (isBesar ? ratio : 1);
+          const multiplier = resolveMedicineUnitFactor(m, oldItem.unit);
+          const qtyToRemove = oldItem.qty * multiplier;
           baseMed = {
             ...m,
             stock: Math.max(0, m.stock - qtyToRemove)
@@ -11425,24 +11426,16 @@ function LatishaMainApp() {
     affectedMedIds.forEach((medId) => {
       const med = currentMedsForUpdate.find((m) => m.id === medId);
       if (!med) return;
-      const ratio = Math.max(1, Number(med.rasioKonversi) || 1);
       const oldQty = wasDraftBeforeUpdate
         ? 0
         : (existing?.items || [])
             .filter((it) => it.medicineId === medId)
-            .reduce((s, it) => {
-              const isBesar =
-                !med.satuanBesar ||
-                (it.unit || '').trim().toLowerCase() === med.satuanBesar.trim().toLowerCase();
-              return s + (Number(it.qty) || 0) * (isBesar ? ratio : 1);
-            }, 0);
+            .reduce((s, it) => s + (Number(it.qty) || 0) * resolveMedicineUnitFactor(med, it.unit), 0);
       const newItemsForMed = updated.items.filter((it) => it.medicineId === medId);
-      const newQty = newItemsForMed.reduce((s, it) => {
-        const isBesar =
-          !med.satuanBesar ||
-          (it.unit || '').trim().toLowerCase() === med.satuanBesar.trim().toLowerCase();
-        return s + (Number(it.qty) || 0) * (isBesar ? ratio : 1);
-      }, 0);
+      const newQty = newItemsForMed.reduce(
+        (s, it) => s + (Number(it.qty) || 0) * resolveMedicineUnitFactor(med, it.unit),
+        0
+      );
       const delta = newQty - oldQty;
       if (delta === 0) return;
 
@@ -11561,11 +11554,8 @@ function LatishaMainApp() {
           mIdx = medIdxByName.get(it.name.trim().toLowerCase());
         }
         const med = mIdx !== undefined ? workingMeds[mIdx] : undefined;
-        const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
-        const isBesar =
-          !med?.satuanBesar ||
-          (it.unit || '').trim().toLowerCase() === med.satuanBesar.trim().toLowerCase();
-        const qtyToRemove = Math.max(0, Math.round((Number(it.qty) || 0) * (isBesar ? ratio : 1)));
+        const multiplier = med ? resolveMedicineUnitFactor(med, it.unit) : 1;
+        const qtyToRemove = Math.max(0, Math.round((Number(it.qty) || 0) * multiplier));
         const bNo = (it.batchNo || med?.batchNo || '-').trim() || '-';
         const eDate = (it.expDate || med?.expDate || '').trim();
 
@@ -11671,8 +11661,7 @@ function LatishaMainApp() {
       prev.map((m) => {
         const found = returnedItems.find((r) => r.medicineId === m.id);
         if (found) {
-          const ratio = m.rasioKonversi || 1;
-          const multiplier = found.unit === m.satuanBesar ? ratio : 1;
+          const multiplier = resolveMedicineUnitFactor(m, found.unit);
           return {
             ...m,
             stock: Math.max(0, m.stock - found.qty * multiplier)
@@ -11686,8 +11675,7 @@ function LatishaMainApp() {
     const newMutations: StockMutation[] = returnedItems.map((rit) => {
       const med = medicines.find((m) => m.id === rit.medicineId);
       const currentStock = med?.stock || 0;
-      const ratio = med?.rasioKonversi || 1;
-      const multiplier = rit.unit === med?.satuanBesar ? ratio : 1;
+      const multiplier = med ? resolveMedicineUnitFactor(med, rit.unit) : 1;
       const dedQty = rit.qty * multiplier;
       const bNo = (rit.batchNo || med?.batchNo || '-').trim() || '-';
       const eDate = (rit.expDate || med?.expDate || '').trim();
@@ -17925,32 +17913,35 @@ function LatishaMainApp() {
   );
 
   const effectiveDoctors: Doctor[] = useMemo(() => {
-    const baseDocs = [...doctors];
-    const staffDoctors = effectiveStaffList.filter(
-      (s) => s.role === 'Dokter' || (s.roles && s.roles.includes('Dokter'))
+    const staffDoctors = effectiveStaffList.filter((s) =>
+      getStaffActiveRoles(s, s.role).includes('Dokter')
     );
-    staffDoctors.forEach((sd, idx) => {
-      if (idx === 0 && baseDocs.length > 0) {
-        baseDocs[0] = {
-          ...baseDocs[0],
-          name: sd.name
-        };
-      } else if (!baseDocs.some((d) => d.name.toLowerCase() === sd.name.toLowerCase())) {
-        baseDocs.push({
-          id: `DOC-${sd.id}`,
+
+    if (staffDoctors.length > 0) {
+      return staffDoctors.map((sd, idx) => {
+        const matchedBase =
+          doctors.find(
+            (d) =>
+              d.name.trim().toLowerCase() === sd.name.trim().toLowerCase() ||
+              d.id === sd.id ||
+              d.id === `DOC-${sd.id}`
+          ) || (idx === 0 ? doctors[0] : undefined);
+        return {
+          id: matchedBase?.id || `DOC-${sd.id}`,
           name: sd.name,
-          sip: `SIP/2026/${sd.id}`,
-          specialization: 'Dokter Umum / Klinis',
-          schedule: 'Senin - Sabtu: 08.00 - 20.00 WIB',
-          feePerPatient: feeConfig.doctorFee || 20000,
-          commissionPercent: 5,
-          phone: sd.phone || '0812-0000-0000',
-          earnedCommission: 0,
+          sip: sd.sipNumber?.trim() || matchedBase?.sip || `SIP/2026/${sd.id}`,
+          specialization: matchedBase?.specialization || (sd.isDpj ? 'Dokter Umum · DPJ' : 'Dokter Umum / Klinis'),
+          schedule: matchedBase?.schedule || 'Senin - Sabtu: 08.00 - 20.00 WIB',
+          feePerPatient: matchedBase?.feePerPatient || feeConfig.doctorFee || 20000,
+          commissionPercent: matchedBase?.commissionPercent ?? 5,
+          phone: sd.phone || matchedBase?.phone || '0812-0000-0000',
+          earnedCommission: matchedBase?.earnedCommission || 0,
           status: 'Aktif'
-        });
-      }
-    });
-    return baseDocs;
+        };
+      });
+    }
+
+    return [...doctors];
   }, [doctors, effectiveStaffList, feeConfig.doctorFee]);
 
   const currentDoctor = effectiveDoctors[0] || INITIAL_DOCTORS[0];
@@ -18212,6 +18203,23 @@ function LatishaMainApp() {
     setDismissedCheckInBanner(false);
     playCheckInOverdueAlarmAndVoice().catch(() => {});
   }, [overdueCurrentUserSchedules]);
+
+  const activeCashierShift = useMemo(() => {
+    const branchMatch = cashierShifts.find(
+      (s) =>
+        s.branchId === currentBranch.id &&
+        !isCashierShiftFinalApproved(s) &&
+        (s.status === 'Aktif' || s.status === 'Ditolak (Hitung Ulang)')
+    );
+    if (branchMatch) return branchMatch;
+    return (
+      cashierShifts.find(
+        (s) =>
+          !isCashierShiftFinalApproved(s) &&
+          (s.status === 'Aktif' || s.status === 'Ditolak (Hitung Ulang)')
+      ) || null
+    );
+  }, [cashierShifts, currentBranch.id]);
 
   const pendingShiftApprovalCount = useMemo(
     () => cashierShifts.filter((s) => isCashierShiftPendingApproval(s)).length,
@@ -19647,6 +19655,10 @@ function LatishaMainApp() {
         appVersion={availableAppVersion}
         hasPendingAppUpdate={hasPendingAppUpdate}
         onOpenAppUpdateModal={() => setIsAppUpdateModalOpen(true)}
+        activeCashierShift={activeCashierShift}
+        onNavigateToCashier={() => {
+          if (attendanceGate.canAccessDesktop) handleNavigateTab('pos-kasir');
+        }}
       />
       )}
 
@@ -20326,7 +20338,11 @@ function LatishaMainApp() {
                   onUpdateQueueStatus={handleUpdateQueueStatus}
                   onCallNext={handleCallNext}
                   clinicName={currentBranch.name}
-                  doctorName={currentDoctor.name}
+                  doctorName={
+                    queue.find((q) => q.status === 'Diperiksa')?.doctorName ||
+                    queue.find((q) => q.status === 'Menunggu')?.doctorName ||
+                    currentDoctor.name
+                  }
                 />
               )}
 
@@ -20467,6 +20483,10 @@ function LatishaMainApp() {
                       status: 'Menunggu',
                       doctorId: currentDoctor.id,
                       doctorName: currentDoctor.name,
+                      examinerStaffId: effectiveStaffList.find(
+                        (s) => s.name.trim().toLowerCase() === currentDoctor.name.trim().toLowerCase()
+                      )?.id,
+                      examinerRole: currentDoctor.specialization,
                       checkinTime: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
                       checkinDate: (() => {
                         const d = new Date();
@@ -20563,6 +20583,7 @@ function LatishaMainApp() {
                   patients={patients}
                   medicines={medicines}
                   activeDoctor={currentDoctor}
+                  doctors={effectiveDoctors}
                   icd10List={icd10List}
                   onSaveRME={handleSaveRME}
                   onFinishQueue={handleFinishDoctorQueue}

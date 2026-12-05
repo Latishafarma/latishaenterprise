@@ -58,6 +58,10 @@ import {
   isTempoPaymentMethodConfig
 } from '../utils/paymentMethodHelper';
 import { openPrintWindow } from '../utils/printHelper';
+import {
+  getMedicineUnitOptions as getMedicineUnitOptionsList,
+  resolveMedicineUnitFactor
+} from '../utils/unitConversionHelper';
 import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
 import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
 import { PaginationControls } from './PaginationControls';
@@ -1098,19 +1102,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     }
   };
 
-  // Helper to get unit options from master Medicine record (Satuan Besar first, then Satuan Kecil)
+  // Helper to get unit options from master Medicine record (Largest -> intermediate levels -> Smallest)
   const getMedicineUnitOptions = (med?: Medicine, fallbackUnit?: string): string[] => {
-    if (!med) return fallbackUnit ? [fallbackUnit] : ['Pcs'];
-    const rawUnits = [med.satuanBesar, med.satuanKecil, med.unit]
-      .map((u) => (u || '').trim())
-      .filter(Boolean);
-    const unique: string[] = [];
-    for (const u of rawUnits) {
-      if (!unique.some((existing) => existing.toLowerCase() === u.toLowerCase())) {
-        unique.push(u);
-      }
-    }
-    return unique.length > 0 ? unique : [fallbackUnit || 'Pcs'];
+    return getMedicineUnitOptionsList(med, {
+      order: 'largest-first',
+      fallbackUnit
+    }).map((o) => o.unit);
   };
 
   // Helper to compute row discount in Rupiah from percent or nominal
@@ -1133,15 +1130,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
     const unitOptions = getMedicineUnitOptions(med);
     const defaultUnit = (med.satuanBesar || unitOptions[0] || med.satuanKecil || med.unit || 'Pcs').trim();
-    const isBesar =
-      med.satuanBesar &&
-      defaultUnit.toLowerCase() === med.satuanBesar.trim().toLowerCase() &&
-      (!med.satuanKecil || med.satuanBesar.trim().toLowerCase() !== med.satuanKecil.trim().toLowerCase());
-    const ratio = Math.max(1, med.rasioKonversi || 1);
+    const unitFactor = resolveMedicineUnitFactor(med, defaultUnit);
     const basePriceKecil = med.sellPriceMitra || med.sellPrice || 0;
-    const price = isBesar ? basePriceKecil * ratio : basePriceKecil;
+    const price = unitFactor > 1 ? Math.round(basePriceKecil * unitFactor) : basePriceKecil;
     const baseHppKecil = med.hpp || Math.round(basePriceKecil * 0.8);
-    const hpp = isBesar ? baseHppKecil * ratio : baseHppKecil;
+    const hpp = unitFactor > 1 ? Math.round(baseHppKecil * unitFactor) : baseHppKecil;
 
     const newItem: NewInvoiceItem = {
       medicineId: med.id,
@@ -1220,15 +1213,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         let newPrice = item.price;
         let newHpp = item.hpp;
         if (med) {
-          const isBesar =
-            med.satuanBesar &&
-            newUnit.trim().toLowerCase() === med.satuanBesar.trim().toLowerCase() &&
-            (!med.satuanKecil || med.satuanBesar.trim().toLowerCase() !== med.satuanKecil.trim().toLowerCase());
-          const ratio = Math.max(1, med.rasioKonversi || 1);
+          const unitFactor = resolveMedicineUnitFactor(med, newUnit);
           const basePriceKecil = med.sellPriceMitra || med.sellPrice || 0;
-          newPrice = isBesar ? basePriceKecil * ratio : basePriceKecil;
+          newPrice = unitFactor > 1 ? Math.round(basePriceKecil * unitFactor) : basePriceKecil;
           const baseHppKecil = med.hpp || Math.round(basePriceKecil * 0.8);
-          newHpp = isBesar ? baseHppKecil * ratio : baseHppKecil;
+          newHpp = unitFactor > 1 ? Math.round(baseHppKecil * unitFactor) : baseHppKecil;
         }
         const discVal = computeItemDiscountNominal(newPrice, item.qty, item.discount, item.discountType);
         return {
@@ -1246,7 +1235,13 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     setInvoiceItems((prev) =>
       prev.map((item, i) => {
         if (i !== idx) return item;
-        const validQty = Math.max(1, Math.min(qty, item.availableStock > 0 ? item.availableStock : 9999));
+        const med = medicines.find((m) => m.id === item.medicineId);
+        const unitFactor = med ? resolveMedicineUnitFactor(med, item.unit) : 1;
+        const maxInUnit =
+          item.availableStock > 0
+            ? Math.max(1, Math.floor(item.availableStock / Math.max(1, unitFactor)))
+            : 9999;
+        const validQty = Math.max(1, Math.min(qty, maxInUnit));
         const discVal = computeItemDiscountNominal(item.price, validQty, item.discount, item.discountType);
         return {
           ...item,
@@ -1335,10 +1330,15 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       return;
     }
 
-    // Check stock
+    // Check stock (in base satuan terkecil)
     for (const item of invoiceItems) {
-      if (item.availableStock < item.qty) {
-        setInvoiceErrorMsg(`Stok obat "${item.name}" tidak mencukupi (Tersedia: ${item.availableStock}, Diminta: ${item.qty})!`);
+      const med = medicines.find((m) => m.id === item.medicineId);
+      const unitFactor = med ? resolveMedicineUnitFactor(med, item.unit) : 1;
+      const neededBaseQty = item.qty * unitFactor;
+      if (item.availableStock < neededBaseQty) {
+        setInvoiceErrorMsg(
+          `Stok obat "${item.name}" tidak mencukupi (Tersedia: ${item.availableStock} ${med?.satuanKecil || 'Unit'}, Diminta: ${neededBaseQty} ${med?.satuanKecil || 'Unit'} / ${item.qty} ${item.unit})!`
+        );
         return;
       }
     }
@@ -1412,31 +1412,36 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       branchId: currentBranch.id
     };
 
-    // Stock mutations
-    const mutations: StockMutation[] = invoiceItems.map((it) => ({
-      id: `MUT-${Date.now()}-${Math.random().toString().slice(2, 6)}`,
-      date: invoiceForm.date,
-      time: new Date().toLocaleTimeString('id-ID'),
-      medicineId: it.medicineId,
-      medicineName: it.name,
-      refNo: invoiceForm.invoiceNo,
-      type: 'PENJUALAN',
-      inQty: 0,
-      outQty: it.qty,
-      balance: Math.max(0, it.availableStock - it.qty),
-      ket: `Penjualan Faktur PBF/Mitra: ${resolvedCustomerName}`,
-      petugas: userName,
-      branchId: currentBranch.id,
-      batchNo: it.batchNo || '-',
-      expDate: it.expDate || '',
-      batchDetails: [
-        {
-          batchNo: it.batchNo || '-',
-          expDate: it.expDate || '',
-          qty: it.qty
-        }
-      ]
-    }));
+    // Stock mutations (dikonversi ke satuan terkecil sesuai faktor level satuan)
+    const mutations: StockMutation[] = invoiceItems.map((it) => {
+      const med = medicines.find((m) => m.id === it.medicineId);
+      const unitFactor = med ? resolveMedicineUnitFactor(med, it.unit) : 1;
+      const deductBaseQty = it.qty * unitFactor;
+      return {
+        id: `MUT-${Date.now()}-${Math.random().toString().slice(2, 6)}`,
+        date: invoiceForm.date,
+        time: new Date().toLocaleTimeString('id-ID'),
+        medicineId: it.medicineId,
+        medicineName: it.name,
+        refNo: invoiceForm.invoiceNo,
+        type: 'PENJUALAN',
+        inQty: 0,
+        outQty: deductBaseQty,
+        balance: Math.max(0, it.availableStock - deductBaseQty),
+        ket: `Penjualan Faktur PBF/Mitra: ${resolvedCustomerName} [${it.qty} ${it.unit}]`,
+        petugas: userName,
+        branchId: currentBranch.id,
+        batchNo: it.batchNo || '-',
+        expDate: it.expDate || '',
+        batchDetails: [
+          {
+            batchNo: it.batchNo || '-',
+            expDate: it.expDate || '',
+            qty: deductBaseQty
+          }
+        ]
+      };
+    });
 
     onAddTransaction(newTrx, mutations);
     setShowNewInvoiceModal(false);
@@ -2998,15 +3003,28 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                 <div className="text-[10px] text-slate-400">ED: {it.expDate}</div>
                               </td>
                               <td className="px-1.5 py-2 text-center">
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={it.availableStock}
-                                  value={it.qty}
-                                  onChange={(e) => handleUpdateItemQty(idx, parseInt(e.target.value) || 1)}
-                                  className="w-14 min-w-0 p-1 border rounded text-center font-bold"
-                                />
-                                <div className="text-[9px] text-slate-400 mt-0.5 whitespace-nowrap">Maks {it.availableStock}</div>
+                                {(() => {
+                                  const unitFactor = med ? resolveMedicineUnitFactor(med, it.unit) : 1;
+                                  const maxQtyInUnit =
+                                    it.availableStock > 0
+                                      ? Math.max(1, Math.floor(it.availableStock / Math.max(1, unitFactor)))
+                                      : 9999;
+                                  return (
+                                    <>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={maxQtyInUnit}
+                                        value={it.qty}
+                                        onChange={(e) => handleUpdateItemQty(idx, parseInt(e.target.value) || 1)}
+                                        className="w-14 min-w-0 p-1 border rounded text-center font-bold"
+                                      />
+                                      <div className="text-[9px] text-slate-400 mt-0.5 whitespace-nowrap">
+                                        Maks {maxQtyInUnit} {it.unit}
+                                      </div>
+                                    </>
+                                  );
+                                })()}
                               </td>
                               <td className="px-1.5 py-2 text-slate-700 font-semibold">
                                 {unitOptions.length > 1 ? (

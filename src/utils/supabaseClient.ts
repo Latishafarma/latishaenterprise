@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient, RealtimeChannel } from '@supabase/supabase-js';
-import { Patient, OnlineRegistration, ICD10Item, Staff, StaffRole, StaffStatus, PtkpStatus, StaffTaxCategory, normalizeStaffRole, ensurePrimaryOwnerStaffRole, RMERecord, VitalSign, PrescriptionItem, StaffFeeItem, DutySchedule, Medicine, Mitra, MitraOrder, MitraOrderItem, MitraOrderStatus, MitraPaymentStatus, DrugInteractionRecord, DrugInteractionSeverity, PharmacyProfile, PharmacyBankAccount, APJProfile, DPJProfile, EPrescription, MedicalMorbidityReportRecord, MorbidityTopDiagnosis, Transaction, CartItem, StockMutation, LabTestRecord, LabTestItem, StockOpnameRecord, StockOpnameItemRecord, StockOpnameKind, LiveOpnameItemActivity, Supplier, Branch, StockTransfer, PurchaseInvoice, PurchaseItem, PurchaseOrder, PurchaseOrderItem, SPGroupType, SPPrintLogEntry, PurchaseReturnRecord, PurchaseReturnItem, ProductDisposalRecord, ProductDisposalItem, DebtPaymentRecord, ReceivablePaymentRecord, CashFlowRecord, SalesDiscount, PromoAd, FeeConfig, TariffItem, DEFAULT_FEE_CONFIG, PayrollOvertimeConfig, DEFAULT_PAYROLL_OVERTIME_CONFIG, MarketingCampaign, MarketingStrategyType, MarketingCampaignStatus, ServiceFeeRole, ServiceFeeType, ServiceFeeRecipientRule, StaffFeeLedgerEntry, StaffFeeLedgerPaymentStatus, WpOpTaxConfig, WpOpTaxScheme, TaxScopeMode, PphMonthlySnapshot, PphAuditEntry, Pph21StaffBreakdown } from '../types';
+import { Patient, OnlineRegistration, ICD10Item, Staff, StaffRole, StaffStatus, PtkpStatus, StaffTaxCategory, normalizeStaffRole, ensurePrimaryOwnerStaffRole, RMERecord, VitalSign, PrescriptionItem, StaffFeeItem, DutySchedule, Medicine, MedicineUnitLevel, Mitra, MitraOrder, MitraOrderItem, MitraOrderStatus, MitraPaymentStatus, DrugInteractionRecord, DrugInteractionSeverity, PharmacyProfile, PharmacyBankAccount, APJProfile, DPJProfile, EPrescription, MedicalMorbidityReportRecord, MorbidityTopDiagnosis, Transaction, CartItem, StockMutation, LabTestRecord, LabTestItem, StockOpnameRecord, StockOpnameItemRecord, StockOpnameKind, LiveOpnameItemActivity, Supplier, Branch, StockTransfer, PurchaseInvoice, PurchaseItem, PurchaseOrder, PurchaseOrderItem, SPGroupType, SPPrintLogEntry, PurchaseReturnRecord, PurchaseReturnItem, ProductDisposalRecord, ProductDisposalItem, DebtPaymentRecord, ReceivablePaymentRecord, CashFlowRecord, SalesDiscount, PromoAd, FeeConfig, TariffItem, DEFAULT_FEE_CONFIG, PayrollOvertimeConfig, DEFAULT_PAYROLL_OVERTIME_CONFIG, MarketingCampaign, MarketingStrategyType, MarketingCampaignStatus, ServiceFeeRole, ServiceFeeType, ServiceFeeRecipientRule, StaffFeeLedgerEntry, StaffFeeLedgerPaymentStatus, WpOpTaxConfig, WpOpTaxScheme, TaxScopeMode, PphMonthlySnapshot, PphAuditEntry, Pph21StaffBreakdown } from '../types';
+import { normalizeMedicineUnitLevels } from './unitConversionHelper';
 import { INITIAL_ICD10_LIST, INITIAL_STAFF, INITIAL_DUTY_SCHEDULES, INITIAL_MEDICINES } from '../data/initialData';
 import { resolveGenericDrugName } from '../data/drugInteractions';
 import { isDemoMode, demoGetItem, demoSetItem } from './demoSandbox';
@@ -4246,8 +4247,43 @@ export function computeMedicineHppBesar(m: {
 }
 
 const MEDICINE_STATUS_RESEP_LOCAL_MAP_KEY = 'latisha_medicine_status_resep_map_v1';
+const MEDICINE_UNIT_LEVELS_LOCAL_MAP_KEY = 'latisha_medicine_unit_levels_map_v1';
 const observedMedicineColumnsMap = new Map<string, Set<string>>();
 const missingMedicineColumnsMap = new Map<string, Set<string>>();
+
+function saveLocalMedicineUnitLevelsOverride(id: string, unitLevels?: MedicineUnitLevel[] | null): void {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return;
+  try {
+    if (typeof window === 'undefined') return;
+    const raw = demoGetItem(MEDICINE_UNIT_LEVELS_LOCAL_MAP_KEY);
+    const parsed: Record<string, MedicineUnitLevel[]> = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== 'object') return;
+    if (Array.isArray(unitLevels) && unitLevels.length >= 3) {
+      parsed[cleanId] = unitLevels;
+    } else if (Object.prototype.hasOwnProperty.call(parsed, cleanId)) {
+      delete parsed[cleanId];
+    } else {
+      return;
+    }
+    demoSetItem(MEDICINE_UNIT_LEVELS_LOCAL_MAP_KEY, JSON.stringify(parsed));
+  } catch {}
+}
+
+function getLocalMedicineUnitLevelsOverride(id: string): MedicineUnitLevel[] | undefined {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return undefined;
+  try {
+    if (typeof window === 'undefined') return undefined;
+    const raw = demoGetItem(MEDICINE_UNIT_LEVELS_LOCAL_MAP_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    const list = parsed && Array.isArray(parsed[cleanId]) ? parsed[cleanId] : undefined;
+    return list && list.length >= 3 ? list : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function saveLocalMedicineStatusResepOverride(id: string, statusResep?: string): void {
   const cleanId = String(id || '').trim();
@@ -4423,6 +4459,7 @@ function applyMissingColumnFallbackToRow(
     'satuan_kecil',
     'satuan_besar',
     'rasio_konversi',
+    'unit_levels',
     'hna_besar',
     'sell_price_klinik',
     'sell_price_mitra',
@@ -4521,6 +4558,14 @@ export function medicineToSupabaseRow(m: Medicine) {
     Number.isFinite(m.initialStock) &&
     Boolean(m.initialStockUpdatedAt || m.initialStockRefNo);
 
+  const normalizedMultiUnitLevels =
+    Array.isArray(m.unitLevels) && m.unitLevels.length >= 3
+      ? normalizeMedicineUnitLevels(m)
+      : undefined;
+  if (m.id) {
+    saveLocalMedicineUnitLevelsOverride(m.id, normalizedMultiUnitLevels);
+  }
+
   return {
     id: m.id,
     barcode: m.barcode?.trim() ? m.barcode.trim() : null,
@@ -4536,6 +4581,7 @@ export function medicineToSupabaseRow(m: Medicine) {
     satuan_kecil: effectiveSatuanKecil,
     satuan_besar: effectiveSatuanBesar,
     rasio_konversi: ratio,
+    unit_levels: normalizedMultiUnitLevels || null,
     hna_besar: effectiveHnaBesar,
     // Simpan HPP Satuan Besar ke kolom hpp di Supabase agar sinkron 100% dengan kolom HPP pada Tabel Master Obat aplikasi utama
     hpp: effectiveHppBesar,
@@ -4817,6 +4863,39 @@ export function supabaseRowToMedicine(row: Record<string, any>): Medicine {
   const resolvedInitialStockBatches =
     parsedInitialStockBatches || localInitialStockMeta?.batches || undefined;
 
+  const rawUnitLevelsVal = row.unit_levels ?? row.unitLevels;
+  const hasUnitLevelsColOnRow =
+    Object.prototype.hasOwnProperty.call(row, 'unit_levels') ||
+    Object.prototype.hasOwnProperty.call(row, 'unitLevels');
+  let parsedUnitLevels: MedicineUnitLevel[] | undefined = Array.isArray(rawUnitLevelsVal)
+    ? rawUnitLevelsVal
+    : undefined;
+  if (!parsedUnitLevels && typeof rawUnitLevelsVal === 'string' && rawUnitLevelsVal.trim()) {
+    try {
+      const json = JSON.parse(rawUnitLevelsVal);
+      if (Array.isArray(json)) parsedUnitLevels = json;
+    } catch {}
+  }
+  const cleanDbUnitLevels =
+    parsedUnitLevels && parsedUnitLevels.length >= 3
+      ? normalizeMedicineUnitLevels({
+          unitLevels: parsedUnitLevels,
+          satuanBesar: resolvedSatuanBesar,
+          satuanKecil: resolvedSatuanKecil,
+          rasioKonversi
+        })
+      : undefined;
+  const resolvedUnitLevels = hasUnitLevelsColOnRow
+    ? cleanDbUnitLevels
+    : getLocalMedicineUnitLevelsOverride(resolvedId);
+  if (hasUnitLevelsColOnRow) {
+    saveLocalMedicineUnitLevelsOverride(resolvedId, cleanDbUnitLevels);
+  }
+  const effectiveTopRatio =
+    resolvedUnitLevels && resolvedUnitLevels.length >= 2
+      ? Math.max(1, resolvedUnitLevels[0].toBaseFactor || rasioKonversi)
+      : rasioKonversi;
+
   return {
     id: resolvedId,
     barcode: row.barcode || '',
@@ -4830,7 +4909,8 @@ export function supabaseRowToMedicine(row: Record<string, any>): Medicine {
     unit: row.unit || resolvedSatuanKecil || 'Strip',
     satuanKecil: resolvedSatuanKecil,
     satuanBesar: resolvedSatuanBesar,
-    rasioKonversi,
+    rasioKonversi: effectiveTopRatio,
+    ...(resolvedUnitLevels && resolvedUnitLevels.length >= 3 ? { unitLevels: resolvedUnitLevels } : {}),
     hnaBesar: resolvedHnaBesar,
     hpp: resolvedHppKecil,
     sellPrice: regulerPricing.sellPrice,
@@ -5966,6 +6046,7 @@ CREATE TABLE IF NOT EXISTS master_obat (
   satuan_kecil VARCHAR(50) DEFAULT 'Tablet',
   satuan_besar VARCHAR(50) DEFAULT 'Box',
   rasio_konversi NUMERIC(10,2) DEFAULT 10,
+  unit_levels JSONB DEFAULT '[]'::jsonb,       -- Opsional: Konversi satuan bertingkat fleksibel (3+ tingkat, mis. Box -> Vial -> mL)
   hna_besar NUMERIC(12,2) DEFAULT 0,          -- HNA Satuan Besar
   hpp NUMERIC(12,2) DEFAULT 0,                -- HPP Satuan Besar (HNA + PPN 11%)
   sell_price NUMERIC(12,2) DEFAULT 0,         -- Harga Reguler / OTC
@@ -6071,6 +6152,7 @@ ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS satuan VARCHAR(100) DEFAULT 'Bo
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS satuan_kecil VARCHAR(50) DEFAULT 'Tablet';
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS satuan_besar VARCHAR(50) DEFAULT 'Box';
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS rasio_konversi NUMERIC(10,2) DEFAULT 10;
+ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS unit_levels JSONB DEFAULT '[]'::jsonb;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS hna_besar NUMERIC(12,2) DEFAULT 0;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS hpp NUMERIC(12,2) DEFAULT 0;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS sell_price NUMERIC(12,2) DEFAULT 0;

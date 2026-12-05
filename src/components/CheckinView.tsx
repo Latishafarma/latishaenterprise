@@ -11,7 +11,7 @@ import {
   CheckCircle2,
   Camera
 } from 'lucide-react';
-import { Patient, PatientQueue, Doctor, Staff } from '../types';
+import { Patient, PatientQueue, Doctor, Staff, getStaffActiveRoles } from '../types';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
 );
@@ -89,13 +89,88 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
   const [tb, setTb] = useState('');
 
   const activeStaff = useMemo(() => {
-    return staffList.filter((s) => s.status !== 'Non-Aktif');
+    const explicitlyActive = staffList.filter((s) => s.status === 'Aktif');
+    if (explicitlyActive.length > 0) return explicitlyActive;
+    return staffList.filter((s) => s.status !== 'Non-Aktif' && s.status !== 'Menunggu Validasi');
   }, [staffList]);
+
+  const registeredExaminers = useMemo(() => {
+    interface ExaminerOption {
+      id: string;
+      staffId?: string;
+      doctorId?: string;
+      name: string;
+      roleLabel: string;
+      specialization?: string;
+      priority: number;
+    }
+
+    const getPriority = (roles: string[]) => {
+      if (roles.includes('Dokter')) return 1;
+      if (roles.some((r) => r === 'Bidan' || r === 'Perawat' || r === 'Perawat / Nakes Lapangan')) return 2;
+      if (roles.some((r) => r === 'Apoteker' || r === 'APJ / Owner')) return 3;
+      return 4;
+    };
+
+    if (activeStaff.length > 0) {
+      return activeStaff
+        .filter((st) => String(st.name || '').trim().length > 0)
+        .map((st): ExaminerOption => {
+          const roles = getStaffActiveRoles(st, st.role);
+          const matchedDoc = doctors.find(
+            (d) =>
+              d.name.trim().toLowerCase() === st.name.trim().toLowerCase() ||
+              d.id === st.id ||
+              d.id === `DOC-${st.id}`
+          );
+          const roleText = roles.join(', ');
+          const badgeText = st.isDpj && roles.includes('Dokter') ? `${roleText} · DPJ` : roleText;
+          return {
+            id: st.id,
+            staffId: st.id,
+            doctorId: matchedDoc?.id || st.id,
+            name: st.name.trim(),
+            roleLabel: badgeText,
+            specialization: matchedDoc?.specialization,
+            priority: st.isDpj && roles.includes('Dokter') ? 0 : getPriority(roles)
+          };
+        })
+        .sort((a, b) => {
+          if (a.priority !== b.priority) return a.priority - b.priority;
+          return a.name.localeCompare(b.name, 'id');
+        });
+    }
+
+    return doctors
+      .filter((d) => d.status === 'Aktif' && String(d.name || '').trim().length > 0)
+      .map(
+        (d): ExaminerOption => ({
+          id: d.id,
+          doctorId: d.id,
+          name: d.name.trim(),
+          roleLabel: d.specialization || 'Dokter',
+          specialization: d.specialization,
+          priority: 1
+        })
+      );
+  }, [activeStaff, doctors]);
 
   const [selectedDoctorId, setSelectedDoctorId] = useState('');
   const [screeningStaffName, setScreeningStaffName] = useState('');
   const [serviceType, setServiceType] = useState('');
   const [complaint, setComplaint] = useState('');
+
+  useEffect(() => {
+    if (selectedDoctorId && !registeredExaminers.some((ex) => ex.id === selectedDoctorId)) {
+      setSelectedDoctorId('');
+    }
+  }, [registeredExaminers, selectedDoctorId]);
+
+  useEffect(() => {
+    if (screeningStaffName && !activeStaff.some((st) => st.name === screeningStaffName)) {
+      setScreeningStaffName('');
+    }
+  }, [activeStaff, screeningStaffName]);
 
   const filteredPatients = useMemo(() => {
     const raw = patientSearch.trim().toLowerCase();
@@ -303,11 +378,19 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
       return;
     }
     if (!selectedDoctorId) {
-      alert('Pilih dokter pemeriksa terlebih dahulu!');
+      alert('Pilih dokter/petugas pemeriksa terlebih dahulu!');
       return;
     }
 
-    const doctor = doctors.find((d) => d.id === selectedDoctorId);
+    const selectedExaminer = registeredExaminers.find((ex) => ex.id === selectedDoctorId);
+    const doctor = selectedExaminer
+      ? doctors.find(
+          (d) =>
+            d.id === selectedExaminer.doctorId ||
+            d.name.trim().toLowerCase() === selectedExaminer.name.toLowerCase()
+        )
+      : doctors.find((d) => d.id === selectedDoctorId);
+    const matchedScreeningStaff = activeStaff.find((st) => st.name === screeningStaffName);
     const nextNum = `A-${String(queue.length + 1).padStart(3, '0')}`;
     const currentTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     const sis = tdSistolik.trim();
@@ -330,8 +413,12 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
         tb: tb.trim() ? parseFloat(tb) || undefined : undefined
       },
       status: 'Menunggu',
-      doctorId: selectedDoctorId,
-      doctorName: doctor?.name || '',
+      doctorId: selectedExaminer?.doctorId || doctor?.id || selectedDoctorId,
+      doctorName: selectedExaminer?.name || doctor?.name || '',
+      examinerStaffId: selectedExaminer?.staffId,
+      examinerRole: selectedExaminer?.roleLabel || doctor?.specialization,
+      screeningStaffId: matchedScreeningStaff?.id,
+      screeningStaffName: screeningStaffName.trim() || undefined,
       checkinTime: currentTime,
       checkinDate: (() => {
         const d = new Date();
@@ -513,17 +600,21 @@ export const CheckinView: React.FC<CheckinViewProps> = ({
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Dokter Pemeriksa (Data Pegawai / DPJ) *
+              Dokter/Petugas Pemeriksa *
             </label>
             <select
               value={selectedDoctorId}
               onChange={(e) => setSelectedDoctorId(e.target.value)}
               className="w-full p-2.5 border border-slate-300 rounded-xl text-xs font-bold bg-white focus:ring-2 focus:ring-sky-500 outline-none"
             >
-              <option value="">-- Pilih Dokter Pemeriksa --</option>
-              {doctors.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name} ({d.specialization})
+              <option value="">
+                {registeredExaminers.length > 0
+                  ? '-- Pilih Dokter/Petugas Pemeriksa --'
+                  : '-- Belum ada petugas aktif terdaftar di sistem --'}
+              </option>
+              {registeredExaminers.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.name} ({ex.roleLabel})
                 </option>
               ))}
             </select>

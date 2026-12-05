@@ -15,9 +15,10 @@ import {
   X,
   Bell,
   Sparkles,
-  Handshake
+  Handshake,
+  UserCheck
 } from 'lucide-react';
-import { Branch, Staff, StaffRole, getStaffActiveRoles, isOwnerAdminRole } from '../types';
+import { Branch, CashierShiftSession, Staff, StaffRole, getStaffActiveRoles, isOwnerAdminRole } from '../types';
 
 interface HeaderProps {
   currentBranch: Branch;
@@ -52,6 +53,8 @@ interface HeaderProps {
   appVersion?: string;
   hasPendingAppUpdate?: boolean;
   onOpenAppUpdateModal?: () => void;
+  activeCashierShift?: CashierShiftSession | null;
+  onNavigateToCashier?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = React.memo(({
@@ -86,7 +89,9 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   onToggleDesktopSidebar,
   appVersion = 'v4.9.1',
   hasPendingAppUpdate = false,
-  onOpenAppUpdateModal
+  onOpenAppUpdateModal,
+  activeCashierShift = null,
+  onNavigateToCashier
 }) => {
   const assignedRoles = getStaffActiveRoles(currentStaff, activeRole as StaffRole);
   const hasSuperAdminRole =
@@ -174,6 +179,90 @@ export const Header: React.FC<HeaderProps> = React.memo(({
             </select>
           </div>
         </div>
+
+        {/* Kasir Aktif Saat Ini — sejajar dengan LatishaEnterprise */}
+        <div className="hidden sm:block h-8 w-px bg-slate-200 mx-0.5 shrink-0" />
+        {(() => {
+          const canOpenPos = canAccess('pos-kasir') && Boolean(onNavigateToCashier);
+          const isRecountNeeded = activeCashierShift?.status === 'Ditolak (Hitung Ulang)';
+          const badgeTitle = activeCashierShift
+            ? `Kasir Aktif: ${activeCashierShift.cashierName} (${activeCashierShift.shiftName} · Buka ${activeCashierShift.openDate} ${activeCashierShift.openTime} WIB)${
+                canOpenPos ? ' — Klik untuk membuka POS Kasir & Shift' : ''
+              }`
+            : `Belum ada Shift Kasir yang dibuka (Akun login: ${userName})${
+                canOpenPos ? ' — Klik untuk membuka POS Kasir & Buka Shift' : ''
+              }`;
+
+          const content = (
+            <>
+              <div
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeCashierShift
+                    ? isRecountNeeded
+                      ? 'bg-amber-200 text-amber-900'
+                      : 'bg-emerald-600 text-white'
+                    : 'bg-slate-200 text-slate-600'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0 text-left">
+                <div className="flex items-center gap-1.5 leading-none">
+                  <span
+                    className={`text-[9px] font-black uppercase tracking-wider whitespace-nowrap ${
+                      activeCashierShift
+                        ? isRecountNeeded
+                          ? 'text-amber-800'
+                          : 'text-emerald-700'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Kasir Aktif
+                  </span>
+                  {activeCashierShift && (
+                    <span className="hidden md:inline-flex items-center gap-1 text-[9px] font-mono font-bold text-emerald-700/90 whitespace-nowrap">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      {activeCashierShift.openTime}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={`text-xs font-extrabold truncate leading-tight mt-0.5 ${
+                    activeCashierShift ? 'text-slate-900' : 'text-slate-600'
+                  }`}
+                >
+                  {activeCashierShift ? activeCashierShift.cashierName : 'Belum Buka Shift'}
+                </div>
+                <div className="text-[10px] text-slate-500 truncate leading-tight hidden md:block">
+                  {activeCashierShift ? activeCashierShift.shiftName : `Operator: ${userName}`}
+                </div>
+              </div>
+            </>
+          );
+
+          const baseClass = `hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl border min-w-0 max-w-[175px] md:max-w-[225px] xl:max-w-[250px] transition-all shrink-0 ${
+            activeCashierShift
+              ? isRecountNeeded
+                ? 'bg-amber-50 border-amber-300 hover:bg-amber-100/80'
+                : 'bg-emerald-50/85 border-emerald-200 hover:bg-emerald-100/80'
+              : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+          }`;
+
+          return canOpenPos ? (
+            <button
+              type="button"
+              onClick={onNavigateToCashier}
+              title={badgeTitle}
+              className={`${baseClass} cursor-pointer`}
+            >
+              {content}
+            </button>
+          ) : (
+            <div title={badgeTitle} className={baseClass}>
+              {content}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Zone 2: System Status & Quick Links */}

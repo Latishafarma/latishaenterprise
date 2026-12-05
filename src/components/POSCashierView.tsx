@@ -3,6 +3,7 @@ import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import { summarizeTransactionForDocument } from '../utils/transactionPrintHelper';
 import { computeConsignmentSaleSplit } from '../utils/consignmentService';
 import { resolveMedicineItemUnitHpp } from '../utils/hppConversionGuard';
+import { getMedicineUnitOptions, resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
 import {
   Receipt,
   Search,
@@ -67,7 +68,8 @@ import {
   CartServiceFeeAllocation,
   PaymentMethodConfig,
   isOwnerAdminRole,
-  isClinicalSupportRole
+  isClinicalSupportRole,
+  getStaffActiveRoles
 } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import {
@@ -1080,14 +1082,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   const allowZeroOrNegativeStock = Boolean(pharmacyProfile.allowPosZeroOrNegativeStock);
 
   const getMedUnitMultiplier = (med: Medicine, targetUnit?: string): number => {
-    if (
-      targetUnit &&
-      med.satuanBesar &&
-      targetUnit.trim().toLowerCase() === med.satuanBesar.trim().toLowerCase()
-    ) {
-      return Math.max(1, Number(med.rasioKonversi) || 1);
-    }
-    return 1;
+    return resolveMedicineUnitFactor(med, targetUnit);
   };
 
   const getCartRequestedSmallQty = (medId: string, cartList: CartItem[]): number => {
@@ -1484,8 +1479,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   // Price Resolver
   const resolvePrice = (med: Medicine, priceType: string, targetUnit: string) => {
     if (!med) return 0;
-    const isBesar = targetUnit && med.satuanBesar && targetUnit.trim().toLowerCase() === med.satuanBesar.trim().toLowerCase();
-    const ratio = med.rasioKonversi || 1;
+    const factor = resolveMedicineUnitFactor(med, targetUnit);
 
     let baseKecil = med.sellPrice;
     if (priceType === 'Harga Jual 3') {
@@ -1494,8 +1488,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       baseKecil = med.sellPriceKlinik || Math.round(med.sellPrice * 0.95);
     }
 
-    if (isBesar) {
-      return baseKecil * ratio;
+    if (factor > 1) {
+      return Math.round(baseKecil * factor);
     }
     return baseKecil;
   };
@@ -1648,7 +1642,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setPosJalur(activePrescription.isExternalRx ? 'REGULER' : 'KLINIK');
     setCustomer(activePrescription.patientName || 'Pasien Klinik');
     setSelectedCustomerRmId(activePrescription.rmId || '');
-    setDoctor(activePrescription.doctorName || 'dr. Anis Prima Dewi');
+    setDoctor(activePrescription.doctorName || doctors[0]?.name || 'Internal');
     setDescription(`E-Resep #${activePrescription.id}`);
 
     // Hanya muat petugas yang dipilih secara eksplisit pada Petugas Bertugas (pemilihan Dokter Pemeriksa tidak mempengaruhi jasa petugas)
@@ -2236,6 +2230,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           medicines.some((m) => m.id === c.id)
       )
       .forEach((c) => {
+        const med = posMedPoolMap.get(c.id) || medicines.find((m) => m.id === c.id);
+        const deductQty = Math.max(1, Number(c.qty) || 1) * (med ? getMedUnitMultiplier(med, c.unit) : 1);
         newMutations.push({
           id: `MUT-${Date.now()}-${Math.random().toString().slice(2, 6)}`,
           date: today,
@@ -2245,9 +2241,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           refNo: newTrxId,
           type: posJalur === 'KLINIK' ? 'RESEP_DOKTER' : 'PENJUALAN',
           inQty: 0,
-          outQty: c.qty,
-          balance: getNextBalance(c.id, c.qty),
-          ket: `Penjualan Kasir Jalur ${posJalur} (${resolvedCustomerName})`,
+          outQty: deductQty,
+          balance: getNextBalance(c.id, deductQty),
+          ket: `Penjualan Kasir Jalur ${posJalur} (${resolvedCustomerName})${c.unit ? ` [${c.qty} ${c.unit}]` : ''}`,
           petugas: currentCashierName,
           branchId
         });
@@ -2870,7 +2866,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             </div>
             <div className="flex-1">
               <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">
-                Dokter Peresep
+                Dokter / Petugas Pemeriksa
               </label>
               <select
                 value={doctor}
@@ -2878,11 +2874,40 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 className="w-full p-2 border rounded-xl font-bold bg-white text-slate-800"
               >
                 <option value="Internal">Internal Apotek / OTC</option>
-                {doctors.map((d) => (
-                  <option key={d.id} value={d.name}>
-                    {d.name}
-                  </option>
-                ))}
+                {(() => {
+                  const seenNames = new Set<string>(['internal']);
+                  const options: { key: string; name: string; label: string }[] = [];
+                  const activeStaff = (staffList || []).filter(
+                    (s) => s.status !== 'Non-Aktif' && s.status !== 'Menunggu Validasi' && String(s.name || '').trim()
+                  );
+                  activeStaff.forEach((s) => {
+                    const clean = s.name.trim();
+                    const low = clean.toLowerCase();
+                    if (seenNames.has(low)) return;
+                    seenNames.add(low);
+                    const roles = getStaffActiveRoles(s, s.role).join(', ');
+                    options.push({ key: `STF-${s.id}`, name: clean, label: `${clean} (${roles})` });
+                  });
+                  (doctors || []).forEach((d) => {
+                    const clean = String(d.name || '').trim();
+                    const low = clean.toLowerCase();
+                    if (!clean || seenNames.has(low)) return;
+                    seenNames.add(low);
+                    options.push({
+                      key: `DOC-${d.id}`,
+                      name: clean,
+                      label: d.specialization ? `${clean} (${d.specialization})` : clean
+                    });
+                  });
+                  if (doctor && !seenNames.has(doctor.trim().toLowerCase())) {
+                    options.push({ key: 'CURRENT-CUSTOM', name: doctor, label: doctor });
+                  }
+                  return options.map((opt) => (
+                    <option key={opt.key} value={opt.name}>
+                      {opt.label}
+                    </option>
+                  ));
+                })()}
               </select>
             </div>
 
@@ -3433,16 +3458,11 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             className="w-full p-2 border rounded-xl bg-white font-bold"
           >
             {selectedMed ? (
-              <>
-                <option value={selectedMed.satuanKecil || selectedMed.unit}>
-                  {selectedMed.satuanKecil || selectedMed.unit} (Kecil)
+              getMedicineUnitOptions(selectedMed, { order: 'smallest-first' }).map((opt) => (
+                <option key={opt.unit} value={opt.unit}>
+                  {opt.label}
                 </option>
-                {selectedMed.satuanBesar && (
-                  <option value={selectedMed.satuanBesar}>
-                    {selectedMed.satuanBesar} (Besar / 1:{selectedMed.rasioKonversi})
-                  </option>
-                )}
-              </>
+              ))
             ) : (
               <option value="Strip">Strip</option>
             )}

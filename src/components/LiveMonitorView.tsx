@@ -70,7 +70,7 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-400 mt-0.5">
-            Dokter Praktek: <span className="text-slate-200 font-semibold">{doctorName}</span> · Sistem Panggilan Suara Otomatis
+            Dokter/Petugas Pemeriksa: <span className="text-slate-200 font-semibold">{currentPatient?.doctorName || doctorName}</span> · Sistem Panggilan Suara Otomatis
           </p>
         </div>
 
@@ -131,10 +131,16 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
                   {currentPatient ? currentPatient.name : 'Belum Ada Antrean'}
                 </h3>
                 {currentPatient && (
-                  <p className="text-xs text-slate-400 mt-1 flex items-center justify-center gap-3">
+                  <p className="text-xs text-slate-400 mt-1 flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
                     <span>RM: <strong className="text-sky-300">{currentPatient.rmId}</strong></span>
                     <span>·</span>
                     <span>Poli: <strong className="text-emerald-300">{currentPatient.serviceType}</strong></span>
+                    {currentPatient.doctorName && (
+                      <>
+                        <span>·</span>
+                        <span>Pemeriksa: <strong className="text-sky-200">{currentPatient.doctorName}</strong></span>
+                      </>
+                    )}
                     <span>·</span>
                     <span>Status: <strong className="text-amber-300">{currentPatient.status}</strong></span>
                   </p>
@@ -245,7 +251,10 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
                       </div>
 
                       <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1.5 font-medium">
-                        <span>Check-in: {item.checkinTime}</span>
+                        <span className="truncate pr-2">
+                          Check-in: {item.checkinTime}
+                          {item.doctorName ? ` · ${item.doctorName}` : ''}
+                        </span>
                         <div className="flex items-center gap-1.5">
                           <button
                             onClick={() => handleCallVoice(item)}

@@ -46,7 +46,8 @@ import {
   LabTestRecord,
   VitalSign,
   isOwnerAdminRole,
-  isClinicalSupportRole
+  isClinicalSupportRole,
+  getStaffActiveRoles
 } from '../types';
 import {
   getSupabaseConfig,
@@ -110,6 +111,7 @@ interface DoctorSOAPViewProps {
   patients?: Patient[];
   medicines: Medicine[];
   activeDoctor: Doctor;
+  doctors?: Doctor[];
   icd10List: ICD10Item[];
   onSaveRME: (record: RMERecord, prescription?: EPrescription) => void;
   onFinishQueue: (nomor: string) => void;
@@ -127,6 +129,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   patients = [],
   medicines,
   activeDoctor,
+  doctors = [],
   icd10List,
   onSaveRME,
   onFinishQueue,
@@ -148,6 +151,67 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   const [selectedQueueNomor, setSelectedQueueNomor] = useState<string>(
     activeQueue.find((q) => q.status === 'Diperiksa')?.nomor || activeQueue[0]?.nomor || ''
   );
+
+  const activeRegisteredStaff = useMemo(() => {
+    const explicitlyActive = (staffList || []).filter((s) => s.status === 'Aktif');
+    if (explicitlyActive.length > 0) return explicitlyActive;
+    return (staffList || []).filter(
+      (s) => s.status !== 'Non-Aktif' && s.status !== 'Menunggu Validasi'
+    );
+  }, [staffList]);
+
+  const registeredExaminers = useMemo(() => {
+    const getPriority = (roles: string[]) => {
+      if (roles.includes('Dokter')) return 1;
+      if (roles.some((r) => r === 'Bidan' || r === 'Perawat' || r === 'Perawat / Nakes Lapangan')) return 2;
+      if (roles.some((r) => r === 'Apoteker' || r === 'APJ / Owner')) return 3;
+      return 4;
+    };
+
+    if (activeRegisteredStaff.length > 0) {
+      return activeRegisteredStaff
+        .filter((st) => String(st.name || '').trim().length > 0)
+        .map((st) => {
+          const roles = getStaffActiveRoles(st, st.role);
+          const matchedDoc = (doctors || []).find(
+            (d) =>
+              d.name.trim().toLowerCase() === st.name.trim().toLowerCase() ||
+              d.id === st.id ||
+              d.id === `DOC-${st.id}`
+          );
+          const roleText = roles.join(', ');
+          const badgeText = st.isDpj && roles.includes('Dokter') ? `${roleText} · DPJ` : roleText;
+          return {
+            id: st.id,
+            staffId: st.id,
+            doctorId: matchedDoc?.id || st.id,
+            name: st.name.trim(),
+            roleLabel: badgeText,
+            license: st.sipNumber?.trim() || st.sipbNumber?.trim() || st.estrNumber?.trim() || matchedDoc?.sip || '',
+            specialization: matchedDoc?.specialization || badgeText,
+            isDoctor: roles.includes('Dokter'),
+            priority: st.isDpj && roles.includes('Dokter') ? 0 : getPriority(roles)
+          };
+        })
+        .sort((a, b) => {
+          if (a.priority !== b.priority) return a.priority - b.priority;
+          return a.name.localeCompare(b.name, 'id');
+        });
+    }
+
+    const fallbackDocs = doctors.length > 0 ? doctors : [activeDoctor];
+    return fallbackDocs.map((d) => ({
+      id: d.id,
+      staffId: undefined as string | undefined,
+      doctorId: d.id,
+      name: d.name,
+      roleLabel: d.specialization || 'Dokter',
+      license: d.sip || '',
+      specialization: d.specialization || 'Dokter Umum',
+      isDoctor: true,
+      priority: 1
+    }));
+  }, [activeRegisteredStaff, doctors, activeDoctor]);
 
   // Multi-select Petugas Bertugas (hanya petugas yang dipilih yang dicatat jasanya)
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
@@ -180,7 +244,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   const assignedStaffItems: StaffFeeItem[] = useMemo(() => {
     return selectedStaffIds
       .map((id) => {
-        const s = staffList.find((item) => item.id === id);
+        const s = activeRegisteredStaff.find((item) => item.id === id) || staffList.find((item) => item.id === id);
         if (!s) return null;
         return {
           staffId: s.id,
@@ -190,7 +254,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
         };
       })
       .filter(Boolean) as StaffFeeItem[];
-  }, [selectedStaffIds, staffList, feeConfig, activeDoctor]);
+  }, [selectedStaffIds, activeRegisteredStaff, staffList, feeConfig, activeDoctor]);
 
   const totalAssignedStaffFee = useMemo(() => {
     return assignedStaffItems.reduce((acc, it) => acc + it.fee, 0);
@@ -208,6 +272,36 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     activeQueue.find((q) => q.nomor === selectedQueueNomor) || activeQueue[0] || null;
   const currentDraftKey = currentPatient ? getDoctorDraftKey(currentPatient) : '';
   const currentPatientDraft = currentDraftKey ? rmeDraftsMap[currentDraftKey] : undefined;
+
+  const resolvedExaminer = useMemo(() => {
+    const qDocName = (currentPatient?.doctorName || '').trim();
+    const qExaminerStaffId = (currentPatient?.examinerStaffId || '').trim();
+    const qDocId = (currentPatient?.doctorId || '').trim();
+
+    const matchedExaminer =
+      (qExaminerStaffId && registeredExaminers.find((ex) => ex.staffId === qExaminerStaffId || ex.id === qExaminerStaffId)) ||
+      (qDocId && registeredExaminers.find((ex) => ex.doctorId === qDocId || ex.id === qDocId)) ||
+      (qDocName && registeredExaminers.find((ex) => ex.name.toLowerCase() === qDocName.toLowerCase())) ||
+      null;
+
+    const fallbackDoc =
+      (qDocId && doctors.find((d) => d.id === qDocId)) ||
+      (qDocName && doctors.find((d) => d.name.trim().toLowerCase() === qDocName.toLowerCase())) ||
+      null;
+
+    return {
+      selectedOptionId: matchedExaminer?.id || '',
+      doctorId: matchedExaminer?.doctorId || fallbackDoc?.id || qDocId || activeDoctor.id,
+      name: qDocName || matchedExaminer?.name || fallbackDoc?.name || registeredExaminers[0]?.name || activeDoctor.name,
+      sip: matchedExaminer?.license || fallbackDoc?.sip || activeDoctor.sip || '-',
+      specialization:
+        matchedExaminer?.roleLabel ||
+        currentPatient?.examinerRole ||
+        fallbackDoc?.specialization ||
+        activeDoctor.specialization ||
+        'Tenaga Kesehatan'
+    };
+  }, [currentPatient, registeredExaminers, doctors, activeDoctor]);
 
   // Keep selectedQueueNomor synced when activeQueue updates (e.g., after finishing a patient)
   useEffect(() => {
@@ -502,7 +596,26 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
         setSoapP('');
         setSelectedIcds([]);
         setPresItems([]);
-        setSelectedStaffIds([]);
+        const initialAssigned: string[] = [];
+        const matchedExaminerStaff = activeRegisteredStaff.find(
+          (st) =>
+            (currentPatient.examinerStaffId && st.id === currentPatient.examinerStaffId) ||
+            (currentPatient.doctorId && (st.id === currentPatient.doctorId || `DOC-${st.id}` === currentPatient.doctorId)) ||
+            (currentPatient.doctorName && st.name.trim().toLowerCase() === currentPatient.doctorName.trim().toLowerCase())
+        );
+        if (matchedExaminerStaff) {
+          initialAssigned.push(matchedExaminerStaff.id);
+        }
+        const matchedScreeningStaff = activeRegisteredStaff.find(
+          (st) =>
+            (currentPatient.screeningStaffId && st.id === currentPatient.screeningStaffId) ||
+            (currentPatient.screeningStaffName &&
+              st.name.trim().toLowerCase() === currentPatient.screeningStaffName.trim().toLowerCase())
+        );
+        if (matchedScreeningStaff && !initialAssigned.includes(matchedScreeningStaff.id)) {
+          initialAssigned.push(matchedScreeningStaff.id);
+        }
+        setSelectedStaffIds(initialAssigned);
       }
     }
 
@@ -898,8 +1011,8 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       nik: resolvedNik,
       age: resolvedAge,
       gender: matchedPatient?.gender || currentPatient.gender,
-      doctorName: activeDoctor.name,
-      doctorId: activeDoctor.id,
+      doctorName: resolvedExaminer.name,
+      doctorId: resolvedExaminer.doctorId,
       vitalSign: {
         ...editedVital,
         td: editedVital.td.trim() || '-'
@@ -931,7 +1044,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
         ? feeConfig?.adminFee ?? 1000
         : 0,
       assignedStaff: assignedStaffItems,
-      branchId: 'BR-01'
+      branchId: currentPatient.branchId || 'BR-01'
     };
 
     const finalStaff = newRecord.assignedStaff || [];
@@ -943,7 +1056,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
         rmeRecordId: recordId,
         rmId: currentPatient.rmId,
         patientName: currentPatient.name,
-        doctorName: activeDoctor.name,
+        doctorName: resolvedExaminer.name,
         items: presItems,
         status: 'Pending Skrining',
         timestamp: timeNow,
@@ -1033,10 +1146,10 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       },
       initialComplaint: editedComplaint || currentPatient.complaint || '',
       doctor: {
-        id: activeDoctor.id,
-        name: activeDoctor.name,
-        sip: activeDoctor.sip,
-        specialization: activeDoctor.specialization
+        id: resolvedExaminer.doctorId,
+        name: resolvedExaminer.name,
+        sip: resolvedExaminer.sip,
+        specialization: resolvedExaminer.specialization
       },
       assignedStaff: assignedStaffItems.map((st) => ({
         staffId: st.staffId,
@@ -1119,21 +1232,56 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top Banner: Active Doctor & Patient Queue Info */}
+      {/* Top Banner: Active Examiner & Patient Queue Info */}
       <div className="bg-slate-900 text-white p-4 rounded-2xl flex flex-wrap justify-between items-center gap-3 border border-slate-800 shadow-sm">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center font-black">
             <Stethoscope className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="font-extrabold text-sm text-white">{activeDoctor.name}</h3>
-            <p className="text-xs text-sky-400 font-medium">
-              SIP: {activeDoctor.sip} · {activeDoctor.specialization}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] uppercase tracking-wider font-black text-sky-300 bg-sky-500/15 border border-sky-400/30 px-2 py-0.5 rounded-md">
+                Dokter/Petugas Pemeriksa
+              </span>
+              <h3 className="font-extrabold text-sm text-white">{resolvedExaminer.name}</h3>
+            </div>
+            <p className="text-xs text-sky-400 font-medium mt-0.5">
+              {resolvedExaminer.sip && resolvedExaminer.sip !== '-' ? `SIP/STR: ${resolvedExaminer.sip} · ` : ''}
+              {resolvedExaminer.specialization}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {currentPatient && registeredExaminers.length > 0 && onUpdateQueuePatient && (
+            <select
+              value={resolvedExaminer.selectedOptionId}
+              onChange={(e) => {
+                const picked = registeredExaminers.find((ex) => ex.id === e.target.value);
+                if (!picked) return;
+                onUpdateQueuePatient(currentPatient.nomor, {
+                  doctorId: picked.doctorId,
+                  doctorName: picked.name,
+                  examinerStaffId: picked.staffId,
+                  examinerRole: picked.roleLabel
+                });
+                if (picked.staffId) {
+                  setSelectedStaffIds((prev) =>
+                    prev.includes(picked.staffId!) ? prev : [picked.staffId!, ...prev]
+                  );
+                }
+              }}
+              title="Ubah Dokter/Petugas Pemeriksa untuk pasien ini"
+              className="p-2 rounded-xl bg-slate-800 text-sky-200 font-bold border border-slate-700 outline-none max-w-[220px]"
+            >
+              <option value="">-- Ganti Pemeriksa --</option>
+              {registeredExaminers.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.name} ({ex.roleLabel})
+                </option>
+              ))}
+            </select>
+          )}
           <span className="text-slate-400 font-medium">Antrean Pasien:</span>
           <select
             value={selectedQueueNomor}
@@ -1237,6 +1385,14 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                   </div>
                   <p className="text-xs text-slate-500">
                     RM: <strong className="font-mono text-slate-700">{currentPatient.rmId}</strong> · {currentPatient.gender}, {currentPatient.age} thn
+                  </p>
+                  <p className="text-[11px] text-sky-700 font-bold mt-1">
+                    Pemeriksa: {resolvedExaminer.name}
+                    {currentPatient.screeningStaffName ? (
+                      <span className="text-slate-500 font-medium">
+                        {' '}· Skrining: {currentPatient.screeningStaffName}
+                      </span>
+                    ) : null}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -1433,18 +1589,16 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                   Pilih nama petugas/tim medis yang menangani pasien (bisa pilih lebih dari satu petugas).
                 </p>
 
-                {/* List Pegawai dari Data Pegawai */}
+                {/* List Pegawai Aktif Terdaftar dari Data Pegawai */}
                 <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar">
-                  {(staffList.length > 0
-                    ? staffList
-                    : [
-                        { id: 'STF-01', name: 'apt. Mardin, S.Farm', role: 'APJ / Owner' },
-                        { id: 'STF-02', name: 'dr. Anis Prima Dewi', role: 'Dokter' },
-                        { id: 'STF-03', name: 'Ns. Siti Nurhaliza, S.Kep', role: 'Perawat' },
-                        { id: 'STF-04', name: 'Rina Kartika, A.Md.Farm', role: 'Apoteker' }
-                      ]
-                  ).map((st) => {
+                  {activeRegisteredStaff.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-white border border-dashed border-slate-300 text-center text-[11px] text-slate-500">
+                      Belum ada petugas aktif terdaftar di menu Data Pegawai.
+                    </div>
+                  ) : (
+                    activeRegisteredStaff.map((st) => {
                     const isChecked = selectedStaffIds.includes(st.id);
+                    const staffRolesText = getStaffActiveRoles(st, st.role).join(', ');
                     return (
                       <label
                         key={st.id}
@@ -1466,7 +1620,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                               {st.name}
                             </span>
                             <span className="text-[9px] text-slate-500 block font-medium">
-                              {st.role}
+                              {staffRolesText}
                             </span>
                           </div>
                         </div>
@@ -1479,7 +1633,8 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                         )}
                       </label>
                     );
-                  })}
+                  })
+                  )}
                 </div>
 
                 {/* Ringkasan Tim Petugas Bertugas */}
@@ -1994,7 +2149,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
               medicines={medicines}
               patientName={currentPatient.name}
               rmId={currentPatient.rmId}
-              doctorName={activeDoctor.name}
+              doctorName={resolvedExaminer.name}
               patientAllergy={patientAllergy}
             />
 

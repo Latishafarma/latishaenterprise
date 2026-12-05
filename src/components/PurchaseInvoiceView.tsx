@@ -39,6 +39,11 @@ import { openPrintWindow } from '../utils/printHelper';
 import { isOpeningDebtInvoice, isDraftPurchaseInvoice } from '../utils/supabaseClient';
 import { PaginationControls } from './PaginationControls';
 import { MasterMedicineFormModal } from './MasterMedicineFormModal';
+import {
+  getMedicineUnitOptions,
+  resolveMedicineUnitFactor,
+  resolveMedicineUnitHna
+} from '../utils/unitConversionHelper';
 
 interface PurchaseInvoiceViewProps {
   invoices: PurchaseInvoice[];
@@ -579,11 +584,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     const increments = isProcessed
       ? items.map((it) => {
           const med = medicines.find((m) => m.id === it.medicineId);
-          const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
-          const isBesar =
-            !med?.satuanBesar ||
-            (it.unit || '').trim().toLowerCase() === med.satuanBesar.trim().toLowerCase();
-          const multiplier = isBesar ? ratio : 1;
+          const multiplier = resolveMedicineUnitFactor(med, it.unit);
           return {
             medId: it.medicineId || '',
             qty: it.qty * multiplier
@@ -1137,20 +1138,13 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   }, [receivedInvoices, receivingDraftInvoiceId, editingInvoiceId]);
 
   const getReceiveItemReferencePrice = (it: PurchaseItem, med?: Medicine): number => {
-    const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
     const itemUnitNorm = (it.unit || '').trim().toLowerCase();
-    const isBesar =
-      !med?.satuanBesar || itemUnitNorm === med.satuanBesar.trim().toLowerCase();
+    const itemFactor = med ? resolveMedicineUnitFactor(med, it.unit) : 1;
 
     if (med) {
-      const masterHnaBesar =
-        Number(med.hnaBesar) > 0
-          ? Number(med.hnaBesar)
-          : Number(med.hpp) > 0
-          ? Math.round((Number(med.hpp) * ratio) / 1.11)
-          : 0;
-      if (masterHnaBesar > 0) {
-        return isBesar ? masterHnaBesar : Math.round(masterHnaBesar / ratio);
+      const masterUnitHna = resolveMedicineUnitHna(med, it.unit || med.satuanBesar);
+      if (masterUnitHna > 0) {
+        return masterUnitHna;
       }
     }
 
@@ -1159,10 +1153,11 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       if (!lastInv.unit || lastInv.unit.toLowerCase() === itemUnitNorm) {
         return lastInv.price;
       }
-      if (med?.satuanBesar && ratio > 1) {
-        const lastWasBesar = lastInv.unit.toLowerCase() === med.satuanBesar.trim().toLowerCase();
-        if (lastWasBesar && !isBesar) return Math.round(lastInv.price / ratio);
-        if (!lastWasBesar && isBesar) return Math.round(lastInv.price * ratio);
+      if (med) {
+        const lastFactor = resolveMedicineUnitFactor(med, lastInv.unit);
+        if (lastFactor > 0 && itemFactor > 0 && lastFactor !== itemFactor) {
+          return Math.round((lastInv.price * itemFactor) / lastFactor);
+        }
       }
       return lastInv.price;
     }
@@ -1656,11 +1651,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     const increments = isProcessed
       ? normalizedItems.map((it) => {
           const med = medicines.find((m) => m.id === it.medicineId);
-          const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
-          const isBesar =
-            !med?.satuanBesar ||
-            (it.unit || '').trim().toLowerCase() === med.satuanBesar.trim().toLowerCase();
-          const multiplier = isBesar ? ratio : 1;
+          const multiplier = resolveMedicineUnitFactor(med, it.unit);
           return {
             medId: it.medicineId || '',
             qty: it.qty * multiplier
@@ -3198,13 +3189,39 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                   {/* Satuan Tersendiri */}
                   <div className="sm:col-span-2">
                     <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Satuan</label>
-                    <input
-                      type="text"
-                      placeholder="Box / Strip"
-                      value={unitToAdd}
-                      onChange={(e) => setUnitToAdd(e.target.value)}
-                      className="w-full p-2 border rounded-xl font-bold bg-white text-xs"
-                    />
+                    {(() => {
+                      const selMed = medicines.find((m) => m.id === selectedMedToAdd);
+                      const unitOpts = selMed ? getMedicineUnitOptions(selMed, { order: 'largest-first' }) : [];
+                      if (unitOpts.length > 1) {
+                        return (
+                          <select
+                            value={unitToAdd}
+                            onChange={(e) => {
+                              const nextUnit = e.target.value;
+                              setUnitToAdd(nextUnit);
+                              const nextHna = resolveMedicineUnitHna(selMed, nextUnit);
+                              if (nextHna > 0) setPriceToAdd(nextHna);
+                            }}
+                            className="w-full p-2 border rounded-xl font-bold bg-white text-xs cursor-pointer"
+                          >
+                            {unitOpts.map((opt) => (
+                              <option key={opt.unit} value={opt.unit}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        );
+                      }
+                      return (
+                        <input
+                          type="text"
+                          placeholder="Box / Strip"
+                          value={unitToAdd}
+                          onChange={(e) => setUnitToAdd(e.target.value)}
+                          className="w-full p-2 border rounded-xl font-bold bg-white text-xs"
+                        />
+                      );
+                    })()}
                   </div>
 
                   {/* Harga Beli */}
@@ -4104,13 +4121,39 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
 
                   <div className="sm:col-span-2">
                     <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Satuan</label>
-                    <input
-                      type="text"
-                      value={receiveAddUnit}
-                      onChange={(e) => setReceiveAddUnit(e.target.value)}
-                      placeholder="Box / Strip"
-                      className="w-full p-2 border rounded-xl font-bold bg-white text-xs"
-                    />
+                    {(() => {
+                      const selMed = medicines.find((m) => m.id === receiveSelectedMedId);
+                      const unitOpts = selMed ? getMedicineUnitOptions(selMed, { order: 'largest-first' }) : [];
+                      if (unitOpts.length > 1) {
+                        return (
+                          <select
+                            value={receiveAddUnit}
+                            onChange={(e) => {
+                              const nextUnit = e.target.value;
+                              setReceiveAddUnit(nextUnit);
+                              const nextHna = resolveMedicineUnitHna(selMed, nextUnit);
+                              if (nextHna > 0) setReceiveAddPrice(nextHna);
+                            }}
+                            className="w-full p-2 border rounded-xl font-bold bg-white text-xs cursor-pointer"
+                          >
+                            {unitOpts.map((opt) => (
+                              <option key={opt.unit} value={opt.unit}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        );
+                      }
+                      return (
+                        <input
+                          type="text"
+                          value={receiveAddUnit}
+                          onChange={(e) => setReceiveAddUnit(e.target.value)}
+                          placeholder="Box / Strip"
+                          className="w-full p-2 border rounded-xl font-bold bg-white text-xs"
+                        />
+                      );
+                    })()}
                   </div>
 
                   <div className="sm:col-span-2">
@@ -4193,11 +4236,8 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                       ) : (
                         receiveItems.map((it, idx) => {
                           const med = medicines.find((m) => m.id === it.medicineId);
-                          const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
-                          const isBesar =
-                            !med?.satuanBesar ||
-                            (it.unit || '').trim().toLowerCase() === med.satuanBesar.trim().toLowerCase();
-                          const baseQtyToAdd = (Number(it.qty) || 0) * (isBesar ? ratio : 1);
+                          const unitMultiplier = med ? resolveMedicineUnitFactor(med, it.unit) : 1;
+                          const baseQtyToAdd = (Number(it.qty) || 0) * unitMultiplier;
                           const unitLabelSmall = med?.satuanKecil || med?.unit || 'Unit';
                           const hasOrderedQty = (Number(it.orderedQty) || 0) > 0;
                           const isQtyDiff = hasOrderedQty && Number(it.qty) !== Number(it.orderedQty);
@@ -4317,14 +4357,39 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                                 />
                               </td>
                               <td className="px-1.5 py-2">
-                                <input
-                                  type="text"
-                                  value={it.unit}
-                                  onChange={(e) => handleUpdateReceiveItem(idx, 'unit', e.target.value)}
-                                  className={`w-full min-w-0 px-1.5 py-1 border rounded-lg font-bold text-[11px] bg-white ${
-                                    hasPriceIncrease ? 'border-rose-300 text-rose-950' : 'border-slate-300'
-                                  }`}
-                                />
+                                {(() => {
+                                  const unitOpts = med ? getMedicineUnitOptions(med, { order: 'largest-first' }) : [];
+                                  const hasCurrentInOpts = unitOpts.some(
+                                    (o) => o.unit.toLowerCase() === (it.unit || '').trim().toLowerCase()
+                                  );
+                                  if (unitOpts.length > 1 && (hasCurrentInOpts || !it.unit)) {
+                                    return (
+                                      <select
+                                        value={it.unit}
+                                        onChange={(e) => handleUpdateReceiveItem(idx, 'unit', e.target.value)}
+                                        className={`w-full min-w-[74px] px-1.5 py-1 border rounded-lg font-bold text-[11px] bg-white cursor-pointer ${
+                                          hasPriceIncrease ? 'border-rose-300 text-rose-950' : 'border-slate-300'
+                                        }`}
+                                      >
+                                        {unitOpts.map((opt) => (
+                                          <option key={opt.unit} value={opt.unit}>
+                                            {opt.unit}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    );
+                                  }
+                                  return (
+                                    <input
+                                      type="text"
+                                      value={it.unit}
+                                      onChange={(e) => handleUpdateReceiveItem(idx, 'unit', e.target.value)}
+                                      className={`w-full min-w-0 px-1.5 py-1 border rounded-lg font-bold text-[11px] bg-white ${
+                                        hasPriceIncrease ? 'border-rose-300 text-rose-950' : 'border-slate-300'
+                                      }`}
+                                    />
+                                  );
+                                })()}
                               </td>
                               <td className="px-1.5 py-2">
                                 <input

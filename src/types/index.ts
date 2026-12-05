@@ -6,6 +6,14 @@ export interface MedicineBatch {
   initialStock?: number; // Rekap stok awal batch dari transaksi Stok Opname jenis 'STOK_AWAL' (bukan stok sistem)
 }
 
+export interface MedicineUnitLevel {
+  unit: string;
+  /** Isi dalam 1 satuan tingkat ini terhadap 1 tingkat tepat di bawahnya (tingkat terkecil = 1). Contoh: Box = 10 Vial, Vial = 9 mL, mL = 1 */
+  stepRatio: number;
+  /** Faktor konversi kumulatif ke satuan terkecil (basis stok sistem). Contoh: Box = 90, Vial = 9, mL = 1 */
+  toBaseFactor: number;
+}
+
 export type MedicineOwnershipType = 'MILIK_SENDIRI' | 'KONSINYASI';
 
 export interface Medicine {
@@ -22,6 +30,7 @@ export interface Medicine {
   satuanKecil: string;
   satuanBesar: string;
   rasioKonversi: number;
+  unitLevels?: MedicineUnitLevel[]; // Konversi bertingkat fleksibel (2, 3, 4+ satuan: Terbesar -> ... -> Terkecil)
   hnaBesar: number;
   hpp: number;
   sellPrice: number; // Reguler / OTC
@@ -267,6 +276,10 @@ export interface PatientQueue {
   status: 'Menunggu' | 'Diperiksa' | 'Farmasi' | 'Selesai' | 'Batal';
   doctorId: string;
   doctorName: string;
+  examinerStaffId?: string;
+  examinerRole?: string;
+  screeningStaffId?: string;
+  screeningStaffName?: string;
   checkinTime: string;
   checkinDate?: string; // YYYY-MM-DD local date of check-in
   checkedInAtIso?: string; // ISO timestamp of check-in

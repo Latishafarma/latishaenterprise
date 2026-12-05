@@ -683,33 +683,37 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
               </div>
             </div>
 
-            {/* Dokter Pemeriksa */}
+            {/* Dokter/Petugas Pemeriksa */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <div>
-                <label className="block text-[10px] font-bold text-slate-600 mb-1">Pilih Dokter dari Pegawai</label>
+                <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                  Pilih Dokter/Petugas dari Pegawai
+                </label>
                 <select
                   value={doctorId}
                   onChange={(e) => handleSelectDoctor(e.target.value)}
                   className="w-full p-2 border border-slate-300 rounded-xl font-bold bg-white text-slate-900"
                 >
-                  <option value="">-- Pilih Dokter / Manual --</option>
-                  {staffList.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.role})
-                    </option>
-                  ))}
+                  <option value="">-- Pilih Dokter/Petugas / Manual --</option>
+                  {staffList
+                    .filter((s) => s.status !== 'Non-Aktif' && s.status !== 'Menunggu Validasi')
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.role})
+                      </option>
+                    ))}
                 </select>
               </div>
               <div>
                 <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                  Nama Dokter Pemeriksa <span className="text-rose-500">*</span>
+                  Nama Dokter/Petugas Pemeriksa <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
                   value={doctorName}
                   onChange={(e) => setDoctorName(e.target.value)}
                   required
-                  placeholder="Contoh: dr. Anis Prima Dewi"
+                  placeholder="Pilih dari daftar atau ketik manual"
                   className="w-full p-2 border border-slate-300 rounded-xl font-bold bg-white text-slate-900"
                 />
               </div>

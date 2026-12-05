@@ -381,7 +381,13 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
     // 1. From active Staff list (Doctors first, then other medical/facility staff)
     sourceStaff
-      .filter((st) => st && st.status !== 'Non-Aktif' && String(st.name || '').trim())
+      .filter(
+        (st) =>
+          st &&
+          st.status !== 'Non-Aktif' &&
+          st.status !== 'Menunggu Validasi' &&
+          String(st.name || '').trim()
+      )
       .forEach((st) => {
         const cleanName = String(st.name || '').trim();
         const key = cleanName.toLowerCase();
@@ -1685,7 +1691,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                   </div>
                   <div className="relative" ref={editDoctorDropdownRef}>
                     <label className="block text-[10px] font-bold text-slate-500 mb-1">
-                      Dokter Pemeriksa (DPJP)
+                      Dokter/Petugas Pemeriksa
                     </label>
                     <div className="relative">
                       <input
@@ -1777,7 +1783,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                     {isEditDoctorDropdownOpen && (
                       <div className="absolute z-50 right-0 left-0 sm:min-w-[340px] mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-64 overflow-y-auto divide-y divide-slate-100">
                         <div className="px-3 py-1.5 bg-slate-100/90 text-[9px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center justify-between">
-                          <span>Daftar Dokter Pemeriksa (DPJP) & Nakes</span>
+                          <span>Daftar Dokter/Petugas Pemeriksa</span>
                           <span className="text-sky-700 font-mono">
                             {filteredEditDoctorOptions.length} opsi
                           </span>

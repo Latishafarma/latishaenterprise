@@ -5,6 +5,7 @@ import {
   StockOpnameRecord,
   Transaction
 } from '../types';
+import { resolveMedicineUnitFactor } from './unitConversionHelper';
 
 export interface MedicineHppBreakdown {
   ratio: number;
@@ -73,8 +74,15 @@ export const resolveMedicineItemUnitHpp = (
 ): number => {
   if (!med) return Math.max(0, Math.round(Number(fallbackHpp) || 0));
   const { ratio, hppBesar, hppKecil } = computeMedicineHppValues(med);
-  if (isBigUnitForMedicine(med, targetUnit)) {
-    return hppBesar > 0 ? hppBesar : Math.round(hppKecil * ratio);
+  const unitFactor = resolveMedicineUnitFactor(med, targetUnit);
+  if (unitFactor > 1) {
+    if (unitFactor === ratio && hppBesar > 0) {
+      return hppBesar;
+    }
+    if (hppBesar > 0 && ratio > 0) {
+      return Math.round((hppBesar * unitFactor) / ratio);
+    }
+    return Math.round(hppKecil * unitFactor);
   }
   return hppKecil > 0 ? hppKecil : Math.max(0, Math.round(Number(fallbackHpp) || 0));
 };
@@ -91,17 +99,20 @@ export const inferSuggestedRatioFromMedicineName = (
   const sb = String(satuanBesar || '').trim().toLowerCase();
   if (sb && sk && sb === sk) return null;
 
-  // Pattern 1: e.g. "BOX 10 STR @ 10 TAB" or "25 STR @ 4 TAB" or "10 BLISTER @ 10 KAPL"
+  // Pattern 1: e.g. "BOX 10 STR @ 10 TAB" or "BOX 10 VIAL @ 9 ML" or "25 STR @ 4 TAB"
   const nestedMatch = cleanName.match(
-    /(\d+)\s*(STR|STRIP|BLISTER|BLST|SCHT|SACHET|FLS|BTL|AMP|VIAL)\s*(?:@|X|\*)\s*(\d+)\s*(TAB|TABLET|KAPL|KAPLET|CAP|CAPS|KAPSUL|BUTIR|PCS|BTR)/i
+    /(\d+)\s*(STR|STRIP|BLISTER|BLST|SCHT|SACHET|FLS|BTL|BOTOL|AMP|AMPUL|VIAL|TUBE)\s*(?:@|X|\*)\s*(\d+)\s*(TAB|TABLET|KAPL|KAPLET|CAP|CAPS|KAPSUL|BUTIR|PCS|BTR|ML|GR|GRAM|MG|MCG|TETES)/i
   );
   if (nestedMatch) {
     const outerQty = parseInt(nestedMatch[1], 10);
     const outerUnit = nestedMatch[2].toUpperCase();
     const innerQty = parseInt(nestedMatch[3], 10);
     const innerUnit = nestedMatch[4].toUpperCase();
+    const isSmallUnitVolumeOrMass = /^(ml|gr|gram|mg|mcg|tetes)$/i.test(sk);
     const isSmallUnitOuter =
-      /(strip|str|blister|blst|scht|sachet|fls|btl|amp|vial)/i.test(sk);
+      !isSmallUnitVolumeOrMass &&
+      /(strip|str|blister|blst|scht|sachet|fls|btl|botol|amp|ampul|vial|tube)/i.test(sk) &&
+      sk === outerUnit.toLowerCase();
 
     if (isSmallUnitOuter && outerQty > 1) {
       return {
@@ -235,7 +246,8 @@ const isAnomalousBoxHppOnSmallUnit = (
   if (ratio <= 1 || hppKecil <= 0 || hppBesar <= hppKecil) {
     return { isAnomalous: false, correctedHpp: recordedHpp };
   }
-  if (isBigUnitForMedicine(med, unit)) {
+  const unitFactor = resolveMedicineUnitFactor(med, unit);
+  if (unitFactor > 1 || isBigUnitForMedicine(med, unit)) {
     return { isAnomalous: false, correctedHpp: recordedHpp };
   }
 

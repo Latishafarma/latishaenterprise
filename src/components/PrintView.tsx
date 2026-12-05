@@ -2469,6 +2469,18 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
           : patList.find((p) => rmIdParam && (p.id === rmIdParam || p.noRm === rmIdParam)) || null;
 
         if (matchedQ || matchedP) {
+          let staffPool: Staff[] = [];
+          try {
+            const rawStaff = demoGetItem('latisha_staff');
+            if (rawStaff) staffPool = JSON.parse(rawStaff);
+          } catch {}
+          const matchedStaffEx = matchedQ?.doctorName
+            ? staffPool.find(
+                (s) =>
+                  s.id === matchedQ.examinerStaffId ||
+                  s.name.trim().toLowerCase() === matchedQ.doctorName.trim().toLowerCase()
+              )
+            : undefined;
           const now = new Date();
           payload = {
             printedDate: now.toISOString().split('T')[0],
@@ -2497,8 +2509,16 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             initialComplaint: matchedQ?.complaint || '',
             doctor: {
               name: matchedQ?.doctorName || dpjProfile.name,
-              sip: dpjProfile.sip,
-              specialization: dpjProfile.specialization || 'Dokter Umum'
+              sip:
+                matchedStaffEx?.sipNumber ||
+                matchedStaffEx?.sipbNumber ||
+                matchedStaffEx?.estrNumber ||
+                dpjProfile.sip,
+              specialization:
+                matchedQ?.examinerRole ||
+                matchedStaffEx?.role ||
+                dpjProfile.specialization ||
+                'Dokter Umum'
             },
             assignedStaff: [],
             soap: { s: '', o: '', a: '', p: '', selectedIcds: [] },
@@ -2687,7 +2707,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 II. Informasi Ruang Periksa &amp; Tim Medis
               </div>
               <div className="grid grid-cols-12">
-                <span className="col-span-4 text-slate-600 font-semibold">Dokter Pemeriksa</span>
+                <span className="col-span-4 text-slate-600 font-semibold">Dokter/Petugas Pemeriksa</span>
                 <span className="col-span-8 font-black text-slate-900">
                   : {payload.doctor?.name || dpjProfile.name}
                 </span>
@@ -3041,7 +3061,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <p className="font-semibold text-slate-700">
                 {pharmacyProfile.city}, {formattedVisitDate}
                 <br />
-                Dokter Pemeriksa,
+                Dokter/Petugas Pemeriksa,
               </p>
               <div>
                 <div className="border-b border-slate-700 mx-4 mb-1" />
@@ -3144,6 +3164,18 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
           : patList.find((p) => rmIdParam && (p.id === rmIdParam || p.noRm === rmIdParam)) || null;
 
         if (matchedQ || matchedP) {
+          let staffPool: Staff[] = [];
+          try {
+            const rawStaff = demoGetItem('latisha_staff');
+            if (rawStaff) staffPool = JSON.parse(rawStaff);
+          } catch {}
+          const matchedStaffEx = matchedQ?.doctorName
+            ? staffPool.find(
+                (s) =>
+                  s.id === matchedQ.examinerStaffId ||
+                  s.name.trim().toLowerCase() === matchedQ.doctorName.trim().toLowerCase()
+              )
+            : undefined;
           const now = new Date();
           payload = {
             printedDate: now.toISOString().split('T')[0],
@@ -3169,8 +3201,16 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             },
             doctor: {
               name: matchedQ?.doctorName || dpjProfile.name,
-              sip: dpjProfile.sip,
-              specialization: dpjProfile.specialization || 'Dokter Umum'
+              sip:
+                matchedStaffEx?.sipNumber ||
+                matchedStaffEx?.sipbNumber ||
+                matchedStaffEx?.estrNumber ||
+                dpjProfile.sip,
+              specialization:
+                matchedQ?.examinerRole ||
+                matchedStaffEx?.role ||
+                dpjProfile.specialization ||
+                'Dokter Umum'
             },
             assignedStaff: [],
             soap: { s: '', o: '', a: '', p: '', selectedIcds: [] }
@@ -3953,7 +3993,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                   staffId:
                     staffList.find((s) => s.role === 'Dokter' || s.name === rme.doctorName)?.id ||
                     'STF-02',
-                  staffName: rme.doctorName || 'dr. Anis Prima Dewi',
+                  staffName: rme.doctorName || dpjProfile.name || staffList[0]?.name || '-',
                   role: 'Dokter',
                   fee: rme.doctorFee || 20000
                 }

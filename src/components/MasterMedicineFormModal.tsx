@@ -22,15 +22,17 @@ import {
   Medicine,
   MedicineBatch,
   MedicineOwnershipType,
+  MedicineUnitLevel,
   Mitra,
   Supplier
 } from '../types';
 import { ConsignorSearchInput } from './ConsignorSearchInput';
 import {
   ActiveIngredientHistoryInput,
-  MedicineUnitAutocompleteField,
   recordActiveIngredientHistory
 } from './MedicineFormSmartFields';
+import { MultiUnitConversionEditor } from './MultiUnitConversionEditor';
+import { recalculateUnitLevelsFromSteps } from '../utils/unitConversionHelper';
 import { resolvePrimaryBatchAndStock } from '../utils/batchHelper';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import {
@@ -228,6 +230,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     satuanBesar: '',
     satuanKecil: '',
     rasioKonversi: 1,
+    unitLevels: undefined as MedicineUnitLevel[] | undefined,
     hnaBesar: 0,
     hppBesar: 0,
     hppKecil: 0,
@@ -311,6 +314,7 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       satuanBesar: '',
       satuanKecil: '',
       rasioKonversi: 1,
+      unitLevels: undefined as MedicineUnitLevel[] | undefined,
       hnaBesar: 0,
       hppBesar: 0,
       hppKecil: 0,
@@ -720,12 +724,57 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     setForm((prev) => ({
       ...prev,
       rasioKonversi: safeRatio,
+      unitLevels:
+        prev.unitLevels && prev.unitLevels.length === 2
+          ? recalculateUnitLevelsFromSteps([
+              { unit: prev.satuanBesar, stepRatio: safeRatio },
+              { unit: prev.satuanKecil, stepRatio: 1 }
+            ])
+          : prev.unitLevels,
       hppBesar: currentHppBesar,
       hppKecil: newHppKecil,
       sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
       sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
       sellPriceMitra: Math.round(newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
     }));
+  };
+
+  const handleUnitsChange = (patch: {
+    satuanBesar: string;
+    satuanKecil: string;
+    rasioKonversi: number;
+    unitLevels: MedicineUnitLevel[];
+  }) => {
+    const safeRatio = Math.max(1, Number(patch.rasioKonversi) || 1);
+    setForm((prev) => {
+      const ratioChanged = safeRatio !== Math.max(1, Number(prev.rasioKonversi) || 1);
+      if (!ratioChanged) {
+        return {
+          ...prev,
+          satuanBesar: patch.satuanBesar,
+          satuanKecil: patch.satuanKecil,
+          rasioKonversi: safeRatio,
+          unitLevels: patch.unitLevels
+        };
+      }
+      const currentHppBesar = Math.max(
+        0,
+        Number(prev.hppBesar) || Math.round((Number(prev.hnaBesar) || 0) * 1.11)
+      );
+      const newHppKecil = Math.round(currentHppBesar / safeRatio);
+      return {
+        ...prev,
+        satuanBesar: patch.satuanBesar,
+        satuanKecil: patch.satuanKecil,
+        rasioKonversi: safeRatio,
+        unitLevels: patch.unitLevels,
+        hppBesar: currentHppBesar,
+        hppKecil: newHppKecil,
+        sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+        sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+        sellPriceMitra: Math.round(newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
+      };
+    });
   };
 
   const handleMarkupChange = (tier: 'reguler' | 'klinik' | 'mitra', markupVal: number) => {
@@ -855,6 +904,9 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       satuanKecil: form.satuanKecil,
       satuanBesar: form.satuanBesar,
       rasioKonversi: ratioVal,
+      ...(form.unitLevels && form.unitLevels.length >= 3
+        ? { unitLevels: recalculateUnitLevelsFromSteps(form.unitLevels) }
+        : {}),
       hnaBesar: hnaVal,
       hpp: hppKecilVal,
       sellPrice: Number(form.sellPriceReguler) || 0,
@@ -1622,79 +1674,21 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
               </div>
             </div>
 
-            {/* Satuan & Konversi */}
-            <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
-              <span className="font-black text-slate-800 text-[11px] uppercase tracking-wider block">
-                Satuan &amp; Aturan Konversi
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-600 mb-1">Satuan Besar</label>
-                  <MedicineUnitAutocompleteField
-                    kind="besar"
-                    value={form.satuanBesar}
-                    onChange={(val) => setForm({ ...form, satuanBesar: val })}
-                    medicines={medicines}
-                    placeholder="Cari / pilih: Box, Dus, Karton"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-600 mb-1">Satuan Terkecil</label>
-                  <MedicineUnitAutocompleteField
-                    kind="kecil"
-                    value={form.satuanKecil}
-                    onChange={(val) => setForm({ ...form, satuanKecil: val })}
-                    medicines={medicines}
-                    placeholder="Cari / pilih: Strip, Tablet, Botol"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-600 mb-1">Rasio Konversi</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={form.rasioKonversi}
-                    onChange={(e) => updateRasio(parseInt(e.target.value, 10) || 1)}
-                    className="w-full p-2.5 border rounded-xl font-mono font-bold bg-white text-sky-700"
-                  />
-                </div>
-              </div>
-              {(() => {
-                const ratioValidation = detectMasterMedicineRatioIssue({
-                  name: form.name,
-                  satuanBesar: form.satuanBesar,
-                  satuanKecil: form.satuanKecil,
-                  rasioKonversi: Math.max(1, Number(form.rasioKonversi) || 1),
-                  hppBesar: Number(form.hppBesar) || 0,
-                  hppKecil: Number(form.hppKecil) || 0,
-                  sellPriceReguler: Number(form.sellPriceReguler) || 0
-                });
-                if (!ratioValidation.isWarning) return null;
-                return (
-                  <div
-                    className={`p-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
-                      ratioValidation.isBlockingError
-                        ? 'bg-rose-50 border-rose-300 text-rose-800'
-                        : 'bg-amber-50 border-amber-300 text-amber-900'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span className="font-semibold leading-snug">{ratioValidation.message}</span>
-                    </div>
-                    {ratioValidation.suggestedRatio && (
-                      <button
-                        type="button"
-                        onClick={() => updateRasio(ratioValidation.suggestedRatio!.ratio)}
-                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[10px] shrink-0 cursor-pointer transition"
-                      >
-                        Terapkan Rasio {ratioValidation.suggestedRatio.ratio}
-                      </button>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
+            {/* Satuan & Konversi Bertingkat Fleksibel */}
+            <MultiUnitConversionEditor
+              satuanBesar={form.satuanBesar}
+              satuanKecil={form.satuanKecil}
+              rasioKonversi={form.rasioKonversi}
+              unitLevels={form.unitLevels}
+              hnaBesar={Number(form.hnaBesar) || 0}
+              hppBesar={Number(form.hppBesar) || 0}
+              hppKecil={Number(form.hppKecil) || 0}
+              sellPriceReguler={Number(form.sellPriceReguler) || 0}
+              medicineName={form.name}
+              medicines={medicines}
+              onChangeUnits={handleUnitsChange}
+              onApplySuggestedRatio={updateRasio}
+            />
 
             {/* Pricing & Markup */}
             <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">

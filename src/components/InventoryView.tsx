@@ -37,6 +37,7 @@ import {
   Medicine,
   MedicineBatch,
   MedicineOwnershipType,
+  MedicineUnitLevel,
   Mitra,
   PurchaseOrder,
   StockMutation,
@@ -48,9 +49,14 @@ import {
 import { ConsignorSearchInput } from './ConsignorSearchInput';
 import {
   ActiveIngredientHistoryInput,
-  MedicineUnitAutocompleteField,
   recordActiveIngredientHistory
 } from './MedicineFormSmartFields';
+import { MultiUnitConversionEditor } from './MultiUnitConversionEditor';
+import {
+  formatMedicineUnitSummary,
+  normalizeMedicineUnitLevels,
+  recalculateUnitLevelsFromSteps
+} from '../utils/unitConversionHelper';
 import { getNormalizedBatches, resolvePrimaryBatchAndStock } from '../utils/batchHelper';
 import {
   resolveBatchInitialStocksForForm,
@@ -870,6 +876,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     satuanBesar: '',
     satuanKecil: '',
     rasioKonversi: 1,
+    unitLevels: undefined as MedicineUnitLevel[] | undefined,
     hnaBesar: 0,
     hppBesar: 0,
     hppKecil: 0,
@@ -900,28 +907,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const ratio = Math.max(1, Number(form.rasioKonversi) || 1);
   const hppBesar = Number(form.hppBesar) || 0;
   const hppKecil = Number(form.hppKecil) || 0;
-
-  const ratioGuardValidation = useMemo(
-    () =>
-      detectMasterMedicineRatioIssue({
-        name: form.name,
-        satuanBesar: form.satuanBesar,
-        satuanKecil: form.satuanKecil,
-        rasioKonversi: ratio,
-        hppBesar,
-        hppKecil,
-        sellPriceReguler: Number(form.sellPriceReguler) || 0
-      }),
-    [
-      form.name,
-      form.satuanBesar,
-      form.satuanKecil,
-      ratio,
-      hppBesar,
-      hppKecil,
-      form.sellPriceReguler
-    ]
-  );
 
   const deriveHnaFromHppBesar = (safeHppBesar: number): number => {
     if (safeHppBesar <= 0) return 0;
@@ -993,12 +978,57 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setForm((prev) => ({
       ...prev,
       rasioKonversi: safeRatio,
+      unitLevels:
+        prev.unitLevels && prev.unitLevels.length === 2
+          ? recalculateUnitLevelsFromSteps([
+              { unit: prev.satuanBesar, stepRatio: safeRatio },
+              { unit: prev.satuanKecil, stepRatio: 1 }
+            ])
+          : prev.unitLevels,
       hppBesar: currentHppBesar,
       hppKecil: newHppKecil,
       sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
       sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
       sellPriceMitra: Math.round(newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
     }));
+  };
+
+  const handleUnitsChange = (patch: {
+    satuanBesar: string;
+    satuanKecil: string;
+    rasioKonversi: number;
+    unitLevels: MedicineUnitLevel[];
+  }) => {
+    const safeRatio = Math.max(1, Number(patch.rasioKonversi) || 1);
+    setForm((prev) => {
+      const ratioChanged = safeRatio !== Math.max(1, Number(prev.rasioKonversi) || 1);
+      if (!ratioChanged) {
+        return {
+          ...prev,
+          satuanBesar: patch.satuanBesar,
+          satuanKecil: patch.satuanKecil,
+          rasioKonversi: safeRatio,
+          unitLevels: patch.unitLevels
+        };
+      }
+      const currentHppBesar = Math.max(
+        0,
+        Number(prev.hppBesar) || Math.round((Number(prev.hnaBesar) || 0) * 1.11)
+      );
+      const newHppKecil = Math.round(currentHppBesar / safeRatio);
+      return {
+        ...prev,
+        satuanBesar: patch.satuanBesar,
+        satuanKecil: patch.satuanKecil,
+        rasioKonversi: safeRatio,
+        unitLevels: patch.unitLevels,
+        hppBesar: currentHppBesar,
+        hppKecil: newHppKecil,
+        sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+        sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+        sellPriceMitra: Math.round(newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
+      };
+    });
   };
 
   // Changing % Markup calculates Harga Jual: Harga Jual = HPP * (1 + markup/100)
@@ -1306,6 +1336,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       satuanBesar: '',
       satuanKecil: '',
       rasioKonversi: 1,
+      unitLevels: undefined,
       hnaBesar: 0,
       hppBesar: 0,
       hppKecil: 0,
@@ -1401,6 +1432,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       satuanBesar: m.satuanBesar || 'Box',
       satuanKecil: m.satuanKecil || m.unit || 'Strip',
       rasioKonversi: medRatio,
+      unitLevels:
+        Array.isArray(m.unitLevels) && m.unitLevels.length >= 3
+          ? normalizeMedicineUnitLevels(m)
+          : undefined,
       hnaBesar: medHna,
       hppBesar: hppBesarFromMed,
       hppKecil: hpp,
@@ -1580,6 +1615,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       satuanKecil: form.satuanKecil,
       satuanBesar: form.satuanBesar,
       rasioKonversi: ratioVal,
+      ...(form.unitLevels && form.unitLevels.length >= 3
+        ? { unitLevels: recalculateUnitLevelsFromSteps(form.unitLevels) }
+        : {}),
       hnaBesar: hnaVal,
       hpp: hppKecilVal,
       sellPrice: Number(form.sellPriceReguler) || 0,
@@ -2585,9 +2623,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {/* Satuan & HNA/HPP + 3-Tier Harga Jual */}
                   <div className="bg-slate-50 rounded-xl border border-slate-200/80 p-2.5 space-y-2 text-[11px]">
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70">
-                      <span className="text-slate-600 font-semibold">
-                        Satuan: <strong className="text-slate-900">{m.satuanBesar}</strong> / {m.satuanKecil} (1:{m.rasioKonversi})
-                      </span>
+                      {(() => {
+                        const unitSummary = formatMedicineUnitSummary(m);
+                        return (
+                          <span className="text-slate-600 font-semibold" title={unitSummary.fullTooltip}>
+                            Satuan: <strong className="text-slate-900">{unitSummary.primaryText}</strong> ({unitSummary.ratioText})
+                          </span>
+                        );
+                      })()}
                       <span className="font-mono text-slate-500 tabular-nums">
                         Min Stok: <strong className="text-slate-800">{m.minStock}</strong>
                       </span>
@@ -3096,15 +3139,29 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           </td>
                         )}
 
-                        {isColVisible('satuan') && (
-                          <td className="px-2 py-2.5 leading-tight">
-                            <span className="font-bold text-slate-800">{m.satuanBesar}</span> /{' '}
-                            {m.satuanKecil}
-                            <span className="block text-[10px] text-slate-400 font-mono tabular-nums">
-                              1 : {m.rasioKonversi}
-                            </span>
-                          </td>
-                        )}
+                        {isColVisible('satuan') && (() => {
+                          const unitSummary = formatMedicineUnitSummary(m);
+                          return (
+                            <td className="px-2 py-2.5 leading-tight" title={unitSummary.fullTooltip}>
+                              {unitSummary.isMultiLevel ? (
+                                <>
+                                  <span className="font-bold text-sky-800">{unitSummary.primaryText}</span>
+                                  <span className="block text-[10px] text-slate-500 font-mono tabular-nums">
+                                    {unitSummary.ratioText}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="font-bold text-slate-800">{m.satuanBesar}</span> /{' '}
+                                  {m.satuanKecil}
+                                  <span className="block text-[10px] text-slate-400 font-mono tabular-nums">
+                                    1 : {m.rasioKonversi}
+                                  </span>
+                                </>
+                              )}
+                            </td>
+                          );
+                        })()}
 
                         {isColVisible('hna') && (
                           <td className="px-2 py-2.5 text-right font-mono text-slate-500 whitespace-nowrap tabular-nums">
@@ -3945,67 +4002,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               </div>
 
-              {/* Satuan & Konversi */}
-              <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
-                <span className="font-black text-slate-800 text-[11px] uppercase tracking-wider block">
-                  Satuan &amp; Aturan Konversi
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">Satuan Besar</label>
-                    <MedicineUnitAutocompleteField
-                      kind="besar"
-                      value={form.satuanBesar}
-                      onChange={(val) => setForm({ ...form, satuanBesar: val })}
-                      medicines={medicines}
-                      placeholder="Cari / pilih: Box, Dus, Karton"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">Satuan Terkecil</label>
-                    <MedicineUnitAutocompleteField
-                      kind="kecil"
-                      value={form.satuanKecil}
-                      onChange={(val) => setForm({ ...form, satuanKecil: val })}
-                      medicines={medicines}
-                      placeholder="Cari / pilih: Strip, Tablet, Botol"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">Rasio Konversi</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={form.rasioKonversi}
-                      onChange={(e) => updateRasio(parseInt(e.target.value) || 1)}
-                      className="w-full p-2.5 border rounded-xl font-mono font-bold bg-white text-sky-700"
-                    />
-                  </div>
-                </div>
-                {ratioGuardValidation.isWarning && (
-                  <div
-                    className={`p-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
-                      ratioGuardValidation.isBlockingError
-                        ? 'bg-rose-50 border-rose-300 text-rose-800'
-                        : 'bg-amber-50 border-amber-300 text-amber-900'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span className="font-semibold leading-snug">{ratioGuardValidation.message}</span>
-                    </div>
-                    {ratioGuardValidation.suggestedRatio && (
-                      <button
-                        type="button"
-                        onClick={() => updateRasio(ratioGuardValidation.suggestedRatio!.ratio)}
-                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[10px] shrink-0 cursor-pointer transition"
-                      >
-                        Terapkan Rasio {ratioGuardValidation.suggestedRatio.ratio}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
+              {/* Satuan & Konversi Bertingkat Fleksibel */}
+              <MultiUnitConversionEditor
+                satuanBesar={form.satuanBesar}
+                satuanKecil={form.satuanKecil}
+                rasioKonversi={form.rasioKonversi}
+                unitLevels={form.unitLevels}
+                hnaBesar={Number(form.hnaBesar) || 0}
+                hppBesar={Number(form.hppBesar) || 0}
+                hppKecil={Number(form.hppKecil) || 0}
+                sellPriceReguler={Number(form.sellPriceReguler) || 0}
+                medicineName={form.name}
+                medicines={medicines}
+                onChangeUnits={handleUnitsChange}
+                onApplySuggestedRatio={updateRasio}
+              />
 
               {/* Pricing & Markup */}
               <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
@@ -4723,24 +4734,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </div>
                 )}
               </div>
-
-              {ratioGuardValidation.isBlockingError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-[11px] font-semibold flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-start gap-2 min-w-0 flex-1">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{ratioGuardValidation.message}</span>
-                  </div>
-                  {ratioGuardValidation.suggestedRatio && (
-                    <button
-                      type="button"
-                      onClick={() => updateRasio(ratioGuardValidation.suggestedRatio!.ratio)}
-                      className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-black text-[10px] shrink-0 cursor-pointer"
-                    >
-                      Terapkan Rasio {ratioGuardValidation.suggestedRatio.ratio}
-                    </button>
-                  )}
-                </div>
-              )}
 
               <div className="pt-3 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t sticky bottom-0 bg-white py-2">
                 <button

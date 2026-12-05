@@ -461,7 +461,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setCustomPatientGender(recGender);
     setExamDate(rec.date);
     setExamTime(rec.time);
-    setDoctorName(rec.doctorName || doctors[0]?.name || 'dr. Anis Prima Dewi');
+    setDoctorName(rec.doctorName || doctors[0]?.name || activeStaffOptions[0]?.name || '');
     setAnalystName(rec.analystName);
     setClinicalDiagnosis(rec.clinicalDiagnosis || '');
     setConclusion(rec.conclusion || '');
@@ -1346,18 +1346,39 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Dokter Pengirim</label>
+                    <label className="block font-bold text-slate-700 mb-1">Dokter / Petugas Pengirim</label>
                     <select
                       value={doctorName}
                       onChange={(e) => setDoctorName(e.target.value)}
                       className="w-full p-2 border rounded-xl bg-white"
                     >
-                      <option value="">-- Pilih Dokter Pengirim --</option>
-                      {doctors.map((d) => (
-                        <option key={d.id} value={d.name}>
-                          {d.name}
-                        </option>
-                      ))}
+                      <option value="">-- Pilih Dokter / Petugas Pengirim --</option>
+                      {(() => {
+                        const seen = new Set<string>();
+                        const opts: { key: string; name: string; label: string }[] = [];
+                        activeStaffOptions.forEach((s) => {
+                          const clean = String(s.name || '').trim();
+                          const low = clean.toLowerCase();
+                          if (!clean || seen.has(low)) return;
+                          seen.add(low);
+                          opts.push({ key: `STF-${s.id}`, name: clean, label: `${clean} (${s.role})` });
+                        });
+                        doctors.forEach((d) => {
+                          const clean = String(d.name || '').trim();
+                          const low = clean.toLowerCase();
+                          if (!clean || seen.has(low)) return;
+                          seen.add(low);
+                          opts.push({ key: `DOC-${d.id}`, name: clean, label: clean });
+                        });
+                        if (doctorName && !seen.has(doctorName.trim().toLowerCase())) {
+                          opts.push({ key: 'CURR-DOC', name: doctorName, label: doctorName });
+                        }
+                        return opts.map((o) => (
+                          <option key={o.key} value={o.name}>
+                            {o.label}
+                          </option>
+                        ));
+                      })()}
                     </select>
                   </div>
                 </div>
