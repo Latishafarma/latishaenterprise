@@ -548,7 +548,9 @@ import {
   findOverdueUncheckedSchedules,
   hasTriggeredCheckInOverdueAlert,
   markTriggeredCheckInOverdueAlert,
-  getTodayIsoLocal
+  getTodayIsoLocal,
+  autoCheckOutExpiredAttendanceRecords,
+  getWibDateTimeSnapshot
 } from './utils/attendanceService';
 import { getMergedPrintSearchParams } from './utils/printHelper';
 import { buildRestrictedSaleAlarm, RestrictedSaleAlarm } from './utils/medicineRegulation';
@@ -18518,14 +18520,21 @@ function LatishaMainApp() {
   const [overdueCurrentUserSchedules, setOverdueCurrentUserSchedules] = useState<DutySchedule[]>([]);
   const [dismissedCheckInBanner, setDismissedCheckInBanner] = useState<boolean>(false);
   const [dismissedPreGateBanner, setDismissedPreGateBanner] = useState<boolean>(false);
-  const [todayIsoForGate, setTodayIsoForGate] = useState<string>(() => getTodayIsoLocal());
+  const [todayIsoForGate, setTodayIsoForGate] = useState<string>(() => getWibDateTimeSnapshot().isoDate);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      const nextIso = getTodayIsoLocal();
+    const refreshIso = () => {
+      const nextIso = getWibDateTimeSnapshot().isoDate;
       setTodayIsoForGate((prev) => (prev === nextIso ? prev : nextIso));
-    }, 60000);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(refreshIso, 30000);
+    window.addEventListener('focus', refreshIso);
+    document.addEventListener('visibilitychange', refreshIso);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshIso);
+      document.removeEventListener('visibilitychange', refreshIso);
+    };
   }, []);
 
   useEffect(() => {
@@ -18548,6 +18557,52 @@ function LatishaMainApp() {
       window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
     };
   }, [isLoggedIn, isDemoActive, isOperationalHoursLocked, shouldBlockNonApjNetworkSync]);
+
+  // Otomatis Check-Out 1 menit setelah jam akhir shift berakhir (misal 08.00–14.00 -> auto check-out pkl 14.01 WIB)
+  const addAuditLogRef = useRef(addAuditLog);
+  addAuditLogRef.current = addAuditLog;
+
+  useEffect(() => {
+    if (!isLoggedIn || showPublicPortal || showMitraPortal || showStaffRegistration) return;
+
+    const runAutoCheckOutSweep = () => {
+      const currentRecords = loadLocalAttendanceRecords();
+      if (currentRecords.length === 0) return;
+      const res = autoCheckOutExpiredAttendanceRecords({
+        records: currentRecords,
+        schedules,
+        skipRemoteSync: isOperationalHoursLocked || shouldBlockNonApjNetworkSync()
+      });
+      if (res.autoCheckedOutRecords.length > 0) {
+        setGlobalAttendanceRecords(res.records);
+        res.autoCheckedOutRecords.forEach((closedRec) => {
+          addAuditLogRef.current(
+            'Kehadiran Pegawai',
+            `Auto Check-Out (${closedRec.staffName} • ${closedRec.date} ${closedRec.checkOutTime} WIB setelah jam akhir shift)`
+          );
+        });
+      }
+    };
+
+    runAutoCheckOutSweep();
+    const timer = window.setInterval(runAutoCheckOutSweep, 15000);
+    window.addEventListener('focus', runAutoCheckOutSweep);
+    document.addEventListener('visibilitychange', runAutoCheckOutSweep);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', runAutoCheckOutSweep);
+      document.removeEventListener('visibilitychange', runAutoCheckOutSweep);
+    };
+  }, [
+    isLoggedIn,
+    showPublicPortal,
+    showMitraPortal,
+    showStaffRegistration,
+    schedules,
+    globalAttendanceRecords.length,
+    isOperationalHoursLocked,
+    shouldBlockNonApjNetworkSync
+  ]);
 
   const attendanceGate = useMemo(
     () =>

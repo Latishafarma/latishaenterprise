@@ -56,7 +56,9 @@ import {
   syncAllAttendanceWithSupabase,
   createQuickCheckInRecord,
   applyCheckOutOnRecord,
-  verifyAttendanceLocationWithinRadius
+  verifyAttendanceLocationWithinRadius,
+  evaluateCheckOutAvailability,
+  getWibDateTimeSnapshot
 } from '../utils/attendanceService';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 
@@ -93,7 +95,24 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
   onAuditLog
 }) => {
   const isOwnerAdmin = useIsOwnerAdmin();
-  const todayIso = useMemo(() => getTodayIsoLocal(), []);
+  const [attendanceClockTick, setAttendanceClockTick] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const refresh = () => setAttendanceClockTick(Date.now());
+    const timer = window.setInterval(refresh, 15000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+
+  const todayIso = useMemo(
+    () => getWibDateTimeSnapshot(new Date(attendanceClockTick)).isoDate,
+    [attendanceClockTick]
+  );
   const currentYearMonth = useMemo(() => todayIso.slice(0, 7), [todayIso]);
 
   const [records, setRecords] = useState<StaffAttendanceRecord[]>(() =>
@@ -238,6 +257,16 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     [records, quickStaff, todayIso]
   );
 
+  const quickCheckOutAvailability = useMemo(
+    () =>
+      evaluateCheckOutAvailability({
+        record: quickTodayRecord,
+        schedules,
+        now: new Date(attendanceClockTick)
+      }),
+    [quickTodayRecord, schedules, attendanceClockTick]
+  );
+
   const isTodaySunday = useMemo(() => isSundayDate(todayIso), [todayIso]);
 
   const handleQuickCheckIn = async () => {
@@ -303,9 +332,21 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     const rec = targetRecord || quickTodayRecord;
     if (!rec) return;
     if (rec.status === 'Cuti') return;
+    const availability = evaluateCheckOutAvailability({
+      record: rec,
+      schedules
+    });
+    if (!availability.canCheckOut) {
+      showNotice(
+        'warning',
+        availability.reason ||
+          'Tombol Check-Out dinonaktifkan selama jam shift berlangsung.'
+      );
+      return;
+    }
     const updated = applyCheckOutOnRecord({
       record: rec,
-      checkOutTime: getCurrentTimeHHMM(),
+      checkOutTime: availability.currentWibHHMM || getCurrentTimeHHMM(),
       isOwnerAdmin,
       approverName: currentUserName
     });
@@ -976,18 +1017,39 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                     Status Hari Ini: Cuti ({quickTodayRecord.leaveReason || 'Izin'})
                   </span>
                 ) : !quickTodayRecord.checkOutTime ? (
-                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
-                    <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-xl">
-                      Masuk: {quickTodayRecord.checkInTime} WIB
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleQuickCheckOut(quickTodayRecord)}
-                      className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
-                    >
-                      <LogOut className="w-4 h-4" />
-                      <span>Check-Out Sekarang</span>
-                    </button>
+                  <div className="flex flex-col items-end gap-1.5 w-full sm:w-auto">
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                      <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-xl">
+                        Masuk: {quickTodayRecord.checkInTime} WIB
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleQuickCheckOut(quickTodayRecord)}
+                        disabled={!quickCheckOutAvailability.canCheckOut}
+                        title={
+                          quickCheckOutAvailability.canCheckOut
+                            ? 'Check-Out Sekarang'
+                            : quickCheckOutAvailability.reason
+                        }
+                        className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition ${
+                          quickCheckOutAvailability.canCheckOut
+                            ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm cursor-pointer'
+                            : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
+                        }`}
+                      >
+                        <LogOut className="w-4 h-4" />
+                        <span>
+                          {quickCheckOutAvailability.canCheckOut
+                            ? 'Check-Out Sekarang'
+                            : `Aktif Pkl ${quickCheckOutAvailability.scheduledEndTime || '--:--'} WIB`}
+                        </span>
+                      </button>
+                    </div>
+                    {quickCheckOutAvailability.isLockedBeforeShiftEnd && (
+                      <span className="text-[10px] font-semibold text-amber-700">
+                        Check-Out nonaktif hingga pkl {quickCheckOutAvailability.scheduledEndTime} WIB (otomatis 1 menit setelahnya)
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <div className="text-right text-[11px]">
@@ -1319,16 +1381,34 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                         </td>
                         <td className="p-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center justify-end gap-1">
-                            {rec.status !== 'Cuti' && !rec.checkOutTime && (
-                              <button
-                                type="button"
-                                onClick={() => handleQuickCheckOut(rec)}
-                                className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[10px] cursor-pointer"
-                                title="Check-Out Sekarang"
-                              >
-                                Check-Out
-                              </button>
-                            )}
+                            {rec.status !== 'Cuti' && !rec.checkOutTime && (() => {
+                              const rowAvailability = evaluateCheckOutAvailability({
+                                record: rec,
+                                schedules,
+                                now: new Date(attendanceClockTick)
+                              });
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickCheckOut(rec)}
+                                  disabled={!rowAvailability.canCheckOut}
+                                  className={`px-2 py-1 rounded-lg font-bold text-[10px] ${
+                                    rowAvailability.canCheckOut
+                                      ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 cursor-pointer'
+                                      : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                  }`}
+                                  title={
+                                    rowAvailability.canCheckOut
+                                      ? 'Check-Out Sekarang'
+                                      : rowAvailability.reason
+                                  }
+                                >
+                                  {rowAvailability.canCheckOut
+                                    ? 'Check-Out'
+                                    : `Aktif ${rowAvailability.scheduledEndTime || ''}`}
+                                </button>
+                              );
+                            })()}
                             {isOwnerAdmin && rec.approvalStatus === 'Menunggu Persetujuan' && (
                               <>
                                 <button

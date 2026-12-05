@@ -1038,6 +1038,360 @@ export const applyCheckOutOnRecord = (params: {
   };
 };
 
+// ==================== SHIFT-END CHECK-OUT GUARD & AUTO CHECK-OUT ====================
+
+export interface WibDateTimeSnapshot {
+  isoDate: string; // YYYY-MM-DD (WIB / Asia/Jakarta)
+  hour: number;
+  minute: number;
+  totalMinutes: number;
+  hhmm: string; // HH:mm
+}
+
+/**
+ * Mengambil tanggal dan jam saat ini dalam WIB (Asia/Jakarta, UTC+7) secara konsisten.
+ */
+export const getWibDateTimeSnapshot = (now: Date = new Date()): WibDateTimeSnapshot => {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+    const parts = formatter.formatToParts(now);
+    const getPart = (type: string) => parts.find((p) => p.type === type)?.value;
+    const year = getPart('year');
+    const month = getPart('month');
+    const day = getPart('day');
+    const hourRaw = getPart('hour');
+    const minuteRaw = getPart('minute');
+    if (year && month && day && hourRaw !== undefined && minuteRaw !== undefined) {
+      const parsedH = Number.parseInt(hourRaw, 10);
+      const parsedM = Number.parseInt(minuteRaw, 10);
+      if (Number.isFinite(parsedH) && Number.isFinite(parsedM)) {
+        const hour = parsedH === 24 ? 0 : parsedH;
+        const minute = parsedM;
+        const hh = String(hour).padStart(2, '0');
+        const mm = String(minute).padStart(2, '0');
+        return {
+          isoDate: `${year}-${month}-${day}`,
+          hour,
+          minute,
+          totalMinutes: hour * 60 + minute,
+          hhmm: `${hh}:${mm}`
+        };
+      }
+    }
+  } catch {
+    // Fallback ke offset UTC+7 manual
+  }
+
+  const wibDate = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const year = wibDate.getUTCFullYear();
+  const month = String(wibDate.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(wibDate.getUTCDate()).padStart(2, '0');
+  const hour = wibDate.getUTCHours();
+  const minute = wibDate.getUTCMinutes();
+  const hh = String(hour).padStart(2, '0');
+  const mm = String(minute).padStart(2, '0');
+  return {
+    isoDate: `${year}-${month}-${day}`,
+    hour,
+    minute,
+    totalMinutes: hour * 60 + minute,
+    hhmm: `${hh}:${mm}`
+  };
+};
+
+const findShiftForAttendanceRecord = (
+  record: StaffAttendanceRecord,
+  schedules: DutySchedule[]
+): DutySchedule | null => {
+  if (!Array.isArray(schedules) || schedules.length === 0) return null;
+  if (record.scheduleId) {
+    const byId = schedules.find((s) => s.id === record.scheduleId && s.status !== 'Cuti / Libur');
+    if (byId) return byId;
+  }
+  const byStaffId = findMatchingShiftForStaffOnDate(record.staffId, record.date, schedules);
+  if (byStaffId) return byStaffId;
+
+  const targetName = (record.staffName || '').trim().toLowerCase();
+  if (!targetName) return null;
+  const dayName = getScheduleDayFromIso(record.date);
+  const datedNameMatch = schedules.find(
+    (s) =>
+      s.status !== 'Cuti / Libur' &&
+      (s.staffName || '').trim().toLowerCase() === targetName &&
+      s.scheduleDate &&
+      s.scheduleDate.trim().slice(0, 10) === record.date.slice(0, 10)
+  );
+  if (datedNameMatch) return datedNameMatch;
+
+  return (
+    schedules.find(
+      (s) =>
+        s.status !== 'Cuti / Libur' &&
+        (s.staffName || '').trim().toLowerCase() === targetName &&
+        (!s.scheduleDate || !s.scheduleDate.trim()) &&
+        s.day === dayName
+    ) || null
+  );
+};
+
+export const resolveAttendanceScheduledTimes = (
+  record: StaffAttendanceRecord,
+  schedules: DutySchedule[]
+): { startTime?: string; endTime?: string } => {
+  const matchedShift = findShiftForAttendanceRecord(record, schedules);
+  return {
+    startTime: record.scheduledStartTime || matchedShift?.startTime,
+    endTime: record.scheduledEndTime || matchedShift?.endTime
+  };
+};
+
+export interface CheckOutAvailabilityResult {
+  canCheckOut: boolean;
+  isLockedBeforeShiftEnd: boolean;
+  hasShiftEnd: boolean;
+  scheduledEndTime?: string;
+  currentWibHHMM: string;
+  reason: string;
+}
+
+/**
+ * Mengevaluasi apakah tombol Check-Out boleh aktif saat ini.
+ * Aturan:
+ * - Jika pegawai memiliki jam akhir shift (misal 08.00–14.00), selama waktu masih < 14:00 WIB
+ *   tombol Check-Out NON-AKTIF (`canCheckOut = false`) dan baru aktif mulai tepat pukul 14:00 WIB.
+ * - Sesi dari tanggal sebelumnya atau sesi tanpa jam akhir shift terjadwal tetap diizinkan.
+ */
+export const evaluateCheckOutAvailability = (params: {
+  record: StaffAttendanceRecord | null | undefined;
+  schedules: DutySchedule[];
+  now?: Date;
+}): CheckOutAvailabilityResult => {
+  const wibNow = getWibDateTimeSnapshot(params.now);
+  const rec = params.record;
+  if (!rec || rec.status === 'Cuti' || rec.checkOutTime) {
+    return {
+      canCheckOut: false,
+      isLockedBeforeShiftEnd: false,
+      hasShiftEnd: false,
+      currentWibHHMM: wibNow.hhmm,
+      reason: ''
+    };
+  }
+
+  // Sesi explicit Lembur di luar jadwal shift reguler tidak dikunci
+  if (rec.status === 'Lembur' && rec.isSunday && rec.overtimeType === 'Lembur di Luar Jadwal') {
+    return {
+      canCheckOut: true,
+      isLockedBeforeShiftEnd: false,
+      hasShiftEnd: false,
+      currentWibHHMM: wibNow.hhmm,
+      reason: ''
+    };
+  }
+
+  const { startTime, endTime } = resolveAttendanceScheduledTimes(rec, params.schedules);
+  const endMins = parseTimeToMinutes(endTime);
+  if (endMins === null || !endTime) {
+    return {
+      canCheckOut: true,
+      isLockedBeforeShiftEnd: false,
+      hasShiftEnd: false,
+      currentWibHHMM: wibNow.hhmm,
+      reason: ''
+    };
+  }
+
+  // Jika tanggal catatan sudah lewat (< hari ini WIB), check-out diperbolehkan
+  if (rec.date < wibNow.isoDate) {
+    return {
+      canCheckOut: true,
+      isLockedBeforeShiftEnd: false,
+      hasShiftEnd: true,
+      scheduledEndTime: endTime,
+      currentWibHHMM: wibNow.hhmm,
+      reason: ''
+    };
+  }
+
+  // Jika tanggal catatan di masa depan, kunci sampai jam berakhir shift tiba
+  if (rec.date > wibNow.isoDate) {
+    return {
+      canCheckOut: false,
+      isLockedBeforeShiftEnd: true,
+      hasShiftEnd: true,
+      scheduledEndTime: endTime,
+      currentWibHHMM: wibNow.hhmm,
+      reason: `Check-Out dinonaktifkan selama jam jadwal shift. Tombol Check-Out aktif pukul ${endTime} WIB.`
+    };
+  }
+
+  // Tangani shift normal di hari yang sama (endMins > startMins) vs lintas tengah malam
+  const startMins = parseTimeToMinutes(startTime || rec.checkInTime);
+  const isCrossMidnightShift = startMins !== null && endMins <= startMins;
+
+  if (!isCrossMidnightShift && wibNow.totalMinutes < endMins) {
+    return {
+      canCheckOut: false,
+      isLockedBeforeShiftEnd: true,
+      hasShiftEnd: true,
+      scheduledEndTime: endTime,
+      currentWibHHMM: wibNow.hhmm,
+      reason: `Selama jam shift berlangsung, Check-Out dinonaktifkan dan baru aktif pada pukul ${endTime} WIB.`
+    };
+  }
+
+  // Jika shift lintas tengah malam di tanggal yang sama saat baru masuk setelah startMins
+  if (isCrossMidnightShift && startMins !== null && wibNow.totalMinutes >= startMins) {
+    return {
+      canCheckOut: false,
+      isLockedBeforeShiftEnd: true,
+      hasShiftEnd: true,
+      scheduledEndTime: endTime,
+      currentWibHHMM: wibNow.hhmm,
+      reason: `Selama jam shift berlangsung, Check-Out dinonaktifkan dan baru aktif pada pukul ${endTime} WIB.`
+    };
+  }
+
+  return {
+    canCheckOut: true,
+    isLockedBeforeShiftEnd: false,
+    hasShiftEnd: true,
+    scheduledEndTime: endTime,
+    currentWibHHMM: wibNow.hhmm,
+    reason: ''
+  };
+};
+
+const isAttendanceRecordExpiredForAutoCheckOut = (
+  record: StaffAttendanceRecord,
+  schedules: DutySchedule[],
+  wibNow: WibDateTimeSnapshot
+): { expired: boolean; scheduledStartTime?: string; scheduledEndTime?: string } => {
+  if (!record || record.status === 'Cuti') return { expired: false };
+  const hasCheckIn = Boolean(record.checkInTime && record.checkInTime.trim() !== '');
+  const hasCheckOut = Boolean(record.checkOutTime && record.checkOutTime.trim() !== '');
+  if (!hasCheckIn || hasCheckOut) return { expired: false };
+
+  // Jangan memotong otomatis sesi Lembur Minggu eksplisit yang sedang aktif di hari yang sama
+  if (record.status === 'Lembur' && record.isSunday && record.date === wibNow.isoDate) {
+    return { expired: false };
+  }
+
+  const { startTime, endTime } = resolveAttendanceScheduledTimes(record, schedules);
+  const endMins = parseTimeToMinutes(endTime);
+  if (endMins === null || !endTime) {
+    return { expired: false };
+  }
+
+  const startMins = parseTimeToMinutes(startTime || record.checkInTime);
+  const isCrossMidnightShift = startMins !== null && endMins <= startMins;
+
+  if (record.date < wibNow.isoDate) {
+    if (!isCrossMidnightShift) {
+      return { expired: true, scheduledStartTime: startTime, scheduledEndTime: endTime };
+    }
+    // Jika lintas tengah malam dari kemarin, pastikan hari ini sudah melewati endMins + 1 menit
+    const yesterdayCheck = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const yesterdayWibIso = getWibDateTimeSnapshot(yesterdayCheck).isoDate;
+    if (record.date < yesterdayWibIso || wibNow.totalMinutes >= endMins + 1) {
+      return { expired: true, scheduledStartTime: startTime, scheduledEndTime: endTime };
+    }
+    return { expired: false };
+  }
+
+  if (record.date === wibNow.isoDate && !isCrossMidnightShift) {
+    // Contoh: shift 08.00–14.00 -> aktif manual di 14.00, otomatis check-out di 14.01 (endMins + 1)
+    if (wibNow.totalMinutes >= endMins + 1) {
+      return { expired: true, scheduledStartTime: startTime, scheduledEndTime: endTime };
+    }
+  }
+
+  return { expired: false };
+};
+
+export interface AutoCheckOutBatchResult {
+  records: StaffAttendanceRecord[];
+  autoCheckedOutRecords: StaffAttendanceRecord[];
+}
+
+/**
+ * Menutup otomatis catatan kehadiran yang belum Check-Out ketika waktu WIB telah
+ * melewati 1 menit setelah jam akhir shift (misal shift 08.00–14.00 -> otomatis check-out pkl 14.01 WIB
+ * dengan jam pulang tercatat sesuai jam akhir shift 14.00 WIB).
+ */
+export const autoCheckOutExpiredAttendanceRecords = (params: {
+  records: StaffAttendanceRecord[];
+  schedules: DutySchedule[];
+  now?: Date;
+  skipRemoteSync?: boolean;
+}): AutoCheckOutBatchResult => {
+  const wibNow = getWibDateTimeSnapshot(params.now);
+  const autoCheckedOutRecords: StaffAttendanceRecord[] = [];
+  let changed = false;
+
+  const updatedList = params.records.map((rec) => {
+    const check = isAttendanceRecordExpiredForAutoCheckOut(rec, params.schedules, wibNow);
+    if (!check.expired || !check.scheduledEndTime) return rec;
+
+    changed = true;
+    const baseRecord: StaffAttendanceRecord = {
+      ...rec,
+      scheduledStartTime: rec.scheduledStartTime || check.scheduledStartTime,
+      scheduledEndTime: rec.scheduledEndTime || check.scheduledEndTime
+    };
+    const autoNoteTag = `[Auto Check-Out pkl ${wibNow.hhmm} WIB · Akhir shift ${check.scheduledEndTime}]`;
+    const mergedNotes = baseRecord.notes?.includes('[Auto Check-Out')
+      ? baseRecord.notes
+      : baseRecord.notes?.trim()
+      ? `${baseRecord.notes.trim()} • ${autoNoteTag}`
+      : autoNoteTag;
+
+    const checkedOut = applyCheckOutOnRecord({
+      record: {
+        ...baseRecord,
+        notes: mergedNotes
+      },
+      checkOutTime: check.scheduledEndTime,
+      isOwnerAdmin: false,
+      approverName: 'Otomatis (Akhir Shift)'
+    });
+    autoCheckedOutRecords.push(checkedOut);
+    return checkedOut;
+  });
+
+  if (!changed) {
+    return { records: params.records, autoCheckedOutRecords: [] };
+  }
+
+  saveLocalAttendanceRecords(updatedList);
+
+  if (!isDemoMode()) {
+    for (const closedRec of autoCheckedOutRecords) {
+      enqueueAttendanceUpsert(closedRec.id);
+      if (!params.skipRemoteSync) {
+        syncAttendanceRecordToSupabase(closedRec)
+          .then((res) => {
+            if (res.success) dequeueAttendanceUpsert(closedRec.id);
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  return {
+    records: loadLocalAttendanceRecords(),
+    autoCheckedOutRecords
+  };
+};
+
 // ==================== GPS RADIUS VALIDATION (MAX 50 METER) ====================
 
 export const DEFAULT_CHECKIN_RADIUS_METERS = 50;

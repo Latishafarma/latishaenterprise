@@ -122,7 +122,9 @@ import {
   formatMinutesDuration,
   verifyAttendanceLocationWithinRadius,
   evaluateAttendanceAccessGate,
-  findTodayAttendanceRecordForStaff
+  findTodayAttendanceRecordForStaff,
+  evaluateCheckOutAvailability,
+  getWibDateTimeSnapshot
 } from '../utils/attendanceService';
 
 interface MobileBatchEntry {
@@ -391,15 +393,23 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     return () => window.removeEventListener(ATTENDANCE_UPDATED_EVENT, handleUpdated);
   }, []);
 
-  // Keep todayIso reactive across midnight so 1 Dec 2026 & daily resets activate automatically
-  const [todayIsoMobile, setTodayIsoMobile] = useState<string>(() => getTodayIsoLocal());
+  // Keep WIB clock & todayIso reactive every 15s (pure local timer) so Check-Out unlocks right at shift end
+  const [mobileClockTick, setMobileClockTick] = useState<number>(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      const nextIso = getTodayIsoLocal();
-      setTodayIsoMobile((prev) => (prev === nextIso ? prev : nextIso));
-    }, 60000);
-    return () => window.clearInterval(timer);
+    const refresh = () => setMobileClockTick(Date.now());
+    const timer = window.setInterval(refresh, 15000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, []);
+  const todayIsoMobile = useMemo(
+    () => getWibDateTimeSnapshot(new Date(mobileClockTick)).isoDate,
+    [mobileClockTick]
+  );
 
   const isEffectiveDemoMobile = isDemoSandbox || isDemoMode();
 
@@ -582,8 +592,21 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
   const handleMobileCheckOut = () => {
     if (!todayStaffRecordMobile || !resolvedMobileStaff) return;
+    const availability = evaluateCheckOutAvailability({
+      record: todayStaffRecordMobile,
+      schedules
+    });
+    if (!availability.canCheckOut) {
+      setMobileAttendanceNoticeType('error');
+      setMobileAttendanceNotice(
+        availability.reason ||
+          'Check-Out belum diperbolehkan sebelum jam akhir shift tiba.'
+      );
+      return;
+    }
     const checkedOut = applyCheckOutOnRecord({
       record: todayStaffRecordMobile,
+      checkOutTime: availability.currentWibHHMM,
       isOwnerAdmin,
       approverName: staffName
     });
@@ -3904,22 +3927,50 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                   <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-center text-indigo-800 font-bold text-[11px]">
                     Status Hari Ini: Cuti ({todayStaffRecordMobile.approvalStatus})
                   </div>
-                ) : !todayStaffRecordMobile.checkOutTime ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 font-bold">
-                      <span>Masuk: {todayStaffRecordMobile.checkInTime} WIB</span>
-                      <span>{todayStaffRecordMobile.status}</span>
+                ) : !todayStaffRecordMobile.checkOutTime ? (() => {
+                  const mobileCheckOutAvailability = evaluateCheckOutAvailability({
+                    record: todayStaffRecordMobile,
+                    schedules,
+                    now: new Date(mobileClockTick)
+                  });
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 font-bold">
+                        <span>Masuk: {todayStaffRecordMobile.checkInTime} WIB</span>
+                        <span>{todayStaffRecordMobile.status}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleMobileCheckOut}
+                        disabled={!mobileCheckOutAvailability.canCheckOut}
+                        title={
+                          mobileCheckOutAvailability.canCheckOut
+                            ? 'Check-Out Sekarang'
+                            : mobileCheckOutAvailability.reason
+                        }
+                        className={`w-full py-3 font-extrabold rounded-xl flex items-center justify-center gap-2 text-xs transition ${
+                          mobileCheckOutAvailability.canCheckOut
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-md active:scale-95 cursor-pointer'
+                            : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
+                        }`}
+                      >
+                        <LogOut className="w-4 h-4" />
+                        <span>
+                          {mobileCheckOutAvailability.canCheckOut
+                            ? `Check-Out Sekarang (${mobileCheckOutAvailability.currentWibHHMM} WIB)`
+                            : `Check-Out Aktif Pkl ${mobileCheckOutAvailability.scheduledEndTime || '--:--'} WIB`}
+                        </span>
+                      </button>
+                      {mobileCheckOutAvailability.isLockedBeforeShiftEnd && (
+                        <p className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                          Check-Out dikunci selama jam jadwal shift. Aktif tepat pukul{' '}
+                          <strong>{mobileCheckOutAvailability.scheduledEndTime} WIB</strong> dan otomatis
+                          check-out 1 menit setelahnya.
+                        </p>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleMobileCheckOut}
-                      className="w-full py-3 bg-rose-600 hover:bg-rose-700 text-white font-extrabold rounded-xl shadow-md flex items-center justify-center gap-2 text-xs transition active:scale-95"
-                    >
-                      <LogOut className="w-4 h-4" />
-                      <span>Check-Out Sekarang ({getCurrentTimeHHMM()} WIB)</span>
-                    </button>
-                  </div>
-                ) : (
+                  );
+                })() : (
                   <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1 text-[11px] text-emerald-900">
                     <div className="flex items-center justify-between font-extrabold">
                       <span>Absensi Hari Ini Selesai</span>

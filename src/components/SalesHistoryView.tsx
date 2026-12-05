@@ -337,6 +337,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [endDate, setEndDate] = useState(() => toLocalYMD(new Date()));
   const [statusFilter, setStatusFilter] = useState<'all' | 'Selesai' | 'Dibatalkan' | 'Diretur'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR'>('all');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
 
   // Smart Jalur Correction (Hari Ini / Tanggal Pilihan)
@@ -654,6 +655,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     setDateFilterPreset('all');
     setStatusFilter('all');
     setTypeFilter('all');
+    setPaymentMethodFilter('all');
     setSearchTerm(inspectTransactionId);
     const target = transactions.find((t) => t.id === inspectTransactionId);
     if (target) {
@@ -852,6 +854,36 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     );
   }, [transactions, staffByNormalizedName]);
 
+  // Opsi Filter Metode Pembayaran: seluruh metode pembayaran dari riwayat transaksi + opsi aktif fasilitas
+  const paymentMethodOptions = useMemo(() => {
+    const map = new Map<string, { label: string; totalCount: number }>();
+
+    invoicePaymentOptions.forEach((opt) => {
+      const clean = String(opt.value || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, { label: clean, totalCount: 0 });
+      }
+    });
+
+    transactions.forEach((t) => {
+      if (isOpeningReceivableTransaction(t)) return;
+      const clean = String(t.paymentMethod || 'Tunai').trim() || 'Tunai';
+      const key = clean.toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.totalCount += 1;
+      } else {
+        map.set(key, { label: clean, totalCount: 1 });
+      }
+    });
+
+    return Array.from(map.values())
+      .filter((item) => item.totalCount > 0 || invoicePaymentOptions.some((o) => o.value === item.label))
+      .sort((a, b) => a.label.localeCompare(b.label, 'id-ID'));
+  }, [transactions, invoicePaymentOptions]);
+
   const computeTransactionFinancials = (t: Transaction) => {
     const guarded = reconcileTransactionWithMedicineHppGuard(
       t,
@@ -924,6 +956,14 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         return false;
       }
 
+      // Filter Metode Pembayaran
+      if (paymentMethodFilter !== 'all') {
+        const trxPayment = String(t.paymentMethod || 'Tunai').trim().toLowerCase();
+        if (trxPayment !== paymentMethodFilter.trim().toLowerCase()) {
+          return false;
+        }
+      }
+
       // Filter Petugas Transaksi (petugas yang melakukan transaksi POS maupun Faktur Penjualan)
       if (staffFilter !== 'all') {
         const targetStaff = staffFilter.trim().toLowerCase();
@@ -975,14 +1015,14 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
       return true;
     });
-  }, [transactions, searchTerm, statusFilter, typeFilter, staffFilter, dateFilterPreset, startDate, endDate]);
+  }, [transactions, searchTerm, statusFilter, typeFilter, paymentMethodFilter, staffFilter, dateFilterPreset, startDate, endDate]);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(25);
 
   useEffect(() => {
     setPage(1);
-  }, [searchTerm, statusFilter, typeFilter, staffFilter, dateFilterPreset, startDate, endDate]);
+  }, [searchTerm, statusFilter, typeFilter, paymentMethodFilter, staffFilter, dateFilterPreset, startDate, endDate]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -2033,6 +2073,24 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
               <option value="Selesai">Selesai (Aktif)</option>
               <option value="Dibatalkan">Dibatalkan</option>
               <option value="Diretur">Diretur</option>
+            </select>
+          </div>
+
+          {/* Metode Pembayaran Filter */}
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-slate-500 font-bold">Metode Bayar:</span>
+            <select
+              aria-label="Filter Metode Pembayaran"
+              value={paymentMethodFilter}
+              onChange={(e) => setPaymentMethodFilter(e.target.value)}
+              className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium bg-slate-50 focus:outline-none max-w-[230px]"
+            >
+              <option value="all">Semua Metode Pembayaran</option>
+              {paymentMethodOptions.map((opt) => (
+                <option key={opt.label} value={opt.label}>
+                  {opt.label} ({opt.totalCount} Trx)
+                </option>
+              ))}
             </select>
           </div>
 
