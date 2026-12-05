@@ -30,8 +30,11 @@ import { fetchFacilityProfilesFromSupabase } from '../utils/supabaseClient';
 import {
   DEFAULT_PAYMENT_METHODS,
   PAYMENT_METHOD_CATEGORY_META,
+  PAYMENT_TERM_PRESETS,
+  formatPaymentTermLabel,
   getSavedPaymentMethods,
-  persistPaymentMethodsToSystem
+  persistPaymentMethodsToSystem,
+  resolvePaymentMethodTerm
 } from '../utils/paymentMethodHelper';
 
 interface SetupPaymentMethodsViewProps {
@@ -100,6 +103,8 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
     code: string;
     category: PaymentMethodCategory;
     subLabel: string;
+    paymentTerm: string;
+    paymentTermDays: number;
     bankName: string;
     accountNumber: string;
     accountHolder: string;
@@ -113,6 +118,8 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
     code: '',
     category: 'TRANSFER',
     subLabel: '',
+    paymentTerm: 'Cash / COD',
+    paymentTermDays: 0,
     bankName: '',
     accountNumber: '',
     accountHolder: '',
@@ -153,6 +160,7 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
         m.name.toLowerCase().includes(q) ||
         (m.code || '').toLowerCase().includes(q) ||
         (m.subLabel || '').toLowerCase().includes(q) ||
+        (m.paymentTerm || '').toLowerCase().includes(q) ||
         (m.bankName || '').toLowerCase().includes(q) ||
         (m.accountNumber || '').toLowerCase().includes(q) ||
         (m.notes || '').toLowerCase().includes(q) ||
@@ -169,6 +177,8 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
       code: '',
       category: 'TRANSFER',
       subLabel: '',
+      paymentTerm: 'Cash / COD',
+      paymentTermDays: 0,
       bankName: '',
       accountNumber: '',
       accountHolder: '',
@@ -184,11 +194,14 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
   const handleOpenEdit = (method: PaymentMethodConfig) => {
     setEditingMethod(method);
     setFormError(null);
+    const resolvedTerm = resolvePaymentMethodTerm(method);
     setForm({
       name: method.name || '',
       code: method.code || '',
       category: method.category || 'LAINNYA',
       subLabel: method.subLabel || '',
+      paymentTerm: resolvedTerm.termLabel,
+      paymentTermDays: resolvedTerm.days,
       bankName: method.bankName || '',
       accountNumber: method.accountNumber || '',
       accountHolder: method.accountHolder || '',
@@ -229,12 +242,16 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
     setFormError(null);
     setIsSaving(true);
     try {
+      const normalizedDays = Math.max(0, Math.min(3650, Math.round(Number(form.paymentTermDays) || 0)));
+      const normalizedTerm = formatPaymentTermLabel(normalizedDays);
       const nextItem: PaymentMethodConfig = {
         id: editingMethod?.id || `PM-${Date.now()}`,
         name: cleanName,
         code: form.code.trim().toUpperCase(),
         category: form.category,
         subLabel: form.subLabel.trim(),
+        paymentTerm: normalizedTerm,
+        paymentTermDays: normalizedDays,
         bankName: form.bankName.trim(),
         accountNumber: form.accountNumber.trim(),
         accountHolder: form.accountHolder.trim(),
@@ -256,8 +273,8 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
       onAuditLog?.(
         'Setup Metode Pembayaran',
         editingMethod
-          ? `Ubah metode pembayaran ${nextItem.name} (${nextItem.category})`
-          : `Tambah metode pembayaran baru ${nextItem.name} (${nextItem.category})`
+          ? `Ubah metode pembayaran ${nextItem.name} (${nextItem.category} · ${normalizedTerm})`
+          : `Tambah metode pembayaran baru ${nextItem.name} (${nextItem.category} · ${normalizedTerm})`
       );
       showToast(
         'success',
@@ -543,6 +560,7 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
                 <th className="p-3 text-center w-20">Urutan</th>
                 <th className="p-3 min-w-[200px]">Nama &amp; Keterangan Metode</th>
                 <th className="p-3">Kategori</th>
+                <th className="p-3">Term Pembayaran</th>
                 <th className="p-3 min-w-[200px]">Rekening / Info Pembayaran</th>
                 <th className="p-3 text-center">POS Kasir</th>
                 <th className="p-3 text-center">Faktur Penjualan</th>
@@ -553,7 +571,7 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
             <tbody className="divide-y divide-slate-100">
               {filteredMethods.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-10 text-center text-slate-400">
+                  <td colSpan={9} className="p-10 text-center text-slate-400">
                     <Wallet className="w-8 h-8 mx-auto mb-2 opacity-40" />
                     <p className="font-bold text-slate-600">Tidak ada metode pembayaran yang sesuai filter.</p>
                     <p className="text-[11px] mt-0.5">
@@ -621,6 +639,24 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
                           {getCategoryIcon(method.category)}
                           <span>{catMeta.shortLabel}</span>
                         </span>
+                      </td>
+
+                      <td className="p-3">
+                        {(() => {
+                          const resolved = resolvePaymentMethodTerm(method);
+                          return (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold text-[11px] whitespace-nowrap ${
+                                resolved.days > 0
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              <Clock className="w-3 h-3" />
+                              <span>{resolved.termLabel}</span>
+                            </span>
+                          );
+                        })()}
                       </td>
 
                       <td className="p-3">
@@ -775,9 +811,20 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
                   <label className="block font-bold text-slate-700 mb-1">Kategori / Perilaku *</label>
                   <select
                     value={form.category}
-                    onChange={(e) =>
-                      setForm({ ...form, category: e.target.value as PaymentMethodCategory })
-                    }
+                    onChange={(e) => {
+                      const nextCat = e.target.value as PaymentMethodCategory;
+                      setForm((prev) => {
+                        if (nextCat === 'TEMPO' && prev.paymentTermDays === 0) {
+                          return {
+                            ...prev,
+                            category: nextCat,
+                            paymentTermDays: 30,
+                            paymentTerm: 'Tempo 30 Hari'
+                          };
+                        }
+                        return { ...prev, category: nextCat };
+                      });
+                    }}
                     className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white focus:ring-2 focus:ring-sky-500 outline-none cursor-pointer"
                   >
                     {CATEGORY_ORDER.map((cat) => (
@@ -806,6 +853,93 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
                     Ditampilkan di struk &amp; riwayat transaksi (opsional).
                   </p>
                 </div>
+              </div>
+
+              {/* Term & Tempo Pembayaran Default */}
+              <div className="p-3.5 bg-amber-50/70 rounded-xl border border-amber-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-black text-amber-950 text-[10px] uppercase tracking-wider flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-amber-600" />
+                    Term Pembayaran (Pengaturan Tempo Default)
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                      form.paymentTermDays > 0
+                        ? 'bg-amber-200/80 text-amber-950'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {form.paymentTermDays > 0
+                      ? `Jatuh Tempo +${form.paymentTermDays} Hari`
+                      : 'Lunas Langsung (0 Hari)'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Pilih Term Pembayaran *
+                    </label>
+                    <select
+                      value={
+                        PAYMENT_TERM_PRESETS.some((p) => p.days === form.paymentTermDays)
+                          ? String(form.paymentTermDays)
+                          : 'CUSTOM'
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'CUSTOM') {
+                          const nextDays = form.paymentTermDays > 0 ? form.paymentTermDays : 21;
+                          setForm((prev) => ({
+                            ...prev,
+                            paymentTermDays: nextDays,
+                            paymentTerm: formatPaymentTermLabel(nextDays)
+                          }));
+                        } else {
+                          const days = Math.max(0, parseInt(val, 10) || 0);
+                          setForm((prev) => ({
+                            ...prev,
+                            paymentTermDays: days,
+                            paymentTerm: formatPaymentTermLabel(days)
+                          }));
+                        }
+                      }}
+                      className="w-full p-2.5 border border-amber-200 rounded-xl font-bold bg-white focus:ring-2 focus:ring-amber-500 outline-none cursor-pointer"
+                    >
+                      {PAYMENT_TERM_PRESETS.map((preset) => (
+                        <option key={preset.days} value={String(preset.days)}>
+                          {preset.description}
+                        </option>
+                      ))}
+                      <option value="CUSTOM">Kustom (Atur Jumlah Hari Sendiri)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Durasi Tempo (Hari)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3650}
+                      value={form.paymentTermDays}
+                      onChange={(e) => {
+                        const nextDays = Math.max(
+                          0,
+                          Math.min(3650, parseInt(e.target.value || '0', 10) || 0)
+                        );
+                        setForm((prev) => ({
+                          ...prev,
+                          paymentTermDays: nextDays,
+                          paymentTerm: formatPaymentTermLabel(nextDays)
+                        }));
+                      }}
+                      className="w-full p-2.5 border border-amber-200 rounded-xl font-mono font-bold bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+                    />
+                  </div>
+                </div>
+                <p className="text-[10px] text-amber-900/80">
+                  Saat metode ini dipilih di <strong>POS Kasir</strong> maupun <strong>Faktur Penjualan</strong>, term pembayaran &amp; tanggal jatuh tempo akan terisi otomatis mengikuti pengaturan ini.
+                </p>
               </div>
 
               {/* Detail Bank / Akun & Biaya Admin */}

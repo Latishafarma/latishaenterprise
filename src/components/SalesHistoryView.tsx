@@ -51,7 +51,11 @@ import { SalesPerItemTab } from './SalesPerItemTab';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import {
   getInvoicePaymentMethods,
-  formatInvoicePaymentLabel
+  formatInvoicePaymentLabel,
+  PAYMENT_TERM_PRESETS,
+  resolvePaymentMethodTerm,
+  parsePaymentTermDays,
+  isTempoPaymentMethodConfig
 } from '../utils/paymentMethodHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
@@ -202,12 +206,17 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         return true;
       });
   }, [invoicePaymentMethods]);
-  const preferredInvoicePaymentValue = useMemo(() => {
-    const preferred =
+  const preferredInvoiceOption = useMemo(() => {
+    return (
       invoicePaymentOptions.find((o) => o.method.category === 'TRANSFER') ||
-      invoicePaymentOptions[0];
-    return preferred?.value || 'Transfer Bank';
+      invoicePaymentOptions[0]
+    );
   }, [invoicePaymentOptions]);
+  const preferredInvoicePaymentValue = preferredInvoiceOption?.value || 'Transfer Bank';
+  const preferredInvoiceTerm = useMemo(
+    () => resolvePaymentMethodTerm(preferredInvoiceOption?.method, preferredInvoicePaymentValue),
+    [preferredInvoiceOption, preferredInvoicePaymentValue]
+  );
   const isSuperAdmin = isOwnerAdminRole(activeRole);
   const [activeSubTab, setActiveSubTab] = useState<'riwayat' | 'per-item' | 'pesanan-penjualan'>(
     initialSubTab
@@ -664,8 +673,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [invoiceForm, setInvoiceForm] = useState({
     invoiceNo: `FPJ-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(Date.now()).slice(-4)}`,
     date: toLocalYMD(new Date()),
-    dueDate: calculateDueDateFromTerm(toLocalYMD(new Date()), 'Cash / COD'),
-    term: 'Cash / COD',
+    dueDate: calculateDueDateFromTerm(toLocalYMD(new Date()), preferredInvoiceTerm.termLabel),
+    term: preferredInvoiceTerm.termLabel,
     customerName: '',
     customerAddress: '',
     customerPhone: '',
@@ -683,10 +692,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     if (!exists) {
       setInvoiceForm((prev) => ({
         ...prev,
-        paymentMethod: preferredInvoicePaymentValue
+        paymentMethod: preferredInvoicePaymentValue,
+        term: preferredInvoiceTerm.termLabel,
+        dueDate: calculateDueDateFromTerm(prev.date, preferredInvoiceTerm.termLabel)
       }));
     }
-  }, [invoicePaymentOptions, invoiceForm.paymentMethod, preferredInvoicePaymentValue]);
+  }, [invoicePaymentOptions, invoiceForm.paymentMethod, preferredInvoicePaymentValue, preferredInvoiceTerm]);
 
   const [manualTotalDiscountMode, setManualTotalDiscountMode] = useState(false);
   const [manualDiscountType, setManualDiscountType] = useState<'nominal' | 'percent'>('nominal');
@@ -1361,6 +1372,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     }));
 
     const resolvedPaymentMethod = invoiceForm.paymentMethod;
+    const matchedInvoicePaymentOpt = invoicePaymentOptions.find(
+      (o) => o.value === resolvedPaymentMethod
+    );
+    const isTempoInvoice =
+      parsePaymentTermDays(invoiceForm.term) > 0 ||
+      isTempoPaymentMethodConfig(matchedInvoicePaymentOpt?.method, resolvedPaymentMethod);
 
     const newTrx: Transaction = {
       id: invoiceForm.invoiceNo,
@@ -1373,6 +1390,9 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       rmId: resolvedInvoiceRmId,
       dueDate: invoiceForm.dueDate,
       term: invoiceForm.term,
+      paymentStatus: isTempoInvoice ? 'Tempo' : 'Lunas',
+      paidAmount: isTempoInvoice ? 0 : invoiceGrandTotal,
+      remainingAmount: isTempoInvoice ? invoiceGrandTotal : 0,
       usePpn: invoiceForm.usePpn,
       dpp: invoiceDpp,
       ppn: invoicePpn,
@@ -1382,7 +1402,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       shippingFee: invoiceShippingFee,
       chargeCC: 0,
       total: invoiceGrandTotal,
-      payAmount: invoiceGrandTotal,
+      payAmount: isTempoInvoice ? 0 : invoiceGrandTotal,
       change: 0,
       hppTotal: invoiceTotalHpp,
       profit: invoiceDpp - invoiceTotalHpp,
@@ -1427,8 +1447,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     setInvoiceForm({
       invoiceNo: `FPJ-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(Date.now()).slice(-4)}`,
       date: todayStr,
-      dueDate: calculateDueDateFromTerm(todayStr, 'Cash / COD'),
-      term: 'Cash / COD',
+      dueDate: calculateDueDateFromTerm(todayStr, preferredInvoiceTerm.termLabel),
+      term: preferredInvoiceTerm.termLabel,
       customerName: '',
       customerAddress: '',
       customerPhone: '',
@@ -1686,6 +1706,21 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             type="button"
             onClick={() => {
               setInvoiceErrorMsg(null);
+              if (invoiceItems.length === 0) {
+                const matchedOpt =
+                  invoicePaymentOptions.find((o) => o.value === invoiceForm.paymentMethod) ||
+                  preferredInvoiceOption;
+                const syncedTerm = resolvePaymentMethodTerm(
+                  matchedOpt?.method,
+                  matchedOpt?.value || invoiceForm.paymentMethod
+                );
+                setInvoiceForm((prev) => ({
+                  ...prev,
+                  paymentMethod: matchedOpt?.value || prev.paymentMethod,
+                  term: syncedTerm.termLabel,
+                  dueDate: calculateDueDateFromTerm(prev.date, syncedTerm.termLabel)
+                }));
+              }
               setShowNewInvoiceModal(true);
             }}
             className="flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs shadow-md transition-all active:scale-95 cursor-pointer"
@@ -2554,11 +2589,14 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     }}
                     className="w-full p-2 border rounded-lg font-medium bg-white focus:ring-1 focus:ring-indigo-500"
                   >
-                    <option value="Cash / COD">Cash / COD (Tunai Saat Terima)</option>
-                    <option value="Tempo 7 Hari">Tempo 7 Hari</option>
-                    <option value="Tempo 14 Hari">Tempo 14 Hari</option>
-                    <option value="Tempo 30 Hari">Tempo 30 Hari</option>
-                    <option value="Tempo 60 Hari">Tempo 60 Hari</option>
+                    {PAYMENT_TERM_PRESETS.map((preset) => (
+                      <option key={preset.label} value={preset.label}>
+                        {preset.description}
+                      </option>
+                    ))}
+                    {!PAYMENT_TERM_PRESETS.some((p) => p.label === invoiceForm.term) && (
+                      <option value={invoiceForm.term}>{invoiceForm.term}</option>
+                    )}
                   </select>
                 </div>
 
@@ -2566,18 +2604,37 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                   <label className="block font-bold text-slate-700 mb-1">Metode Pembayaran</label>
                   <select
                     value={invoiceForm.paymentMethod}
-                    onChange={(e) => setInvoiceForm({ ...invoiceForm, paymentMethod: e.target.value })}
+                    onChange={(e) => {
+                      const nextMethodValue = e.target.value;
+                      const matchedOpt = invoicePaymentOptions.find(
+                        (o) => o.value === nextMethodValue
+                      );
+                      const nextTermInfo = resolvePaymentMethodTerm(
+                        matchedOpt?.method,
+                        nextMethodValue
+                      );
+                      setInvoiceForm((prev) => ({
+                        ...prev,
+                        paymentMethod: nextMethodValue,
+                        term: nextTermInfo.termLabel,
+                        dueDate: calculateDueDateFromTerm(prev.date, nextTermInfo.termLabel)
+                      }));
+                    }}
                     className="w-full p-2 border rounded-lg font-bold bg-white focus:ring-1 focus:ring-indigo-500"
                   >
-                    {invoicePaymentOptions.map((opt) => (
-                      <option key={opt.method.id} value={opt.value}>
-                        {opt.value}
-                        {opt.method.subLabel &&
-                        opt.method.subLabel.toLowerCase() !== opt.value.toLowerCase()
-                          ? ` (${opt.method.subLabel})`
-                          : ''}
-                      </option>
-                    ))}
+                    {invoicePaymentOptions.map((opt) => {
+                      const optTerm = resolvePaymentMethodTerm(opt.method, opt.value);
+                      return (
+                        <option key={opt.method.id} value={opt.value}>
+                          {opt.value}
+                          {opt.method.subLabel &&
+                          opt.method.subLabel.toLowerCase() !== opt.value.toLowerCase()
+                            ? ` (${opt.method.subLabel})`
+                            : ''}
+                          {optTerm.days > 0 ? ` · ${optTerm.termLabel}` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -3549,7 +3606,6 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                             <tr className="bg-slate-100 text-slate-800 font-bold">
                               <th className="border border-slate-300 p-2 text-center w-8">No</th>
                               <th className="border border-slate-300 p-2 text-left">Nama Obat / Alat Kesehatan</th>
-                              <th className="border border-slate-300 p-2 text-left">Zat Aktif &amp; Kekuatan</th>
                               <th className="border border-slate-300 p-2 text-left">No. Batch</th>
                               <th className="border border-slate-300 p-2 text-center">Exp Date</th>
                               <th className="border border-slate-300 p-2 text-center">Qty</th>
@@ -3564,7 +3620,6 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                               <tr key={idx} className="hover:bg-slate-50">
                                 <td className="border border-slate-300 p-1.5 text-center">{idx + 1}</td>
                                 <td className="border border-slate-300 p-1.5 font-bold text-slate-800">{it.name}</td>
-                                <td className="border border-slate-300 p-1.5">{it.kekuatan || '-'}</td>
                                 <td className="border border-slate-300 p-1.5 font-mono">{it.batchNo || '-'}</td>
                                 <td className="border border-slate-300 p-1.5 text-center font-mono">{it.expDate || '-'}</td>
                                 <td className="border border-slate-300 p-1.5 text-center font-bold">{it.qty}</td>
@@ -3596,7 +3651,6 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                         </div>
                                       )}
                                     </td>
-                                    <td className="border border-slate-300 p-1.5">Pelayanan Medis &amp; Kefarmasian</td>
                                     <td className="border border-slate-300 p-1.5 font-mono">-</td>
                                     <td className="border border-slate-300 p-1.5 text-center font-mono">-</td>
                                     <td className="border border-slate-300 p-1.5 text-center font-bold">{it.qty || 1}</td>
@@ -3622,7 +3676,6 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                     <td className="border border-slate-300 p-1.5 font-bold text-slate-800">
                                       Biaya Layanan / Service Charge
                                     </td>
-                                    <td className="border border-slate-300 p-1.5">Layanan Tambahan POS</td>
                                     <td className="border border-slate-300 p-1.5 font-mono">-</td>
                                     <td className="border border-slate-300 p-1.5 text-center font-mono">-</td>
                                     <td className="border border-slate-300 p-1.5 text-center font-bold">1</td>
@@ -3646,7 +3699,6 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                   <td className="border border-slate-300 p-1.5 font-bold text-slate-800">
                                     Jasa Pelayanan
                                   </td>
-                                  <td className="border border-slate-300 p-1.5">Pelayanan Medis &amp; Kefarmasian</td>
                                   <td className="border border-slate-300 p-1.5 font-mono">-</td>
                                   <td className="border border-slate-300 p-1.5 text-center font-mono">-</td>
                                   <td className="border border-slate-300 p-1.5 text-center font-bold">1</td>

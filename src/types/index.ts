@@ -1548,6 +1548,8 @@ export interface PaymentMethodConfig {
   code?: string;
   category: PaymentMethodCategory;
   subLabel?: string;
+  paymentTerm?: string;
+  paymentTermDays?: number;
   bankName?: string;
   accountNumber?: string;
   accountHolder?: string;

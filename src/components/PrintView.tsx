@@ -991,6 +991,15 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <span>Metode:</span>
               <span className="font-bold">{selectedTrx.paymentMethod}</span>
             </div>
+            {(selectedTrx.dueDate || (selectedTrx.term && selectedTrx.term !== 'Cash / COD')) && (
+              <div className="flex justify-between text-amber-800 text-[11px] font-bold">
+                <span>Term / Tempo:</span>
+                <span>
+                  {selectedTrx.term || '-'}
+                  {selectedTrx.dueDate ? ` (JT: ${selectedTrx.dueDate})` : ''}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between text-slate-700">
               <span>Bayar:</span>
               <span>Rp {selectedTrx.payAmount.toLocaleString('id-ID')}</span>
@@ -1665,7 +1674,6 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 <tr className="bg-slate-100 text-slate-800 font-bold">
                   <th className="border border-slate-300 p-2 text-center w-8">No</th>
                   <th className="border border-slate-300 p-2 text-left">Nama Obat / Alat Kesehatan</th>
-                  <th className="border border-slate-300 p-2 text-left">Zat Aktif &amp; Kekuatan</th>
                   <th className="border border-slate-300 p-2 text-left">No. Batch</th>
                   <th className="border border-slate-300 p-2 text-center">Exp Date</th>
                   <th className="border border-slate-300 p-2 text-center">Qty</th>
@@ -1680,7 +1688,6 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                   <tr key={idx} className="hover:bg-slate-50">
                     <td className="border border-slate-300 p-1.5 text-center">{idx + 1}</td>
                     <td className="border border-slate-300 p-1.5 font-bold text-slate-800">{it.name}</td>
-                    <td className="border border-slate-300 p-1.5">{it.kekuatan || '-'}</td>
                     <td className="border border-slate-300 p-1.5 font-mono">{it.batchNo || '-'}</td>
                     <td className="border border-slate-300 p-1.5 text-center font-mono">{it.expDate || '-'}</td>
                     <td className="border border-slate-300 p-1.5 text-center font-bold">{it.qty}</td>
@@ -1712,7 +1719,6 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                             </div>
                           )}
                         </td>
-                        <td className="border border-slate-300 p-1.5">Pelayanan Medis &amp; Kefarmasian</td>
                         <td className="border border-slate-300 p-1.5 font-mono">-</td>
                         <td className="border border-slate-300 p-1.5 text-center font-mono">-</td>
                         <td className="border border-slate-300 p-1.5 text-center font-bold">{it.qty || 1}</td>
@@ -1738,7 +1744,6 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                         <td className="border border-slate-300 p-1.5 font-bold text-slate-800">
                           Biaya Layanan / Service Charge
                         </td>
-                        <td className="border border-slate-300 p-1.5">Layanan Tambahan POS</td>
                         <td className="border border-slate-300 p-1.5 font-mono">-</td>
                         <td className="border border-slate-300 p-1.5 text-center font-mono">-</td>
                         <td className="border border-slate-300 p-1.5 text-center font-bold">1</td>
@@ -1762,7 +1767,6 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                       <td className="border border-slate-300 p-1.5 font-bold text-slate-800">
                         Jasa Pelayanan
                       </td>
-                      <td className="border border-slate-300 p-1.5">Pelayanan Medis &amp; Kefarmasian</td>
                       <td className="border border-slate-300 p-1.5 font-mono">-</td>
                       <td className="border border-slate-300 p-1.5 text-center font-mono">-</td>
                       <td className="border border-slate-300 p-1.5 text-center font-bold">1</td>

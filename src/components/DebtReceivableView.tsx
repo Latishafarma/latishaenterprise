@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useDeferredValue } from 'react';
 import {
   CreditCard,
   TrendingDown,
@@ -34,7 +34,9 @@ import {
   ArrowUp,
   ArrowDown,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Eye,
+  Package
 } from 'lucide-react';
 import {
   PurchaseInvoice,
@@ -221,6 +223,9 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'belum_lunas' | 'sebagian' | 'lunas' | 'overdue'>('all');
   const [debtSourceFilter, setDebtSourceFilter] = useState<'all' | 'purchase' | 'opening'>('all');
   const [receivableSourceFilter, setReceivableSourceFilter] = useState<'all' | 'sales' | 'opening'>('all');
+  const [cashSearchTerm, setCashSearchTerm] = useState('');
+  const [cashTypeFilter, setCashTypeFilter] = useState<'ALL' | 'IN' | 'OUT'>('ALL');
+  const deferredCashSearch = useDeferredValue(cashSearchTerm);
   const [debtSortKey, setDebtSortKey] = useState<'date' | 'dueDate' | null>(null);
   const [debtSortOrder, setDebtSortOrder] = useState<'asc' | 'desc'>('asc');
   const [showPbfSummaryPanel, setShowPbfSummaryPanel] = useState<boolean>(true);
@@ -874,6 +879,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [bulkDebtError, setBulkDebtError] = useState<string | null>(null);
 
   const [selectedReceivableIds, setSelectedReceivableIds] = useState<string[]>([]);
+  const [detailReceivableTrxId, setDetailReceivableTrxId] = useState<string | null>(null);
   const [isBulkPayReceivableModalOpen, setIsBulkPayReceivableModalOpen] = useState(false);
   const [bulkReceivableAmounts, setBulkReceivableAmounts] = useState<Record<string, number>>({});
   const [bulkReceivableForm, setBulkReceivableForm] = useState({
@@ -1423,6 +1429,71 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     return map;
   }, [receivablePayments]);
 
+  const receivableDetailHistoryByTrxId = useMemo(() => {
+    const map = new Map<string, ReceivablePaymentRecord[]>();
+    const seenIdsByTrx = new Map<string, Set<string>>();
+
+    receivablePayments.forEach((p) => {
+      if (!p.transactionId) return;
+      const list = map.get(p.transactionId) || [];
+      const seen = seenIdsByTrx.get(p.transactionId) || new Set<string>();
+      if (!seen.has(p.id)) {
+        seen.add(p.id);
+        list.push(p);
+        map.set(p.transactionId, list);
+        seenIdsByTrx.set(p.transactionId, seen);
+      }
+    });
+
+    // Fallback: lengkapi dari cashFlowRecords (type === 'IN') jika ada mutasi yang tidak punya entri receivablePayments terpisah
+    cashFlowRecords.forEach((cf) => {
+      if (cf.type !== 'IN') return;
+      const trxId = (cf.referenceId || cf.referenceNo || '').trim();
+      if (!trxId) return;
+      const existing = map.get(trxId);
+      if (existing && existing.length > 0) return;
+
+      const list = existing || [];
+      const seen = seenIdsByTrx.get(trxId) || new Set<string>();
+      if (seen.has(cf.id)) return;
+      seen.add(cf.id);
+      list.push({
+        id: cf.id,
+        transactionId: trxId,
+        customerName: cf.partyName || '-',
+        paymentDate: cf.date || '',
+        amount: Number(cf.amount) || 0,
+        paymentMethod: cf.paymentMethod || '-',
+        referenceNo: cf.referenceNo || undefined,
+        notes: cf.description || undefined,
+        petugas: cf.petugas || '-',
+        previousBalance: Number(cf.amount) || 0,
+        remainingBalance: 0,
+        createdAt: cf.createdAt || ''
+      });
+      map.set(trxId, list);
+      seenIdsByTrx.set(trxId, seen);
+    });
+
+    map.forEach((list) => {
+      list.sort((a, b) => {
+        const keyB = `${b.paymentDate || ''}|${b.createdAt || ''}`;
+        const keyA = `${a.paymentDate || ''}|${a.createdAt || ''}`;
+        return keyB.localeCompare(keyA);
+      });
+    });
+
+    return map;
+  }, [receivablePayments, cashFlowRecords]);
+
+  const branchNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    branches.forEach((b) => {
+      if (b?.id) map.set(b.id, b.name);
+    });
+    return map;
+  }, [branches]);
+
   const toDebtSortTimestamp = (dateStr?: string): number | null => {
     const raw = (dateStr || '').trim();
     if (!raw) return null;
@@ -1496,18 +1567,30 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 
   // Filtered Receivable List
   const filteredReceivableList = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
     return receivableItems.filter((trx) => {
       if (receivableSourceFilter === 'opening' && !isOpeningReceivableTransaction(trx)) return false;
       if (receivableSourceFilter === 'sales' && isOpeningReceivableTransaction(trx)) return false;
 
-      const q = searchTerm.toLowerCase();
-      const matchSearch =
-        trx.id.toLowerCase().includes(q) ||
-        trx.customerName.toLowerCase().includes(q) ||
-        (trx.kasir && trx.kasir.toLowerCase().includes(q)) ||
-        (trx.description && trx.description.toLowerCase().includes(q));
-
-      if (!matchSearch) return false;
+      if (q) {
+        const paymentsForTrx = receivableDetailHistoryByTrxId.get(trx.id) || [];
+        const matchDirect =
+          trx.id.toLowerCase().includes(q) ||
+          trx.customerName.toLowerCase().includes(q) ||
+          (trx.customerPhone && trx.customerPhone.toLowerCase().includes(q)) ||
+          (trx.rmId && trx.rmId.toLowerCase().includes(q)) ||
+          (trx.kasir && trx.kasir.toLowerCase().includes(q)) ||
+          (trx.paymentMethod && trx.paymentMethod.toLowerCase().includes(q)) ||
+          (trx.term && trx.term.toLowerCase().includes(q)) ||
+          (trx.description && trx.description.toLowerCase().includes(q));
+        const matchCollector = paymentsForTrx.some(
+          (p) =>
+            (p.petugas || '').toLowerCase().includes(q) ||
+            (p.paymentMethod || '').toLowerCase().includes(q) ||
+            (p.referenceNo || '').toLowerCase().includes(q)
+        );
+        if (!matchDirect && !matchCollector) return false;
+      }
 
       if (statusFilter === 'all') return true;
       if (statusFilter === 'belum_lunas') return trx.calculatedStatus === 'Belum Lunas' || (trx.calculatedPaid === 0 && trx.calculatedRemaining > 0);
@@ -1517,7 +1600,12 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 
       return true;
     });
-  }, [receivableItems, receivableSourceFilter, searchTerm, statusFilter]);
+  }, [receivableItems, receivableSourceFilter, searchTerm, statusFilter, receivableDetailHistoryByTrxId]);
+
+  const selectedReceivableForDetail = useMemo(() => {
+    if (!detailReceivableTrxId) return null;
+    return receivableItems.find((t) => t.id === detailReceivableTrxId) || null;
+  }, [detailReceivableTrxId, receivableItems]);
 
   const [debtPage, setDebtPage] = useState(1);
   const [debtPageSize, setDebtPageSize] = useState<number>(25);
@@ -1530,6 +1618,43 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     setDebtPage(1);
     setReceivablePage(1);
   }, [searchTerm, statusFilter, debtSourceFilter, receivableSourceFilter]);
+
+  useEffect(() => {
+    setCashPage(1);
+  }, [deferredCashSearch, cashTypeFilter]);
+
+  const filteredCashFlowRecords = useMemo(() => {
+    const q = deferredCashSearch.trim().toLowerCase();
+    if (!q && cashTypeFilter === 'ALL') {
+      return cashFlowRecords;
+    }
+
+    return cashFlowRecords.filter((cf) => {
+      if (cashTypeFilter !== 'ALL' && cf.type !== cashTypeFilter) {
+        return false;
+      }
+      if (!q) return true;
+
+      const typeLabel = cf.type === 'IN' ? 'kas masuk' : 'kas keluar';
+      const amountRaw = String(cf.amount ?? '');
+      const amountFormatted = (cf.amount ?? 0).toLocaleString('id-ID');
+
+      return (
+        (cf.partyName || '').toLowerCase().includes(q) ||
+        (cf.referenceNo || '').toLowerCase().includes(q) ||
+        (cf.category || '').toLowerCase().includes(q) ||
+        (cf.paymentMethod || '').toLowerCase().includes(q) ||
+        (cf.petugas || '').toLowerCase().includes(q) ||
+        (cf.date || '').toLowerCase().includes(q) ||
+        (cf.time || '').toLowerCase().includes(q) ||
+        (cf.description || '').toLowerCase().includes(q) ||
+        (cf.id || '').toLowerCase().includes(q) ||
+        typeLabel.includes(q) ||
+        amountRaw.includes(q) ||
+        amountFormatted.toLowerCase().includes(q)
+      );
+    });
+  }, [cashFlowRecords, deferredCashSearch, cashTypeFilter]);
 
   const debtTotalPages = Math.max(1, Math.ceil(filteredDebtList.length / debtPageSize));
   const safeDebtPage = Math.min(debtPage, debtTotalPages);
@@ -1545,12 +1670,12 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     return filteredReceivableList.slice(start, start + receivablePageSize);
   }, [filteredReceivableList, safeReceivablePage, receivablePageSize]);
 
-  const cashTotalPages = Math.max(1, Math.ceil(cashFlowRecords.length / cashPageSize));
+  const cashTotalPages = Math.max(1, Math.ceil(filteredCashFlowRecords.length / cashPageSize));
   const safeCashPage = Math.min(cashPage, cashTotalPages);
   const paginatedCashFlowRecords = useMemo(() => {
     const start = (safeCashPage - 1) * cashPageSize;
-    return cashFlowRecords.slice(start, start + cashPageSize);
-  }, [cashFlowRecords, safeCashPage, cashPageSize]);
+    return filteredCashFlowRecords.slice(start, start + cashPageSize);
+  }, [filteredCashFlowRecords, safeCashPage, cashPageSize]);
 
   // Auto-prune selected debt/receivable IDs if an item becomes fully paid or removed
   useEffect(() => {
@@ -3338,7 +3463,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                 placeholder={
                   activeTab === 'hutang'
                     ? 'Cari No. Faktur / PBF / Sales...'
-                    : 'Cari No. Trx / Pasien / Mitra...'
+                    : 'Cari No. Trx / Pasien / Petugas Jual / Penerima...'
                 }
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
@@ -4052,6 +4177,10 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                     const isOpeningRec = isOpeningReceivableTransaction(trx);
                     const recPayStat = receivablePaymentStatsByTrxId.get(trx.id);
                     const hasRecAppPayments = (recPayStat?.count || 0) > 0;
+                    const recPaymentHistory = receivableDetailHistoryByTrxId.get(trx.id) || [];
+                    const uniqueCollectors = Array.from(
+                      new Set(recPaymentHistory.map((p) => (p.petugas || '').trim()).filter(Boolean))
+                    );
                     const rowNum = (safeReceivablePage - 1) * receivablePageSize + idx + 1;
                     return (
                       <tr
@@ -4078,23 +4207,65 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                         <td className="p-3 text-center font-mono text-slate-400">{rowNum}</td>
                         <td className="p-3 font-mono font-bold text-slate-900">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span>{trx.id}</span>
+                            <button
+                              type="button"
+                              onClick={() => setDetailReceivableTrxId(trx.id)}
+                              title="Klik untuk melihat detail transaksi & riwayat penerimaan piutang"
+                              className="text-left hover:text-teal-700 hover:underline cursor-pointer"
+                            >
+                              {trx.id}
+                            </button>
                             {isOpeningRec && (
                               <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-sans text-[9px] font-black uppercase tracking-wide">
                                 Piutang Awal
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-400 font-normal">
-                            {isOpeningRec ? 'Saldo Awal Piutang' : trx.type}
+                          <div className="text-[10px] text-slate-400 font-normal font-sans flex flex-wrap items-center gap-1.5 mt-0.5">
+                            <span>{isOpeningRec ? 'Saldo Awal Piutang' : trx.type}</span>
+                            {!isOpeningRec && trx.items && trx.items.length > 0 && (
+                              <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 font-semibold">
+                                {trx.items.length} item
+                              </span>
+                            )}
+                            {(trx.term || trx.paymentMethod) && (
+                              <span className="text-slate-400">· {trx.term || trx.paymentMethod}</span>
+                            )}
                           </div>
                         </td>
                         <td className="p-3">
                           <div className="font-bold text-slate-800">{trx.customerName}</div>
-                          {trx.customerPhone && (
-                            <div className="text-[10px] text-slate-500 font-mono">{trx.customerPhone}</div>
+                          {(trx.customerPhone || trx.rmId) && (
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              {[trx.customerPhone, trx.rmId ? `RM: ${trx.rmId}` : ''].filter(Boolean).join(' · ')}
+                            </div>
                           )}
-                          <div className="text-[10px] text-slate-400">Petugas: {trx.kasir || '-'}</div>
+                          <div className="mt-1 space-y-0.5 text-[10px]">
+                            <div className="text-slate-600">
+                              <span className="text-slate-400">
+                                {isOpeningRec ? 'Pencatat Saldo:' : 'Petugas Jual:'}
+                              </span>{' '}
+                              <span className="font-semibold text-slate-700">{trx.kasir || '-'}</span>
+                            </div>
+                            <div className="text-slate-600">
+                              <span className="text-slate-400">Penerima Piutang:</span>{' '}
+                              {uniqueCollectors.length > 0 ? (
+                                <span
+                                  className="font-semibold text-teal-700"
+                                  title={uniqueCollectors.join(', ')}
+                                >
+                                  {uniqueCollectors[0]}
+                                  {uniqueCollectors.length > 1 ? ` (+${uniqueCollectors.length - 1} lainnya)` : ''}
+                                </span>
+                              ) : trx.calculatedPaid > 0 ? (
+                                <span className="font-semibold text-amber-700">
+                                  {isOpeningRec ? 'Cicilan Sebelum Aplikasi' : 'DP / Pembayaran Awal POS'}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 italic">Belum ada pelunasan</span>
+                              )}
+                            </div>
+                          </div>
                           {isOpeningRec && trx.description && (
                             <div className="text-[10px] text-teal-700 italic mt-0.5 line-clamp-1" title={trx.description}>
                               {trx.description}
@@ -4126,7 +4297,12 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                           Rp {trx.total.toLocaleString('id-ID')}
                         </td>
                         <td className="p-3 text-right font-mono text-emerald-700 font-semibold">
-                          Rp {trx.calculatedPaid.toLocaleString('id-ID')}
+                          <div>Rp {trx.calculatedPaid.toLocaleString('id-ID')}</div>
+                          {recPaymentHistory.length > 0 && (
+                            <div className="text-[10px] font-sans font-medium text-slate-400">
+                              {recPaymentHistory.length}x pelunasan
+                            </div>
+                          )}
                         </td>
                         <td className="p-3 text-right font-mono font-black text-teal-800 text-sm">
                           Rp {trx.calculatedRemaining.toLocaleString('id-ID')}
@@ -4148,6 +4324,15 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                         </td>
                         <td className="p-3 text-center">
                           <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailReceivableTrxId(trx.id)}
+                              title="Lihat detail transaksi, petugas penjualan, petugas penerima piutang & riwayat bayar"
+                              className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-[11px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Detail</span>
+                            </button>
                             {!isFullyPaid ? (
                               <button
                                 type="button"
@@ -4226,7 +4411,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       {/* TAB CONTENT 3: BUKU KAS & RIWAYAT MUTASI */}
       {activeTab === 'riwayat' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2">
+          <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                 <Wallet className="w-4 h-4 text-indigo-700" />
@@ -4236,8 +4421,50 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                 Catatan mutasi kas masuk (pelunasan piutang) dan kas keluar (pembayaran hutang PBF)
               </p>
             </div>
-            <div className="text-xs text-slate-500">
-              Total <strong>{cashFlowRecords.length}</strong> transaksi kas tercatat
+            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto lg:justify-end">
+              <div className="relative flex-1 min-w-[230px] sm:w-72 lg:w-80">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={cashSearchTerm}
+                  onChange={(e) => setCashSearchTerm(e.target.value)}
+                  placeholder="Cari pihak, no. referensi, metode, petugas, tanggal..."
+                  className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                />
+                {cashSearchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => setCashSearchTerm('')}
+                    aria-label="Hapus pencarian mutasi kas"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={cashTypeFilter}
+                onChange={(e) => setCashTypeFilter(e.target.value as 'ALL' | 'IN' | 'OUT')}
+                className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              >
+                <option value="ALL">Semua Arus Kas</option>
+                <option value="IN">Kas Masuk (Piutang)</option>
+                <option value="OUT">Kas Keluar (Hutang)</option>
+              </select>
+
+              <div className="text-xs text-slate-500 whitespace-nowrap pl-1">
+                {cashSearchTerm.trim() || cashTypeFilter !== 'ALL' ? (
+                  <>
+                    Menampilkan <strong>{filteredCashFlowRecords.length}</strong> dari{' '}
+                    <strong>{cashFlowRecords.length}</strong> mutasi
+                  </>
+                ) : (
+                  <>
+                    Total <strong>{cashFlowRecords.length}</strong> transaksi kas tercatat
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
@@ -4262,7 +4489,25 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                   <tr>
                     <td colSpan={10} className="p-8 text-center text-slate-400">
                       <Receipt className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                      <p className="font-bold">Belum ada riwayat mutasi pembayaran atau pelunasan.</p>
+                      {cashFlowRecords.length === 0 ? (
+                        <p className="font-bold">Belum ada riwayat mutasi pembayaran atau pelunasan.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          <p className="font-bold text-slate-500">
+                            Tidak ada mutasi kas yang cocok dengan pencarian atau filter saat ini.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCashSearchTerm('');
+                              setCashTypeFilter('ALL');
+                            }}
+                            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
+                          >
+                            Reset Pencarian
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -4336,7 +4581,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           <PaginationControls
             currentPage={safeCashPage}
             totalPages={cashTotalPages}
-            totalCount={cashFlowRecords.length}
+            totalCount={filteredCashFlowRecords.length}
             pageSize={cashPageSize}
             onPageChange={setCashPage}
             onPageSizeChange={(sz) => {
@@ -5224,7 +5469,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 
       {/* MODAL 3: KUITANSI & BUKTI BAYAR RESMI */}
       {receiptData && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-[60] p-4 overflow-y-auto">
           <div className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden border border-slate-300 my-6 animate-scale-up">
             <div className="px-6 py-3 bg-slate-900 text-white flex justify-between items-center">
               <div className="flex items-center gap-2">
@@ -7156,6 +7401,572 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL 11: DETAIL TRANSAKSI PIUTANG & RIWAYAT PENERIMAAN PELUNASAN */}
+      {selectedReceivableForDetail && (() => {
+        const trx = selectedReceivableForDetail;
+        const isOpeningRec = isOpeningReceivableTransaction(trx);
+        const isFullyPaid = trx.calculatedStatus === 'Lunas' || trx.calculatedRemaining <= 0;
+        const paymentHistory = receivableDetailHistoryByTrxId.get(trx.id) || [];
+        const recordedPaymentsSum = paymentHistory.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        const initialPaidGap = Math.max(0, trx.calculatedPaid - recordedPaymentsSum);
+        const collectorSummaryMap = new Map<string, { name: string; count: number; total: number; lastDate: string }>();
+        paymentHistory.forEach((p) => {
+          const collectorName = (p.petugas || '-').trim() || '-';
+          const prev = collectorSummaryMap.get(collectorName);
+          if (prev) {
+            prev.count += 1;
+            prev.total += Number(p.amount) || 0;
+            if ((p.paymentDate || '') > prev.lastDate) prev.lastDate = p.paymentDate || '';
+          } else {
+            collectorSummaryMap.set(collectorName, {
+              name: collectorName,
+              count: 1,
+              total: Number(p.amount) || 0,
+              lastDate: p.paymentDate || ''
+            });
+          }
+        });
+        const collectorSummaryList = Array.from(collectorSummaryMap.values());
+        const branchLabel = branchNameById.get(trx.branchId) || trx.branchId || currentBranch?.name || '-';
+        const itemCount = trx.items?.length || 0;
+
+        return (
+          <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-3xl w-full max-w-4xl max-h-[90vh] shadow-2xl overflow-hidden border border-slate-200 flex flex-col animate-scale-up">
+              {/* Header */}
+              <div className="px-6 py-4 bg-gradient-to-r from-slate-900 via-slate-800 to-teal-900 text-white flex items-start sm:items-center justify-between gap-3 shrink-0">
+                <div className="flex items-start sm:items-center gap-3">
+                  <div className="p-2.5 rounded-2xl bg-teal-500/20 border border-teal-400/30 text-teal-200 shrink-0">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-black text-sm sm:text-base tracking-tight">
+                        Detail Transaksi Piutang &amp; Pelunasan
+                      </h3>
+                      <span className="px-2 py-0.5 rounded-md bg-white/15 font-mono text-[11px] font-bold text-teal-100">
+                        #{trx.id}
+                      </span>
+                      {isOpeningRec ? (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-500/30 border border-indigo-300/40 text-indigo-100 text-[10px] font-black uppercase">
+                          Saldo Awal Piutang
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-teal-500/25 border border-teal-300/40 text-teal-100 text-[10px] font-black uppercase">
+                          {trx.type || 'Penjualan POS'}
+                        </span>
+                      )}
+                      {isFullyPaid ? (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-black uppercase">
+                          Lunas
+                        </span>
+                      ) : trx.calculatedPaid > 0 ? (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black uppercase">
+                          Sebagian
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black uppercase">
+                          Belum Lunas
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      {trx.customerName} · Tgl Transaksi: {trx.date || '-'} · Cabang: {branchLabel}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailReceivableTrxId(null)}
+                  className="text-slate-300 hover:text-white p-1.5 rounded-xl hover:bg-white/10 transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="p-6 overflow-y-auto space-y-5 text-xs text-slate-700">
+                {/* 1. Ringkasan Keuangan */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Total Tagihan Piutang
+                    </div>
+                    <div className="font-mono font-black text-base text-slate-900 mt-1">
+                      Rp {trx.total.toLocaleString('id-ID')}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">
+                      {trx.paymentMethod || '-'} {trx.term ? `· ${trx.term}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                      Total Sudah Diterima
+                    </div>
+                    <div className="font-mono font-black text-base text-emerald-800 mt-1">
+                      Rp {trx.calculatedPaid.toLocaleString('id-ID')}
+                    </div>
+                    <div className="text-[10px] text-emerald-700 mt-0.5">
+                      {paymentHistory.length}x pelunasan di Buku Kas
+                      {initialPaidGap > 0 ? ` + DP/Awal` : ''}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-teal-200 bg-teal-50/70 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-teal-800">
+                      Sisa Piutang Aktif
+                    </div>
+                    <div className="font-mono font-black text-base text-teal-900 mt-1">
+                      Rp {trx.calculatedRemaining.toLocaleString('id-ID')}
+                    </div>
+                    <div className="text-[10px] text-teal-700 mt-0.5">
+                      {isFullyPaid ? 'Tagihan sudah lunas 100%' : 'Menunggu pelunasan'}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`rounded-2xl border p-3.5 ${
+                      !isFullyPaid && trx.isOverdue
+                        ? 'border-rose-200 bg-rose-50/80'
+                        : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Jatuh Tempo
+                    </div>
+                    <div
+                      className={`font-mono font-black text-base mt-1 ${
+                        !isFullyPaid && trx.isOverdue ? 'text-rose-700' : 'text-slate-900'
+                      }`}
+                    >
+                      {trx.dueDate || '-'}
+                    </div>
+                    <div className="text-[10px] mt-0.5">
+                      {isFullyPaid ? (
+                        <span className="text-emerald-700 font-semibold">Selesai / Lunas</span>
+                      ) : trx.daysRemaining === null ? (
+                        <span className="text-slate-400">Tanpa batas jatuh tempo</span>
+                      ) : trx.daysRemaining < 0 ? (
+                        <span className="text-rose-700 font-bold">
+                          Terlambat {Math.abs(trx.daysRemaining)} hari
+                        </span>
+                      ) : (
+                        <span className="text-slate-600 font-semibold">
+                          Sisa {trx.daysRemaining} hari lagi
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Informasi Pelanggan & Jejak Petugas (Penjualan vs Penerima Piutang) */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Info Pelanggan / Pasien / Mitra */}
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5">
+                    <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
+                      <Building2 className="w-4 h-4 text-teal-700" />
+                      <h4 className="font-black text-slate-900 text-xs uppercase tracking-wide">
+                        Informasi Pelanggan / Pasien / Mitra
+                      </h4>
+                    </div>
+                    <div className="grid grid-cols-3 gap-y-1.5 text-[11px]">
+                      <span className="text-slate-500">Nama Pihak</span>
+                      <span className="col-span-2 font-bold text-slate-900">{trx.customerName}</span>
+
+                      <span className="text-slate-500">No. Telepon</span>
+                      <span className="col-span-2 font-mono text-slate-700">{trx.customerPhone || '-'}</span>
+
+                      {trx.rmId && (
+                        <>
+                          <span className="text-slate-500">No. RM</span>
+                          <span className="col-span-2 font-mono text-slate-700">{trx.rmId}</span>
+                        </>
+                      )}
+
+                      {trx.doctorName && (
+                        <>
+                          <span className="text-slate-500">Dokter</span>
+                          <span className="col-span-2 font-semibold text-slate-800">{trx.doctorName}</span>
+                        </>
+                      )}
+
+                      <span className="text-slate-500">Alamat</span>
+                      <span className="col-span-2 text-slate-700">{trx.customerAddress || '-'}</span>
+
+                      <span className="text-slate-500">Metode &amp; Termin</span>
+                      <span className="col-span-2 font-semibold text-slate-800">
+                        {trx.paymentMethod || '-'} {trx.term ? `(${trx.term})` : ''}
+                      </span>
+
+                      <span className="text-slate-500">Keterangan</span>
+                      <span className="col-span-2 text-slate-600 italic">
+                        {trx.description || '-'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Jejak Petugas (Proses Penjualan vs Penerima Piutang) */}
+                  <div className="rounded-2xl border border-indigo-200 bg-indigo-50/35 p-4 space-y-3">
+                    <div className="flex items-center gap-2 border-b border-indigo-100 pb-2">
+                      <User className="w-4 h-4 text-indigo-700" />
+                      <h4 className="font-black text-slate-900 text-xs uppercase tracking-wide">
+                        Penanggung Jawab &amp; Jejak Petugas
+                      </h4>
+                    </div>
+
+                    <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {isOpeningRec
+                          ? 'Petugas Pencatat Saldo Awal Piutang'
+                          : 'Petugas Proses Transaksi Penjualan Piutang'}
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-black text-slate-900 text-xs">
+                          {trx.kasir || '-'}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {trx.date || '-'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-white border border-teal-200 p-3 space-y-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-teal-700">
+                        Petugas Penerima Pembayaran / Pelunasan Piutang
+                      </div>
+                      {collectorSummaryList.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {collectorSummaryList.map((col) => (
+                            <div
+                              key={col.name}
+                              className="flex items-center justify-between gap-2 text-[11px] bg-teal-50/70 border border-teal-100 rounded-lg px-2.5 py-1.5"
+                            >
+                              <div>
+                                <div className="font-bold text-teal-950">{col.name}</div>
+                                <div className="text-[10px] text-teal-700">
+                                  {col.count}x penerimaan · Terakhir: {col.lastDate || '-'}
+                                </div>
+                              </div>
+                              <div className="font-mono font-bold text-emerald-700">
+                                Rp {col.total.toLocaleString('id-ID')}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : initialPaidGap > 0 ? (
+                        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                          Pembayaran awal / DP tercatat sebesar{' '}
+                          <strong className="font-mono">Rp {initialPaidGap.toLocaleString('id-ID')}</strong>{' '}
+                          {isOpeningRec
+                            ? '(cicilan sebelum pencatatan aplikasi).'
+                            : `saat proses transaksi oleh ${trx.kasir || 'kasir'}.`}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-slate-400 italic">
+                          Belum ada penerimaan pelunasan piutang yang tercatat.
+                        </div>
+                      )}
+                    </div>
+
+                    {trx.assignedStaff && trx.assignedStaff.length > 0 && (
+                      <div className="rounded-xl bg-white border border-slate-200 p-2.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                          Petugas Tindakan / Jasa Terkait
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {trx.assignedStaff.map((st, sIdx) => (
+                            <span
+                              key={`${st.staffId}-${sIdx}`}
+                              className="px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700"
+                            >
+                              {st.staffName} ({st.role})
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3. Rincian Item Obat / Jasa & Komponen Nominal */}
+                <div className="rounded-2xl border border-slate-200 overflow-hidden">
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-black text-slate-900 text-xs uppercase tracking-wide flex items-center gap-2">
+                      <Package className="w-4 h-4 text-teal-700" />
+                      <span>
+                        {itemCount > 0
+                          ? `Rincian Item Penjualan (${itemCount} Item)`
+                          : 'Rincian Komponen Tagihan'}
+                      </span>
+                    </h4>
+                    <span className="text-[11px] text-slate-500">
+                      Subtotal: <strong className="font-mono text-slate-800">Rp {(trx.subtotal || trx.total).toLocaleString('id-ID')}</strong>
+                    </span>
+                  </div>
+
+                  {itemCount > 0 ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[11px] border-collapse">
+                        <thead className="bg-slate-100/75 text-slate-600 uppercase font-bold text-[10px] border-b border-slate-200">
+                          <tr>
+                            <th className="p-2.5 text-center w-9">No</th>
+                            <th className="p-2.5">Nama Item / Obat / Layanan</th>
+                            <th className="p-2.5 text-center">Qty</th>
+                            <th className="p-2.5 text-right">Harga Satuan</th>
+                            <th className="p-2.5 text-right">Diskon</th>
+                            <th className="p-2.5 text-right">Tuslah</th>
+                            <th className="p-2.5 text-right">Subtotal</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {trx.items.map((item, itemIdx) => (
+                            <tr key={`${item.id}-${itemIdx}`} className="hover:bg-slate-50/70">
+                              <td className="p-2.5 text-center font-mono text-slate-400">{itemIdx + 1}</td>
+                              <td className="p-2.5">
+                                <div className="font-bold text-slate-800">{item.name}</div>
+                                {(item.batchNo || item.nama_petugas) && (
+                                  <div className="text-[10px] text-slate-400">
+                                    {[
+                                      item.batchNo ? `Batch: ${item.batchNo}` : '',
+                                      item.nama_petugas ? `Petugas: ${item.nama_petugas}` : ''
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-2.5 text-center font-mono font-semibold text-slate-700">
+                                {item.qty} {item.unit}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-slate-700">
+                                Rp {(Number(item.price) || 0).toLocaleString('id-ID')}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-rose-600">
+                                {(Number(item.discount) || 0) > 0
+                                  ? `-Rp ${Number(item.discount).toLocaleString('id-ID')}`
+                                  : '-'}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-slate-600">
+                                {(Number(item.tuslah) || 0) > 0
+                                  ? `Rp ${Number(item.tuslah).toLocaleString('id-ID')}`
+                                  : '-'}
+                              </td>
+                              <td className="p-2.5 text-right font-mono font-bold text-slate-900">
+                                Rp {(Number(item.subtotal) || 0).toLocaleString('id-ID')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="p-4 text-[11px] text-slate-500 bg-white">
+                      {isOpeningRec
+                        ? 'Transaksi ini merupakan pencatatan Saldo Awal Piutang (tidak memuat daftar item POS).'
+                        : 'Tidak ada rincian daftar item barang pada data transaksi ini.'}
+                    </div>
+                  )}
+
+                  {/* Ringkasan Komponen Biaya */}
+                  <div className="px-4 py-3 bg-slate-50/80 border-t border-slate-200 flex flex-wrap items-center justify-end gap-x-5 gap-y-1 text-[11px]">
+                    <span>
+                      Subtotal: <strong className="font-mono">Rp {(trx.subtotal || 0).toLocaleString('id-ID')}</strong>
+                    </span>
+                    {(trx.discount || 0) > 0 && (
+                      <span className="text-rose-700">
+                        Diskon: <strong className="font-mono">-Rp {trx.discount.toLocaleString('id-ID')}</strong>
+                      </span>
+                    )}
+                    {(trx.serviceCharge || 0) > 0 && (
+                      <span>
+                        Biaya Layanan:{' '}
+                        <strong className="font-mono">Rp {(trx.serviceCharge || 0).toLocaleString('id-ID')}</strong>
+                      </span>
+                    )}
+                    {(trx.shippingFee || 0) > 0 && (
+                      <span>
+                        Ongkir: <strong className="font-mono">Rp {(trx.shippingFee || 0).toLocaleString('id-ID')}</strong>
+                      </span>
+                    )}
+                    {trx.usePpn && (trx.ppn || 0) > 0 && (
+                      <span>
+                        PPN: <strong className="font-mono">Rp {(trx.ppn || 0).toLocaleString('id-ID')}</strong>
+                      </span>
+                    )}
+                    {(trx.chargeCC || 0) > 0 && (
+                      <span>
+                        Biaya Admin/Card:{' '}
+                        <strong className="font-mono">Rp {(trx.chargeCC || 0).toLocaleString('id-ID')}</strong>
+                      </span>
+                    )}
+                    {(trx.pembulatan || 0) !== 0 && (
+                      <span>
+                        Pembulatan:{' '}
+                        <strong className="font-mono">Rp {(trx.pembulatan || 0).toLocaleString('id-ID')}</strong>
+                      </span>
+                    )}
+                    <span className="text-slate-900 font-black">
+                      Grand Total:{' '}
+                      <span className="font-mono text-sm text-teal-800">
+                        Rp {trx.total.toLocaleString('id-ID')}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+
+                {/* 4. Riwayat Pembayaran / Pelunasan Piutang */}
+                <div className="rounded-2xl border border-slate-200 overflow-hidden">
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-black text-slate-900 text-xs uppercase tracking-wide flex items-center gap-2">
+                      <Receipt className="w-4 h-4 text-indigo-700" />
+                      <span>Riwayat Detail Pembayaran &amp; Penerimaan Piutang ({paymentHistory.length})</span>
+                    </h4>
+                    <span className="text-[11px] text-slate-600">
+                      Total Tercatat di Kas:{' '}
+                      <strong className="font-mono text-emerald-700">
+                        Rp {recordedPaymentsSum.toLocaleString('id-ID')}
+                      </strong>
+                    </span>
+                  </div>
+
+                  {paymentHistory.length > 0 ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[11px] border-collapse">
+                        <thead className="bg-slate-100/75 text-slate-600 uppercase font-bold text-[10px] border-b border-slate-200">
+                          <tr>
+                            <th className="p-2.5 text-center w-9">No</th>
+                            <th className="p-2.5">Tgl Bayar &amp; No. Kuitansi</th>
+                            <th className="p-2.5">Petugas Penerima Piutang</th>
+                            <th className="p-2.5">Metode &amp; Referensi</th>
+                            <th className="p-2.5 text-right">Saldo Sebelum</th>
+                            <th className="p-2.5 text-right">Nominal Diterima</th>
+                            <th className="p-2.5 text-right">Sisa Saldo</th>
+                            <th className="p-2.5">Catatan</th>
+                            <th className="p-2.5 text-center">Bukti</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {paymentHistory.map((pay, pIdx) => (
+                            <tr key={pay.id} className="hover:bg-slate-50/75">
+                              <td className="p-2.5 text-center font-mono text-slate-400">{pIdx + 1}</td>
+                              <td className="p-2.5 font-mono">
+                                <div className="font-bold text-slate-800">{pay.paymentDate || '-'}</div>
+                                <div className="text-[10px] text-slate-400">{pay.id}</div>
+                              </td>
+                              <td className="p-2.5 font-bold text-teal-800">{pay.petugas || '-'}</td>
+                              <td className="p-2.5">
+                                <div className="font-semibold text-slate-800">{pay.paymentMethod || '-'}</div>
+                                {pay.referenceNo && (
+                                  <div className="text-[10px] font-mono text-slate-500">
+                                    Ref: {pay.referenceNo}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-slate-500">
+                                Rp {(Number(pay.previousBalance) || 0).toLocaleString('id-ID')}
+                              </td>
+                              <td className="p-2.5 text-right font-mono font-black text-emerald-700">
+                                +Rp {(Number(pay.amount) || 0).toLocaleString('id-ID')}
+                              </td>
+                              <td className="p-2.5 text-right font-mono font-bold text-slate-800">
+                                Rp {(Number(pay.remainingBalance) || 0).toLocaleString('id-ID')}
+                              </td>
+                              <td className="p-2.5 text-slate-600 max-w-[180px]">
+                                <span className="line-clamp-2" title={pay.notes || '-'}>
+                                  {pay.notes || '-'}
+                                </span>
+                              </td>
+                              <td className="p-2.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReceiptData({
+                                      type: 'PIUTANG',
+                                      title: 'KUITANSI PENERIMAAN KAS / PELUNASAN PIUTANG',
+                                      receiptNo: pay.referenceNo || pay.id,
+                                      date: pay.paymentDate,
+                                      partyName: trx.customerName,
+                                      referenceNo: trx.id,
+                                      amount: Number(pay.amount) || 0,
+                                      paymentMethod: pay.paymentMethod,
+                                      petugas: pay.petugas,
+                                      notes: pay.notes || '',
+                                      previousBalance: Number(pay.previousBalance) || 0,
+                                      remainingBalance: Number(pay.remainingBalance) || 0
+                                    });
+                                  }}
+                                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Printer className="w-3 h-3" />
+                                  <span>Kuitansi</span>
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="p-5 text-center text-slate-400">
+                      <Receipt className="w-7 h-7 mx-auto mb-1.5 opacity-40" />
+                      <p className="font-bold text-slate-500">
+                        Belum ada riwayat pelunasan piutang yang tercatat di Buku Kas.
+                      </p>
+                      {initialPaidGap > 0 && (
+                        <p className="text-[11px] text-amber-700 mt-1">
+                          Terdapat pembayaran awal / DP sebesar{' '}
+                          <strong className="font-mono">Rp {initialPaidGap.toLocaleString('id-ID')}</strong> saat
+                          pencatatan transaksi awal.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {paymentHistory.length > 0 && initialPaidGap > 0 && (
+                    <div className="px-4 py-2.5 bg-amber-50/80 border-t border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Catatan: Terdapat pembayaran awal / DP sebelum pelunasan kas (saat POS / sebelum cutover)
+                      </span>
+                      <strong className="font-mono">Rp {initialPaidGap.toLocaleString('id-ID')}</strong>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="px-6 py-3.5 bg-slate-100 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] text-slate-500">
+                  Menampilkan data tersinkron lokal &amp; riwayat kas tanpa permintaan jaringan tambahan.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDetailReceivableTrxId(null)}
+                    className="px-4 py-2 bg-white hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl font-bold text-xs cursor-pointer transition"
+                  >
+                    Tutup
+                  </button>
+                  {!isFullyPaid && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailReceivableTrxId(null);
+                        handleOpenPayReceivable(trx);
+                      }}
+                      className="px-5 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-black text-xs shadow-xs flex items-center gap-1.5 cursor-pointer transition active:scale-95"
+                    >
+                      <DollarSign className="w-4 h-4" />
+                      <span>Terima Pelunasan Piutang</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

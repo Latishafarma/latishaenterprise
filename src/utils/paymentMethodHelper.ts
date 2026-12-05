@@ -65,6 +65,58 @@ export const PAYMENT_METHOD_CATEGORY_META: Record<
   }
 };
 
+export const PAYMENT_TERM_PRESETS: {
+  label: string;
+  days: number;
+  description: string;
+}[] = [
+  { label: 'Cash / COD', days: 0, description: 'Cash / COD (0 Hari · Lunas Langsung)' },
+  { label: 'Tempo 7 Hari', days: 7, description: 'Tempo 7 Hari' },
+  { label: 'Tempo 14 Hari', days: 14, description: 'Tempo 14 Hari' },
+  { label: 'Tempo 30 Hari', days: 30, description: 'Tempo 30 Hari' },
+  { label: 'Tempo 45 Hari', days: 45, description: 'Tempo 45 Hari' },
+  { label: 'Tempo 60 Hari', days: 60, description: 'Tempo 60 Hari' },
+  { label: 'Tempo 90 Hari', days: 90, description: 'Tempo 90 Hari' }
+];
+
+export const parsePaymentTermDays = (
+  termLabel?: string,
+  explicitDays?: number
+): number => {
+  if (explicitDays !== undefined && explicitDays !== null && Number.isFinite(Number(explicitDays))) {
+    return Math.max(0, Math.min(3650, Math.round(Number(explicitDays))));
+  }
+  const raw = String(termLabel || '').trim();
+  if (!raw) return 0;
+  if (/^(cash|cod|tunai|lunas)/i.test(raw) || raw.toLowerCase().includes('cash / cod')) {
+    return 0;
+  }
+  const match = raw.match(/(\d+)/);
+  if (match) {
+    return Math.max(0, Math.min(3650, parseInt(match[1], 10) || 0));
+  }
+  return 0;
+};
+
+export const formatPaymentTermLabel = (days: number): string => {
+  const safeDays = Math.max(0, Math.min(3650, Math.round(Number(days) || 0)));
+  return safeDays <= 0 ? 'Cash / COD' : `Tempo ${safeDays} Hari`;
+};
+
+export const calculateDueDateFromTermDays = (
+  baseDateStr: string | undefined,
+  days: number
+): string => {
+  const safeDays = Math.max(0, Math.min(3650, Math.round(Number(days) || 0)));
+  const base = baseDateStr ? new Date(`${baseDateStr}T00:00:00`) : new Date();
+  const d = Number.isNaN(base.getTime()) ? new Date() : new Date(base);
+  d.setDate(d.getDate() + safeDays);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
 export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
   {
     id: 'PM-TUNAI',
@@ -72,6 +124,8 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     name: 'Tunai',
     category: 'TUNAI',
     subLabel: 'Tunai (Cash)',
+    paymentTerm: 'Cash / COD',
+    paymentTermDays: 0,
     availableInPos: true,
     availableInInvoice: true,
     isActive: true,
@@ -84,6 +138,8 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     name: 'Transfer Bank',
     category: 'TRANSFER',
     subLabel: 'Transfer Bank Resmi',
+    paymentTerm: 'Cash / COD',
+    paymentTermDays: 0,
     availableInPos: true,
     availableInInvoice: true,
     isActive: true,
@@ -96,6 +152,8 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     name: 'Kredit / Debit',
     category: 'KARTU',
     subLabel: 'Kartu Kredit / Debit (EDC)',
+    paymentTerm: 'Cash / COD',
+    paymentTermDays: 0,
     availableInPos: true,
     availableInInvoice: false,
     isActive: true,
@@ -108,6 +166,8 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     name: 'Digital QRIS',
     category: 'QRIS',
     subLabel: 'QRIS Statis / Dinamis',
+    paymentTerm: 'Cash / COD',
+    paymentTermDays: 0,
     availableInPos: true,
     availableInInvoice: true,
     isActive: true,
@@ -120,6 +180,8 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     name: 'Tempo / Piutang',
     category: 'TEMPO',
     subLabel: 'Tempo / Piutang Pasien',
+    paymentTerm: 'Tempo 30 Hari',
+    paymentTermDays: 30,
     availableInPos: true,
     availableInInvoice: true,
     isActive: true,
@@ -151,12 +213,31 @@ export const sanitizePaymentMethodItem = (
     ? rawCat
     : 'LAINNYA';
 
+  const hasExplicitDays =
+    raw?.paymentTermDays !== undefined &&
+    raw?.paymentTermDays !== null &&
+    Number.isFinite(Number(raw.paymentTermDays));
+  const hasExplicitTerm = Boolean(String(raw?.paymentTerm || '').trim());
+  const defaultTempoFallbackDays =
+    category === 'TEMPO' ||
+    name.toLowerCase().includes('tempo') ||
+    name.toLowerCase().includes('piutang')
+      ? 30
+      : 0;
+  const paymentTermDays =
+    hasExplicitDays || hasExplicitTerm
+      ? parsePaymentTermDays(raw?.paymentTerm, hasExplicitDays ? Number(raw?.paymentTermDays) : undefined)
+      : defaultTempoFallbackDays;
+  const paymentTerm = formatPaymentTermLabel(paymentTermDays);
+
   return {
     id: String(raw?.id || `PM-${Date.now()}-${idx + 1}`).trim(),
     name,
     code: String(raw?.code || '').trim(),
     category,
     subLabel: String(raw?.subLabel || '').trim(),
+    paymentTerm,
+    paymentTermDays,
     bankName: String(raw?.bankName || '').trim(),
     accountNumber: String(raw?.accountNumber || '').trim(),
     accountHolder: String(raw?.accountHolder || '').trim(),
@@ -203,13 +284,38 @@ export const getInvoicePaymentMethods = (
   return activeAny.length > 0 ? activeAny : [DEFAULT_PAYMENT_METHODS[1]];
 };
 
+export const resolvePaymentMethodTerm = (
+  method?: Partial<PaymentMethodConfig> | null,
+  fallbackName?: string
+): { termLabel: string; days: number; isTempo: boolean } => {
+  const hasExplicitDays =
+    method?.paymentTermDays !== undefined &&
+    method?.paymentTermDays !== null &&
+    Number.isFinite(Number(method.paymentTermDays));
+  const hasExplicitTerm = Boolean(String(method?.paymentTerm || '').trim());
+  const text = `${method?.name || ''} ${fallbackName || ''}`.toLowerCase();
+  const isCategoryOrNameTempo =
+    method?.category === 'TEMPO' || text.includes('tempo') || text.includes('piutang');
+
+  const days =
+    hasExplicitDays || hasExplicitTerm
+      ? parsePaymentTermDays(method?.paymentTerm, hasExplicitDays ? Number(method?.paymentTermDays) : undefined)
+      : isCategoryOrNameTempo
+      ? 30
+      : 0;
+
+  return {
+    termLabel: formatPaymentTermLabel(days),
+    days,
+    isTempo: days > 0 || method?.category === 'TEMPO' || text.includes('tempo') || text.includes('piutang')
+  };
+};
+
 export const isTempoPaymentMethodConfig = (
   method?: Partial<PaymentMethodConfig> | null,
   fallbackName?: string
 ): boolean => {
-  if (method?.category === 'TEMPO') return true;
-  const text = `${method?.name || ''} ${fallbackName || ''}`.toLowerCase();
-  return text.includes('tempo') || text.includes('piutang');
+  return resolvePaymentMethodTerm(method, fallbackName).isTempo;
 };
 
 export const formatTransactionPaymentLabel = (

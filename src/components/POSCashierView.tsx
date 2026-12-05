@@ -81,7 +81,12 @@ import {
   getPosPaymentMethods,
   isTempoPaymentMethodConfig,
   formatTransactionPaymentLabel,
-  PAYMENT_METHOD_CATEGORY_META
+  PAYMENT_METHOD_CATEGORY_META,
+  PAYMENT_TERM_PRESETS,
+  resolvePaymentMethodTerm,
+  parsePaymentTermDays,
+  formatPaymentTermLabel,
+  calculateDueDateFromTermDays
 } from '../utils/paymentMethodHelper';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
 const CameraBarcodeScannerModal = lazy(() =>
@@ -862,6 +867,18 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     () => getPosPaymentMethods(pharmacyProfile)[0]?.subLabel || 'Tunai (Cash)'
   );
   const [payAmount, setPayAmount] = useState(0);
+  const [posTermDays, setPosTermDays] = useState<number>(() =>
+    resolvePaymentMethodTerm(getPosPaymentMethods(pharmacyProfile)[0]).days
+  );
+  const [posTermLabel, setPosTermLabel] = useState<string>(() =>
+    resolvePaymentMethodTerm(getPosPaymentMethods(pharmacyProfile)[0]).termLabel
+  );
+  const [posDueDate, setPosDueDate] = useState<string>(() =>
+    calculateDueDateFromTermDays(
+      undefined,
+      resolvePaymentMethodTerm(getPosPaymentMethods(pharmacyProfile)[0]).days
+    )
+  );
   const [lastFinishedTrx, setLastFinishedTrx] = useState<Transaction | null>(null);
 
   const selectedPaymentMethodConfig = useMemo<PaymentMethodConfig | undefined>(() => {
@@ -877,9 +894,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     const matched = posPaymentMethods.find((m) => m.id === selectedPaymentMethodId);
     if (!matched) {
       const first = posPaymentMethods[0];
+      const firstTerm = resolvePaymentMethodTerm(first);
       setSelectedPaymentMethodId(first.id);
       setPaymentMethod(first.name);
       setSubMethod(first.subLabel || first.name);
+      setPosTermDays(firstTerm.days);
+      setPosTermLabel(firstTerm.termLabel);
+      setPosDueDate(calculateDueDateFromTermDays(undefined, firstTerm.days));
       return;
     }
     const nextSub = matched.subLabel || matched.name;
@@ -2029,7 +2050,19 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       return;
     }
 
-    const isTempo = isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod);
+    const selectedTermInfo = resolvePaymentMethodTerm(selectedPaymentMethodConfig, paymentMethod);
+    const effectiveTermDays = Number.isFinite(Number(posTermDays))
+      ? Math.max(0, Math.round(Number(posTermDays)))
+      : selectedTermInfo.days;
+    const isTempo =
+      effectiveTermDays > 0 ||
+      isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod);
+    const resolvedTermLabel = isTempo
+      ? posTermLabel || formatPaymentTermLabel(effectiveTermDays > 0 ? effectiveTermDays : 30)
+      : 'Cash / COD';
+    const resolvedDueDate = isTempo
+      ? posDueDate || calculateDueDateFromTermDays(undefined, effectiveTermDays > 0 ? effectiveTermDays : 30)
+      : undefined;
     const isCardMethod = selectedPaymentMethodConfig?.category === 'KARTU';
     if (payAmount < grandTotal && !isCardMethod && !isTempo) {
       setCheckoutValidationError('Nominal uang bayar kurang dari total belanja!');
@@ -2158,8 +2191,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       customerPhone: matchedPosPatient?.phone || undefined,
       rmId: resolvedRmId || undefined,
       doctorName: doctor,
-      dueDate: isTempo ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] : undefined,
-      term: isTempo ? 'Tempo 30 Hari' : undefined,
+      dueDate: resolvedDueDate,
+      term: resolvedTermLabel,
       paymentStatus,
       paidAmount: effectivePaid,
       remainingAmount: remaining,
@@ -3860,6 +3893,10 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               }
               setCheckoutValidationError(null);
               const activePm = selectedPaymentMethodConfig || posPaymentMethods[0];
+              const activeTerm = resolvePaymentMethodTerm(activePm, activePm?.name);
+              setPosTermDays(activeTerm.days);
+              setPosTermLabel(activeTerm.termLabel);
+              setPosDueDate(calculateDueDateFromTermDays(undefined, activeTerm.days));
               const feePct = Math.max(0, Number(activePm?.adminFeePercent) || 0);
               const computedAdminFee =
                 feePct > 0
@@ -3872,7 +3909,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   ? Math.ceil(beforeRoundingPreview / 1000) * 1000 - beforeRoundingPreview
                   : 0;
               const previewGrandTotal = beforeRoundingPreview + roundingPreview;
-              if (isTempoPaymentMethodConfig(activePm, activePm?.name)) {
+              if (activeTerm.isTempo) {
                 setPayAmount(0);
               } else {
                 setPayAmount(previewGrandTotal);
@@ -3920,16 +3957,22 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   {posPaymentMethods.map((m) => {
                     const isSelected = selectedPaymentMethodConfig?.id === m.id;
                     const catMeta = PAYMENT_METHOD_CATEGORY_META[m.category] || PAYMENT_METHOD_CATEGORY_META.LAINNYA;
+                    const mTerm = resolvePaymentMethodTerm(m, m.name);
                     return (
                       <button
                         type="button"
                         key={m.id}
                         onClick={() => {
-                          const wasTempo = isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod);
-                          const willBeTempo = isTempoPaymentMethodConfig(m, m.name);
+                          const wasTempo =
+                            posTermDays > 0 ||
+                            isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod);
+                          const willBeTempo = mTerm.isTempo;
                           setSelectedPaymentMethodId(m.id);
                           setPaymentMethod(m.name);
                           setSubMethod(m.subLabel || m.name);
+                          setPosTermDays(mTerm.days);
+                          setPosTermLabel(mTerm.termLabel);
+                          setPosDueDate(calculateDueDateFromTermDays(undefined, mTerm.days));
                           const feePct = Math.max(0, Number(m.adminFeePercent) || 0);
                           const computedFee =
                             feePct > 0
@@ -3956,15 +3999,26 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span className="truncate">{m.name}</span>
-                          {Number(m.adminFeePercent) > 0 && (
-                            <span
-                              className={`text-[9px] px-1.5 py-0.5 rounded font-mono shrink-0 ${
-                                isSelected ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'
-                              }`}
-                            >
-                              +{m.adminFeePercent}%
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {mTerm.days > 0 && (
+                              <span
+                                className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${
+                                  isSelected ? 'bg-amber-400/25 text-amber-100' : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {mTerm.days}H
+                              </span>
+                            )}
+                            {Number(m.adminFeePercent) > 0 && (
+                              <span
+                                className={`text-[9px] px-1.5 py-0.5 rounded font-mono ${
+                                  isSelected ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'
+                                }`}
+                              >
+                                +{m.adminFeePercent}%
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <p
                           className={`text-[10px] font-medium truncate mt-0.5 ${
@@ -4012,6 +4066,71 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       )}
                     </div>
                   )}
+
+                {/* Term Pembayaran & Jatuh Tempo (Sinkron dari Setup Metode Pembayaran) */}
+                <div
+                  className={`mt-2 px-3 py-2.5 rounded-xl border grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center ${
+                    posTermDays > 0 || isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod)
+                      ? 'bg-amber-50/80 border-amber-200'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div>
+                    <label className="block font-bold text-slate-700 text-[10px] uppercase tracking-wider mb-1">
+                      Term Pembayaran (Otomatis sesuai Metode)
+                    </label>
+                    <select
+                      value={posTermLabel}
+                      onChange={(e) => {
+                        const nextLabel = e.target.value;
+                        const nextDays = parsePaymentTermDays(nextLabel);
+                        const wasTempo =
+                          posTermDays > 0 ||
+                          isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod);
+                        const willBeTempo =
+                          nextDays > 0 ||
+                          selectedPaymentMethodConfig?.category === 'TEMPO';
+                        setPosTermLabel(nextLabel);
+                        setPosTermDays(nextDays);
+                        setPosDueDate(calculateDueDateFromTermDays(undefined, nextDays));
+                        if (willBeTempo) {
+                          setPayAmount(0);
+                        } else if (wasTempo && payAmount === 0) {
+                          setPayAmount(grandTotal);
+                        }
+                      }}
+                      className="w-full p-2 border border-slate-300 rounded-lg font-bold bg-white text-xs text-slate-900 focus:ring-2 focus:ring-sky-500 outline-none cursor-pointer"
+                    >
+                      {PAYMENT_TERM_PRESETS.map((preset) => (
+                        <option key={preset.label} value={preset.label}>
+                          {preset.description}
+                        </option>
+                      ))}
+                      {!PAYMENT_TERM_PRESETS.some((p) => p.label === posTermLabel) && (
+                        <option value={posTermLabel}>{posTermLabel}</option>
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 text-[10px] uppercase tracking-wider mb-1">
+                      {posTermDays > 0 || isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod)
+                        ? 'Tanggal Jatuh Tempo (Piutang)'
+                        : 'Status Jatuh Tempo'}
+                    </label>
+                    {posTermDays > 0 || isTempoPaymentMethodConfig(selectedPaymentMethodConfig, paymentMethod) ? (
+                      <input
+                        type="date"
+                        value={posDueDate}
+                        onChange={(e) => setPosDueDate(e.target.value)}
+                        className="w-full p-2 border border-amber-300 rounded-lg font-mono font-bold bg-white text-xs text-amber-950 focus:ring-2 focus:ring-amber-500 outline-none"
+                      />
+                    ) : (
+                      <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs">
+                        Lunas Langsung (Tanpa Tempo)
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
 
               {/* Tagihan Breakdown Card */}
@@ -4228,6 +4347,15 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                         <div className="flex justify-between text-slate-600 text-[10px] pt-0.5">
                           <span>Metode:</span>
                           <span>{lastFinishedTrx.paymentMethod}</span>
+                        </div>
+                      )}
+                      {(lastFinishedTrx.dueDate || (lastFinishedTrx.term && lastFinishedTrx.term !== 'Cash / COD')) && (
+                        <div className="flex justify-between text-amber-800 text-[10px]">
+                          <span>Term / Tempo:</span>
+                          <span>
+                            {lastFinishedTrx.term || '-'}
+                            {lastFinishedTrx.dueDate ? ` (JT: ${lastFinishedTrx.dueDate})` : ''}
+                          </span>
                         </div>
                       )}
                     </div>
