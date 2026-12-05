@@ -119,6 +119,7 @@ import {
   calculateUnitServiceFee,
   filterEligibleStaffForService,
   getServiceFeeRoleMeta,
+  isFixedAdminTariff,
   normalizeServiceFeeRole,
   normalizeServiceFeeType,
   resolveAllTariffsWithRules
@@ -1470,6 +1471,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       unit: 'Layanan',
       tuslah: 0,
       price: srv.price,
+      is_dynamic_price: srv.is_dynamic_price,
       discount: 0,
       subtotal: srv.price,
       hpp: 0
@@ -1483,6 +1485,113 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       }
       return [...prev, newItem];
     });
+    setCheckoutValidationError(null);
+  };
+
+  const handleUpdateServiceItemPrice = (cartIdx: number, nextPrice: number) => {
+    const cleanPrice = Math.max(0, Math.round(Number(nextPrice) || 0));
+    setCart((prev) =>
+      prev.map((item, i) => {
+        if (i !== cartIdx || !isJasaCartItem(item)) return item;
+        const matchedSrv = availableServices.find((s) => s.id === item.id);
+        const allowDynamic =
+          !isFixedAdminTariff(matchedSrv || item) &&
+          (item.is_dynamic_price !== undefined
+            ? Boolean(item.is_dynamic_price)
+            : matchedSrv
+              ? matchedSrv.is_dynamic_price
+              : true);
+        if (!allowDynamic) return item;
+
+        const nextItemBase: CartItem = {
+          ...item,
+          price: cleanPrice
+        };
+        const allocations: CartServiceFeeAllocation[] =
+          Array.isArray(item.fee_allocations) && item.fee_allocations.length > 0
+            ? item.fee_allocations
+            : [
+                {
+                  rule_id: 'RCP-1',
+                  penerima_role: normalizeServiceFeeRole(item.penerima_role || 'non_petugas'),
+                  wajib_pilih_petugas: Boolean(item.wajib_pilih_petugas),
+                  tipe_fee: normalizeServiceFeeType(item.tipe_fee || 'nominal'),
+                  nilai_fee: Number(item.nilai_fee ?? item.nominal_fee_satuan ?? 0),
+                  nominal_fee_satuan: Number(item.nominal_fee_satuan) || 0,
+                  total_fee_item: Number(item.total_fee_item) || 0,
+                  petugas_id: item.petugas_id || '',
+                  nama_petugas: item.nama_petugas || '',
+                  role_petugas: item.role_petugas || ''
+                }
+              ];
+        return recomputeServiceCartSnapshot(nextItemBase, allocations, item.qty);
+      })
+    );
+    setCheckoutValidationError(null);
+  };
+
+  const handleUpdateServiceAllocationFeeRule = (
+    cartIdx: number,
+    allocIdx: number,
+    patch: { tipe_fee?: ServiceFeeType; nilai_fee?: number }
+  ) => {
+    setCart((prev) =>
+      prev.map((item, i) => {
+        if (i !== cartIdx || !isJasaCartItem(item)) return item;
+        const itemPrice = Math.max(0, Number(item.price) || 0);
+        const allocations: CartServiceFeeAllocation[] =
+          Array.isArray(item.fee_allocations) && item.fee_allocations.length > 0
+            ? item.fee_allocations
+            : [
+                {
+                  rule_id: 'RCP-1',
+                  penerima_role: normalizeServiceFeeRole(item.penerima_role || 'Dokter'),
+                  wajib_pilih_petugas: Boolean(item.wajib_pilih_petugas),
+                  tipe_fee: normalizeServiceFeeType(item.tipe_fee || 'nominal'),
+                  nilai_fee: Number(item.nilai_fee ?? item.nominal_fee_satuan ?? 0),
+                  nominal_fee_satuan: Number(item.nominal_fee_satuan) || 0,
+                  total_fee_item: Number(item.total_fee_item) || 0,
+                  petugas_id: item.petugas_id || '',
+                  nama_petugas: item.nama_petugas || '',
+                  role_petugas: item.role_petugas || ''
+                }
+              ];
+
+        const nextAllocations = allocations.map((alloc, aIdx) => {
+          if (aIdx !== allocIdx) return alloc;
+          const nextType =
+            patch.tipe_fee !== undefined
+              ? normalizeServiceFeeType(patch.tipe_fee)
+              : normalizeServiceFeeType(alloc.tipe_fee);
+          let nextNilai =
+            patch.nilai_fee !== undefined
+              ? Math.max(0, Number(patch.nilai_fee) || 0)
+              : Math.max(0, Number(alloc.nilai_fee) || 0);
+
+          if (patch.tipe_fee === 'persen' && alloc.tipe_fee === 'nominal' && patch.nilai_fee === undefined) {
+            if (itemPrice > 0 && alloc.nilai_fee > 0) {
+              nextNilai = Math.min(100, Math.round((alloc.nilai_fee / itemPrice) * 1000) / 10);
+            } else if (nextNilai > 100) {
+              nextNilai = 0;
+            }
+          } else if (patch.tipe_fee === 'nominal' && alloc.tipe_fee === 'persen' && patch.nilai_fee === undefined) {
+            if (itemPrice > 0 && alloc.nilai_fee <= 100) {
+              nextNilai = Math.round((itemPrice * alloc.nilai_fee) / 100);
+            }
+          } else if (nextType === 'persen' && nextNilai > 100) {
+            nextNilai = 100;
+          }
+
+          return {
+            ...alloc,
+            tipe_fee: nextType,
+            nilai_fee: nextNilai
+          };
+        });
+
+        return recomputeServiceCartSnapshot(item, nextAllocations, item.qty);
+      })
+    );
     setCheckoutValidationError(null);
   };
 
@@ -3344,6 +3453,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       const hasRequired = recipients.some(
                         (r) => r.penerima_role !== 'non_petugas' && r.wajib_pilih_petugas
                       );
+                      const hasActiveStaffRule = recipients.some((r) => r.penerima_role !== 'non_petugas');
                       return (
                         <button
                           key={srv.id}
@@ -3358,6 +3468,15 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                           <div className="min-w-0">
                             <div className="font-bold truncate flex items-center gap-1.5">
                               <span className="truncate">{srv.name}</span>
+                              {srv.is_dynamic_price ? (
+                                <span className="px-1.5 py-0 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 text-[9px] font-extrabold shrink-0">
+                                  Dinamis
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[9px] font-extrabold shrink-0">
+                                  Tetap
+                                </span>
+                              )}
                             </div>
                             <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[10px]">
                               <span className="text-slate-400">{srv.category}</span>
@@ -3369,6 +3488,11 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                                     className={`px-1.5 py-0 rounded border text-[9px] font-bold ${roleMeta.badgeClass}`}
                                   >
                                     {roleMeta.shortLabel}
+                                    {isSuperAdmin && rcp.penerima_role !== 'non_petugas'
+                                      ? rcp.tipe_fee === 'persen'
+                                        ? ` ${rcp.nilai_fee}%`
+                                        : ` Rp ${rcp.nilai_fee.toLocaleString('id-ID')}`
+                                      : ''}
                                   </span>
                                 );
                               })}
@@ -3377,21 +3501,28 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                                   Wajib Petugas
                                 </span>
                               )}
-                              {isSuperAdmin && srv.total_unit_fee_petugas > 0 && (
+                              {isSuperAdmin && srv.price > 0 && srv.total_unit_fee_petugas > 0 && (
                                 <span className="text-emerald-700 font-mono font-semibold">
                                   Fee Rp {srv.total_unit_fee_petugas.toLocaleString('id-ID')}
                                 </span>
                               )}
-                              {isSuperAdmin && (
+                              {isSuperAdmin && srv.price > 0 && (
                                 <span className="text-sky-700 font-mono font-semibold">
                                   · Fasilitas Rp {srv.fee_fasilitas_preview.toLocaleString('id-ID')}
+                                </span>
+                              )}
+                              {isSuperAdmin && srv.price === 0 && hasActiveStaffRule && srv.total_percent_petugas > 0 && (
+                                <span className="text-sky-700 font-mono font-semibold">
+                                  · Fasilitas {Math.max(0, Math.round((100 - srv.total_percent_petugas) * 10) / 10)}%
                                 </span>
                               )}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="font-mono font-bold text-[11px] text-slate-700">
-                              Rp {srv.price.toLocaleString('id-ID')}
+                              {srv.is_dynamic_price && srv.price === 0
+                                ? 'Input di POS'
+                                : `Rp ${srv.price.toLocaleString('id-ID')}`}
                             </span>
                             {isSelected ? (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">
@@ -3667,6 +3798,17 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             ) : (
               cart.map((item, idx) => {
                 const isJasa = isJasaCartItem(item);
+                const matchedTariffInCart = isJasa
+                  ? availableServices.find((s) => s.id === item.id)
+                  : undefined;
+                const isDynamicServicePrice =
+                  isJasa &&
+                  !isFixedAdminTariff(matchedTariffInCart || item) &&
+                  (item.is_dynamic_price !== undefined
+                    ? Boolean(item.is_dynamic_price)
+                    : matchedTariffInCart
+                      ? matchedTariffInCart.is_dynamic_price
+                      : true);
                 const itemAllocations: CartServiceFeeAllocation[] =
                   isJasa && Array.isArray(item.fee_allocations) && item.fee_allocations.length > 0
                     ? item.fee_allocations
@@ -3694,9 +3836,10 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                     !String(alloc.petugas_id || '').trim()
                 );
 
-                const { totalServiceFee, facilityShare } = isJasa
+                const { totalServiceFee, facilityShare, subtotalLayanan } = isJasa
                   ? calculateFacilityShareForCartItem(item)
-                  : { totalServiceFee: 0, facilityShare: 0 };
+                  : { totalServiceFee: 0, facilityShare: 0, subtotalLayanan: 0 };
+                const feeExceedsSubtotal = isJasa && totalServiceFee > subtotalLayanan;
                 const isEresepSummaryItem = Boolean(item.isEresepSummary || item.id.startsWith('ERESEP-'));
                 const isStockBlocked =
                   !isJasa &&
@@ -3757,6 +3900,17 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                             Jasa Layanan
                           </span>
                         )}
+                        {isJasa && (
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold border shrink-0 ${
+                              isDynamicServicePrice
+                                ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {isDynamicServicePrice ? 'Harga Dinamis' : 'Harga Tetap'}
+                          </span>
+                        )}
                         {matchedMedInCart && isConsignmentMedicine(matchedMedInCart) && (
                           <span
                             title={`Produk Konsinyasi • Penitip: ${matchedMedInCart.consignorName || matchedMedInCart.supplier || '-'}`}
@@ -3796,13 +3950,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                             const allocTotalFee = Number(alloc.total_fee_item) || 0;
 
                             return (
-                              <div key={alloc.rule_id || aIdx} className="flex flex-wrap items-center gap-2">
+                              <div key={alloc.rule_id || aIdx} className="flex flex-wrap items-center gap-1.5">
                                 <select
                                   value={alloc.petugas_id || ''}
                                   onChange={(e) =>
                                     handleUpdateServiceAllocationStaff(idx, aIdx, e.target.value)
                                   }
-                                  className={`px-2 py-1 rounded-lg border text-[11px] font-bold outline-none max-w-[260px] ${
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-bold outline-none max-w-[230px] ${
                                     allocMissing
                                       ? 'border-rose-400 bg-rose-50 text-rose-900 ring-1 ring-rose-300'
                                       : alloc.petugas_id
@@ -3819,6 +3973,78 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                                     </option>
                                   ))}
                                 </select>
+
+                                {isSuperAdmin && (
+                                  <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-0.5">
+                                    <div className="inline-flex rounded bg-slate-200/80 p-0.5 text-[10px] font-extrabold">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateServiceAllocationFeeRule(idx, aIdx, {
+                                            tipe_fee: 'nominal'
+                                          })
+                                        }
+                                        className={`px-1.5 py-0.5 rounded transition cursor-pointer ${
+                                          alloc.tipe_fee === 'nominal'
+                                            ? 'bg-white text-sky-800 shadow-2xs'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        Rp
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateServiceAllocationFeeRule(idx, aIdx, {
+                                            tipe_fee: 'persen'
+                                          })
+                                        }
+                                        className={`px-1.5 py-0.5 rounded transition cursor-pointer ${
+                                          alloc.tipe_fee === 'persen'
+                                            ? 'bg-white text-emerald-800 shadow-2xs'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        %
+                                      </button>
+                                    </div>
+                                    {alloc.tipe_fee === 'persen' ? (
+                                      <div className="inline-flex items-center">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={100}
+                                          step={0.5}
+                                          value={alloc.nilai_fee}
+                                          onChange={(e) =>
+                                            handleUpdateServiceAllocationFeeRule(idx, aIdx, {
+                                              nilai_fee: Math.max(
+                                                0,
+                                                Math.min(100, Number(e.target.value) || 0)
+                                              )
+                                            })
+                                          }
+                                          className="w-12 px-1 py-0.5 text-right font-mono font-bold text-[11px] bg-white border border-slate-200 rounded outline-none focus:border-emerald-500"
+                                        />
+                                        <span className="ml-0.5 text-[10px] font-bold text-slate-500">%</span>
+                                      </div>
+                                    ) : (
+                                      <div className="w-24">
+                                        <RupiahInput
+                                          value={alloc.nilai_fee}
+                                          prefix=""
+                                          onChangeValue={(val) =>
+                                            handleUpdateServiceAllocationFeeRule(idx, aIdx, {
+                                              nilai_fee: val
+                                            })
+                                          }
+                                          className="w-full py-0.5 px-1.5 text-right font-mono font-bold text-[11px] bg-white border border-slate-200 rounded outline-none focus:border-sky-500"
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
                                 {allocMissing && (
                                   <span className="text-[10px] font-extrabold text-rose-600 flex items-center gap-1">
                                     <AlertCircle className="w-3 h-3" />
@@ -3841,12 +4067,26 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                           })}
                           {isSuperAdmin && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              <span className="text-[10px] font-mono font-bold text-sky-800 bg-sky-50 border border-sky-200 px-1.5 py-0.5 rounded">
+                              <span
+                                className={`text-[10px] font-mono font-bold border px-1.5 py-0.5 rounded ${
+                                  feeExceedsSubtotal
+                                    ? 'text-rose-800 bg-rose-50 border-rose-200'
+                                    : 'text-sky-800 bg-sky-50 border-sky-200'
+                                }`}
+                              >
                                 Bagi Hasil Fasilitas: Rp {facilityShare.toLocaleString('id-ID')}
+                                {subtotalLayanan > 0
+                                  ? ` (${Math.round((facilityShare / subtotalLayanan) * 1000) / 10}%)`
+                                  : ''}
                               </span>
                               {totalServiceFee > 0 && (
                                 <span className="text-[10px] font-mono text-slate-500">
                                   (Total Fee Petugas: Rp {totalServiceFee.toLocaleString('id-ID')})
+                                </span>
+                              )}
+                              {feeExceedsSubtotal && (
+                                <span className="text-[10px] font-bold text-rose-600">
+                                  Fee petugas melebihi harga layanan!
                                 </span>
                               )}
                             </div>
@@ -3895,7 +4135,36 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                     </td>
                     <td className="p-2.5 border-r text-center text-[11px] font-semibold">{item.unit}</td>
                     <td className="p-2.5 border-r text-right font-mono">Rp {item.tuslah.toLocaleString('id-ID')}</td>
-                    <td className="p-2.5 border-r text-right font-mono">Rp {item.price.toLocaleString('id-ID')}</td>
+                    <td className="p-2.5 border-r text-right font-mono">
+                      {isDynamicServicePrice ? (
+                        <div className="min-w-[116px]">
+                          <RupiahInput
+                            value={item.price}
+                            onChangeValue={(val) => handleUpdateServiceItemPrice(idx, val)}
+                            placeholder="Input harga"
+                            className={`w-full py-1 pr-2 rounded-lg border text-right font-mono font-bold text-xs outline-none focus:ring-2 ${
+                              item.price <= 0
+                                ? 'border-amber-400 bg-amber-50/70 text-amber-950 focus:ring-amber-400'
+                                : 'border-sky-300 bg-white text-slate-900 focus:ring-sky-400'
+                            }`}
+                          />
+                          {item.price <= 0 && (
+                            <span className="block text-[9px] font-sans font-bold text-amber-700 text-right mt-0.5">
+                              Isi harga layanan
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          <span>Rp {item.price.toLocaleString('id-ID')}</span>
+                          {isJasa && (
+                            <span className="block text-[9px] font-sans font-semibold text-amber-700">
+                              Tarif Tetap
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-2.5 border-r text-right font-mono text-rose-600">Rp {item.discount.toLocaleString('id-ID')}</td>
                     <td className="p-2.5 text-right font-mono font-black text-sky-800">Rp {item.subtotal.toLocaleString('id-ID')}</td>
                     <td className="p-2.5 text-center">

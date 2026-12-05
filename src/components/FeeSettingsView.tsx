@@ -61,6 +61,7 @@ import {
   getServiceFeeRoleMeta,
   getServiceFeeRoleOptions,
   getStaffRoleList,
+  isFixedAdminTariff,
   normalizeServiceFeeRole,
   normalizeServiceFeeType,
   normalizeTransactionDateToYMD,
@@ -68,6 +69,7 @@ import {
   resolveAllTariffsWithRules,
   resolveEffectiveEntryRole,
   resolveStaffMatch,
+  resolveTariffIsDynamicPrice,
   staffMatchesServiceRole,
   summarizeLedgerRevenueSplit
 } from '../utils/serviceFeeHelper';
@@ -187,20 +189,39 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
   const [confirmDeleteTariff, setConfirmDeleteTariff] = useState<ResolvedTariffItem | null>(null);
   const [formError, setFormError] = useState('');
 
-  // Form states for Add / Edit Jasa & Tarif (Multi-Recipient + Bagi Hasil)
+  // Form states for Add / Edit Jasa & Tarif (Multi-Recipient + Bagi Hasil Fleksibel Rp & %)
   const [formName, setFormName] = useState('');
   const [formCategory, setFormCategory] = useState('Poli Umum');
   const [formPrice, setFormPrice] = useState<number>(10000);
+  const [formIsDynamicPrice, setFormIsDynamicPrice] = useState<boolean>(true);
+  const [simDynamicPrice, setSimDynamicPrice] = useState<number>(100000);
   const [formDesc, setFormDesc] = useState('');
   const [formRecipients, setFormRecipients] = useState<ServiceFeeRecipientRule[]>([
     {
       id: 'RCP-1',
       penerima_role: 'Dokter',
       wajib_pilih_petugas: true,
-      tipe_fee: 'nominal',
-      nilai_fee: 10000
+      tipe_fee: 'persen',
+      nilai_fee: 70
     }
   ]);
+
+  const isLockedFixedAdminForm = useMemo(
+    () =>
+      isFixedAdminTariff({
+        id: editingTariff?.id,
+        name: formName,
+        category: formCategory
+      }),
+    [editingTariff?.id, formName, formCategory]
+  );
+
+  const effectiveFormDynamicPrice = isLockedFixedAdminForm ? false : formIsDynamicPrice;
+  const effectivePreviewPrice = effectiveFormDynamicPrice
+    ? formPrice > 0
+      ? formPrice
+      : Math.max(0, simDynamicPrice)
+    : formPrice;
 
   // Filter states for Tab 3: Rekap Fee Petugas (Ledger POS)
   const todayYMD = useMemo(() => {
@@ -441,13 +462,15 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     setFormName('');
     setFormCategory('');
     setFormPrice(0);
+    setFormIsDynamicPrice(true);
+    setSimDynamicPrice(100000);
     setFormDesc('');
     setFormRecipients([
       {
         id: 'RCP-1',
         penerima_role: 'Dokter',
         wajib_pilih_petugas: true,
-        tipe_fee: 'nominal',
+        tipe_fee: 'persen',
         nilai_fee: 0
       }
     ]);
@@ -463,6 +486,9 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     setFormName(tariff.name);
     setFormCategory(tariff.category || 'Poli Umum');
     setFormPrice(tariff.price || 0);
+    const dynamicFlag = resolveTariffIsDynamicPrice(tariff);
+    setFormIsDynamicPrice(dynamicFlag);
+    setSimDynamicPrice(tariff.price > 0 ? tariff.price : 100000);
     setFormDesc(tariff.description || '');
     const initialRules: ServiceFeeRecipientRule[] =
       Array.isArray(tariff.fee_recipients) && tariff.fee_recipients.length > 0
@@ -506,6 +532,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     patch: Partial<ServiceFeeRecipientRule>
   ) => {
     setFormError('');
+    const refPrice = effectivePreviewPrice;
     setFormRecipients((prev) =>
       prev.map((row, i) => {
         if (i !== idx) return row;
@@ -533,10 +560,18 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
           nextWajib = true;
         }
 
-        if (patch.tipe_fee === 'persen' && nextNilai > 100) {
+        if (patch.tipe_fee === 'persen' && row.tipe_fee === 'nominal' && patch.nilai_fee === undefined) {
+          if (refPrice > 0 && row.nilai_fee > 0) {
+            nextNilai = Math.min(100, Math.round((row.nilai_fee / refPrice) * 1000) / 10);
+          } else if (nextNilai > 100) {
+            nextNilai = 0;
+          }
+        } else if (patch.tipe_fee === 'nominal' && row.tipe_fee === 'persen' && patch.nilai_fee === undefined) {
+          if (refPrice > 0 && row.nilai_fee <= 100) {
+            nextNilai = Math.round((refPrice * row.nilai_fee) / 100);
+          }
+        } else if (nextType === 'persen' && nextNilai > 100) {
           nextNilai = 100;
-        } else if (patch.tipe_fee === 'nominal' && row.tipe_fee === 'persen' && nextNilai <= 100 && formPrice > 100) {
-          nextNilai = Math.round((formPrice * nextNilai) / 100);
         }
 
         return {
@@ -553,6 +588,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
 
   const handleAddRecipientRule = () => {
     setFormError('');
+    const refPrice = effectivePreviewPrice;
     setFormRecipients((prev) => {
       const usedRoles = new Set(prev.map((r) => String(r.penerima_role).toLowerCase()));
       const candidateOption =
@@ -562,11 +598,31 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         serviceRoleOptions.find((opt) => opt.value !== 'non_petugas') ||
         serviceRoleOptions[0];
 
+      const preferPercent =
+        effectiveFormDynamicPrice &&
+        prev.every((r) => r.penerima_role === 'non_petugas' || r.tipe_fee === 'persen');
+
+      if (preferPercent) {
+        const usedPct = prev.reduce((sum, r) => {
+          if (normalizeServiceFeeRole(r.penerima_role) === 'non_petugas') return sum;
+          return sum + (r.tipe_fee === 'persen' ? Math.max(0, Number(r.nilai_fee) || 0) : 0);
+        }, 0);
+        const remainingPct = Math.max(0, Math.round((100 - usedPct) * 10) / 10);
+        const newRule: ServiceFeeRecipientRule = {
+          id: `RCP-${Date.now().toString().slice(-4)}-${prev.length + 1}`,
+          penerima_role: candidateOption.value,
+          wajib_pilih_petugas: candidateOption.value !== 'non_petugas',
+          tipe_fee: 'persen',
+          nilai_fee: candidateOption.value === 'non_petugas' ? 0 : remainingPct
+        };
+        return [...prev, newRule];
+      }
+
       const usedUnitFee = prev.reduce((sum, r) => {
         if (normalizeServiceFeeRole(r.penerima_role) === 'non_petugas') return sum;
-        return sum + calculateUnitServiceFee(formPrice, r.tipe_fee, r.nilai_fee);
+        return sum + calculateUnitServiceFee(refPrice, r.tipe_fee, r.nilai_fee);
       }, 0);
-      const remainingFee = Math.max(0, formPrice - usedUnitFee);
+      const remainingFee = Math.max(0, refPrice - usedUnitFee);
 
       const newRule: ServiceFeeRecipientRule = {
         id: `RCP-${Date.now().toString().slice(-4)}-${prev.length + 1}`,
@@ -620,6 +676,8 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
       return;
     }
 
+    const finalIsDynamicPrice = isLockedFixedAdminForm ? false : formIsDynamicPrice;
+
     for (let i = 0; i < formRecipients.length; i++) {
       const r = formRecipients[i];
       if (r.tipe_fee === 'persen' && (r.nilai_fee < 0 || r.nilai_fee > 100)) {
@@ -640,16 +698,28 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
       };
     });
 
+    const totalPercentAllRecipients = cleanRecipients.reduce((sum, r) => {
+      if (r.penerima_role === 'non_petugas' || r.tipe_fee !== 'persen') return sum;
+      return sum + r.nilai_fee;
+    }, 0);
+
+    if (totalPercentAllRecipients > 100) {
+      setFormError(
+        `Total persentase fee seluruh penerima (${totalPercentAllRecipients}%) melebihi 100%. Kurangi persentase agar bagi hasil fasilitas tidak minus.`
+      );
+      return;
+    }
+
     const totalUnitStaffFee = cleanRecipients.reduce((sum, r) => {
       if (r.penerima_role === 'non_petugas') return sum;
       return sum + calculateUnitServiceFee(formPrice, r.tipe_fee, r.nilai_fee);
     }, 0);
 
-    if (totalUnitStaffFee > formPrice) {
+    if (!finalIsDynamicPrice && totalUnitStaffFee > formPrice) {
       setFormError(
         `Total nominal fee seluruh penerima (Rp ${totalUnitStaffFee.toLocaleString(
           'id-ID'
-        )}) melebihi Biaya Layanan (Rp ${formPrice.toLocaleString(
+        )}) melebihi Biaya Layanan Tetap (Rp ${formPrice.toLocaleString(
           'id-ID'
         )}). Kurangi nilai fee agar bagi hasil fasilitas tidak minus.`
       );
@@ -682,6 +752,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
           name: formName.trim(),
           category: formCategory,
           price: formPrice,
+          is_dynamic_price: finalIsDynamicPrice,
           description: formDesc.trim(),
           penerima_role: cleanRole,
           wajib_pilih_petugas: cleanWajib,
@@ -698,6 +769,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
             name: formName.trim(),
             category: formCategory,
             price: formPrice,
+            is_dynamic_price: finalIsDynamicPrice,
             description: formDesc.trim(),
             penerima_role: cleanRole,
             wajib_pilih_petugas: cleanWajib,
@@ -714,6 +786,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         name: formName.trim(),
         category: formCategory,
         price: formPrice,
+        is_dynamic_price: finalIsDynamicPrice,
         description: formDesc.trim(),
         isSystem: false,
         penerima_role: cleanRole,
@@ -1108,14 +1181,23 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         const unitFee =
           cleanRole === 'non_petugas'
             ? 0
-            : calculateUnitServiceFee(formPrice, r.tipe_fee, r.nilai_fee);
+            : calculateUnitServiceFee(effectivePreviewPrice, r.tipe_fee, r.nilai_fee);
+        const effectivePct =
+          cleanRole === 'non_petugas'
+            ? 0
+            : r.tipe_fee === 'persen'
+              ? Math.min(100, Math.max(0, Number(r.nilai_fee) || 0))
+              : effectivePreviewPrice > 0
+                ? Math.round((unitFee / effectivePreviewPrice) * 1000) / 10
+                : 0;
         return {
           ...r,
           penerima_role: cleanRole,
-          unitFee
+          unitFee,
+          effectivePct
         };
       }),
-    [formRecipients, formPrice]
+    [formRecipients, effectivePreviewPrice]
   );
 
   const previewTotalStaffFee = useMemo(
@@ -1123,7 +1205,22 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     [previewRecipientBreakdown]
   );
 
-  const previewFacilityShare = formPrice - previewTotalStaffFee;
+  const previewTotalPercentConfigured = useMemo(
+    () =>
+      formRecipients.reduce((sum, r) => {
+        if (normalizeServiceFeeRole(r.penerima_role) === 'non_petugas' || r.tipe_fee !== 'persen') {
+          return sum;
+        }
+        return sum + Math.max(0, Number(r.nilai_fee) || 0);
+      }, 0),
+    [formRecipients]
+  );
+
+  const previewFacilityShare = effectivePreviewPrice - previewTotalStaffFee;
+  const previewFacilityPercent =
+    effectivePreviewPrice > 0
+      ? Math.round((previewFacilityShare / effectivePreviewPrice) * 1000) / 10
+      : Math.round((100 - previewTotalPercentConfigured) * 10) / 10;
 
   const ot = payrollDraft.sundayOvertime;
 
@@ -1791,7 +1888,14 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
 
       {/* ==================== SECTION 2: PENGATURAN JASA MEDIS & FEE LAYANAN ==================== */}
       {activeSection === 'jasa-fee' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="space-y-3">
+          <div className="bg-sky-50/80 border border-sky-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-900">
+            <div>
+              <strong>Mode Harga Dinamis &amp; Bagi Hasil Fleksibel:</strong> Seluruh tarif jasa medis &amp; layanan dapat disesuaikan secara dinamis langsung di POS Kasir (terkecuali <strong>Jasa Layanan &amp; Administrasi</strong> yang menggunakan tarif tetap). Pembagian hasil tiap penerima mendukung kombinasi <strong>Nominal (Rp)</strong> maupun <strong>Persentase (%)</strong>.
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {allTariffs.map((tariff) => {
             const categoryColors: Record<string, { bg: string; border: string; text: string; badge: string }> = {
               'Poli Umum': { bg: 'bg-sky-50', border: 'border-sky-200', text: 'text-sky-900', badge: 'bg-sky-100 text-sky-800' },
@@ -1808,10 +1912,48 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
               badge: 'bg-slate-200 text-slate-700'
             };
             const recipients = tariff.fee_recipients || [];
-            const hasOnlyFacility = recipients.every((r) => r.penerima_role === 'non_petugas');
-            const hasRequiredStaff = recipients.some(
-              (r) => r.penerima_role !== 'non_petugas' && r.wajib_pilih_petugas
-            );
+            const activeRecipients = recipients.filter((r) => r.penerima_role !== 'non_petugas');
+            const hasOnlyFacility = activeRecipients.length === 0;
+            const hasRequiredStaff = activeRecipients.some((r) => r.wajib_pilih_petugas);
+            const hasPercentRule = activeRecipients.some((r) => r.tipe_fee === 'persen');
+            const hasNominalRule = activeRecipients.some((r) => r.tipe_fee === 'nominal');
+            const isFixedAdmin = isFixedAdminTariff(tariff);
+            const isDynamic = tariff.is_dynamic_price;
+
+            const staffShareLabel = (() => {
+              if (hasOnlyFacility) return 'Rp 0 (100% Fasilitas)';
+              if (tariff.price > 0) {
+                const pctPart =
+                  hasPercentRule && !hasNominalRule
+                    ? ` (${tariff.total_percent_petugas}%)`
+                    : hasPercentRule && hasNominalRule
+                      ? ` (${tariff.total_percent_petugas}% + Rp ${tariff.total_nominal_petugas.toLocaleString('id-ID')})`
+                      : '';
+                return `Rp ${tariff.total_unit_fee_petugas.toLocaleString('id-ID')}${pctPart}`;
+              }
+              if (hasPercentRule && hasNominalRule) {
+                return `${tariff.total_percent_petugas}% + Rp ${tariff.total_nominal_petugas.toLocaleString('id-ID')}`;
+              }
+              if (hasPercentRule) {
+                return `${tariff.total_percent_petugas}% dari harga POS`;
+              }
+              return `Rp ${tariff.total_nominal_petugas.toLocaleString('id-ID')}`;
+            })();
+
+            const facilityShareLabel = (() => {
+              if (hasOnlyFacility) {
+                return tariff.price > 0 ? `Rp ${tariff.price.toLocaleString('id-ID')} (100%)` : '100% Harga POS';
+              }
+              if (tariff.price > 0) {
+                const pct = Math.round((tariff.fee_fasilitas_preview / tariff.price) * 1000) / 10;
+                return `Rp ${tariff.fee_fasilitas_preview.toLocaleString('id-ID')} (${pct}%)`;
+              }
+              if (hasPercentRule && !hasNominalRule) {
+                const remPct = Math.max(0, Math.round((100 - tariff.total_percent_petugas) * 10) / 10);
+                return `${remPct}% (Sisa Harga POS)`;
+              }
+              return 'Sisa Harga POS';
+            })();
 
             return (
               <div
@@ -1820,11 +1962,22 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
               >
                 <div className="space-y-2">
                   <div className="flex justify-between items-start gap-2">
-                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide ${styling.badge}`}>
-                      {tariff.category}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide ${styling.badge}`}>
+                        {tariff.category}
+                      </span>
+                      {isDynamic ? (
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-extrabold">
+                          Harga Dinamis
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">
+                          {isFixedAdmin ? 'Harga Tetap · Admin' : 'Harga Tetap'}
+                        </span>
+                      )}
+                    </div>
                     {tariff.isSystem && (
-                      <span className="text-[10px] text-slate-400 font-medium">System Core</span>
+                      <span className="text-[10px] text-slate-400 font-medium shrink-0">System Core</span>
                     )}
                   </div>
 
@@ -1845,9 +1998,9 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                         >
                           {roleMeta.shortLabel}
                           {rcp.penerima_role !== 'non_petugas'
-                            ? `: Rp ${rcp.nominal_fee_preview.toLocaleString('id-ID')}${
-                                rcp.tipe_fee === 'persen' ? ` (${rcp.nilai_fee}%)` : ''
-                              }`
+                            ? rcp.tipe_fee === 'persen'
+                              ? `: ${rcp.nilai_fee}%${tariff.price > 0 ? ` (Rp ${rcp.nominal_fee_preview.toLocaleString('id-ID')})` : ''}`
+                              : `: Rp ${rcp.nilai_fee.toLocaleString('id-ID')}`
                             : ''}
                         </span>
                       );
@@ -1869,26 +2022,39 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                 </div>
 
                 <div className="pt-2 border-t border-slate-200/60 flex justify-between items-end gap-2">
-                  <div className="space-y-0.5">
+                  <div className="space-y-0.5 min-w-0">
                     <div>
                       <span className="text-[10px] font-bold text-slate-400 block uppercase">
-                        Biaya Layanan (Pasien)
+                        {isDynamic ? 'Biaya Layanan (Dinamis di POS)' : 'Biaya Layanan Tetap (Pasien)'}
                       </span>
-                      <span className="font-mono font-black text-base text-slate-900">
-                        Rp {tariff.price.toLocaleString('id-ID')}
-                      </span>
+                      {isDynamic && tariff.price === 0 ? (
+                        <span className="font-extrabold text-sm text-indigo-800">
+                          Dinamis (Input di POS)
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap items-baseline gap-1.5">
+                          <span className="font-mono font-black text-base text-slate-900">
+                            Rp {tariff.price.toLocaleString('id-ID')}
+                          </span>
+                          {isDynamic && (
+                            <span className="text-[10px] font-semibold text-indigo-600">
+                              (acuan)
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div className="text-[10px] font-semibold text-slate-600 space-y-0.5">
                       <div>
                         Fee Petugas:{' '}
                         <strong className="font-mono text-emerald-700">
-                          Rp {tariff.total_unit_fee_petugas.toLocaleString('id-ID')}
+                          {staffShareLabel}
                         </strong>
                       </div>
                       <div>
                         Bagi Hasil Fasilitas:{' '}
                         <strong className="font-mono text-sky-700">
-                          Rp {tariff.fee_fasilitas_preview.toLocaleString('id-ID')}
+                          {facilityShareLabel}
                         </strong>
                       </div>
                     </div>
@@ -1920,6 +2086,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
               </div>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -2491,26 +2658,102 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                 )}
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Biaya Layanan (Dibebankan ke Pasien) (Rp) *
-                </label>
-                <RupiahInput
-                  value={formPrice}
-                  onChangeValue={setFormPrice}
-                  className="w-full py-2.5 pr-3 border rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-sky-500"
-                />
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Total biaya yang ditagihkan ke pasien. Fee petugas dipotong dari biaya layanan ini, dan sisanya menjadi bagian / fee fasilitas (bagi hasil).
-                </p>
+              {/* Mode Harga Layanan (Dinamis vs Tetap; Jasa Layanan & Administrasi dikunci Tetap) */}
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-extrabold text-[11px] uppercase tracking-wider text-slate-700">
+                    Mode Harga Layanan *
+                  </label>
+                  {isLockedFixedAdminForm ? (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">
+                      Khusus Jasa Layanan &amp; Administrasi: Harga Tetap
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-semibold text-indigo-700">
+                      Default: Harga Dinamis di POS
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isLockedFixedAdminForm}
+                    onClick={() => {
+                      setFormIsDynamicPrice(true);
+                      if (formError) setFormError('');
+                    }}
+                    className={`p-2.5 rounded-xl border text-left transition ${
+                      effectiveFormDynamicPrice
+                        ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-300 text-indigo-950'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    } ${isLockedFixedAdminForm ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    <div className="font-extrabold text-xs">Harga Dinamis (Input di POS)</div>
+                    <div className="text-[10px] opacity-80 mt-0.5">
+                      Kasir dapat mengisi/mengubah nominal layanan secara fleksibel saat transaksi.
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormIsDynamicPrice(false);
+                      if (formError) setFormError('');
+                    }}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                      !effectiveFormDynamicPrice
+                        ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-300 text-amber-950'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="font-extrabold text-xs">Harga Tetap (Tarif Baku)</div>
+                    <div className="text-[10px] opacity-80 mt-0.5">
+                      Tarif dikunci sesuai pengaturan (wajib untuk Jasa Layanan &amp; Administrasi).
+                    </div>
+                  </button>
+                </div>
+
+                <div className="pt-1">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block font-bold text-slate-700">
+                      {effectiveFormDynamicPrice
+                        ? 'Harga Acuan / Awal di POS (Rp) (Opsional)'
+                        : 'Biaya Layanan Tetap (Dibebankan ke Pasien) (Rp) *'}
+                    </label>
+                    {effectiveFormDynamicPrice && formPrice > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFormPrice(0)}
+                        className="text-[10px] font-bold text-indigo-700 hover:underline cursor-pointer"
+                      >
+                        Kosongkan (Rp 0 / Dinamis Penuh)
+                      </button>
+                    )}
+                  </div>
+                  <RupiahInput
+                    value={formPrice}
+                    onChangeValue={(val) => {
+                      setFormPrice(val);
+                      if (val > 0) setSimDynamicPrice(val);
+                      if (formError) setFormError('');
+                    }}
+                    className="w-full py-2.5 pr-3 border rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    {effectiveFormDynamicPrice
+                      ? 'Boleh diisi Rp 0 (diisi manual saat transaksi) atau harga acuan awal. Saat harga diubah di POS, pembagian hasil (%) otomatis menyesuaikan.'
+                      : 'Tarif baku yang ditagihkan ke pasien. Fee petugas dipotong dari biaya layanan ini, dan sisanya menjadi bagian / fee fasilitas.'}
+                  </p>
+                </div>
               </div>
 
-              {/* Aturan Penerima Fee & Integrasi Petugas POS (Multi-Penerima + Bagi Hasil) */}
+              {/* Aturan Penerima Fee & Pembagian Hasil Fleksibel (Nominal Rp & Persentase %) */}
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-extrabold text-[11px] uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
                     <UserCheck className="w-3.5 h-3.5 text-sky-600" />
-                    <span>Aturan Penerima Fee &amp; Petugas di POS ({formRecipients.length} Penerima)</span>
+                    <span>Pembagian Hasil Fleksibel (Rp &amp; %) · {formRecipients.length} Penerima</span>
                   </div>
                   <button
                     type="button"
@@ -2529,8 +2772,28 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                       (s, item, i) => (i === rIdx ? s : s + item.unitFee),
                       0
                     );
-                    const remainingAssignableFee = Math.max(0, formPrice - otherRecipientsFee);
-                    const currentUnitFee = previewRecipientBreakdown[rIdx]?.unitFee || 0;
+                    const otherRecipientsPct = formRecipients.reduce((s, item, i) => {
+                      if (i === rIdx || normalizeServiceFeeRole(item.penerima_role) === 'non_petugas') {
+                        return s;
+                      }
+                      if (item.tipe_fee === 'persen') return s + Math.max(0, Number(item.nilai_fee) || 0);
+                      return (
+                        s +
+                        (effectivePreviewPrice > 0
+                          ? (calculateUnitServiceFee(effectivePreviewPrice, item.tipe_fee, item.nilai_fee) /
+                              effectivePreviewPrice) *
+                            100
+                          : 0)
+                      );
+                    }, 0);
+                    const remainingAssignableFee = Math.max(0, effectivePreviewPrice - otherRecipientsFee);
+                    const remainingAssignablePct = Math.max(
+                      0,
+                      Math.round((100 - otherRecipientsPct) * 10) / 10
+                    );
+                    const currentBreakdown = previewRecipientBreakdown[rIdx];
+                    const currentUnitFee = currentBreakdown?.unitFee || 0;
+                    const currentEffPct = currentBreakdown?.effectivePct || 0;
 
                     return (
                       <div
@@ -2544,7 +2807,11 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                           <div className="flex items-center gap-2">
                             {!isFacilityOnly && (
                               <span className="text-[10px] font-mono font-bold text-emerald-700">
-                                Fee: Rp {currentUnitFee.toLocaleString('id-ID')}
+                                {rcp.tipe_fee === 'persen'
+                                  ? `${rcp.nilai_fee}% · Rp ${currentUnitFee.toLocaleString('id-ID')}`
+                                  : `Rp ${currentUnitFee.toLocaleString('id-ID')}${
+                                      effectivePreviewPrice > 0 ? ` (${currentEffPct}%)` : ''
+                                    }`}
                               </span>
                             )}
                             {formRecipients.length > 1 && (
@@ -2611,20 +2878,39 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="block font-bold text-slate-700 mb-1">Tipe Fee *</label>
-                            <select
-                              value={rcp.tipe_fee}
-                              disabled={isFacilityOnly}
-                              onChange={(e) =>
-                                handleUpdateRecipientRule(rIdx, {
-                                  tipe_fee: e.target.value as ServiceFeeType
-                                })
-                              }
-                              className="w-full p-2.5 border rounded-xl bg-white font-bold text-slate-800 outline-none focus:ring-2 focus:ring-sky-500 disabled:bg-slate-100"
-                            >
-                              <option value="nominal">Nominal Tetap (Rp)</option>
-                              <option value="persen">Persentase (%) dari Biaya Layanan</option>
-                            </select>
+                            <label className="block font-bold text-slate-700 mb-1">
+                              Format Pembagian Hasil *
+                            </label>
+                            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                              <button
+                                type="button"
+                                disabled={isFacilityOnly}
+                                onClick={() =>
+                                  handleUpdateRecipientRule(rIdx, { tipe_fee: 'nominal' })
+                                }
+                                className={`py-2 px-2.5 rounded-lg text-[11px] font-extrabold transition ${
+                                  rcp.tipe_fee === 'nominal'
+                                    ? 'bg-white text-sky-800 shadow-xs border border-sky-200'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                } ${isFacilityOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                              >
+                                Nominal (Rp)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isFacilityOnly}
+                                onClick={() =>
+                                  handleUpdateRecipientRule(rIdx, { tipe_fee: 'persen' })
+                                }
+                                className={`py-2 px-2.5 rounded-lg text-[11px] font-extrabold transition ${
+                                  rcp.tipe_fee === 'persen'
+                                    ? 'bg-white text-emerald-800 shadow-xs border border-emerald-200'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                } ${isFacilityOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                              >
+                                Persentase (%)
+                              </button>
+                            </div>
                           </div>
 
                           <div>
@@ -2639,15 +2925,15 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                                     handleUpdateRecipientRule(rIdx, {
                                       nilai_fee:
                                         rcp.tipe_fee === 'persen'
-                                          ? formPrice > 0
-                                            ? Math.round((remainingAssignableFee / formPrice) * 100)
-                                            : 100
+                                          ? remainingAssignablePct
                                           : remainingAssignableFee
                                     })
                                   }
                                   className="text-[10px] font-bold text-sky-700 hover:underline cursor-pointer"
                                 >
-                                  Sisa Biaya
+                                  {rcp.tipe_fee === 'persen'
+                                    ? `Sisa (${remainingAssignablePct}%)`
+                                    : 'Sisa Biaya'}
                                 </button>
                               )}
                             </div>
@@ -2661,27 +2947,49 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                                 className="w-full py-2 pr-3 border rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-sky-500 disabled:bg-slate-100"
                               />
                             ) : (
-                              <div className="relative">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={100}
-                                  step={0.5}
-                                  disabled={isFacilityOnly}
-                                  value={isFacilityOnly ? 0 : rcp.nilai_fee}
-                                  onChange={(e) =>
-                                    handleUpdateRecipientRule(rIdx, {
-                                      nilai_fee: Math.max(
-                                        0,
-                                        Math.min(100, Number(e.target.value) || 0)
-                                      )
-                                    })
-                                  }
-                                  className="w-full p-2.5 pr-8 border rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-sky-500 disabled:bg-slate-100"
-                                />
-                                <span className="absolute right-3 top-1/2 -translate-y-1/2 font-mono font-bold text-slate-500">
-                                  %
-                                </span>
+                              <div className="space-y-1.5">
+                                <div className="relative">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step={0.5}
+                                    disabled={isFacilityOnly}
+                                    value={isFacilityOnly ? 0 : rcp.nilai_fee}
+                                    onChange={(e) =>
+                                      handleUpdateRecipientRule(rIdx, {
+                                        nilai_fee: Math.max(
+                                          0,
+                                          Math.min(100, Number(e.target.value) || 0)
+                                        )
+                                      })
+                                    }
+                                    className="w-full p-2 pr-8 border rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-sky-500 disabled:bg-slate-100"
+                                  />
+                                  <span className="absolute right-3 top-1/2 -translate-y-1/2 font-mono font-bold text-slate-500">
+                                    %
+                                  </span>
+                                </div>
+                                {!isFacilityOnly && (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {[100, 80, 70, 60, 50, 40, 30, 20, 10].map((preset) => (
+                                      <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateRecipientRule(rIdx, { nilai_fee: preset })
+                                        }
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition cursor-pointer ${
+                                          rcp.nilai_fee === preset
+                                            ? 'bg-emerald-600 text-white border-emerald-600'
+                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700'
+                                        }`}
+                                      >
+                                        {preset}%
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
@@ -2691,38 +2999,68 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   })}
                 </div>
 
-                {/* Simulasi Bagi Hasil Fasilitas vs Petugas */}
+                {/* Simulasi Bagi Hasil Fasilitas vs Petugas (Support Harga Dinamis) */}
                 <div
-                  className={`p-3 rounded-xl border text-[11px] space-y-1.5 ${
-                    previewFacilityShare < 0
+                  className={`p-3 rounded-xl border text-[11px] space-y-2 ${
+                    previewFacilityShare < 0 || previewTotalPercentConfigured > 100
                       ? 'bg-rose-50 border-rose-300'
                       : 'bg-emerald-50/80 border-emerald-200'
                   }`}
                 >
-                  <div className="font-extrabold uppercase tracking-wider text-[10px] text-slate-700">
-                    Simulasi Bagi Hasil (Per 1 Layanan)
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-extrabold uppercase tracking-wider text-[10px] text-slate-700">
+                      Simulasi Bagi Hasil (Per 1 Layanan)
+                    </div>
+                    {effectiveFormDynamicPrice && formPrice === 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-indigo-800">
+                          Uji Harga POS:
+                        </span>
+                        <div className="w-32">
+                          <RupiahInput
+                            value={simDynamicPrice}
+                            onChangeValue={setSimDynamicPrice}
+                            className="w-full py-1 pr-2 border border-indigo-300 rounded-lg font-mono font-bold text-[11px] bg-white text-right"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center justify-between text-slate-700">
-                    <span>Biaya Layanan (Pasien):</span>
-                    <span className="font-mono font-bold">Rp {formPrice.toLocaleString('id-ID')}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-emerald-800">
-                    <span>Total Fee Semua Petugas ({formRecipients.length} penerima):</span>
-                    <span className="font-mono font-bold">
-                      - Rp {previewTotalStaffFee.toLocaleString('id-ID')}
-                    </span>
-                  </div>
-                  <div
-                    className={`flex items-center justify-between pt-1.5 border-t font-black ${
-                      previewFacilityShare < 0
-                        ? 'border-rose-200 text-rose-700'
-                        : 'border-emerald-200 text-sky-900'
-                    }`}
-                  >
-                    <span>Bagian / Fee Fasilitas:</span>
-                    <span className="font-mono text-sm">
-                      Rp {previewFacilityShare.toLocaleString('id-ID')}
-                    </span>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-slate-700">
+                      <span>
+                        {effectiveFormDynamicPrice && formPrice === 0
+                          ? 'Simulasi Biaya Layanan (POS):'
+                          : 'Biaya Layanan (Pasien):'}
+                      </span>
+                      <span className="font-mono font-bold">
+                        Rp {effectivePreviewPrice.toLocaleString('id-ID')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-emerald-800">
+                      <span>Total Fee Semua Petugas ({formRecipients.length} penerima):</span>
+                      <span className="font-mono font-bold">
+                        - Rp {previewTotalStaffFee.toLocaleString('id-ID')}
+                        {effectivePreviewPrice > 0
+                          ? ` (${Math.round((previewTotalStaffFee / effectivePreviewPrice) * 1000) / 10}%)`
+                          : previewTotalPercentConfigured > 0
+                            ? ` (${previewTotalPercentConfigured}%)`
+                            : ''}
+                      </span>
+                    </div>
+                    <div
+                      className={`flex items-center justify-between pt-1.5 border-t font-black ${
+                        previewFacilityShare < 0 || previewTotalPercentConfigured > 100
+                          ? 'border-rose-200 text-rose-700'
+                          : 'border-emerald-200 text-sky-900'
+                      }`}
+                    >
+                      <span>Bagian / Fee Fasilitas:</span>
+                      <span className="font-mono text-sm">
+                        Rp {previewFacilityShare.toLocaleString('id-ID')} ({previewFacilityPercent}%)
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>

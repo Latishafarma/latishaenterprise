@@ -249,11 +249,53 @@ export const inferDefaultServiceFeeRole = (tariff: {
   return 'Perawat';
 };
 
+export const isFixedAdminTariff = (tariff?: {
+  id?: string;
+  name?: string;
+  category?: string;
+} | null): boolean => {
+  if (!tariff) return false;
+  const id = String(tariff.id || '').trim().toUpperCase();
+  const name = String(tariff.name || '').trim().toLowerCase();
+  const category = String(tariff.category || '').trim().toLowerCase();
+
+  if (id === 'JASA-ADMIN-LOKET') return true;
+  if (
+    category === 'administrasi' ||
+    category === 'jasa layanan & administrasi' ||
+    category === 'jasa layanan dan administrasi'
+  ) {
+    return true;
+  }
+  if (
+    (name.includes('jasa layanan') && name.includes('administrasi')) ||
+    name.includes('biaya administrasi') ||
+    name.includes('administrasi pendaftaran') ||
+    name.includes('administrasi loket')
+  ) {
+    return true;
+  }
+  return false;
+};
+
+export const resolveTariffIsDynamicPrice = (
+  tariff?: Pick<TariffItem, 'id' | 'name' | 'category' | 'is_dynamic_price'> | null
+): boolean => {
+  if (!tariff) return true;
+  if (isFixedAdminTariff(tariff)) return false;
+  if (tariff.is_dynamic_price !== undefined) {
+    return Boolean(tariff.is_dynamic_price);
+  }
+  // Secara default seluruh jasa medis & layanan bersifat harga dinamis, terkecuali Jasa Layanan & Administrasi
+  return true;
+};
+
 export interface ResolvedServiceFeeRecipientRule extends ServiceFeeRecipientRule {
   nominal_fee_preview: number;
 }
 
 export interface ResolvedTariffItem extends TariffItem {
+  is_dynamic_price: boolean;
   penerima_role: ServiceFeeRole;
   wajib_pilih_petugas: boolean;
   tipe_fee: ServiceFeeType;
@@ -262,6 +304,8 @@ export interface ResolvedTariffItem extends TariffItem {
   fee_recipients: ResolvedServiceFeeRecipientRule[];
   total_unit_fee_petugas: number;
   fee_fasilitas_preview: number;
+  total_percent_petugas: number;
+  total_nominal_petugas: number;
 }
 
 export const calculateUnitServiceFee = (
@@ -371,11 +415,23 @@ export const normalizeTariffWithRules = (item: TariffItem): ResolvedTariffItem =
     (sum, r) => sum + (r.penerima_role === 'non_petugas' ? 0 : r.nominal_fee_preview),
     0
   );
+  const totalPercentPetugas = resolvedRecipients.reduce(
+    (sum, r) =>
+      sum + (r.penerima_role !== 'non_petugas' && r.tipe_fee === 'persen' ? r.nilai_fee : 0),
+    0
+  );
+  const totalNominalPetugas = resolvedRecipients.reduce(
+    (sum, r) =>
+      sum + (r.penerima_role !== 'non_petugas' && r.tipe_fee === 'nominal' ? r.nilai_fee : 0),
+    0
+  );
   const feeFasilitasPreview = Math.max(0, price - totalUnitFeePetugas);
+  const isDynamicPrice = resolveTariffIsDynamicPrice(item);
 
   return {
     ...item,
     price,
+    is_dynamic_price: isDynamicPrice,
     penerima_role: primaryRule.penerima_role,
     wajib_pilih_petugas: primaryRule.wajib_pilih_petugas,
     tipe_fee: primaryRule.tipe_fee,
@@ -383,7 +439,9 @@ export const normalizeTariffWithRules = (item: TariffItem): ResolvedTariffItem =
     nominal_fee_preview: totalUnitFeePetugas,
     fee_recipients: resolvedRecipients,
     total_unit_fee_petugas: totalUnitFeePetugas,
-    fee_fasilitas_preview: feeFasilitasPreview
+    fee_fasilitas_preview: feeFasilitasPreview,
+    total_percent_petugas: totalPercentPetugas,
+    total_nominal_petugas: totalNominalPetugas
   };
 };
 
@@ -404,11 +462,29 @@ export const resolveAllTariffsWithRules = (
   ): TariffItem => {
     const ov = overrides[id];
     const resolvedPrice = ov?.price !== undefined ? Number(ov.price) || 0 : defaultPrice;
+    const resolvedName = ov?.name || defaultName;
+    const resolvedCategory = ov?.category || defaultCategory;
+    const defaultDynamic = !isFixedAdminTariff({
+      id,
+      name: resolvedName,
+      category: resolvedCategory
+    });
+    const resolvedDynamic = isFixedAdminTariff({
+      id,
+      name: resolvedName,
+      category: resolvedCategory
+    })
+      ? false
+      : ov?.is_dynamic_price !== undefined
+        ? Boolean(ov.is_dynamic_price)
+        : defaultDynamic;
+
     return {
       id,
-      name: ov?.name || defaultName,
-      category: ov?.category || defaultCategory,
+      name: resolvedName,
+      category: resolvedCategory,
       price: resolvedPrice,
+      is_dynamic_price: resolvedDynamic,
       description: ov?.description ?? defaultDesc,
       isSystem: true,
       penerima_role: ov?.penerima_role ?? defaultRole,

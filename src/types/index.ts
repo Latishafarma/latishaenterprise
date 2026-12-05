@@ -966,6 +966,7 @@ export interface CartItem {
   prescriptionId?: string;
   prescriptionConsumedProducts?: LabConsumedProduct[];
   // Jasa & Fee Petugas Snapshot Fields (POS Multi-Tier & Ledger)
+  is_dynamic_price?: boolean;
   penerima_role?: ServiceFeeRole;
   wajib_pilih_petugas?: boolean;
   tipe_fee?: ServiceFeeType;
@@ -1105,6 +1106,7 @@ export interface TariffItem {
   name: string;
   category: string;
   price: number;
+  is_dynamic_price?: boolean;
   description?: string;
   isSystem?: boolean;
   penerima_role?: ServiceFeeRole;

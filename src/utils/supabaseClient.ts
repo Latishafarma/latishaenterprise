@@ -16043,6 +16043,9 @@ function normalizeTariffItemForSync(item: any, idx = 0): TariffItem {
     name: String(item?.name || 'Layanan Jasa').trim(),
     category: String(item?.category || 'Lainnya').trim(),
     price: Number(item?.price) || 0,
+    ...(item?.is_dynamic_price !== undefined
+      ? { is_dynamic_price: Boolean(item.is_dynamic_price) }
+      : {}),
     description: item?.description ? String(item.description) : '',
     isSystem: Boolean(item?.isSystem),
     ...(role ? { penerima_role: role } : {}),
@@ -16070,6 +16073,9 @@ function normalizeSystemTariffConfigsForSync(
     if (item.category !== undefined) normalized.category = String(item.category || '').trim();
     if (item.description !== undefined) normalized.description = String(item.description || '');
     if (item.price !== undefined) normalized.price = Number(item.price) || 0;
+    if (item.is_dynamic_price !== undefined) {
+      normalized.is_dynamic_price = Boolean(item.is_dynamic_price);
+    }
     const rawRole = String(item.penerima_role || '').trim();
     if (rawRole) {
       normalized.penerima_role = normalizeServiceFeeRole(rawRole);
