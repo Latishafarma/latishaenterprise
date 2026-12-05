@@ -3657,12 +3657,25 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                       med.id,
                       med.name
                     );
+                    const ratio = Math.max(1, Number(med.rasioKonversi) || 1);
+                    const satuanBesarLabel = med.satuanBesar || 'Box';
+                    const satuanKecilLabel = med.satuanKecil || med.unit || 'Pcs';
+                    const hnaBesarVal =
+                      Number(med.hnaBesar) > 0
+                        ? Math.round(Number(med.hnaBesar))
+                        : Number(med.hpp) > 0
+                        ? Math.round((Number(med.hpp) * ratio) / 1.11)
+                        : 0;
+                    const hppBesarVal =
+                      Number(med.hnaBesar) > 0
+                        ? Math.round(Number(med.hnaBesar) * 1.11)
+                        : Math.round((Number(med.hpp) || 0) * ratio);
 
                     return (
                       <div
                         key={med.id}
                         onClick={() => handleAddMedicineToOrder(med)}
-                        className={`p-2.5 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer transition ${
+                        className={`p-2.5 hover:bg-slate-50 flex items-center justify-between gap-3 cursor-pointer transition ${
                           inCurrentForm
                             ? 'bg-emerald-50/40'
                             : otherActivePo
@@ -3670,7 +3683,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                             : ''
                         }`}
                       >
-                        <div>
+                        <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <strong className="text-slate-900">{med.name}</strong>
                             <span className="text-[10px] font-bold text-indigo-800 bg-indigo-50 px-1.5 py-0.2 rounded border border-indigo-200">
@@ -3691,9 +3704,17 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                               </span>
                             )}
                           </div>
-                          <span className="text-[10px] text-slate-400 font-mono">
-                            Stok: {med.stock} {med.unit} · {med.satuanBesar} isi {med.rasioKonversi} {med.satuanKecil}
-                          </span>
+                          <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[10px] font-mono">
+                            <span className="text-slate-500">
+                              Stok: <strong className="text-slate-700">{med.stock} {med.unit}</strong> · {satuanBesarLabel} isi {ratio} {satuanKecilLabel}
+                            </span>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-900 font-bold">
+                              HNA: Rp {hnaBesarVal.toLocaleString('id-ID')}/{satuanBesarLabel}
+                            </span>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
+                              HPP: Rp {hppBesarVal.toLocaleString('id-ID')}/{satuanBesarLabel}
+                            </span>
+                          </div>
                         </div>
                         <span className={`px-2 py-0.5 rounded text-[9px] font-black border shrink-0 ${meta.badgeClass}`}>
                           {meta.code}
