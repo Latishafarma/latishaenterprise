@@ -3240,15 +3240,23 @@ function LatishaMainApp() {
     };
   }, [isDemoActive, showPublicPortal, showMitraPortal]);
 
-  // Two-way Supabase Real-time Integration (STRICTLY DISABLED during Demo Sandbox Mode & Non-APJ After-Hours Lock)
+  // Two-way Supabase Real-time Integration (STRICTLY DISABLED during Demo Sandbox Mode, Idle Login Screen, & Non-APJ After-Hours Lock)
   useEffect(() => {
     if (isDemoActive || isDemoMode()) return;
     if (isOperationalHoursLocked) return;
+
+    const isPortalView = showMitraPortal || showPublicPortal;
+    const isLoginOnlyView = !isLoggedIn && !showStaffRegistration && !isPortalView;
+    if (isLoginOnlyView) {
+      // Halaman Login standby: 0 koneksi Realtime & 0 query Supabase (hemat kuota egress penuh).
+      // Data pegawai & profil fasilitas baru ditarik ke Supabase tepat saat tombol Login ditekan.
+      return;
+    }
+
     const client = getSupabaseClient();
     if (!client) return;
 
-    const isPortalView = showMitraPortal || showPublicPortal;
-    const isLoginOrRegView = (!isLoggedIn || showStaffRegistration) && !isPortalView;
+    const isStaffRegView = showStaffRegistration && !isPortalView;
     const isFullAppView = isLoggedIn && !isPortalView && !showStaffRegistration;
 
     let effectDisposed = false;
@@ -6764,8 +6772,8 @@ function LatishaMainApp() {
       waveTimers.push(tid);
     };
 
-    if (isLoginOrRegView) {
-      // Mode Login / Registrasi Pegawai: hanya sinkronkan profil fasilitas, daftar pegawai & cabang
+    if (isStaffRegView) {
+      // Mode Registrasi Pegawai Mandiri (?view=registrasi-pegawai): hanya sinkronkan profil fasilitas, daftar pegawai & cabang
       startFacilityProfileSync();
       startStaffSync();
       startBranchesSync();
@@ -7029,8 +7037,10 @@ function LatishaMainApp() {
     }
 
     // Fallback cloud sync saat window kembali aktif (cooldown 10 menit; update live sudah ditangani staffChannel Realtime)
+    // Di halaman Login standby (!isLoggedIn && !showStaffRegistration), tidak melakukan fetch sama sekali (0 kuota).
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;
+      if (!isLoggedIn && !showStaffRegistration) return;
       if (shouldBlockNonApjNetworkSync()) return;
       if (Date.now() - lastStaffCloudSyncAtRef.current < 600000) return;
       void refreshStaffFromCloud({ silent: true });
@@ -7049,7 +7059,7 @@ function LatishaMainApp() {
         rbacChannel?.close();
       } catch {}
     };
-  }, [isDemoActive, refreshStaffFromCloud, shouldBlockNonApjNetworkSync]);
+  }, [isDemoActive, isLoggedIn, showStaffRegistration, refreshStaffFromCloud, shouldBlockNonApjNetworkSync]);
 
   // Resolve current logged-in staff account & effective RBAC permissions live from staffList
   const currentStaff: Staff | undefined = useMemo(
@@ -9555,7 +9565,17 @@ function LatishaMainApp() {
     setConsignmentSettlements(loadLocalConsignmentList<ConsignmentSettlementRecord>(CONSIGNMENT_STORAGE_KEYS.SETTLEMENTS));
     setConsignmentReturns(loadLocalConsignmentList<ConsignmentReturnRecord>(CONSIGNMENT_STORAGE_KEYS.RETURNS));
 
-    if (!isDemoActive && !isDemoMode()) {
+    const canSyncConsignmentCloud =
+      !isDemoActive &&
+      !isDemoMode() &&
+      isLoggedIn &&
+      !isOperationalHoursLocked &&
+      !showPublicPortal &&
+      !showMitraPortal &&
+      !showStaffRegistration &&
+      !isMobileMode;
+
+    if (canSyncConsignmentCloud) {
       syncAllConsignmentWithSupabase({
         receipts: loadLocalConsignmentList<ConsignmentReceipt>(CONSIGNMENT_STORAGE_KEYS.RECEIPTS),
         salesLedger: loadLocalConsignmentList<ConsignmentSaleLedgerEntry>(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER),
@@ -9577,7 +9597,15 @@ function LatishaMainApp() {
         })
         .catch((err) => console.warn('Initial consignment Supabase sync error:', err));
     }
-  }, [isDemoActive]);
+  }, [
+    isDemoActive,
+    isLoggedIn,
+    isOperationalHoursLocked,
+    showPublicPortal,
+    showMitraPortal,
+    showStaffRegistration,
+    isMobileMode
+  ]);
 
   const handleSaveConsignmentReceipt = async (receipt: ConsignmentReceipt) => {
     // 1. Update stock FEFO & tag medicine as KONSINYASI (tidak menambah hutang PBF reguler)
