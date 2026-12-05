@@ -93,6 +93,12 @@ import { syncStoredMedicationLabelWithPrescription } from './utils/medicationLab
 import { resolveMedicineUnitFactor } from './utils/unitConversionHelper';
 import { PWAInstallButton, PWA_LAUNCH_MODE_STORAGE_KEY, syncDocumentManifestForMode } from './components/PWAInstallBanner';
 import { SingleTabGuard } from './components/SingleTabGuard';
+import { OperationalHoursLockView } from './components/OperationalHoursLockView';
+import {
+  evaluateOperationalHoursAccess,
+  isWithinNonApjOperationalHours,
+  NON_APJ_ACCESS_WINDOW_LABEL
+} from './utils/operationalHoursGuard';
 
 import {
   Branch,
@@ -3175,9 +3181,70 @@ function LatishaMainApp() {
     };
   }, [isSuperAdminLoggedIn, isDemoActive]);
 
-  // Two-way Supabase Real-time Integration (STRICTLY DISABLED during Demo Sandbox Mode)
+  // Pembatasan Jam Operasional Petugas Non-APJ (07.00 - 20.30 WIB) lintas semua browser/perangkat
+  // + Penghentian otomatis seluruh koneksi Realtime & sinkronisasi Supabase saat sesi non-APJ terkunci
+  const [operationalClockTick, setOperationalClockTick] = useState<number>(() => Date.now());
+
+  const staffForHoursGuard = useMemo(
+    () =>
+      staffList.find((s) => s.id === activeStaffId) ||
+      staffList.find((s) => userName.toLowerCase().includes(s.name.toLowerCase())) ||
+      null,
+    [staffList, activeStaffId, userName]
+  );
+
+  const operationalHoursAccess = useMemo(
+    () =>
+      evaluateOperationalHoursAccess({
+        role: activeRole,
+        roles: staffForHoursGuard
+          ? getStaffActiveRoles(staffForHoursGuard, activeRole)
+          : [activeRole],
+        staff: staffForHoursGuard,
+        isDemo: isDemoActive || isDemoMode(),
+        now: new Date(operationalClockTick)
+      }),
+    [activeRole, staffForHoursGuard, isDemoActive, operationalClockTick]
+  );
+
+  const isOperationalHoursLocked =
+    isLoggedIn &&
+    !showPublicPortal &&
+    !showMitraPortal &&
+    !showStaffRegistration &&
+    operationalHoursAccess.isLocked;
+
+  const isOperationalHoursLockedRef = useRef<boolean>(isOperationalHoursLocked);
+  isOperationalHoursLockedRef.current = isOperationalHoursLocked;
+  const isApjExemptForHoursRef = useRef<boolean>(operationalHoursAccess.isApjExempt);
+  isApjExemptForHoursRef.current = operationalHoursAccess.isApjExempt;
+
+  const shouldBlockNonApjNetworkSync = useCallback((): boolean => {
+    if (isDemoActive || isDemoMode()) return false;
+    if (!isLoggedIn || showPublicPortal || showMitraPortal || showStaffRegistration) return false;
+    if (isOperationalHoursLockedRef.current) return true;
+    if (!isApjExemptForHoursRef.current && !isWithinNonApjOperationalHours()) return true;
+    return false;
+  }, [isDemoActive, isLoggedIn, showPublicPortal, showMitraPortal, showStaffRegistration]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isDemoActive || isDemoMode()) return;
+    if (showPublicPortal || showMitraPortal) return;
+    const refreshClock = () => setOperationalClockTick(Date.now());
+    const intervalId = window.setInterval(refreshClock, 15000);
+    window.addEventListener('focus', refreshClock);
+    document.addEventListener('visibilitychange', refreshClock);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshClock);
+      document.removeEventListener('visibilitychange', refreshClock);
+    };
+  }, [isDemoActive, showPublicPortal, showMitraPortal]);
+
+  // Two-way Supabase Real-time Integration (STRICTLY DISABLED during Demo Sandbox Mode & Non-APJ After-Hours Lock)
   useEffect(() => {
     if (isDemoActive || isDemoMode()) return;
+    if (isOperationalHoursLocked) return;
     const client = getSupabaseClient();
     if (!client) return;
 
@@ -6863,7 +6930,7 @@ function LatishaMainApp() {
         if (feeLedgerChannel) activeClient.removeChannel(feeLedgerChannel);
       }
     };
-  }, [isDemoActive, isLoggedIn, isMobileMode, showMitraPortal, showPublicPortal, showStaffRegistration]);
+  }, [isDemoActive, isLoggedIn, isMobileMode, showMitraPortal, showPublicPortal, showStaffRegistration, isOperationalHoursLocked]);
 
   // Cross-tab instant sync for staffList & rolePermissions (including ?view=registrasi-pegawai in another tab)
   useEffect(() => {
@@ -6965,6 +7032,7 @@ function LatishaMainApp() {
     // Fallback cloud sync saat window kembali aktif (cooldown 10 menit; update live sudah ditangani staffChannel Realtime)
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;
+      if (shouldBlockNonApjNetworkSync()) return;
       if (Date.now() - lastStaffCloudSyncAtRef.current < 600000) return;
       void refreshStaffFromCloud({ silent: true });
     };
@@ -6982,7 +7050,7 @@ function LatishaMainApp() {
         rbacChannel?.close();
       } catch {}
     };
-  }, [isDemoActive, refreshStaffFromCloud]);
+  }, [isDemoActive, refreshStaffFromCloud, shouldBlockNonApjNetworkSync]);
 
   // Resolve current logged-in staff account & effective RBAC permissions live from staffList
   const currentStaff: Staff | undefined = useMemo(
@@ -18434,14 +18502,14 @@ function LatishaMainApp() {
   }, []);
 
   useEffect(() => {
-    if (!isLoggedIn) return;
+    if (!isLoggedIn || isOperationalHoursLocked) return;
     setGlobalAttendanceRecords(loadLocalAttendanceRecords());
     const onAttUpdated = () => setGlobalAttendanceRecords(loadLocalAttendanceRecords());
     window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
 
     // Immediately pull latest attendance records from Supabase on login (non-demo)
     // so check-in/check-out performed on mobile/another device is recognized immediately.
-    if (!isDemoActive && !isDemoMode()) {
+    if (!isDemoActive && !isDemoMode() && !shouldBlockNonApjNetworkSync()) {
       syncAllAttendanceWithSupabase()
         .then((res) => {
           if (res.records) setGlobalAttendanceRecords(res.records);
@@ -18452,7 +18520,7 @@ function LatishaMainApp() {
     return () => {
       window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
     };
-  }, [isLoggedIn, isDemoActive]);
+  }, [isLoggedIn, isDemoActive, isOperationalHoursLocked, shouldBlockNonApjNetworkSync]);
 
   const attendanceGate = useMemo(
     () =>
@@ -18481,9 +18549,10 @@ function LatishaMainApp() {
   // While desktop access is locked by the Attendance Gate, periodically sync from Supabase (60s, delta-synced, visible tab only)
   // so checking in on mobile automatically unlocks desktop without manual refresh.
   useEffect(() => {
-    if (!isLoggedIn || isDemoActive || isDemoMode() || attendanceGate.canAccessDesktop) return;
+    if (!isLoggedIn || isDemoActive || isDemoMode() || isOperationalHoursLocked || attendanceGate.canAccessDesktop) return;
     const interval = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (shouldBlockNonApjNetworkSync()) return;
       syncAllAttendanceWithSupabase()
         .then((res) => {
           if (res.records) setGlobalAttendanceRecords(res.records);
@@ -18491,7 +18560,7 @@ function LatishaMainApp() {
         .catch(() => {});
     }, 60000);
     return () => window.clearInterval(interval);
-  }, [isLoggedIn, isDemoActive, attendanceGate.canAccessDesktop]);
+  }, [isLoggedIn, isDemoActive, isOperationalHoursLocked, attendanceGate.canAccessDesktop, shouldBlockNonApjNetworkSync]);
 
   // Otomatis kunci tampilan paten Mode Mobile saat aplikasi dijalankan di HP atau PWA Latisha Mobile Lite
   useEffect(() => {
@@ -18745,6 +18814,7 @@ function LatishaMainApp() {
       cooldownMs = 15000
     ) => {
       if (typeof window === 'undefined' || isDemoActive || isDemoMode() || !isLoggedIn) return;
+      if (isOperationalHoursLocked || shouldBlockNonApjNetworkSync()) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (!getSupabaseClient()) return;
 
@@ -18763,7 +18833,7 @@ function LatishaMainApp() {
           });
       }
     },
-    [isDemoActive, isLoggedIn]
+    [isDemoActive, isLoggedIn, isOperationalHoursLocked, shouldBlockNonApjNetworkSync]
   );
 
   const getDomainsForActiveTab = useCallback(
@@ -18855,7 +18925,7 @@ function LatishaMainApp() {
 
   // Silently synchronize relevant domain datasets when navigating between features (cooldown 5 menit untuk mencegah Egress berulang)
   useEffect(() => {
-    if (!isLoggedIn || isDemoActive) {
+    if (!isLoggedIn || isDemoActive || isOperationalHoursLocked) {
       lastBootSeedModeRef.current = null;
       return;
     }
@@ -18892,16 +18962,17 @@ function LatishaMainApp() {
     if (!isMobileMode && (activeTab === 'pos-kasir' || activeTab === 'rme-cek-lab' || activeTab === 'rme-dokter')) {
       runSilentDomainSync(['labRecords', 'prescriptions', 'facilityProfiles', 'rme'], 60000);
     }
-  }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
+  }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
 
   // Egress-safe fallback sync for active operational tabs (3 menit; update instan sudah ditangani Supabase Realtime + delta-sync)
   useEffect(() => {
-    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isMobileMode) return;
+    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isOperationalHoursLocked || isMobileMode) return;
     if (activeTab !== 'rme-dokter' && activeTab !== 'fo-antrean' && activeTab !== 'pos-resep' && activeTab !== 'pos-kasir') {
       return;
     }
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
+      if (shouldBlockNonApjNetworkSync()) return;
       if (activeTab === 'rme-dokter' || activeTab === 'fo-antrean') {
         runSilentDomainSync(['facilityProfiles', 'labRecords'], 180000);
       } else if (activeTab === 'pos-kasir' || activeTab === 'pos-resep') {
@@ -18909,17 +18980,19 @@ function LatishaMainApp() {
       }
     }, 180000);
     return () => window.clearInterval(intervalId);
-  }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, runSilentDomainSync]);
+  }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, runSilentDomainSync, shouldBlockNonApjNetworkSync]);
 
   // Silently re-sync active feature data when returning to the browser tab/window (cooldown 10 menit) atau segera saat koneksi internet pulih ('online')
   useEffect(() => {
-    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive) return;
+    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isOperationalHoursLocked) return;
     const handleReturnToApp = () => {
       if (document.visibilityState === 'hidden') return;
+      if (shouldBlockNonApjNetworkSync()) return;
       const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
       runSilentDomainSync(domains, 600000);
     };
     const handleReconnectOnline = () => {
+      if (shouldBlockNonApjNetworkSync()) return;
       const domains: Array<keyof typeof silentDomainSyncHandlersRef.current> = isMobileMode
         ? MOBILE_LITE_SYNC_DOMAINS
         : Array.from(
@@ -18940,7 +19013,7 @@ function LatishaMainApp() {
       window.removeEventListener('online', handleReconnectOnline);
       document.removeEventListener('visibilitychange', handleReturnToApp);
     };
-  }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
+  }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync, shouldBlockNonApjNetworkSync]);
 
   // App Update & Per-Account Version Synchronization States
   const [availableAppVersion, setAvailableAppVersion] = useState<string>(CURRENT_APP_VERSION);
@@ -19370,16 +19443,74 @@ function LatishaMainApp() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  const demoBypass = isDemoActive || isDemoMode();
+
+                  // Fast-path hemat kuota: jika akun non-APJ sudah terdeteksi secara lokal di luar jam operasional (07.00 - 20.30 WIB),
+                  // langsung blokir login tanpa melakukan permintaan jaringan ke Supabase.
+                  if (!demoBypass && !isWithinNonApjOperationalHours()) {
+                    const localMatched = verifyStaffCredentials(loginNameInput, loginIdInput, staffList);
+                    if (localMatched) {
+                      const localRoles = getStaffActiveRoles(localMatched, localMatched.role);
+                      const localHoursCheck = evaluateOperationalHoursAccess({
+                        role: localMatched.role,
+                        roles: localRoles,
+                        staff: localMatched,
+                        isDemo: false
+                      });
+                      if (localHoursCheck.isLocked) {
+                        setLoginErrorMessage(localHoursCheck.lockReason);
+                        return;
+                      }
+                    }
+                  }
+
                   let candidateList = staffList;
                   let latestRolePerms = rolePermissions;
-                  if (!isDemoActive && !isDemoMode()) {
-                    const [refreshedStaff, remoteProfiles] = await Promise.all([
-                      refreshStaffFromCloud({ silent: true }).catch(() => null),
-                      fetchFacilityProfilesFromSupabase().catch(() => null)
-                    ]);
+                  if (!demoBypass) {
+                    const refreshedStaff = await refreshStaffFromCloud({ silent: true }).catch(() => null);
                     if (refreshedStaff && refreshedStaff.length > 0) {
                       candidateList = refreshedStaff;
                     }
+                  }
+                  const matched = verifyStaffCredentials(loginNameInput, loginIdInput, candidateList);
+                  if (!matched) {
+                    setLoginErrorMessage(
+                      'Nama atau ID tidak ditemukan. Pastikan nama petugas (boleh nama saja atau dengan gelar) dan ID pegawai sesuai dengan data yang tersimpan di sistem.'
+                    );
+                    return;
+                  }
+                  if (matched.status === 'Menunggu Validasi') {
+                    setLoginErrorMessage(
+                      `Akun pegawai ${matched.name} (${matched.id}) sedang menunggu validasi oleh APJ / Owner. Anda baru dapat login ke sistem setelah data divalidasi.`
+                    );
+                    return;
+                  }
+                  if (matched.status !== 'Aktif') {
+                    setLoginErrorMessage(
+                      `Akun pegawai ${matched.name} (${matched.id}) saat ini berstatus Non-Aktif. Silakan hubungi APJ / Owner.`
+                    );
+                    return;
+                  }
+
+                  const roles = getStaffActiveRoles(matched, matched.role);
+                  const primaryRole: StaffRole = roles.some((r) => isOwnerAdminRole(r))
+                    ? 'APJ / Owner'
+                    : roles[0];
+
+                  // Enforce aturan jam operasional petugas non-APJ (07.00 - 20.30 WIB) sebelum mengunduh profil fasilitas / membuka sesi ERP
+                  const loginHoursCheck = evaluateOperationalHoursAccess({
+                    role: primaryRole,
+                    roles,
+                    staff: matched,
+                    isDemo: demoBypass
+                  });
+                  if (loginHoursCheck.isLocked) {
+                    setLoginErrorMessage(loginHoursCheck.lockReason);
+                    return;
+                  }
+
+                  if (!demoBypass) {
+                    const remoteProfiles = await fetchFacilityProfilesFromSupabase().catch(() => null);
                     if (remoteProfiles?.data) {
                       const applied = applyRemoteFacilityProfiles(remoteProfiles.data);
                       if (applied.rolePermissions) {
@@ -19411,30 +19542,7 @@ function LatishaMainApp() {
                       }
                     }
                   }
-                  const matched = verifyStaffCredentials(loginNameInput, loginIdInput, candidateList);
-                  if (!matched) {
-                    setLoginErrorMessage(
-                      'Nama atau ID tidak ditemukan. Pastikan nama petugas (boleh nama saja atau dengan gelar) dan ID pegawai sesuai dengan data yang tersimpan di sistem.'
-                    );
-                    return;
-                  }
-                  if (matched.status === 'Menunggu Validasi') {
-                    setLoginErrorMessage(
-                      `Akun pegawai ${matched.name} (${matched.id}) sedang menunggu validasi oleh APJ / Owner. Anda baru dapat login ke sistem setelah data divalidasi.`
-                    );
-                    return;
-                  }
-                  if (matched.status !== 'Aktif') {
-                    setLoginErrorMessage(
-                      `Akun pegawai ${matched.name} (${matched.id}) saat ini berstatus Non-Aktif. Silakan hubungi APJ / Owner.`
-                    );
-                    return;
-                  }
 
-                  const roles = getStaffActiveRoles(matched, matched.role);
-                  const primaryRole: StaffRole = roles.some((r) => isOwnerAdminRole(r))
-                    ? 'APJ / Owner'
-                    : roles[0];
                   const nextPerms = resolveStaffEffectivePermissions(
                     matched,
                     primaryRole,
@@ -19467,6 +19575,22 @@ function LatishaMainApp() {
                     Apotek Latisha Farma
                   </span>
                 </div>
+
+                {/* Operational hours notice outside 07:00 - 20:30 WIB */}
+                {!isDemoActive && !isDemoMode() && !operationalHoursAccess.isWithinHours && (
+                  <div className="p-3 bg-amber-50 border border-amber-300 rounded-2xl text-amber-900 text-xs flex items-start gap-2.5">
+                    <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <strong className="block font-bold">
+                        Di Luar Jam Operasional Non-APJ ({NON_APJ_ACCESS_WINDOW_LABEL})
+                      </strong>
+                      <span className="leading-snug block break-words">
+                        Saat ini pukul {operationalHoursAccess.wibTime.formattedTime}. Login hanya
+                        dibuka untuk akun <strong>APJ / Owner</strong> (24 jam).
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Notification alert if rejected */}
                 {loginErrorMessage && (
@@ -19849,6 +19973,32 @@ function LatishaMainApp() {
           </Suspense>
         )}
       </div>
+    );
+  }
+
+  // Kunci akses otomatis di luar jam operasional (07.00 - 20.30 WIB) untuk seluruh petugas non-APJ
+  // di browser desktop maupun mobile/PWA (menghentikan seluruh mount komponen & trafik Supabase).
+  if (isOperationalHoursLocked) {
+    return (
+      <OperationalHoursLockView
+        access={operationalHoursAccess}
+        pharmacyName={getSavedPharmacyProfile().name || currentBranch.name || 'Apotek Latisha Farma'}
+        userName={userName}
+        activeRole={activeRole}
+        onRecheckTime={() => setOperationalClockTick(Date.now())}
+        onLogout={() => {
+          try {
+            window.sessionStorage.removeItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY);
+          } catch {}
+          setIsLoggedIn(false);
+          setIsMobileMode(detectSmartphoneBrowser());
+          setMobileInitialTab(undefined);
+          setLoginNameInput('');
+          setLoginIdInput('');
+          setLoginErrorMessage('');
+          demoSetItem('latisha_is_logged_in', 'false');
+        }}
+      />
     );
   }
 
