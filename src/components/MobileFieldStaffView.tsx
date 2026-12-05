@@ -446,12 +446,13 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       mobileAttendanceGate.state === 'CHECKED_OUT';
     if (!isRestrictedState) return;
     const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       syncAllAttendanceWithSupabase()
         .then((res) => {
           if (res.records) setMobileAttendanceRecords(res.records);
         })
         .catch(() => {});
-    }, 30000);
+    }, 60000);
     return () => window.clearInterval(interval);
   }, [isEffectiveDemoMobile, mobileAttendanceGate.state]);
 

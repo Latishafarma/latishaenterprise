@@ -3594,7 +3594,7 @@ function LatishaMainApp() {
     const startStaffSync = () => {
       if (effectDisposed || isDemoMode()) return;
       const skipInitialStaffFetch =
-        isBootDomainFresh('staff', 180_000) &&
+        isBootDomainFresh('staff', 900_000) &&
         hasCompletedInitialCloudSync('staff') &&
         staffListRef.current.length > 0 &&
         getPendingDeleteIds('staff').length === 0 &&
@@ -4490,7 +4490,7 @@ function LatishaMainApp() {
       if (effectDisposed || isDemoMode()) return;
       const pendingOps = readPendingScheduleOps();
       const skipInitialScheduleFetch =
-        isBootDomainFresh('schedules', 180_000) &&
+        isBootDomainFresh('schedules', 900_000) &&
         schedulesRef.current.length > 0 &&
         pendingOps.deletes.length === 0 &&
         pendingOps.upserts.length === 0;
@@ -4833,7 +4833,7 @@ function LatishaMainApp() {
     const startPromoDiscountSync = () => {
       if (effectDisposed || isDemoMode()) return;
       const skipInitialPromoFetch =
-        isBootDomainFresh('discounts_promos', 180_000) &&
+        isBootDomainFresh('discounts_promos', 900_000) &&
         hasCompletedInitialCloudSync('discounts_promos') &&
         (salesDiscountsRef.current.length > 0 || promoAdsRef.current.length > 0) &&
         getPendingDeleteIds('discounts_promos').length === 0 &&
@@ -5183,7 +5183,7 @@ function LatishaMainApp() {
     const startMitraSync = () => {
       if (effectDisposed || isDemoMode()) return;
       const skipInitialMitraFetch =
-        isBootDomainFresh('mitra', 180_000) &&
+        isBootDomainFresh('mitra', 900_000) &&
         hasCompletedInitialCloudSync('mitra') &&
         mitraListRef.current.length > 0 &&
         getPendingDeleteIds('mitra').length === 0 &&
@@ -5561,7 +5561,7 @@ function LatishaMainApp() {
       };
 
       const skipInitialBranchFetch =
-        isBootDomainFresh('branches', 180_000) &&
+        isBootDomainFresh('branches', 900_000) &&
         hasCompletedInitialCloudSync('branches') &&
         branchesRef.current.length > 0 &&
         getPendingDeleteIds('branches').length === 0 &&
@@ -6962,10 +6962,10 @@ function LatishaMainApp() {
       } catch {}
     }
 
-    // Fallback cloud sync saat window kembali aktif (cooldown 3 menit; update live sudah ditangani staffChannel Realtime)
+    // Fallback cloud sync saat window kembali aktif (cooldown 10 menit; update live sudah ditangani staffChannel Realtime)
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;
-      if (Date.now() - lastStaffCloudSyncAtRef.current < 180000) return;
+      if (Date.now() - lastStaffCloudSyncAtRef.current < 600000) return;
       void refreshStaffFromCloud({ silent: true });
     };
 
@@ -12997,6 +12997,22 @@ function LatishaMainApp() {
         )
         .then((res) => {
           if (res.success) confirmCloudSync('mitra', [m.id]);
+          if (res.resolvedLicenseFileUrl && res.resolvedLicenseFileUrl !== m.licenseFileUrl) {
+            const storageUrl = res.resolvedLicenseFileUrl;
+            cacheMitraLicenseFile(m.id, {
+              dataUrl: storageUrl,
+              fileName: m.licenseFileName || 'izin-fasilitas',
+              fileType: m.licenseFileType || '',
+              uploadedAt: m.licenseUploadedAt || new Date().toISOString()
+            });
+            setMitraList((prev) => {
+              const next = prev.map((item) =>
+                item.id === m.id ? { ...item, licenseFileUrl: storageUrl } : item
+              );
+              persistMitraListNow(next);
+              return next;
+            });
+          }
         })
         .catch(() => {});
     }
@@ -13032,6 +13048,22 @@ function LatishaMainApp() {
         )
         .then((res) => {
           if (res.success) confirmCloudSync('mitra', [m.id]);
+          if (res.resolvedLicenseFileUrl && res.resolvedLicenseFileUrl !== m.licenseFileUrl) {
+            const storageUrl = res.resolvedLicenseFileUrl;
+            cacheMitraLicenseFile(m.id, {
+              dataUrl: storageUrl,
+              fileName: m.licenseFileName || 'izin-fasilitas',
+              fileType: m.licenseFileType || '',
+              uploadedAt: m.licenseUploadedAt || new Date().toISOString()
+            });
+            setMitraList((prev) => {
+              const next = prev.map((item) =>
+                item.id === m.id ? { ...item, licenseFileUrl: storageUrl } : item
+              );
+              persistMitraListNow(next);
+              return next;
+            });
+          }
         })
         .catch(() => {});
     }
@@ -13057,7 +13089,7 @@ function LatishaMainApp() {
     } catch {}
     if (!isDemoActive && !isDemoMode()) {
       deleteMitraFromServerBridge(cleanId).catch(() => {});
-      deleteMitraFromSupabase(cleanId)
+      deleteMitraFromSupabase(cleanId, found?.licenseFileUrl)
         .then((res) => {
           if (res.success) confirmCloudDeletes('mitra', [cleanId]);
         })
@@ -18446,17 +18478,18 @@ function LatishaMainApp() {
     ]
   );
 
-  // While desktop access is locked by the Attendance Gate, periodically sync from Supabase
+  // While desktop access is locked by the Attendance Gate, periodically sync from Supabase (60s, delta-synced, visible tab only)
   // so checking in on mobile automatically unlocks desktop without manual refresh.
   useEffect(() => {
     if (!isLoggedIn || isDemoActive || isDemoMode() || attendanceGate.canAccessDesktop) return;
     const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       syncAllAttendanceWithSupabase()
         .then((res) => {
           if (res.records) setGlobalAttendanceRecords(res.records);
         })
         .catch(() => {});
-    }, 30000);
+    }, 60000);
     return () => window.clearInterval(interval);
   }, [isLoggedIn, isDemoActive, attendanceGate.canAccessDesktop]);
 
@@ -18820,7 +18853,7 @@ function LatishaMainApp() {
     []
   );
 
-  // Silently synchronize relevant domain datasets when navigating between features (cooldown 3 menit untuk mencegah Egress berulang)
+  // Silently synchronize relevant domain datasets when navigating between features (cooldown 5 menit untuk mencegah Egress berulang)
   useEffect(() => {
     if (!isLoggedIn || isDemoActive) {
       lastBootSeedModeRef.current = null;
@@ -18839,6 +18872,10 @@ function LatishaMainApp() {
             'schedules',
             'patientsFrontOffice',
             'transactions',
+            'rme',
+            'labRecords',
+            'prescriptions',
+            'suppliersAndShifts',
             'promoDiscount',
             'mitra',
             'opnameRecords',
@@ -18851,13 +18888,13 @@ function LatishaMainApp() {
       });
     }
     const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
-    runSilentDomainSync(domains, 180000);
+    runSilentDomainSync(domains, 300000);
     if (!isMobileMode && (activeTab === 'pos-kasir' || activeTab === 'rme-cek-lab' || activeTab === 'rme-dokter')) {
-      runSilentDomainSync(['labRecords', 'prescriptions', 'facilityProfiles', 'rme'], 4000);
+      runSilentDomainSync(['labRecords', 'prescriptions', 'facilityProfiles', 'rme'], 60000);
     }
   }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
 
-  // Lightweight fallback sync for Ruang Periksa Dokter & Antrean Front Office when tab is actively visible (only reads 3-row profil_fasilitas < 2KB)
+  // Egress-safe fallback sync for active operational tabs (3 menit; update instan sudah ditangani Supabase Realtime + delta-sync)
   useEffect(() => {
     if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isMobileMode) return;
     if (activeTab !== 'rme-dokter' && activeTab !== 'fo-antrean' && activeTab !== 'pos-resep' && activeTab !== 'pos-kasir') {
@@ -18866,21 +18903,21 @@ function LatishaMainApp() {
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (activeTab === 'rme-dokter' || activeTab === 'fo-antrean') {
-        runSilentDomainSync(['facilityProfiles', 'labRecords'], 10000);
+        runSilentDomainSync(['facilityProfiles', 'labRecords'], 180000);
       } else if (activeTab === 'pos-kasir' || activeTab === 'pos-resep') {
-        runSilentDomainSync(['labRecords', 'prescriptions'], 12000);
+        runSilentDomainSync(['labRecords', 'prescriptions'], 180000);
       }
-    }, 12000);
+    }, 180000);
     return () => window.clearInterval(intervalId);
   }, [activeTab, isLoggedIn, isDemoActive, isMobileMode, runSilentDomainSync]);
 
-  // Silently re-sync active feature data when returning to the browser tab/window (cooldown 5 menit) atau segera saat koneksi internet pulih ('online')
+  // Silently re-sync active feature data when returning to the browser tab/window (cooldown 10 menit) atau segera saat koneksi internet pulih ('online')
   useEffect(() => {
     if (typeof window === 'undefined' || !isLoggedIn || isDemoActive) return;
     const handleReturnToApp = () => {
       if (document.visibilityState === 'hidden') return;
       const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
-      runSilentDomainSync(domains, 300000);
+      runSilentDomainSync(domains, 600000);
     };
     const handleReconnectOnline = () => {
       const domains: Array<keyof typeof silentDomainSyncHandlersRef.current> = isMobileMode

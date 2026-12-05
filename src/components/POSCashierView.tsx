@@ -1082,13 +1082,19 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     }
   };
 
+  const lastRxModalAutoSyncAtRef = useRef<number>(0);
+
   const handleOpenPrescriptionQueueModal = () => {
     setPendingConfirmLoadRx(null);
     setConfirmDeleteQueueRxId(null);
     setRxQueueSyncNotice(null);
     setShowPrescriptionQueueModal(true);
-    void handleSyncRxQueueFromSupabase(true);
-    triggerSilentLabSync();
+    const now = Date.now();
+    if (now - lastRxModalAutoSyncAtRef.current >= 30000) {
+      lastRxModalAutoSyncAtRef.current = now;
+      void handleSyncRxQueueFromSupabase(true);
+      triggerSilentLabSync();
+    }
   };
 
   const handlePickRxFromQueue = (rx: EPrescription, forceReplace = false) => {

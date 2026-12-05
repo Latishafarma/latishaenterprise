@@ -9,13 +9,23 @@ const MAX_PDF_BYTES = 2.5 * 1024 * 1024; // 2.5 MB
 const MAX_IMAGE_RAW_BYTES = 10 * 1024 * 1024; // 10 MB before canvas compression
 const MITRA_FILE_CACHE_PREFIX = 'latisha_mitra_file_v1_';
 
+export const isRemoteLicenseUrl = (url?: string): boolean => {
+  const clean = String(url || '').trim();
+  return /^https?:\/\//i.test(clean);
+};
+
 export const isPdfLicenseFile = (
   dataUrl?: string,
   fileType?: string,
   fileName?: string
 ): boolean => {
   if (fileType && fileType.toLowerCase().includes('pdf')) return true;
-  if (dataUrl && dataUrl.startsWith('data:application/pdf')) return true;
+  if (dataUrl) {
+    const lowerUrl = dataUrl.toLowerCase();
+    if (lowerUrl.startsWith('data:application/pdf')) return true;
+    const pathOnly = lowerUrl.split('?')[0].split('#')[0];
+    if (pathOnly.endsWith('.pdf')) return true;
+  }
   if (fileName && fileName.toLowerCase().endsWith('.pdf')) return true;
   return false;
 };

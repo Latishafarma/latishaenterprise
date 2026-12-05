@@ -40,7 +40,8 @@ import {
   DEFAULT_MITRA_TABLE,
   getSupabaseConfig,
   setSupabaseConfig,
-  fetchMitraLicenseFileByIdFromSupabase
+  fetchMitraLicenseFileByIdFromSupabase,
+  resetMitraStorageAvailabilityCache
 } from '../utils/supabaseClient';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import {
@@ -665,6 +666,7 @@ export const SetupMitraView: React.FC<SetupMitraViewProps> = ({
     if (!onSyncSupabase) return;
     setIsSyncing(true);
     setSyncToast(null);
+    resetMitraStorageAvailabilityCache();
     try {
       const res = await onSyncSupabase();
       if (res.isDemo) {

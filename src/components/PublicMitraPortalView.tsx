@@ -1595,6 +1595,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       let syncedToCloud = demoActive;
       let savedToBridge = demoActive;
       let syncFailureMsg = '';
+      let finalMitra: Mitra = newMitra;
 
       if (!demoActive) {
         const bridgeRes = await saveMitraToServerBridge(newMitra);
@@ -1604,6 +1605,19 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
           fallbackFileUrl: bridgeRes.fileUrl
         });
         syncedToCloud = Boolean(sbRes.success);
+
+        if (sbRes.resolvedLicenseFileUrl && sbRes.resolvedLicenseFileUrl !== newMitra.licenseFileUrl) {
+          finalMitra = {
+            ...newMitra,
+            licenseFileUrl: sbRes.resolvedLicenseFileUrl
+          };
+          cacheMitraLicenseFile(finalMitra.id, {
+            dataUrl: sbRes.resolvedLicenseFileUrl,
+            fileName: finalMitra.licenseFileName,
+            fileType: finalMitra.licenseFileType as 'application/pdf' | 'image/jpeg',
+            uploadedAt: finalMitra.licenseUploadedAt
+          });
+        }
 
         if (!syncedToCloud && !savedToBridge) {
           syncFailureMsg =
@@ -1622,7 +1636,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
       // 2. Update local state & localStorage (latisha_mitra) setelah terkonfirmasi tersimpan
       setRegisteredMitraList((prev) => {
-        const updated = [newMitra, ...prev.filter((m) => m.id !== newMitra.id)];
+        const updated = [finalMitra, ...prev.filter((m) => m.id !== finalMitra.id)];
         try {
           demoSetItem('latisha_mitra', JSON.stringify(updated));
         } catch {}
@@ -1631,7 +1645,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
       // 3. Notify parent main app state if mounted inside App.tsx (tanpa upload ganda)
       if (onRegisterMitra) {
-        onRegisterMitra(newMitra);
+        onRegisterMitra(finalMitra);
       }
 
       // 4. Broadcast to any open main app tab

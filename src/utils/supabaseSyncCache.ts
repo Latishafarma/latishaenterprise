@@ -34,7 +34,7 @@ interface PersistentDeltaSource {
 const tableCaches = new Map<string, TableDeltaCacheEntry<any>>();
 const persistentSources = new Map<string, PersistentDeltaSource>();
 
-const FULL_RECONCILE_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const FULL_RECONCILE_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours (manual sync still supports forceFull)
 const CURSOR_OVERLAP_MS = 2 * 60 * 1000; // 2-minute safety window for clock skew
 
 const getScopedPrefix = (): string => `${isDemoMode() ? 'demo_' : 'prod_'}latisha_`;

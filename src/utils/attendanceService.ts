@@ -10,6 +10,14 @@ import {
 } from '../types';
 import { demoGetItem, demoSetItem, isDemoMode } from './demoSandbox';
 import { getSupabaseClient, getSupabaseConfig } from './supabaseClient';
+import {
+  registerPersistentDeltaSource,
+  getDeltaSyncState,
+  commitFullTableSnapshot,
+  mergeDeltaTableRows,
+  upsertCachedTableItem,
+  deleteCachedTableIds
+} from './supabaseSyncCache';
 
 export const ATTENDANCE_STORAGE_KEY = 'latisha_staff_attendance';
 export const ATTENDANCE_PENDING_OPS_KEY = 'latisha_staff_attendance_pending_ops';
@@ -575,6 +583,7 @@ export const syncAttendanceRecordToSupabase = async (
       if (needsTableSetup) missingAttendanceTables.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    upsertCachedTableItem<StaffAttendanceRecord>(tableName, rec.id, rec);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -604,6 +613,7 @@ export const deleteAttendanceRecordFromSupabase = async (
       if (needsTableSetup) missingAttendanceTables.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    deleteCachedTableIds(tableName, [id]);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -612,6 +622,7 @@ export const deleteAttendanceRecordFromSupabase = async (
 
 export const syncAllAttendanceWithSupabase = async (options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
 }): Promise<{
   success: boolean;
   records: StaffAttendanceRecord[];
@@ -702,11 +713,119 @@ export const syncAllAttendanceWithSupabase = async (options?: {
     };
   }
 
-  // 3. Pull authoritative snapshot ordered by indexed attendance_date via .range() loop
+  // 3. Pull via incremental delta-sync cursor (rehydrates from localStorage; avoids full-table egress on routine polls)
   try {
+    registerPersistentDeltaSource<StaffAttendanceRecord>(
+      tableName,
+      ATTENDANCE_STORAGE_KEY,
+      (r) => String(r?.id || '').trim()
+    );
+
     const chunkSize = 1000;
+    const pendingDeleteSet = new Set(remainingDeletes);
+    const pendingUpsertSet = new Set(remainingUpserts);
+
+    const deltaState = getDeltaSyncState<StaffAttendanceRecord>(tableName, {
+      forceFull: options?.forceFull
+    });
+
+    if (deltaState.canUseDelta && deltaState.sinceIso) {
+      let deltaFailed = false;
+      const deltaRawRows: Record<string, any>[] = [];
+      const deltaMapped: StaffAttendanceRecord[] = [];
+      let offset = 0;
+
+      while (offset < 20000) {
+        const { data, error } = await client
+          .from(tableName)
+          .select('*')
+          .gte(deltaState.cursorColumn, deltaState.sinceIso)
+          .order(deltaState.cursorColumn, { ascending: false })
+          .range(offset, offset + chunkSize - 1);
+
+        if (error) {
+          deltaFailed = true;
+          break;
+        }
+        const rows = data || [];
+        for (const r of rows) {
+          deltaRawRows.push(r);
+          const mapped = supabaseRowToAttendance(r);
+          if (mapped.id) deltaMapped.push(mapped);
+        }
+        if (rows.length < chunkSize) break;
+        offset += rows.length;
+      }
+
+      if (!deltaFailed) {
+        let merged = mergeDeltaTableRows<StaffAttendanceRecord>(
+          tableName,
+          deltaMapped,
+          (r) => r.id,
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+
+        // Zero-egress HEAD count reconciliation only when cloud count dropped below cached length
+        try {
+          const { count: remoteCount, error: countErr } = await client
+            .from(tableName)
+            .select('id', { count: 'exact', head: true });
+          if (!countErr && typeof remoteCount === 'number' && remoteCount < merged.length) {
+            const remoteIdSet = new Set<string>();
+            let idOffset = 0;
+            let idFetchOk = true;
+            while (idOffset < 20000) {
+              const { data: idRows, error: idErr } = await client
+                .from(tableName)
+                .select('id')
+                .range(idOffset, idOffset + chunkSize - 1);
+              if (idErr) {
+                idFetchOk = false;
+                break;
+              }
+              const batch = idRows || [];
+              for (const row of batch) {
+                const rid = String((row as any)?.id || '').trim();
+                if (rid) remoteIdSet.add(rid);
+              }
+              if (batch.length < chunkSize) break;
+              idOffset += batch.length;
+            }
+            if (idFetchOk) {
+              const removedIds = merged
+                .map((r) => r.id)
+                .filter((rid) => rid && !remoteIdSet.has(rid) && !pendingUpsertSet.has(rid));
+              if (removedIds.length > 0) {
+                deleteCachedTableIds(tableName, removedIds);
+                const removedSet = new Set(removedIds);
+                merged = merged.filter((r) => !removedSet.has(r.id));
+              }
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+
+        const mergedMap = new Map<string, StaffAttendanceRecord>();
+        for (const rec of merged) {
+          if (!pendingDeleteSet.has(rec.id)) mergedMap.set(rec.id, rec);
+        }
+        for (const upId of pendingUpsertSet) {
+          const localItem = localById.get(upId);
+          if (localItem && !pendingDeleteSet.has(upId)) {
+            mergedMap.set(upId, localItem);
+          }
+        }
+        const finalList = Array.from(mergedMap.values());
+        saveLocalAttendanceRecords(finalList);
+        return { success: true, records: finalList };
+      }
+    }
+
     let offset = 0;
     const remoteRecords: StaffAttendanceRecord[] = [];
+    const rawRowsAll: Record<string, any>[] = [];
     const seenIds = new Set<string>();
 
     while (offset < 20000) {
@@ -730,6 +849,7 @@ export const syncAllAttendanceWithSupabase = async (options?: {
 
       const rows = data || [];
       for (const r of rows) {
+        rawRowsAll.push(r);
         const mapped = supabaseRowToAttendance(r);
         if (mapped.id && !seenIds.has(mapped.id)) {
           seenIds.add(mapped.id);
@@ -740,8 +860,16 @@ export const syncAllAttendanceWithSupabase = async (options?: {
       offset += rows.length;
     }
 
-    const pendingDeleteSet = new Set(remainingDeletes);
-    const pendingUpsertSet = new Set(remainingUpserts);
+    if (remoteRecords.length > 0) {
+      const preferredCursor = rawRowsAll.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+      commitFullTableSnapshot<StaffAttendanceRecord>(
+        tableName,
+        remoteRecords,
+        (r) => r.id,
+        rawRowsAll,
+        preferredCursor
+      );
+    }
 
     const mergedMap = new Map<string, StaffAttendanceRecord>();
     for (const rec of remoteRecords) {

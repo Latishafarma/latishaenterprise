@@ -456,9 +456,15 @@ export async function isSupabaseTableAvailable(
   const keyId = `${cfg.url.replace(/\/+$/, '')}:::${cfg.key}`;
 
   if (forceRefresh) {
+    missingTablesInSession.delete(cleanTable);
+    const cached = cachedExposedTables.get(keyId);
+    // Hemat Egress: jika tabel sudah terkonfirmasi ada dalam sesi ini, JANGAN hapus cache & unduh ulang
+    // seluruh dokumen OpenAPI schema (/rest/v1/, ~50-150 KB) pada setiap sinkronisasi rutin.
+    if (cached && cached.has(cleanTable)) {
+      return true;
+    }
     cachedExposedTables.delete(keyId);
     pendingSchemaProbes.delete(keyId);
-    missingTablesInSession.delete(cleanTable);
   } else {
     if (missingTablesInSession.has(cleanTable)) return false;
     const cached = cachedExposedTables.get(keyId);
@@ -7475,6 +7481,16 @@ const sanitizeLegacyTenantFacilityText = (value?: string | null): string => {
   return String(value).replace(LEGACY_TENANT_FACILITY_REGEX, 'APOTEK LATISHA FARMA');
 };
 
+const computeFacilityLogoSignature = (logoUrl?: string | null): string => {
+  const raw = String(logoUrl || '').trim();
+  if (!raw) return '';
+  if (raw.length <= 64) return `v1:${raw.length}:${raw}`;
+  return `v1:${raw.length}:${raw.slice(0, 24)}:${raw.slice(-24)}`;
+};
+
+const FACILITY_PROFILE_LIGHT_COLUMNS =
+  'id, nama_apotek, sia, alamat, kota, telepon, email, npwp, nib, catatan_kop, jadwal_operasional, rekening_bank, pharmacy_json, apj_nama, apj_sipa, apj_stra, apj_telepon, apj_jadwal, apj_catatan, apj_json, dpj_nama, dpj_sip, dpj_idi, dpj_spesialisasi, dpj_telepon, dpj_jadwal, dpj_catatan, dpj_json, created_at, updated_at';
+
 export function facilityProfilesToSupabaseRow(bundle: {
   pharmacy: PharmacyProfile;
   apj: APJProfile;
@@ -7488,6 +7504,7 @@ export function facilityProfilesToSupabaseRow(bundle: {
   const nowIso = new Date().toISOString();
   const cleanPharmacyName = sanitizeLegacyTenantFacilityText(pharmacy.name || '');
   const cleanHeaderNote = sanitizeLegacyTenantFacilityText(pharmacy.headerNote || '');
+  const logoSig = computeFacilityLogoSignature(pharmacy.logoUrl);
   const normalizedBanks: PharmacyBankAccount[] = Array.isArray(pharmacy.bankAccounts)
     ? pharmacy.bankAccounts.map((b, idx) => ({
         id: b.id || `BNK-${idx + 1}`,
@@ -7525,7 +7542,8 @@ export function facilityProfilesToSupabaseRow(bundle: {
       operationalOpenTime: pharmacy.operationalOpenTime || '',
       operationalCloseTime: pharmacy.operationalCloseTime || '',
       operationalSchedule: pharmacy.operationalSchedule || '',
-      logoUrl: pharmacy.logoUrl || '',
+      // Hemat Egress: jangan duplikasi Base64 logoUrl di dalam pharmacy_json (cukup di kolom logo_url + tanda tangan ringan _logoSig)
+      _logoSig: logoSig,
       bankAccounts: normalizedBanks,
       ...(typeof pharmacy.latitude === 'number' && Number.isFinite(pharmacy.latitude)
         ? { latitude: pharmacy.latitude }
@@ -7621,9 +7639,10 @@ export function supabaseRowToFacilityProfiles(row: Record<string, any>): Facilit
     parseJsonMaybe<Record<string, string[]>>(pickDefined('role_permissions', 'hak_akses_peran'));
 
   let pharmJson: Partial<PharmacyProfile> | null = rawPharmJson as Partial<PharmacyProfile> | null;
-  if (rawPharmJson && '_rolePermissions' in rawPharmJson) {
+  if (rawPharmJson && ('_rolePermissions' in rawPharmJson || '_logoSig' in rawPharmJson)) {
     const cleanPharm = { ...rawPharmJson };
     delete cleanPharm._rolePermissions;
+    delete cleanPharm._logoSig;
     pharmJson = cleanPharm as Partial<PharmacyProfile>;
   }
 
@@ -7757,10 +7776,24 @@ export async function fetchFacilityProfilesFromSupabase(
   const tableName = facilityProfileTable || DEFAULT_FACILITY_PROFILE_TABLE;
 
   try {
-    // Lightweight timestamp probe (~120 bytes) before downloading full row with Base64 logo/signatures
+    // Read locally cached logo once so we can skip downloading Base64 logo_url when unchanged
+    let localProfileRaw: string | null = null;
+    let localLogoUrl = '';
+    if (typeof window !== 'undefined') {
+      try {
+        localProfileRaw = window.localStorage.getItem('latisha_pharmacy_profile');
+        if (localProfileRaw) {
+          const parsedLocal = JSON.parse(localProfileRaw);
+          if (parsedLocal && typeof parsedLocal.logoUrl === 'string') {
+            localLogoUrl = parsedLocal.logoUrl;
+          }
+        }
+      } catch {}
+    }
+
+    // 1. Lightweight timestamp probe (~120 bytes) before downloading row payload
     const cachedUpdatedAt = getCachedTimestampMeta('facility_profile_updated_at');
-    const hasLocalProfile =
-      typeof window !== 'undefined' && Boolean(window.localStorage.getItem('latisha_pharmacy_profile'));
+    const hasLocalProfile = Boolean(localProfileRaw);
     if (!options?.forceFull && cachedUpdatedAt && hasLocalProfile) {
       const { data: metaRows, error: metaErr } = await client
         .from(tableName)
@@ -7775,25 +7808,41 @@ export async function fetchFacilityProfilesFromSupabase(
       }
     }
 
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({
-          data: null,
-          error: { message: `Timeout mengambil profil fasilitas (${Math.round(timeoutMs / 1000)} detik)` }
-        });
-      }, timeoutMs);
-    });
+    const runSelect = async (columns: string) => {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: null; error: { message: string; code?: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({
+            data: null,
+            error: { message: `Timeout mengambil profil fasilitas (${Math.round(timeoutMs / 1000)} detik)` }
+          });
+        }, timeoutMs);
+      });
 
-    const queryPromise = client
-      .from(tableName)
-      .select('*')
-      .eq('id', DEFAULT_FACILITY_PROFILE_ROW_ID)
-      .limit(1);
-    const result = await Promise.race([queryPromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
+      const queryPromise = client
+        .from(tableName)
+        .select(columns)
+        .eq('id', DEFAULT_FACILITY_PROFILE_ROW_ID)
+        .limit(1);
+      const result = await Promise.race([queryPromise, timeoutPromise]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      return result as { data: any[] | null; error: { message: string; code?: string } | null };
+    };
 
-    const { data, error } = result as { data: any[] | null; error: { message: string; code?: string } | null };
+    // 2. Hemat Egress: tarik kolom ringan TANPA logo_url terlebih dahulu jika bukan forceFull & logo lokal tersedia
+    const localLogoSig = computeFacilityLogoSignature(localLogoUrl);
+    let usedLightSelect = !options?.forceFull && hasLocalProfile;
+    let { data, error } = await runSelect(usedLightSelect ? FACILITY_PROFILE_LIGHT_COLUMNS : '*');
+    if (
+      usedLightSelect &&
+      error &&
+      (error.code === '42703' ||
+        error.code === 'PGRST204' ||
+        String(error.message || '').toLowerCase().includes('column'))
+    ) {
+      usedLightSelect = false;
+      ({ data, error } = await runSelect('*'));
+    }
 
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
@@ -7806,7 +7855,40 @@ export async function fetchFacilityProfilesFromSupabase(
       return { data: null, isEmpty: true };
     }
 
-    const mapped = supabaseRowToFacilityProfiles(rows[0]);
+    const rowObj = { ...(rows[0] || {}) };
+    if (usedLightSelect) {
+      const rawPharm = parseJsonMaybe<Record<string, any>>(rowObj.pharmacy_json);
+      const remoteLogoSig =
+        rawPharm && typeof rawPharm._logoSig === 'string' ? rawPharm._logoSig : undefined;
+      const legacyEmbeddedLogo =
+        rawPharm && typeof rawPharm.logoUrl === 'string' ? rawPharm.logoUrl : undefined;
+
+      if (remoteLogoSig !== undefined) {
+        if (remoteLogoSig === localLogoSig) {
+          // Logo identik dengan cache lokal — 0 byte Base64 diunduh!
+          rowObj.logo_url = localLogoUrl;
+        } else if (remoteLogoSig === '') {
+          rowObj.logo_url = '';
+        } else {
+          // Logo berubah di perangkat lain — unduh hanya kolom logo_url
+          const logoRes = await runSelect('logo_url');
+          if (!logoRes.error && logoRes.data && logoRes.data.length > 0) {
+            rowObj.logo_url = logoRes.data[0]?.logo_url || '';
+          }
+        }
+      } else if (legacyEmbeddedLogo !== undefined) {
+        rowObj.logo_url = legacyEmbeddedLogo;
+      } else if (localLogoUrl) {
+        rowObj.logo_url = localLogoUrl;
+      } else {
+        const logoRes = await runSelect('logo_url');
+        if (!logoRes.error && logoRes.data && logoRes.data.length > 0) {
+          rowObj.logo_url = logoRes.data[0]?.logo_url || '';
+        }
+      }
+    }
+
+    const mapped = supabaseRowToFacilityProfiles(rowObj);
     if (mapped.updatedAt) {
       setCachedTimestampMeta('facility_profile_updated_at', mapped.updatedAt);
     }
@@ -7845,16 +7927,28 @@ export async function syncFacilityProfilesToSupabase(
   const { facilityProfileTable } = getSupabaseConfig();
   const tableName = facilityProfileTable || DEFAULT_FACILITY_PROFILE_TABLE;
 
-  // Fetch-Before-Write Conflict-Free Merge:
-  // Baca kondisi liveQueue, tombstone, dan pengaturan kebijakan POS (allowPosZeroOrNegativeStock) terbaru
-  // di cloud terlebih dulu dengan { forceFull: true } agar penyimpanan antrean/metadata dari komputer lain
-  // TIDAK PERNAH menimpa kebijakan Stok 0/Minus yang sudah diaktifkan oleh APJ / Owner.
+  // Fetch-Before-Write Conflict-Free Merge (SUPER RINGAN):
+  // Hanya tarik kolom pharmacy_json & updated_at (TANPA kolom Base64 logo_url) agar setiap update
+  // antrean pasien hemat >95% Egress sambil tetap menjaga kebijakan Stok 0/Minus & antrean lintas perangkat.
   let mergedBundle = bundle;
   try {
-    const cloudSnap = await fetchFacilityProfilesFromSupabase(Math.min(timeoutMs, 3500), {
-      forceFull: true
+    let preReadTimeout: ReturnType<typeof setTimeout> | undefined;
+    const preReadTimeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+      preReadTimeout = setTimeout(() => resolve({ data: null, error: { message: 'timeout' } }), Math.min(timeoutMs, 3500));
     });
-    const cloudPharm = cloudSnap?.data?.pharmacy;
+    const preReadRes = (await Promise.race([
+      client
+        .from(tableName)
+        .select('pharmacy_json, updated_at')
+        .eq('id', DEFAULT_FACILITY_PROFILE_ROW_ID)
+        .limit(1),
+      preReadTimeoutPromise
+    ])) as { data: any[] | null; error: any };
+    if (preReadTimeout) clearTimeout(preReadTimeout);
+    const cloudPharm =
+      !preReadRes?.error && Array.isArray(preReadRes?.data) && preReadRes.data.length > 0
+        ? parseJsonMaybe<Partial<PharmacyProfile>>(preReadRes.data[0]?.pharmacy_json)
+        : null;
     if (cloudPharm) {
       const mergedQueueState = mergeLiveQueues({
         localQueue: bundle.pharmacy.liveQueue,
@@ -7977,6 +8071,13 @@ export async function syncFacilityProfilesToSupabase(
       if (missingCol) {
         const nextRow = { ...currentRow };
         delete nextRow[missingCol];
+        // Jika skema lama tidak punya kolom logo_url, simpan logoUrl kembali di pharmacy_json agar logo tidak hilang
+        if (missingCol === 'logo_url' && mergedBundle.pharmacy.logoUrl && nextRow.pharmacy_json) {
+          nextRow.pharmacy_json = {
+            ...nextRow.pharmacy_json,
+            logoUrl: mergedBundle.pharmacy.logoUrl
+          };
+        }
         currentRow = nextRow;
         continue;
       }
@@ -8243,7 +8344,9 @@ export function supabaseRowToPrescription(row: Record<string, any>): EPrescripti
   };
 }
 
-export async function fetchPrescriptionsFromSupabase(timeoutMs = 8000): Promise<{
+export async function fetchPrescriptionsFromSupabase(
+  timeoutOrOptions: number | { timeoutMs?: number; forceFull?: boolean } = 8000
+): Promise<{
   data: EPrescription[] | null;
   isEmpty?: boolean;
   needsTableSetup?: boolean;
@@ -8259,8 +8362,98 @@ export async function fetchPrescriptionsFromSupabase(timeoutMs = 8000): Promise<
     return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
   }
 
+  const timeoutMs =
+    typeof timeoutOrOptions === 'number' ? timeoutOrOptions : timeoutOrOptions?.timeoutMs ?? 8000;
+  const forceFull =
+    typeof timeoutOrOptions === 'object' ? Boolean(timeoutOrOptions?.forceFull) : false;
+
   const { prescriptionTable } = getSupabaseConfig();
   const tableName = prescriptionTable || DEFAULT_PRESCRIPTION_TABLE;
+
+  registerPersistentDeltaSource<EPrescription>(tableName, 'latisha_prescriptions', (rx) =>
+    String(rx?.id || '').trim()
+  );
+
+  const deltaState = getDeltaSyncState<EPrescription>(tableName, { forceFull });
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({
+            data: null,
+            error: { message: `Timeout delta-sync dari tabel ${tableName}` }
+          });
+        }, timeoutMs);
+      });
+
+      const deltaQuery = client
+        .from(tableName)
+        .select('*')
+        .gte(deltaState.cursorColumn, deltaState.sinceIso)
+        .order(deltaState.cursorColumn, { ascending: false });
+
+      const result = (await Promise.race([deltaQuery, timeoutPromise])) as {
+        data: any[] | null;
+        error: { message: string; code?: string } | null;
+      };
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+
+      if (!result.error) {
+        const deltaRawRows = result.data || [];
+        const deltaMapped = deltaRawRows
+          .map(supabaseRowToPrescription)
+          .filter((rx) => rx.id && !isDemoPrescriptionId(rx.id));
+        let merged = mergeDeltaTableRows<EPrescription>(
+          tableName,
+          deltaMapped,
+          (rx) => rx.id,
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+
+        const localDeletedSet = getDeletedIdsSet('prescriptions');
+        if (localDeletedSet.size > 0) {
+          const staleIds = merged
+            .map((r) => String(r?.id || '').trim())
+            .filter((cid) => cid && localDeletedSet.has(cid));
+          if (staleIds.length > 0) {
+            deleteCachedTableIds(tableName, staleIds);
+            merged = merged.filter((r) => !localDeletedSet.has(String(r?.id || '').trim()));
+          }
+        }
+
+        // Rekonsiliasi penghapusan lintas perangkat menggunakan HEAD count (0 byte egress baris)
+        try {
+          const { count: remoteCount, error: countErr } = await client
+            .from(tableName)
+            .select('id', { count: 'exact', head: true });
+          if (!countErr && typeof remoteCount === 'number' && remoteCount < merged.length) {
+            const { data: idRows, error: idErr } = await client.from(tableName).select('id');
+            if (!idErr && Array.isArray(idRows)) {
+              const remoteIdSet = new Set(idRows.map((row: any) => String(row?.id || '').trim()).filter(Boolean));
+              const pendingSyncSet = getPendingSyncIdsSet('prescriptions');
+              const removedIds = merged
+                .map((r) => String(r?.id || '').trim())
+                .filter((rid) => rid && !remoteIdSet.has(rid) && !pendingSyncSet.has(rid));
+              if (removedIds.length > 0) {
+                deleteCachedTableIds(tableName, removedIds);
+                removedIds.forEach((rid) => recordRemoteDeletedId('prescriptions', rid));
+                const removedSet = new Set(removedIds);
+                merged = merged.filter((r) => !removedSet.has(String(r?.id || '').trim()));
+              }
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+
+        return { data: merged, isEmpty: merged.length === 0 };
+      }
+    } catch {
+      // Fallback ke full fetch di bawah jika delta query gagal
+    }
+  }
 
   try {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -8291,12 +8484,16 @@ export async function fetchPrescriptionsFromSupabase(timeoutMs = 8000): Promise<
 
     const rows = data || [];
     if (rows.length === 0) {
+      commitFullTableSnapshot<EPrescription>(tableName, [], (rx) => rx.id, [], 'updated_at');
       return { data: [], isEmpty: true };
     }
 
     const mapped = rows
       .map(supabaseRowToPrescription)
       .filter((rx) => rx.id && !isDemoPrescriptionId(rx.id));
+
+    const preferredCursor = rows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+    commitFullTableSnapshot<EPrescription>(tableName, mapped, (rx) => rx.id, rows, preferredCursor);
 
     return { data: mapped };
   } catch (err: any) {
@@ -8357,6 +8554,7 @@ export async function syncPrescriptionToSupabase(
       return { success: false, needsTableSetup, error: error.message };
     }
 
+    upsertCachedTableItem<EPrescription>(tableName, rx.id, rx);
     return { success: true };
   } catch (err: any) {
     console.warn('[Supabase Riwayat Skrining Resep] Upsert exception:', err);
@@ -8416,6 +8614,7 @@ export async function seedPrescriptionsToSupabase(
       return { success: false, count: 0, needsTableSetup, error: error.message };
     }
 
+    valid.forEach((rx) => upsertCachedTableItem<EPrescription>(tableName, rx.id, rx));
     return { success: true, count: rows.length };
   } catch (err: any) {
     console.warn('[Supabase Riwayat Skrining Resep] Seed exception:', err);
@@ -8477,6 +8676,7 @@ export async function deletePrescriptionsFromSupabase(
         return { success: false, needsTableSetup, error: error.message };
       }
     }
+    deleteCachedTableIds(tableName, cleanIds);
     return { success: true };
   } catch (err: any) {
     console.warn('[Supabase Riwayat Skrining Resep] Delete exception:', err);
@@ -8512,11 +8712,21 @@ export function subscribePrescriptionsRealtime(
       .on('postgres_changes', { event: '*', schema: 'public', table }, (p) => {
         if (isDemoMode()) return;
         if (p.eventType === 'INSERT' && p.new) {
-          onInsert(supabaseRowToPrescription(p.new));
+          const mapped = supabaseRowToPrescription(p.new);
+          if (mapped.id && !isDemoPrescriptionId(mapped.id)) {
+            upsertCachedTableItem<EPrescription>(table, mapped.id, mapped);
+          }
+          onInsert(mapped);
         } else if (p.eventType === 'UPDATE' && p.new) {
-          onUpdate(supabaseRowToPrescription(p.new));
+          const mapped = supabaseRowToPrescription(p.new);
+          if (mapped.id && !isDemoPrescriptionId(mapped.id)) {
+            upsertCachedTableItem<EPrescription>(table, mapped.id, mapped);
+          }
+          onUpdate(mapped);
         } else if (p.eventType === 'DELETE' && p.old && (p.old as any).id) {
-          onDelete(String((p.old as any).id));
+          const delId = String((p.old as any).id);
+          deleteCachedTableIds(table, [delId]);
+          onDelete(delId);
         }
       })
       .subscribe();
@@ -9039,6 +9249,152 @@ export async function verifyMitraLoginFromSupabase(
   }
 }
 
+const DEFAULT_MITRA_LICENSE_BUCKET = 'mitra-licenses';
+let mitraStorageBucketUnavailable = false;
+
+const extractMitraStoragePathFromPublicUrl = (url?: string | null): string | null => {
+  const clean = String(url || '').trim();
+  if (!clean) return null;
+  const marker = `/storage/v1/object/public/${DEFAULT_MITRA_LICENSE_BUCKET}/`;
+  const idx = clean.indexOf(marker);
+  if (idx === -1) return null;
+  const rawPath = clean.slice(idx + marker.length).split('?')[0].split('#')[0];
+  try {
+    return decodeURIComponent(rawPath);
+  } catch {
+    return rawPath;
+  }
+};
+
+const convertDataUrlToBinaryBlob = (
+  dataUrl: string,
+  fallbackMime = 'image/jpeg'
+): { blob: Blob; mime: string; ext: string } | null => {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/data:([^;]+)/i);
+    const mime = (mimeMatch?.[1] || fallbackMime || 'image/jpeg').toLowerCase();
+    const binaryStr = typeof window !== 'undefined' ? window.atob(base64) : atob(base64);
+    const len = binaryStr.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+    const ext = mime.includes('pdf')
+      ? 'pdf'
+      : mime.includes('png')
+      ? 'png'
+      : mime.includes('webp')
+      ? 'webp'
+      : 'jpg';
+    return { blob: new Blob([bytes], { type: mime }), mime, ext };
+  } catch {
+    return null;
+  }
+};
+
+export async function uploadMitraLicenseToSupabaseStorage(
+  mitraId: string,
+  dataUrl: string,
+  fileName?: string,
+  fileType?: string
+): Promise<{
+  uploaded: boolean;
+  publicUrl?: string;
+  bucketUnavailable?: boolean;
+  error?: string;
+}> {
+  if (isDemoMode()) return { uploaded: false, error: 'Mode Demo aktif' };
+  const cleanUrl = String(dataUrl || '').trim();
+  if (!cleanUrl) return { uploaded: false };
+  if (/^https?:\/\//i.test(cleanUrl)) {
+    return { uploaded: false, publicUrl: cleanUrl };
+  }
+  if (!cleanUrl.startsWith('data:')) {
+    return { uploaded: false, publicUrl: cleanUrl };
+  }
+  if (mitraStorageBucketUnavailable) {
+    return { uploaded: false, bucketUnavailable: true };
+  }
+
+  const client = getSupabaseClient();
+  if (!client || !client.storage) {
+    return { uploaded: false, error: 'Supabase Storage belum tersedia' };
+  }
+
+  const converted = convertDataUrlToBinaryBlob(
+    cleanUrl,
+    fileType || (String(fileName || '').toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg')
+  );
+  if (!converted) {
+    return { uploaded: false, error: 'Format data file tidak valid' };
+  }
+
+  const safeId = String(mitraId || 'mitra').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const objectPath = `${safeId}/izin-${Date.now()}.${converted.ext}`;
+
+  try {
+    const { error: uploadErr } = await client.storage
+      .from(DEFAULT_MITRA_LICENSE_BUCKET)
+      .upload(objectPath, converted.blob, {
+        contentType: converted.mime,
+        cacheControl: '31536000',
+        upsert: true
+      });
+
+    if (uploadErr) {
+      const msgLower = String(uploadErr.message || '').toLowerCase();
+      const isBucketMissingOrBlocked =
+        msgLower.includes('bucket not found') ||
+        msgLower.includes('not found') ||
+        msgLower.includes('row-level security') ||
+        msgLower.includes('unauthorized') ||
+        msgLower.includes('permission');
+      if (isBucketMissingOrBlocked) {
+        mitraStorageBucketUnavailable = true;
+      }
+      console.warn(
+        `[Supabase Storage ${DEFAULT_MITRA_LICENSE_BUCKET}] Upload fallback ke database:`,
+        uploadErr.message
+      );
+      return { uploaded: false, bucketUnavailable: isBucketMissingOrBlocked, error: uploadErr.message };
+    }
+
+    const { data: pubData } = client.storage
+      .from(DEFAULT_MITRA_LICENSE_BUCKET)
+      .getPublicUrl(objectPath);
+
+    if (pubData?.publicUrl) {
+      return { uploaded: true, publicUrl: pubData.publicUrl };
+    }
+    return { uploaded: false, error: 'URL publik Supabase Storage tidak ditemukan' };
+  } catch (err: any) {
+    return { uploaded: false, error: err?.message || String(err) };
+  }
+}
+
+export async function deleteMitraLicenseFromSupabaseStorage(
+  licenseFileUrl?: string | null
+): Promise<void> {
+  if (isDemoMode() || !licenseFileUrl) return;
+  const objectPath = extractMitraStoragePathFromPublicUrl(licenseFileUrl);
+  if (!objectPath) return;
+  const client = getSupabaseClient();
+  if (!client || !client.storage) return;
+  try {
+    await client.storage.from(DEFAULT_MITRA_LICENSE_BUCKET).remove([objectPath]);
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+export function resetMitraStorageAvailabilityCache(): void {
+  mitraStorageBucketUnavailable = false;
+}
+
 export async function syncMitraToSupabase(
   mitra: Mitra,
   timeoutMs = 25000,
@@ -9048,6 +9404,8 @@ export async function syncMitraToSupabase(
   needsTableSetup?: boolean;
   usedLegacyFallback?: boolean;
   usedMetadataOnlyFallback?: boolean;
+  usedStorageBucket?: boolean;
+  resolvedLicenseFileUrl?: string;
   isDemo?: boolean;
   error?: string;
 }> {
@@ -9064,12 +9422,38 @@ export async function syncMitraToSupabase(
     return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
   }
 
+  // Hemat Database & Realtime Egress >99%: jika file izin masih Base64 (data:...),
+  // unggah dulu ke Supabase Storage bucket `mitra-licenses` agar tabel PostgreSQL hanya menyimpan URL ringan (~90 byte).
+  let effectiveMitra = mitra;
+  let usedStorageBucket = false;
+  let resolvedLicenseFileUrl = mitra.licenseFileUrl;
+
+  if (mitra.licenseFileUrl && mitra.licenseFileUrl.startsWith('data:')) {
+    const storageRes = await uploadMitraLicenseToSupabaseStorage(
+      mitra.id,
+      mitra.licenseFileUrl,
+      mitra.licenseFileName,
+      mitra.licenseFileType
+    );
+    if (storageRes.uploaded && storageRes.publicUrl) {
+      usedStorageBucket = true;
+      resolvedLicenseFileUrl = storageRes.publicUrl;
+      effectiveMitra = {
+        ...mitra,
+        licenseFileUrl: storageRes.publicUrl
+      };
+    }
+  }
+
   const { mitraTable } = getSupabaseConfig();
   const tableName = mitraTable || DEFAULT_MITRA_TABLE;
-  const fullRow = mitraToSupabaseRow(mitra);
+  const fullRow = mitraToSupabaseRow(effectiveMitra);
   const fallbackFileUrl =
+    (usedStorageBucket && resolvedLicenseFileUrl ? resolvedLicenseFileUrl : undefined) ||
     options?.fallbackFileUrl ||
-    (mitra.licenseFileUrl ? `/api/mitra-registrations/${encodeURIComponent(mitra.id)}/file` : undefined);
+    (effectiveMitra.licenseFileUrl
+      ? `/api/mitra-registrations/${encodeURIComponent(effectiveMitra.id)}/file`
+      : undefined);
 
   const runUpsertWithTimeout = async (
     payloadRow: Record<string, any>,
@@ -9098,7 +9482,7 @@ export async function syncMitraToSupabase(
     if (!mitraTableUsesLegacySchema) {
       const res1 = await runUpsertWithTimeout(fullRow, timeoutMs);
       if (!res1.error) {
-        return { success: true };
+        return { success: true, usedStorageBucket, resolvedLicenseFileUrl };
       }
       lastError = res1.error;
       if (isMitraMissingExtendedColumnError(res1.error)) {
@@ -9106,11 +9490,11 @@ export async function syncMitraToSupabase(
       }
     }
 
-    // Tier 2: Legacy columns + inline MITRA_META (auto-uses fallbackFileUrl if file > 900KB base64)
+    // Tier 2: Legacy columns + inline MITRA_META (auto-uses Storage URL / fallbackFileUrl if file > 900KB base64)
     const legacyRow = stripMitraLicenseFileColumns(fullRow, { fallbackFileUrl });
     const res2 = await runUpsertWithTimeout(legacyRow, timeoutMs);
     if (!res2.error) {
-      return { success: true, usedLegacyFallback: true };
+      return { success: true, usedLegacyFallback: true, usedStorageBucket, resolvedLicenseFileUrl };
     }
     lastError = res2.error;
 
@@ -9121,7 +9505,13 @@ export async function syncMitraToSupabase(
     });
     const res3 = await runUpsertWithTimeout(compactRow, 15000);
     if (!res3.error) {
-      return { success: true, usedLegacyFallback: true, usedMetadataOnlyFallback: true };
+      return {
+        success: true,
+        usedLegacyFallback: true,
+        usedMetadataOnlyFallback: true,
+        usedStorageBucket,
+        resolvedLicenseFileUrl
+      };
     }
     lastError = res3.error;
 
@@ -9160,7 +9550,25 @@ export async function seedMitraToSupabase(
 
   const { mitraTable } = getSupabaseConfig();
   const tableName = mitraTable || DEFAULT_MITRA_TABLE;
-  const fullRows = valid.map(mitraToSupabaseRow);
+
+  // Otomatis pindahkan file Base64 ke Supabase Storage jika bucket `mitra-licenses` tersedia
+  const preparedMitra: Mitra[] = [];
+  for (const m of valid) {
+    if (m.licenseFileUrl && m.licenseFileUrl.startsWith('data:') && !mitraStorageBucketUnavailable) {
+      const up = await uploadMitraLicenseToSupabaseStorage(
+        m.id,
+        m.licenseFileUrl,
+        m.licenseFileName,
+        m.licenseFileType
+      );
+      if (up.uploaded && up.publicUrl) {
+        preparedMitra.push({ ...m, licenseFileUrl: up.publicUrl });
+        continue;
+      }
+    }
+    preparedMitra.push(m);
+  }
+  const fullRows = preparedMitra.map(mitraToSupabaseRow);
 
   const runBatchWithTimeout = async (
     batchRows: Record<string, any>[]
@@ -9228,7 +9636,10 @@ export async function seedMitraToSupabase(
   }
 }
 
-export async function deleteMitraFromSupabase(id: string): Promise<{
+export async function deleteMitraFromSupabase(
+  id: string,
+  existingLicenseFileUrl?: string
+): Promise<{
   success: boolean;
   needsTableSetup?: boolean;
   isDemo?: boolean;
@@ -9247,10 +9658,30 @@ export async function deleteMitraFromSupabase(id: string): Promise<{
   const tableName = mitraTable || DEFAULT_MITRA_TABLE;
 
   try {
+    let storageUrlToCleanup = existingLicenseFileUrl;
+    if (!storageUrlToCleanup) {
+      try {
+        const { data: metaRow } = await client
+          .from(tableName)
+          .select('license_file_url')
+          .eq('id', id)
+          .maybeSingle();
+        if (metaRow && typeof metaRow.license_file_url === 'string') {
+          storageUrlToCleanup = metaRow.license_file_url;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
     const { error } = await client.from(tableName).delete().eq('id', id);
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       return { success: false, needsTableSetup, error: error.message };
+    }
+
+    if (storageUrlToCleanup) {
+      void deleteMitraLicenseFromSupabaseStorage(storageUrlToCleanup);
     }
     return { success: true };
   } catch (err: any) {
@@ -9357,6 +9788,60 @@ BEGIN
 END $$;
 
 ${buildMultiTenantRlsSqlBlock('mitra')}
+
+-- =========================================================================
+-- SUPABASE STORAGE BUCKET HEMAT KUOTA (mitra-licenses)
+-- Menyimpan berkas izin Mitra (PDF/JPG/PNG) di Storage (kuota gratis 1 GB)
+-- sehingga tabel database & broadcast Realtime hanya mengirim URL ~90 byte
+-- (menghemat >99% kapasitas Database & Egress Realtime).
+-- =========================================================================
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'mitra-licenses',
+  'mitra-licenses',
+  true,
+  3145728,
+  ARRAY['application/pdf', 'image/jpeg', 'image/png', 'image/webp']
+)
+ON CONFLICT (id) DO UPDATE SET
+  public = EXCLUDED.public,
+  file_size_limit = EXCLUDED.file_size_limit,
+  allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'mitra_licenses_public_read'
+  ) THEN
+    CREATE POLICY "mitra_licenses_public_read" ON storage.objects
+      FOR SELECT USING (bucket_id = 'mitra-licenses');
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'mitra_licenses_public_insert'
+  ) THEN
+    CREATE POLICY "mitra_licenses_public_insert" ON storage.objects
+      FOR INSERT WITH CHECK (bucket_id = 'mitra-licenses');
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'mitra_licenses_public_update'
+  ) THEN
+    CREATE POLICY "mitra_licenses_public_update" ON storage.objects
+      FOR UPDATE USING (bucket_id = 'mitra-licenses') WITH CHECK (bucket_id = 'mitra-licenses');
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'mitra_licenses_public_delete'
+  ) THEN
+    CREATE POLICY "mitra_licenses_public_delete" ON storage.objects
+      FOR DELETE USING (bucket_id = 'mitra-licenses');
+  END IF;
+END $$;
 `;
 
 // =========================================================================
@@ -11096,6 +11581,7 @@ export function supabaseRowToLabRecord(row: Record<string, any>): LabTestRecord 
 
 export async function fetchLabRecordsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
 }): Promise<{
   data: LabTestRecord[] | null;
@@ -11122,6 +11608,92 @@ export async function fetchLabRecordsFromSupabase(options?: {
   }
 
   const timeoutMs = options?.timeoutMs ?? 8000;
+
+  registerPersistentDeltaSource<LabTestRecord>(tableName, 'latisha_lab_records', (r) =>
+    String(r?.id || '').trim()
+  );
+
+  const deltaState = getDeltaSyncState<LabTestRecord>(tableName, { forceFull: options?.forceFull });
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({
+            data: null,
+            error: { message: `Timeout delta-sync dari tabel ${tableName}` }
+          });
+        }, timeoutMs);
+      });
+
+      const deltaQuery = client
+        .from(tableName)
+        .select('*')
+        .gte(deltaState.cursorColumn, deltaState.sinceIso)
+        .order(deltaState.cursorColumn, { ascending: false });
+
+      const result = (await Promise.race([deltaQuery, timeoutPromise])) as {
+        data: any[] | null;
+        error: { message: string; code?: string } | null;
+      };
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+
+      if (!result.error) {
+        const deltaRawRows = result.data || [];
+        const deltaMapped = deltaRawRows
+          .map(supabaseRowToLabRecord)
+          .filter((r) => Boolean(r.id) && !isDemoLabRecordId(r.id));
+        let merged = mergeDeltaTableRows<LabTestRecord>(
+          tableName,
+          deltaMapped,
+          (r) => r.id,
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+
+        const localDeletedSet = getDeletedIdsSet('lab_records');
+        if (localDeletedSet.size > 0) {
+          const staleIds = merged
+            .map((r) => String(r?.id || '').trim())
+            .filter((cid) => cid && localDeletedSet.has(cid));
+          if (staleIds.length > 0) {
+            deleteCachedTableIds(tableName, staleIds);
+            merged = merged.filter((r) => !localDeletedSet.has(String(r?.id || '').trim()));
+          }
+        }
+
+        // Zero-egress HEAD count reconciliation for cross-device deletions
+        try {
+          const { count: remoteCount, error: countErr } = await client
+            .from(tableName)
+            .select('id', { count: 'exact', head: true });
+          if (!countErr && typeof remoteCount === 'number' && remoteCount < merged.length) {
+            const { data: idRows, error: idErr } = await client.from(tableName).select('id');
+            if (!idErr && Array.isArray(idRows)) {
+              const remoteIdSet = new Set(idRows.map((row: any) => String(row?.id || '').trim()).filter(Boolean));
+              const pendingSyncSet = getPendingSyncIdsSet('lab_records');
+              const removedIds = merged
+                .map((r) => String(r?.id || '').trim())
+                .filter((rid) => rid && !remoteIdSet.has(rid) && !pendingSyncSet.has(rid));
+              if (removedIds.length > 0) {
+                deleteCachedTableIds(tableName, removedIds);
+                removedIds.forEach((rid) => recordRemoteDeletedId('lab_records', rid));
+                const removedSet = new Set(removedIds);
+                merged = merged.filter((r) => !removedSet.has(String(r?.id || '').trim()));
+              }
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+
+        return { data: merged, isEmpty: merged.length === 0 };
+      }
+    } catch {
+      // Fallback ke full fetch di bawah
+    }
+  }
+
   try {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
@@ -11153,7 +11725,8 @@ export async function fetchLabRecordsFromSupabase(options?: {
       return { data: null, needsTableSetup, error: error.message };
     }
 
-    const mapped = (data || [])
+    const rawRows = data || [];
+    const mapped = rawRows
       .map(supabaseRowToLabRecord)
       .filter((r) => !isDemoLabRecordId(r.id));
 
@@ -11174,6 +11747,8 @@ export async function fetchLabRecordsFromSupabase(options?: {
                 `[Supabase Auto-Rescue] Berhasil menyelamatkan ${rescuedLab.length} dokumen Cek Lab dari proyek lama, menyalin ke proyek baru...`
               );
               void seedLabRecordsToSupabase(rescuedLab).catch(() => {});
+              const preferredLegacyCursor = legacyRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+              commitFullTableSnapshot<LabTestRecord>(tableName, rescuedLab, (r) => r.id, legacyRows, preferredLegacyCursor);
               return { data: rescuedLab };
             }
           }
@@ -11181,8 +11756,12 @@ export async function fetchLabRecordsFromSupabase(options?: {
           console.warn('[Supabase Auto-Rescue] Gagal mengambil Cek Lab dari proyek lama:', rescueErr);
         }
       }
+      commitFullTableSnapshot<LabTestRecord>(tableName, [], (r) => r.id, [], 'created_at');
       return { data: [], isEmpty: true };
     }
+
+    const preferredCursor = rawRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+    commitFullTableSnapshot<LabTestRecord>(tableName, mapped, (r) => r.id, rawRows, preferredCursor);
     return { data: mapped };
   } catch (err: any) {
     return { data: null, error: err?.message || String(err) };
@@ -11243,6 +11822,7 @@ export async function syncLabRecordToSupabase(
       return { success: false, needsTableSetup, error: error.message };
     }
 
+    upsertCachedTableItem<LabTestRecord>(tableName, rec.id, rec);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -11298,6 +11878,7 @@ export async function seedLabRecordsToSupabase(
       return { success: false, count: 0, needsTableSetup, error: error.message };
     }
 
+    valid.forEach((rec) => upsertCachedTableItem<LabTestRecord>(tableName, rec.id, rec));
     return { success: true, count: rows.length };
   } catch (err: any) {
     return { success: false, count: 0, error: err?.message || String(err) };
@@ -11361,6 +11942,7 @@ export async function deleteLabRecordsFromSupabase(
         };
       }
     }
+    deleteCachedTableIds(tableName, validIds);
     return { success: true, deletedCount: validIds.length };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -11405,17 +11987,27 @@ export function subscribeLabRecordsRealtime(
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table }, (p) => {
         if (p.new) {
           const mapped = supabaseRowToLabRecord(p.new);
-          if (!isDemoLabRecordId(mapped.id)) onInsert(mapped);
+          if (!isDemoLabRecordId(mapped.id)) {
+            upsertCachedTableItem<LabTestRecord>(table, mapped.id, mapped);
+            onInsert(mapped);
+          }
         }
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table }, (p) => {
         if (p.new) {
           const mapped = supabaseRowToLabRecord(p.new);
-          if (!isDemoLabRecordId(mapped.id)) onUpdate(mapped);
+          if (!isDemoLabRecordId(mapped.id)) {
+            upsertCachedTableItem<LabTestRecord>(table, mapped.id, mapped);
+            onUpdate(mapped);
+          }
         }
       })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table }, (p) => {
-        if (p.old && p.old.id) onDelete(String(p.old.id));
+        if (p.old && p.old.id) {
+          const delId = String(p.old.id);
+          deleteCachedTableIds(table, [delId]);
+          onDelete(delId);
+        }
       })
       .subscribe();
 
