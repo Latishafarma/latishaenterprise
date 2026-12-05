@@ -157,9 +157,7 @@ export const evaluateOperationalHoursAccess = (params: {
   });
   const allowed = Boolean(params.isDemo) || isApjExempt || isWithinHours;
 
-  const lockReason = allowed
-    ? ''
-    : `Akses petugas non-APJ dibatasi pada jam operasional ${NON_APJ_ACCESS_WINDOW_LABEL} (saat ini ${wibTime.formattedTime}). Silakan akses kembali mulai pukul ${NON_APJ_NEXT_OPEN_LABEL} atau masuk menggunakan akun APJ / Owner.`;
+  const lockReason = allowed ? '' : 'PEMBATASAN AKSES';
 
   return {
     allowed,

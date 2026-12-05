@@ -96,8 +96,7 @@ import { SingleTabGuard } from './components/SingleTabGuard';
 import { OperationalHoursLockView } from './components/OperationalHoursLockView';
 import {
   evaluateOperationalHoursAccess,
-  isWithinNonApjOperationalHours,
-  NON_APJ_ACCESS_WINDOW_LABEL
+  isWithinNonApjOperationalHours
 } from './utils/operationalHoursGuard';
 
 import {
@@ -19575,22 +19574,6 @@ function LatishaMainApp() {
                     Apotek Latisha Farma
                   </span>
                 </div>
-
-                {/* Operational hours notice outside 07:00 - 20:30 WIB */}
-                {!isDemoActive && !isDemoMode() && !operationalHoursAccess.isWithinHours && (
-                  <div className="p-3 bg-amber-50 border border-amber-300 rounded-2xl text-amber-900 text-xs flex items-start gap-2.5">
-                    <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <strong className="block font-bold">
-                        Di Luar Jam Operasional Non-APJ ({NON_APJ_ACCESS_WINDOW_LABEL})
-                      </strong>
-                      <span className="leading-snug block break-words">
-                        Saat ini pukul {operationalHoursAccess.wibTime.formattedTime}. Login hanya
-                        dibuka untuk akun <strong>APJ / Owner</strong> (24 jam).
-                      </span>
-                    </div>
-                  </div>
-                )}
 
                 {/* Notification alert if rejected */}
                 {loginErrorMessage && (
