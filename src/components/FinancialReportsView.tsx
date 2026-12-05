@@ -1622,21 +1622,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 </span>
               </div>
 
-              {accountingPeriodSummary.otherExpensesByCategory.length === 0 ? (
-                <div className="flex justify-between text-slate-500 pl-4 italic">
-                  <span>- Belum ada catatan biaya operasional apotek pada periode ini</span>
-                  <span>Rp 0</span>
-                </div>
-              ) : (
-                accountingPeriodSummary.otherExpensesByCategory.map((cat) => (
-                  <div key={cat.category} className="flex justify-between text-slate-700 pl-4">
-                    <span>- {cat.category} ({cat.count} Transaksi)</span>
-                    <span className="text-rose-700 font-bold">(Rp {cat.total.toLocaleString('id-ID')})</span>
-                  </div>
-                ))
-              )}
-
-              <div className="flex justify-between font-black text-orange-950 pt-2 border-t border-orange-200 pl-4">
+              <div className="flex justify-between font-black text-orange-950 pl-4">
                 <span>TOTAL BEBAN OPERASIONAL APOTEK ({accountingPeriodSummary.otherExpenses.length} Catatan)</span>
                 <span>
                   {totalOtherExpenses > 0 ? `-Rp ${totalOtherExpenses.toLocaleString('id-ID')}` : 'Rp 0'}

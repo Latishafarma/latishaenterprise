@@ -4147,22 +4147,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const otherExpensesPrint = localAccEntriesPrint.filter((e) => e.entryType === 'BIAYA_LAIN');
     const manualNonModalPrint = localAccEntriesPrint.filter((e) => e.entryType === 'PENDAPATAN_NON_MODAL');
 
-    const otherExpenseCatMapPrint = new Map<string, { category: string; count: number; total: number }>();
-    let totalOtherExpensesPrint = 0;
-    otherExpensesPrint.forEach((e) => {
-      const amt = Math.max(0, Number(e.amount) || 0);
-      totalOtherExpensesPrint += amt;
-      const cat = (e.category || 'Lain-Lain').trim();
-      const existing = otherExpenseCatMapPrint.get(cat);
-      if (existing) {
-        existing.count += 1;
-        existing.total += amt;
-      } else {
-        otherExpenseCatMapPrint.set(cat, { category: cat, count: 1, total: amt });
-      }
-    });
-    const otherExpensesByCategoryPrint = Array.from(otherExpenseCatMapPrint.values()).sort(
-      (a, b) => b.total - a.total
+    const totalOtherExpensesPrint = otherExpensesPrint.reduce(
+      (sum, e) => sum + Math.max(0, Number(e.amount) || 0),
+      0
     );
 
     const manualNonModalCatMapPrint = new Map<string, { category: string; count: number; total: number }>();
@@ -5004,20 +4991,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     {totalOtherExpensesPrint > 0 ? `(Rp ${totalOtherExpensesPrint.toLocaleString('id-ID')})` : 'Rp 0'}
                   </span>
                 </div>
-                {otherExpensesByCategoryPrint.length === 0 ? (
-                  <div className="flex justify-between text-slate-500 pl-4 italic">
-                    <span>- Belum ada catatan biaya operasional apotek pada periode ini</span>
-                    <span>Rp 0</span>
-                  </div>
-                ) : (
-                  otherExpensesByCategoryPrint.map((cat) => (
-                    <div key={cat.category} className="flex justify-between text-slate-700 pl-4">
-                      <span>- {cat.category} ({cat.count} Transaksi)</span>
-                      <span className="text-rose-700 font-bold">(Rp {cat.total.toLocaleString('id-ID')})</span>
-                    </div>
-                  ))
-                )}
-                <div className="flex justify-between font-black text-orange-950 pt-1.5 border-t border-orange-200 pl-4">
+                <div className="flex justify-between font-black text-orange-950 pl-4">
                   <span>TOTAL BEBAN OPERASIONAL APOTEK ({otherExpensesPrint.length} Catatan)</span>
                   <span>
                     {totalOtherExpensesPrint > 0 ? `-Rp ${totalOtherExpensesPrint.toLocaleString('id-ID')}` : 'Rp 0'}
