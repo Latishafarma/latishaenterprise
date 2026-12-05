@@ -614,11 +614,15 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     return matched.slice(0, 50);
   }, [medicines, medSearchQuery, selectedNewMedId, selectedMedDisplay]);
 
-  // Filtered records based on search term
+  // Filtered records based on search term (defensively excludes deleted RME tombstones)
   const filteredRecords = useMemo(() => {
+    const deletedSet = getDeletedIdsSet('rme_records');
+    const activeRecords = deletedSet.size > 0
+      ? rmeRecords.filter((rec) => rec?.id && !deletedSet.has(String(rec.id).trim()))
+      : rmeRecords;
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return rmeRecords;
-    return rmeRecords.filter((rec) => {
+    if (!q) return activeRecords;
+    return activeRecords.filter((rec) => {
       const staffNames = rec.assignedStaff
         ? rec.assignedStaff.map((s) => s.staffName.toLowerCase()).join(' ')
         : '';
@@ -1117,7 +1121,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                     return;
                   }
 
-                  const fetchRes = await fetchRmeFromSupabase({ forceRefresh: true });
+                  const fetchRes = await fetchRmeFromSupabase({ forceRefresh: true, forceFull: true });
                   if (fetchRes.error) {
                     setSyncRmeNotice({
                       type: 'error',

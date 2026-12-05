@@ -242,13 +242,17 @@ export function commitFullTableSnapshot<T>(
     lastFullSyncAt
   });
 
-  if (persistentSources.has(tableKey) && rowsById.size > 0) {
-    writePersistedCursorMeta(tableKey, {
-      maxCursorIso,
-      cursorColumn,
-      lastFullSyncAt,
-      rowCount: rowsById.size
-    });
+  if (persistentSources.has(tableKey)) {
+    if (rowsById.size > 0) {
+      writePersistedCursorMeta(tableKey, {
+        maxCursorIso,
+        cursorColumn,
+        lastFullSyncAt,
+        rowCount: rowsById.size
+      });
+    } else {
+      removePersistedCursorMeta(tableKey);
+    }
   }
 }
 
@@ -315,19 +319,40 @@ export function upsertCachedTableItem<T>(tableKey: string, id: string, item: T):
 }
 
 export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
+  const cleanIds = ids.map((id) => String(id || '').trim()).filter(Boolean);
+  if (cleanIds.length === 0) return;
+
   const entry = tableCaches.get(tableKey);
-  if (!entry) return;
-  ids.forEach((id) => {
-    const cleanId = String(id || '').trim();
-    if (cleanId) entry.rowsById.delete(cleanId);
+  if (!entry) {
+    const meta = readPersistedCursorMeta(tableKey);
+    if (meta) {
+      const nextCount = Math.max(0, meta.rowCount - cleanIds.length);
+      if (nextCount === 0) {
+        removePersistedCursorMeta(tableKey);
+      } else {
+        writePersistedCursorMeta(tableKey, {
+          ...meta,
+          rowCount: nextCount
+        });
+      }
+    }
+    return;
+  }
+
+  cleanIds.forEach((cleanId) => {
+    entry.rowsById.delete(cleanId);
   });
-  if (persistentSources.has(tableKey) && entry.maxCursorIso) {
-    writePersistedCursorMeta(tableKey, {
-      maxCursorIso: entry.maxCursorIso,
-      cursorColumn: entry.cursorColumn,
-      lastFullSyncAt: entry.lastFullSyncAt,
-      rowCount: entry.rowsById.size
-    });
+  if (persistentSources.has(tableKey)) {
+    if (entry.rowsById.size === 0 || !entry.maxCursorIso) {
+      removePersistedCursorMeta(tableKey);
+    } else {
+      writePersistedCursorMeta(tableKey, {
+        maxCursorIso: entry.maxCursorIso,
+        cursorColumn: entry.cursorColumn,
+        lastFullSyncAt: entry.lastFullSyncAt,
+        rowCount: entry.rowsById.size
+      });
+    }
   }
 }
 

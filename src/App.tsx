@@ -73,7 +73,12 @@ import {
   isStokAwalOpnameRecord,
   saveLocalMedicineInitialStockMeta
 } from './utils/initialStockMeta';
-import { clearAllTableDeltaCaches, isBootDomainFresh, markBootDomainSynced } from './utils/supabaseSyncCache';
+import {
+  clearAllTableDeltaCaches,
+  deleteCachedTableIds,
+  isBootDomainFresh,
+  markBootDomainSynced
+} from './utils/supabaseSyncCache';
 import {
   buildPendingOpnameMedicineMap,
   getMedicineMasterHppBesar,
@@ -2168,11 +2173,19 @@ function LatishaMainApp() {
   }, [notifyCrossTabStateSync]);
 
   const persistRmeNow = useCallback((nextList: RMERecord[]) => {
-    rmeRecordsRef.current = nextList;
-    prevPersistedRefs.current['latisha_rme_records'] = nextList;
+    const deletedSet = getDeletedIdsSet('rme_records');
+    const cleanList = (nextList || []).filter((r) => {
+      const cid = String(r?.id || '').trim();
+      if (!cid) return false;
+      if (deletedSet.has(cid)) return false;
+      if (!isDemoMode() && isDemoRmeId(cid)) return false;
+      return true;
+    });
+    rmeRecordsRef.current = cleanList;
+    prevPersistedRefs.current['latisha_rme_records'] = cleanList;
     pendingPersistMapRef.current.delete('latisha_rme_records');
     try {
-      demoSetItem('latisha_rme_records', JSON.stringify(nextList));
+      demoSetItem('latisha_rme_records', JSON.stringify(cleanList));
       notifyCrossTabStateSync('latisha_rme_records');
     } catch (err) {
       console.warn('Immediate persist failed for latisha_rme_records:', err);
@@ -2739,9 +2752,16 @@ function LatishaMainApp() {
             break;
           case 'latisha_rme_records':
             if (Array.isArray(parsed)) {
-              rmeRecordsRef.current = parsed;
-              markSynced(parsed);
-              setRmeRecords(parsed);
+              const deletedRmeSet = getDeletedIdsSet('rme_records');
+              const cleanRme = parsed.filter((r: RMERecord) => {
+                const cid = String(r?.id || '').trim();
+                if (!cid || deletedRmeSet.has(cid)) return false;
+                if (!isDemoMode() && isDemoRmeId(cid)) return false;
+                return true;
+              });
+              rmeRecordsRef.current = cleanRme;
+              markSynced(cleanRme);
+              setRmeRecords(cleanRme);
             }
             break;
           case 'latisha_lab_records':
@@ -3681,7 +3701,7 @@ function LatishaMainApp() {
         const localToUpload = localValid.filter((r) => {
           const cleanId = String(r.id).trim();
           if (pendingSyncRmeSet.has(cleanId)) return true;
-          if ((!syncedOnceBefore || remoteClean.length === 0) && !remoteIds.has(cleanId)) return true;
+          if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
           return false;
         });
 
@@ -3698,11 +3718,17 @@ function LatishaMainApp() {
             .catch(() => {});
         }
 
+        const latestDeletedRmeSet = getDeletedIdsSet('rme_records');
         const map = new Map<string, RMERecord>();
-        remoteClean.forEach((r) => map.set(String(r.id).trim(), r));
+        remoteClean.forEach((r) => {
+          const cid = String(r.id).trim();
+          if (cid && !latestDeletedRmeSet.has(cid)) {
+            map.set(cid, r);
+          }
+        });
         localToUpload.forEach((r) => {
           const cleanId = String(r.id).trim();
-          if (!map.has(cleanId) || pendingSyncRmeSet.has(cleanId)) {
+          if (cleanId && !latestDeletedRmeSet.has(cleanId) && (!map.has(cleanId) || pendingSyncRmeSet.has(cleanId))) {
             map.set(cleanId, r);
           }
         });
@@ -3713,11 +3739,15 @@ function LatishaMainApp() {
       }
 
       if (!res.needsTableSetup && !cancelledRmeEffect) {
+        const rmeTableName = getSupabaseConfig().rmeTable || 'medical_records';
         rmeChannel = subscribeRmeRealtime(
           (newRec) => {
             const cleanId = String(newRec?.id || '').trim();
             if (!cleanId || isDemoRmeId(cleanId)) return;
-            if (getDeletedIdsSet('rme_records').has(cleanId)) return;
+            if (getDeletedIdsSet('rme_records').has(cleanId)) {
+              void deleteRmeFromSupabase(cleanId).catch(() => {});
+              return;
+            }
             setRmeRecords((prev) => {
               const next = prev.some((r) => String(r.id).trim() === cleanId)
                 ? prev.map((r) => (String(r.id).trim() === cleanId ? newRec : r))
@@ -3729,7 +3759,10 @@ function LatishaMainApp() {
           (updatedRec) => {
             const cleanId = String(updatedRec?.id || '').trim();
             if (!cleanId || isDemoRmeId(cleanId)) return;
-            if (getDeletedIdsSet('rme_records').has(cleanId)) return;
+            if (getDeletedIdsSet('rme_records').has(cleanId)) {
+              void deleteRmeFromSupabase(cleanId).catch(() => {});
+              return;
+            }
             setRmeRecords((prev) => {
               const next = prev.some((r) => String(r.id).trim() === cleanId)
                 ? prev.map((r) => (String(r.id).trim() === cleanId ? updatedRec : r))
@@ -3742,6 +3775,7 @@ function LatishaMainApp() {
             const cleanId = String(delId || '').trim();
             if (!cleanId) return;
             recordRemoteDeletedId('rme_records', cleanId);
+            deleteCachedTableIds(rmeTableName, [cleanId]);
             setRmeRecords((prev) => {
               const next = prev.filter((r) => String(r.id).trim() !== cleanId);
               persistRmeNow(next);
@@ -6838,7 +6872,7 @@ function LatishaMainApp() {
     const rolePermStorageKey = getScopedStorageKey('latisha_role_permissions');
     const labRecordsStorageKey = getScopedStorageKey('latisha_lab_records');
     const queueStorageKey = getScopedStorageKey('latisha_queue');
-    const rmeStorageKey = getScopedStorageKey('latisha_rme');
+    const rmeStorageKey = getScopedStorageKey('latisha_rme_records');
     const prescriptionsStorageKey = getScopedStorageKey('latisha_prescriptions');
 
     const applySyncedStaffList = (parsed: unknown) => {
@@ -7803,6 +7837,10 @@ function LatishaMainApp() {
 
   // Handler: Update RME Record & Auto-Sync Antrean E-Resep, POS Kasir, Faktur Penjualan & Ledger
   const handleUpdateRME = (updatedRecord: RMERecord): RmeUpdateSyncResult => {
+    const cleanUpdatedId = String(updatedRecord?.id || '').trim();
+    if (!cleanUpdatedId || getDeletedIdsSet('rme_records').has(cleanUpdatedId)) {
+      return { updatedPosIds: [], updatedFakturIds: [] };
+    }
     const prevRecord = rmeRecordsRef.current.find((rec) => rec.id === updatedRecord.id);
 
     const matchedPatient = findMatchingPatient(
@@ -8398,8 +8436,18 @@ function LatishaMainApp() {
       markIdsDeleted('prescriptions', rxIdsToDelete);
     }
 
-    // Record RME tombstone & persist immediately before any async cloud call
+    // Record RME tombstone, evict delta cache & persist immediately before any async cloud call
     markIdsDeleted('rme_records', [cleanId]);
+    deleteCachedTableIds(getSupabaseConfig().rmeTable || 'medical_records', [cleanId]);
+    try {
+      const savedActivePrintRme = demoGetItem('latisha_active_print_rme');
+      if (savedActivePrintRme) {
+        const parsedPrintRme = JSON.parse(savedActivePrintRme);
+        if (String(parsedPrintRme?.id || '').trim() === cleanId) {
+          demoRemoveItem('latisha_active_print_rme');
+        }
+      }
+    } catch {}
     setRmeRecords((prev) => {
       const next = prev.filter((rec) => String(rec.id).trim() !== cleanId);
       persistRmeNow(next);
@@ -8466,6 +8514,16 @@ function LatishaMainApp() {
     }
 
     markIdsDeleted('rme_records', cleanIds);
+    deleteCachedTableIds(getSupabaseConfig().rmeTable || 'medical_records', cleanIds);
+    try {
+      const savedActivePrintRme = demoGetItem('latisha_active_print_rme');
+      if (savedActivePrintRme) {
+        const parsedPrintRme = JSON.parse(savedActivePrintRme);
+        if (idSet.has(String(parsedPrintRme?.id || '').trim())) {
+          demoRemoveItem('latisha_active_print_rme');
+        }
+      }
+    } catch {}
     setRmeRecords((prev) => {
       const next = prev.filter((rec) => !idSet.has(String(rec.id).trim()));
       persistRmeNow(next);
@@ -10995,7 +11053,7 @@ function LatishaMainApp() {
     }
 
     const linkedRme = findLinkedRmeForPrescription(normalizedRx);
-    if (linkedRme) {
+    if (linkedRme && !getDeletedIdsSet('rme_records').has(String(linkedRme.id).trim())) {
       const nextRme: RMERecord = {
         ...linkedRme,
         prescription: [...normalizedRx.items]
@@ -11063,7 +11121,7 @@ function LatishaMainApp() {
 
     const res = await handleDeletePrescriptionHistory(cleanId);
 
-    if (linkedRme) {
+    if (linkedRme && !getDeletedIdsSet('rme_records').has(String(linkedRme.id).trim())) {
       const nextRme: RMERecord = {
         ...linkedRme,
         prescription: []
@@ -15686,6 +15744,7 @@ function LatishaMainApp() {
   // ================================================================
   const handleSyncRmeSupabase = async (options?: {
     silentAudit?: boolean;
+    forceFull?: boolean;
   }): Promise<{
     success: boolean;
     count?: number;
@@ -15721,8 +15780,9 @@ function LatishaMainApp() {
       }
     }
 
-    // 2. Pull authoritative rows from Supabase
-    const res = await fetchRmeFromSupabase({ forceRefresh: true });
+    // 2. Pull authoritative rows from Supabase (sinkronisasi manual selalu rekonsiliasi penuh)
+    const shouldForceFull = options?.forceFull ?? !options?.silentAudit;
+    const res = await fetchRmeFromSupabase({ forceRefresh: true, forceFull: shouldForceFull });
     setRmeNeedsTableSetup(Boolean(res.needsTableSetup));
 
     if (res.needsTableSetup) {
@@ -15767,7 +15827,7 @@ function LatishaMainApp() {
     const localToUpload = localValid.filter((r) => {
       const cleanId = String(r.id).trim();
       if (pendingSyncSet.has(cleanId)) return true;
-      if ((!syncedOnceBefore || remoteClean.length === 0) && !remoteIds.has(cleanId)) return true;
+      if (!syncedOnceBefore && !remoteIds.has(cleanId)) return true;
       return false;
     });
 
@@ -15792,12 +15852,18 @@ function LatishaMainApp() {
       }
     }
 
-    // 5. Authoritative merge: Supabase remote rows + pending local uploads (never deleted rows)
+    // 5. Authoritative merge: re-read latest tombstones after awaits so concurrent deletes never reappear
+    const latestDeletedSet = getDeletedIdsSet('rme_records');
     const map = new Map<string, RMERecord>();
-    remoteClean.forEach((r) => map.set(String(r.id).trim(), r));
+    remoteClean.forEach((r) => {
+      const cid = String(r.id).trim();
+      if (cid && !latestDeletedSet.has(cid)) {
+        map.set(cid, r);
+      }
+    });
     localToUpload.forEach((r) => {
       const cleanId = String(r.id).trim();
-      if (!map.has(cleanId) || pendingSyncSet.has(cleanId)) {
+      if (cleanId && !latestDeletedSet.has(cleanId) && (!map.has(cleanId) || pendingSyncSet.has(cleanId))) {
         map.set(cleanId, r);
       }
     });

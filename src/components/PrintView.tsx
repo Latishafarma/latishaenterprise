@@ -1892,15 +1892,18 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     let record: RMERecord | null = null;
 
     try {
+      const deletedRmeSet = getDeletedIdsSet('rme_records');
       const activeRme = demoGetItem('latisha_active_print_rme');
       if (activeRme) {
         const parsed = JSON.parse(activeRme);
-        if (!rmeId || parsed.id === rmeId) {
+        const parsedId = String(parsed?.id || '').trim();
+        if (parsedId && !deletedRmeSet.has(parsedId) && (!rmeId || parsedId === rmeId)) {
           record = parsed;
         }
       }
       const savedList = demoGetItem('latisha_rme_records');
-      const list: RMERecord[] = savedList ? JSON.parse(savedList) : INITIAL_RME_RECORDS;
+      const rawList: RMERecord[] = savedList ? JSON.parse(savedList) : INITIAL_RME_RECORDS;
+      const list = rawList.filter((r) => r?.id && !deletedRmeSet.has(String(r.id).trim()));
       const targetId = rmeId || record?.id;
       const latestRecord = targetId ? list.find((r) => r.id === targetId) : list[0];
       if (latestRecord) {

@@ -82,6 +82,7 @@ import {
 } from './consignmentService';
 import { buildSystemBackupPayload } from './autoBackupStorage';
 import { clearAllTableDeltaCaches } from './supabaseSyncCache';
+import { getDeletedIdsSet } from './deletionRegistry';
 
 export interface MigrationTableStepResult {
   key: string;
@@ -635,7 +636,10 @@ export async function pushAllTablesToSupabase(options?: {
   // 9. Arsip e-RME (Rekam Medis Elektronik)
   report('Arsip Rekam Medis Elektronik (e-RME)');
   try {
-    const rmeList = getArray('latisha_rme_records');
+    const deletedRmeIds = getDeletedIdsSet('rme_records');
+    const rmeList = getArray('latisha_rme_records').filter(
+      (r: any) => r?.id && !deletedRmeIds.has(String(r.id).trim())
+    );
     if (rmeList.length > 0) {
       let totalUpserted = 0;
       let lastErr: string | undefined;

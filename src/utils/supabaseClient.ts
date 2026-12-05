@@ -4,7 +4,12 @@ import { normalizeMedicineUnitLevels } from './unitConversionHelper';
 import { INITIAL_ICD10_LIST, INITIAL_STAFF, INITIAL_DUTY_SCHEDULES, INITIAL_MEDICINES } from '../data/initialData';
 import { resolveGenericDrugName } from '../data/drugInteractions';
 import { isDemoMode, demoGetItem, demoSetItem } from './demoSandbox';
-import { getDeletedIdsSet, getPendingSyncIdsSet } from './deletionRegistry';
+import {
+  getDeletedIdsSet,
+  getPendingSyncIdsSet,
+  hasCompletedInitialCloudSync,
+  recordRemoteDeletedId
+} from './deletionRegistry';
 import { normalizeServiceFeeRole, normalizeServiceFeeType } from './serviceFeeHelper';
 import { getSavedRolePermissions, normalizeRolePermissionsMap, generateNextStaffId } from './staffRegistrationHelper';
 import { getLocalMedicineInitialStockMeta, saveLocalMedicineInitialStockMeta } from './initialStockMeta';
@@ -3488,6 +3493,11 @@ export async function syncRmeToSupabase(
   rec: RMERecord
 ): Promise<{ success: boolean; needsTableSetup?: boolean; isDemo?: boolean; error?: string }> {
   if (isDemoMode()) return { success: false, isDemo: true };
+  const cleanId = String(rec?.id || '').trim();
+  if (!cleanId || isDemoRmeId(cleanId)) return { success: true };
+  if (getDeletedIdsSet('rme_records').has(cleanId)) {
+    return { success: true };
+  }
   const client = getSupabaseClient();
   if (!client) {
     return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
@@ -3518,7 +3528,9 @@ export async function syncRmeToSupabase(
       return { success: false, needsTableSetup, error: error.message };
     }
 
-    upsertCachedTableItem(tableName, rec.id, rec);
+    if (!getDeletedIdsSet('rme_records').has(cleanId)) {
+      upsertCachedTableItem(tableName, cleanId, rec);
+    }
     return { success: true };
   } catch (err: any) {
     console.warn('[Supabase Sync RME Exception]:', err);
@@ -3534,7 +3546,11 @@ export async function seedRmeToSupabase(
   const client = getSupabaseClient();
   if (!client) return { success: false, count: 0, error: 'Klien Supabase belum dikonfigurasi' };
 
-  const valid = (records || []).filter((r) => r.id && !['RME-2026-001', 'RME-2026-002'].includes(r.id));
+  const deletedSet = getDeletedIdsSet('rme_records');
+  const valid = (records || []).filter((r) => {
+    const cid = String(r?.id || '').trim();
+    return Boolean(cid) && !isDemoRmeId(cid) && !deletedSet.has(cid);
+  });
   if (valid.length === 0) return { success: true, count: 0 };
 
   const { rmeTable } = getSupabaseConfig();
@@ -3588,6 +3604,9 @@ export async function deleteRmesFromSupabase(
 
   const { rmeTable } = getSupabaseConfig();
   const tableName = rmeTable || DEFAULT_RME_TABLE;
+  // Segera hapus dari delta cache lokal agar tidak sempat muncul kembali selama permintaan jaringan berjalan
+  deleteCachedTableIds(tableName, cleanIds);
+
   const available = await isSupabaseTableAvailable(tableName);
   if (available === false) {
     return {
@@ -3602,26 +3621,50 @@ export async function deleteRmesFromSupabase(
     for (let i = 0; i < cleanIds.length; i += chunkSize) {
       const chunk = cleanIds.slice(i, i + chunkSize);
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      const timeoutPromise = new Promise<{ error: { message: string; code?: string } }>((resolve) => {
+      const timeoutPromise = new Promise<{ data: any; error: { message: string; code?: string } }>((resolve) => {
         timeoutHandle = setTimeout(() => {
-          resolve({ error: { message: `Timeout menghapus riwayat e-RME dari ${tableName}` } });
+          resolve({ data: null, error: { message: `Timeout menghapus riwayat e-RME dari ${tableName}` } });
         }, timeoutMs);
       });
 
       const deletePromise =
         chunk.length === 1
-          ? client.from(tableName).delete().eq('id', chunk[0])
-          : client.from(tableName).delete().in('id', chunk);
+          ? client.from(tableName).delete().eq('id', chunk[0]).select('id')
+          : client.from(tableName).delete().in('id', chunk).select('id');
 
       const result = await Promise.race([deletePromise, timeoutPromise]);
       if (timeoutHandle) clearTimeout(timeoutHandle);
 
-      const { error } = result as { error: { message: string; code?: string } | null };
+      const { data: deletedRows, error } = result as {
+        data: Array<{ id?: string }> | null;
+        error: { message: string; code?: string } | null;
+      };
       if (error) {
         const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
         if (needsTableSetup) missingTablesInSession.add(tableName);
         console.warn('[Supabase Delete RME Error]:', error.message);
         return { success: false, needsTableSetup, error: error.message };
+      }
+
+      // Verifikasi bila PostgREST mengembalikan < jumlah baris (misal ditolak diam-diam oleh kebijakan RLS DELETE)
+      const deletedIdSet = new Set(
+        Array.isArray(deletedRows)
+          ? deletedRows.map((r) => String(r?.id || '').trim()).filter(Boolean)
+          : []
+      );
+      const unconfirmedIds = chunk.filter((id) => !deletedIdSet.has(id));
+      if (unconfirmedIds.length > 0) {
+        const { data: stillExisting, error: verifyErr } = await client
+          .from(tableName)
+          .select('id')
+          .in('id', unconfirmedIds);
+        if (!verifyErr && Array.isArray(stillExisting) && stillExisting.length > 0) {
+          return {
+            success: false,
+            needsTableSetup: true,
+            error: `Penghapusan ${stillExisting.length} catatan e-RME ditolak oleh kebijakan RLS pada tabel "${tableName}". Jalankan ulang Skema SQL e-RME.`
+          };
+        }
       }
     }
 
@@ -3708,13 +3751,89 @@ export async function fetchRmeFromSupabase(options?: {
         offset += rows.length;
       }
       if (!deltaFailed) {
-        const merged = mergeDeltaTableRows<RMERecord>(
+        let merged = mergeDeltaTableRows<RMERecord>(
           tableName,
           deltaMapped,
           (rec) => rec.id,
           deltaRawRows,
           deltaState.cursorColumn
         );
+        const localDeletedSet = getDeletedIdsSet('rme_records');
+        if (localDeletedSet.size > 0) {
+          const staleLocalIds = merged
+            .map((r) => String(r?.id || '').trim())
+            .filter((cid) => cid && localDeletedSet.has(cid));
+          if (staleLocalIds.length > 0) {
+            deleteCachedTableIds(tableName, staleLocalIds);
+            merged = merged.filter((r) => !localDeletedSet.has(String(r?.id || '').trim()));
+          }
+        }
+
+        // Rekonsiliasi penghapusan lintas perangkat tanpa mengunduh ulang seluruh payload (HEAD count = 0 byte egress baris)
+        try {
+          const { count: remoteTotalCount, error: countErr } = await client
+            .from(tableName)
+            .select('id', { count: 'exact', head: true });
+          if (!countErr && typeof remoteTotalCount === 'number') {
+            const pendingSyncSet = getPendingSyncIdsSet('rme_records');
+            if (remoteTotalCount === 0 && merged.length > 0) {
+              merged.forEach((r) => {
+                const rid = String(r?.id || '').trim();
+                if (rid && !pendingSyncSet.has(rid)) {
+                  recordRemoteDeletedId('rme_records', rid);
+                }
+              });
+              commitFullTableSnapshot<RMERecord>(tableName, [], (rec) => rec.id, [], deltaState.cursorColumn);
+              return { data: [], isEmpty: true };
+            }
+            if (remoteTotalCount < merged.length) {
+              const remoteIdSet = new Set<string>();
+              let idOffset = 0;
+              let idFetchOk = true;
+              while (remoteIdSet.size < maxLimit) {
+                const { data: idRows, error: idErr } = await client
+                  .from(tableName)
+                  .select('id')
+                  .range(idOffset, idOffset + chunkSize - 1);
+                if (idErr) {
+                  idFetchOk = false;
+                  break;
+                }
+                const batch = idRows || [];
+                for (const row of batch) {
+                  const rid = String((row as any)?.id || '').trim();
+                  if (rid) remoteIdSet.add(rid);
+                }
+                if (batch.length < chunkSize) break;
+                idOffset += batch.length;
+              }
+              if (idFetchOk) {
+                const removedIds: string[] = [];
+                const pruned: RMERecord[] = [];
+                for (const rec of merged) {
+                  const rid = String(rec?.id || '').trim();
+                  if (rid && remoteIdSet.has(rid)) {
+                    pruned.push(rec);
+                  } else if (rid) {
+                    removedIds.push(rid);
+                  }
+                }
+                if (removedIds.length > 0) {
+                  deleteCachedTableIds(tableName, removedIds);
+                  removedIds.forEach((rid) => {
+                    if (!pendingSyncSet.has(rid)) {
+                      recordRemoteDeletedId('rme_records', rid);
+                    }
+                  });
+                  merged = pruned;
+                }
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: gunakan hasil delta yang sudah dibersihkan
+        }
+
         return { data: merged, isEmpty: merged.length === 0 };
       }
     } catch {
@@ -3765,7 +3884,15 @@ export async function fetchRmeFromSupabase(options?: {
       return { data: records, isEmpty: false };
     }
 
-    const legacyClient = getLegacyRescueSupabaseClient();
+    // Tabel medical_records kosong: bersihkan cache snapshot lama agar data yang sudah dihapus tidak muncul kembali
+    commitFullTableSnapshot<RMERecord>(tableName, [], (rec) => rec.id, [], 'updated_at');
+
+    // Jangan pernah jalankan legacy rescue jika perangkat sudah pernah tersinkronisasi atau memiliki tombstone penghapusan RME
+    const localDeletedSet = getDeletedIdsSet('rme_records');
+    const alreadySyncedBefore = hasCompletedInitialCloudSync('rme_records');
+    const legacyClient = !alreadySyncedBefore && localDeletedSet.size === 0
+      ? getLegacyRescueSupabaseClient()
+      : null;
     if (legacyClient) {
       try {
         const { data: legacyRows, error: legacyErr } = await legacyClient
@@ -3776,7 +3903,10 @@ export async function fetchRmeFromSupabase(options?: {
         if (!legacyErr && Array.isArray(legacyRows) && legacyRows.length > 0) {
           const rescuedRme = legacyRows
             .map(supabaseRowToRme)
-            .filter((r) => r.id && !isDemoRmeId(r.id));
+            .filter((r) => {
+              const cid = String(r.id || '').trim();
+              return Boolean(cid) && !isDemoRmeId(cid) && !localDeletedSet.has(cid);
+            });
           if (rescuedRme.length > 0) {
             console.info(
               `[Supabase Auto-Rescue] Berhasil menyelamatkan ${rescuedRme.length} rekam medis e-RME dari proyek lama, menyalin ke proyek baru...`
