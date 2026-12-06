@@ -78,6 +78,7 @@ import {
   reconcileTransactionWithMedicineHppGuard,
   resolveGuardedTransactionItemUnitHpp
 } from '../utils/hppConversionGuard';
+import { compareTransactionDateTimeDesc } from '../utils/dateSortHelper';
 import {
   SUPABASE_TRANSACTIONS_SQL_SCHEMA,
   DEFAULT_SALES_TABLE,
@@ -1026,7 +1027,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       }
 
       return true;
-    });
+    }).sort((a, b) =>
+      compareTransactionDateTimeDesc(
+        { date: a.date, tieBreaker: a.id },
+        { date: b.date, tieBreaker: b.id }
+      )
+    );
   }, [transactions, searchTerm, statusFilter, typeFilter, paymentMethodFilter, staffFilter, dateFilterPreset, startDate, endDate]);
 
   const [page, setPage] = useState(1);

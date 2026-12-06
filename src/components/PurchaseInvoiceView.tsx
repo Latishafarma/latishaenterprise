@@ -45,6 +45,7 @@ import {
   resolveMedicineUnitFactor,
   resolveMedicineUnitHna
 } from '../utils/unitConversionHelper';
+import { compareTransactionDateTimeDesc } from '../utils/dateSortHelper';
 
 interface PurchaseInvoiceViewProps {
   invoices: PurchaseInvoice[];
@@ -657,12 +658,19 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   const filteredInvoices = useMemo(() => {
     const purchaseOnlyInvoices = invoices.filter((inv) => !isOpeningDebtInvoice(inv));
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return purchaseOnlyInvoices;
-    return purchaseOnlyInvoices.filter(
-      (inv) =>
-        inv.invoiceNo.toLowerCase().includes(q) ||
-        inv.pbfName.toLowerCase().includes(q) ||
-        inv.salesman.toLowerCase().includes(q)
+    const matched = !q
+      ? purchaseOnlyInvoices
+      : purchaseOnlyInvoices.filter(
+          (inv) =>
+            inv.invoiceNo.toLowerCase().includes(q) ||
+            inv.pbfName.toLowerCase().includes(q) ||
+            inv.salesman.toLowerCase().includes(q)
+        );
+    return [...matched].sort((a, b) =>
+      compareTransactionDateTimeDesc(
+        { date: a.date || a.invoiceDate, tieBreaker: a.processedAt || a.id },
+        { date: b.date || b.invoiceDate, tieBreaker: b.processedAt || b.id }
+      )
     );
   }, [invoices, searchTerm]);
 
@@ -918,7 +926,15 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   }, [purchaseOrders]);
 
   const draftPurchaseInvoices = useMemo(
-    () => purchaseOnlyInvoices.filter((inv) => isDraftPurchaseInvoice(inv)),
+    () =>
+      purchaseOnlyInvoices
+        .filter((inv) => isDraftPurchaseInvoice(inv))
+        .sort((a, b) =>
+          compareTransactionDateTimeDesc(
+            { date: a.date || a.invoiceDate, tieBreaker: a.id },
+            { date: b.date || b.invoiceDate, tieBreaker: b.id }
+          )
+        ),
     [purchaseOnlyInvoices]
   );
 
@@ -926,7 +942,12 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     () =>
       purchaseOnlyInvoices
         .filter((inv) => !isDraftPurchaseInvoice(inv))
-        .sort((a, b) => (b.processedAt || b.date || '').localeCompare(a.processedAt || a.date || '')),
+        .sort((a, b) =>
+          compareTransactionDateTimeDesc(
+            { date: a.date || a.invoiceDate, tieBreaker: a.processedAt || a.id },
+            { date: b.date || b.invoiceDate, tieBreaker: b.processedAt || b.id }
+          )
+        ),
     [purchaseOnlyInvoices]
   );
 

@@ -81,6 +81,7 @@ import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
 import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
 import { resolveExaminerCredentials, buildRmeExaminerOptions } from '../utils/examinerHelper';
+import { compareTransactionDateTimeDesc } from '../utils/dateSortHelper';
 
 function toRomanNumeral(num: number): string {
   const n = Math.max(1, Math.round(num || 1));
@@ -460,27 +461,34 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     return matched.slice(0, 50);
   }, [medicines, medSearchQuery, selectedNewMedId, selectedMedDisplay]);
 
-  // Filtered records based on search term (defensively excludes deleted RME tombstones)
+  // Filtered records based on search term (defensively excludes deleted RME tombstones), sorted newest -> oldest by date & time
   const filteredRecords = useMemo(() => {
     const deletedSet = getDeletedIdsSet('rme_records');
     const activeRecords = deletedSet.size > 0
       ? rmeRecords.filter((rec) => rec?.id && !deletedSet.has(String(rec.id).trim()))
       : rmeRecords;
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return activeRecords;
-    return activeRecords.filter((rec) => {
-      const staffNames = rec.assignedStaff
-        ? rec.assignedStaff.map((s) => s.staffName.toLowerCase()).join(' ')
-        : '';
-      return (
-        rec.patientName.toLowerCase().includes(q) ||
-        rec.rmId.toLowerCase().includes(q) ||
-        rec.soapA.toLowerCase().includes(q) ||
-        rec.doctorName.toLowerCase().includes(q) ||
-        rec.id.toLowerCase().includes(q) ||
-        staffNames.includes(q)
-      );
-    });
+    const matched = !q
+      ? activeRecords
+      : activeRecords.filter((rec) => {
+          const staffNames = rec.assignedStaff
+            ? rec.assignedStaff.map((s) => s.staffName.toLowerCase()).join(' ')
+            : '';
+          return (
+            rec.patientName.toLowerCase().includes(q) ||
+            rec.rmId.toLowerCase().includes(q) ||
+            rec.soapA.toLowerCase().includes(q) ||
+            rec.doctorName.toLowerCase().includes(q) ||
+            rec.id.toLowerCase().includes(q) ||
+            staffNames.includes(q)
+          );
+        });
+    return [...matched].sort((a, b) =>
+      compareTransactionDateTimeDesc(
+        { date: a.date, time: a.time, tieBreaker: a.id },
+        { date: b.date, time: b.time, tieBreaker: b.id }
+      )
+    );
   }, [rmeRecords, searchTerm]);
 
   const [page, setPage] = useState(1);
