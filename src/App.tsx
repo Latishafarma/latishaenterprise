@@ -93,6 +93,7 @@ import { syncStoredMedicationLabelWithPrescription } from './utils/medicationLab
 import { resolveMedicineUnitFactor } from './utils/unitConversionHelper';
 import { PWAInstallButton, PWA_LAUNCH_MODE_STORAGE_KEY, syncDocumentManifestForMode } from './components/PWAInstallBanner';
 import { SingleTabGuard } from './components/SingleTabGuard';
+import { AutoFitTablesController } from './components/AutoFitTablesController';
 import { OperationalHoursLockView } from './components/OperationalHoursLockView';
 import {
   evaluateOperationalHoursAccess,
@@ -800,6 +801,18 @@ export default function App() {
   const searchParams = getMergedPrintSearchParams();
   const printMode = searchParams.get('print');
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (printMode) {
+      document.documentElement.setAttribute('data-print-view', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-print-view');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-print-view');
+    };
+  }, [printMode]);
+
   if (printMode) {
     return (
       <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-500 text-xs font-semibold">Menyiapkan dokumen cetak...</div>}>
@@ -810,6 +823,7 @@ export default function App() {
 
   return (
     <SingleTabGuard>
+      <AutoFitTablesController />
       <LatishaMainApp />
     </SingleTabGuard>
   );
