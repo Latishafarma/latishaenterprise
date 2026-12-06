@@ -1027,14 +1027,14 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
   useEffect(() => {
     setCheckedMedicineIds((prev) => {
       if (prev.size === 0) return prev;
-      const validIds = new Set(filteredDefecta.map((it) => it.id));
+      const validIds = new Set(defectaList.map((it) => it.id));
       const next = new Set<string>();
       prev.forEach((id) => {
         if (validIds.has(id)) next.add(id);
       });
       return next.size === prev.size ? prev : next;
     });
-  }, [filteredDefecta]);
+  }, [defectaList]);
 
   const defectaTotalPages = Math.max(1, Math.ceil(filteredDefecta.length / defectaPageSize));
   const safeDefectaPage = Math.min(defectaPage, defectaTotalPages);
@@ -1211,11 +1211,15 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     const allSelected =
       selectableForBulkIds.length > 0 &&
       selectableForBulkIds.every((id) => checkedMedicineIds.has(id));
-    if (allSelected) {
-      setCheckedMedicineIds(new Set());
-    } else {
-      setCheckedMedicineIds(new Set(selectableForBulkIds));
-    }
+    setCheckedMedicineIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        selectableForBulkIds.forEach((id) => next.delete(id));
+      } else {
+        selectableForBulkIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
   };
 
   const handleInspectActivePo = (poNumber: string) => {
@@ -2245,13 +2249,23 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
             <div className="flex items-center gap-2">
               {checkedMedicineIds.size > 0 && (
-                <button
-                  onClick={() => handleOpenReOrderForm()}
-                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5" />
-                  <span>Proses Re-Order ({checkedMedicineIds.size} Terpilih)</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setCheckedMedicineIds(new Set())}
+                    className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer"
+                    title="Batalkan semua ceklist terpilih"
+                  >
+                    Reset Ceklist
+                  </button>
+                  <button
+                    onClick={() => handleOpenReOrderForm()}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5" />
+                    <span>Proses Re-Order ({checkedMedicineIds.size} Terpilih)</span>
+                  </button>
+                </>
               )}
             </div>
           </div>
