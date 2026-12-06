@@ -114,6 +114,7 @@ import {
 import { isDemoMode } from '../utils/demoSandbox';
 import {
   ResolvedTariffItem,
+  calculateDiscountedServiceFee,
   calculateFacilityShareForCartItem,
   calculateTotalServiceFee,
   calculateUnitServiceFee,
@@ -122,7 +123,8 @@ import {
   isFixedAdminTariff,
   normalizeServiceFeeRole,
   normalizeServiceFeeType,
-  resolveAllTariffsWithRules
+  resolveAllTariffsWithRules,
+  syncJasaCartItemWithAssignedStaff
 } from '../utils/serviceFeeHelper';
 import { isJasaCartItem } from '../utils/transactionPrintHelper';
 import { isPrescriptionInPosQueue } from '../utils/prescriptionQueueHelper';
@@ -1360,6 +1362,41 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     }
   }, [missingRequiredStaffServices.length, insufficientStockItems.length, allowZeroOrNegativeStock]);
 
+  // Sinkronisasi otomatis pembagian jasa item keranjang POS dari Petugas Layanan (Header POS / RME / Ruang Periksa)
+  useEffect(() => {
+    setCart((prev) => {
+      let anyChanged = false;
+      const next = prev.map((item) => {
+        if (!isJasaCartItem(item)) return item;
+        const synced = syncJasaCartItemWithAssignedStaff(item, assignedStaff, staffList);
+        if (synced.changed) {
+          anyChanged = true;
+          return synced.item;
+        }
+        return item;
+      });
+      return anyChanged ? next : prev;
+    });
+  }, [assignedStaff, staffList]);
+
+  const computeCartItemDiscountRupiah = (
+    unitPrice: number,
+    itemQty: number,
+    itemTuslah: number,
+    discountType: 'nominal' | 'persen',
+    discountValue: number
+  ): { discount: number; discountValue: number } => {
+    const grossBase = Math.max(0, Math.round(Number(unitPrice) || 0) * Math.max(1, Number(itemQty) || 1));
+    const maxCap = grossBase + Math.max(0, Number(itemTuslah) || 0);
+    if (discountType === 'persen') {
+      const pct = Math.max(0, Math.min(100, Number(discountValue) || 0));
+      const discRp = Math.min(maxCap, Math.round((grossBase * pct) / 100));
+      return { discount: discRp, discountValue: pct };
+    }
+    const discRp = Math.max(0, Math.min(maxCap, Math.round(Number(discountValue) || 0)));
+    return { discount: discRp, discountValue: discRp };
+  };
+
   const recomputeServiceCartSnapshot = (
     item: CartItem,
     nextAllocations: CartServiceFeeAllocation[],
@@ -1367,17 +1404,28 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   ): CartItem => {
     const cleanQty = Math.max(1, Number(nextQty) || 1);
     const price = Math.max(0, Number(item.price) || 0);
-    const subtotal = Math.max(
-      0,
-      price * cleanQty + (Number(item.tuslah) || 0) - (Number(item.discount) || 0)
-    );
+    const tuslahVal = Number(item.tuslah) || 0;
+    const discType = item.discountType || 'nominal';
+    const rawDiscVal =
+      discType === 'persen' ? Number(item.discountValue ?? 0) : Number(item.discountValue ?? item.discount ?? 0);
+    const { discount: resolvedDiscount, discountValue: resolvedDiscountVal } =
+      computeCartItemDiscountRupiah(price, cleanQty, tuslahVal, discType, rawDiscVal);
+    const subtotal = Math.max(0, price * cleanQty + tuslahVal - resolvedDiscount);
 
     const updatedAllocations = nextAllocations.map((alloc) => {
       const role = normalizeServiceFeeRole(alloc.penerima_role);
       const tipeFee = normalizeServiceFeeType(alloc.tipe_fee);
       const nilaiFee = role === 'non_petugas' ? 0 : Math.max(0, Number(alloc.nilai_fee) || 0);
-      const unitFee = role === 'non_petugas' ? 0 : calculateUnitServiceFee(price, tipeFee, nilaiFee);
-      const totalFee = role === 'non_petugas' ? 0 : calculateTotalServiceFee(unitFee, cleanQty);
+      const { unitFee, totalFee } =
+        role === 'non_petugas'
+          ? { unitFee: 0, totalFee: 0 }
+          : calculateDiscountedServiceFee({
+              unitPrice: price,
+              qty: cleanQty,
+              subtotalAfterDiscount: subtotal,
+              tipeFee,
+              nilaiFee
+            });
       return {
         ...alloc,
         penerima_role: role,
@@ -1398,7 +1446,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
     const totalStaffUnitFee = selectedAllocs.reduce((sum, a) => sum + a.nominal_fee_satuan, 0);
     const totalStaffFeeItem = selectedAllocs.reduce((sum, a) => sum + a.total_fee_item, 0);
-    const feeFasilitasSatuan = Math.max(0, price - totalStaffUnitFee);
+    const netUnitPrice = Math.round(subtotal / cleanQty);
+    const feeFasilitasSatuan = Math.max(0, netUnitPrice - totalStaffUnitFee);
     const totalFeeFasilitas = Math.max(0, subtotal - totalStaffFeeItem);
 
     const selectedNames = Array.from(
@@ -1411,6 +1460,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     return {
       ...item,
       qty: cleanQty,
+      discount: resolvedDiscount,
+      discountType: discType,
+      discountValue: resolvedDiscountVal,
       subtotal,
       fee_allocations: updatedAllocations,
       penerima_role: primaryAlloc?.penerima_role || item.penerima_role || 'non_petugas',
@@ -1667,12 +1719,29 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setCart((prev) =>
       prev.map((item, i) => {
         if (i !== cartIdx) return item;
+        const discType = item.discountType || 'nominal';
+        const rawDiscVal =
+          discType === 'persen' ? Number(item.discountValue ?? 0) : Number(item.discountValue ?? item.discount ?? 0);
+        const { discount: nextDiscount, discountValue: nextDiscVal } = computeCartItemDiscountRupiah(
+          item.price,
+          cleanQty,
+          item.tuslah || 0,
+          discType,
+          rawDiscVal
+        );
         const nextSubtotal = Math.max(
           0,
-          Number(item.price) * cleanQty + (Number(item.tuslah) || 0) - (Number(item.discount) || 0)
+          Number(item.price) * cleanQty + (Number(item.tuslah) || 0) - nextDiscount
         );
         if (!isJasaCartItem(item)) {
-          return { ...item, qty: cleanQty, subtotal: nextSubtotal };
+          return {
+            ...item,
+            qty: cleanQty,
+            discount: nextDiscount,
+            discountType: discType,
+            discountValue: nextDiscVal,
+            subtotal: nextSubtotal
+          };
         }
         if (Array.isArray(item.fee_allocations) && item.fee_allocations.length > 0) {
           return recomputeServiceCartSnapshot(item, item.fee_allocations, cleanQty);
@@ -1681,19 +1750,111 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         const tipeFee = normalizeServiceFeeType(item.tipe_fee || 'nominal');
         const nilaiFee =
           role === 'non_petugas' ? 0 : Number(item.nilai_fee ?? item.nominal_fee_satuan ?? 0);
-        const unitFee = role === 'non_petugas' ? 0 : calculateUnitServiceFee(item.price, tipeFee, nilaiFee);
-        const totalFee = role === 'non_petugas' ? 0 : calculateTotalServiceFee(unitFee, cleanQty);
-        const feeFasilitasSatuan = Math.max(0, Number(item.price) - unitFee);
+        const { unitFee, totalFee } =
+          role === 'non_petugas'
+            ? { unitFee: 0, totalFee: 0 }
+            : calculateDiscountedServiceFee({
+                unitPrice: item.price,
+                qty: cleanQty,
+                subtotalAfterDiscount: nextSubtotal,
+                tipeFee,
+                nilaiFee
+              });
+        const netUnitPrice = Math.round(nextSubtotal / cleanQty);
+        const feeFasilitasSatuan = Math.max(0, netUnitPrice - unitFee);
         const totalFeeFasilitas = Math.max(0, nextSubtotal - totalFee);
         return {
           ...item,
           qty: cleanQty,
+          discount: nextDiscount,
+          discountType: discType,
+          discountValue: nextDiscVal,
           subtotal: nextSubtotal,
           nominal_fee_satuan: unitFee,
           total_fee_item: totalFee,
           fee_fasilitas_satuan: feeFasilitasSatuan,
           total_fee_fasilitas: totalFeeFasilitas
         };
+      })
+    );
+  };
+
+  const handleUpdateCartItemDiscount = (
+    cartIdx: number,
+    patch: { discountType?: 'nominal' | 'persen'; discountValue?: number }
+  ) => {
+    setCart((prev) =>
+      prev.map((item, i) => {
+        if (i !== cartIdx) return item;
+        const currentType = item.discountType || 'nominal';
+        const nextType = patch.discountType ?? currentType;
+        const grossBase = Math.max(0, (Number(item.price) || 0) * Math.max(1, Number(item.qty) || 1));
+
+        let nextRawValue: number;
+        if (patch.discountValue !== undefined) {
+          nextRawValue = patch.discountValue;
+        } else if (nextType === 'persen' && currentType === 'nominal') {
+          nextRawValue =
+            grossBase > 0 && item.discount > 0
+              ? Math.min(100, Math.round((item.discount / grossBase) * 1000) / 10)
+              : 0;
+        } else if (nextType === 'nominal' && currentType === 'persen') {
+          nextRawValue = Math.max(0, Math.round(Number(item.discount) || 0));
+        } else {
+          nextRawValue = nextType === 'persen' ? Number(item.discountValue ?? 0) : Number(item.discount ?? 0);
+        }
+
+        const { discount: nextDiscount, discountValue: cleanDiscVal } = computeCartItemDiscountRupiah(
+          item.price,
+          item.qty,
+          item.tuslah || 0,
+          nextType,
+          nextRawValue
+        );
+        const nextSubtotal = Math.max(
+          0,
+          (Number(item.price) || 0) * Math.max(1, Number(item.qty) || 1) +
+            (Number(item.tuslah) || 0) -
+            nextDiscount
+        );
+
+        const updatedBase: CartItem = {
+          ...item,
+          discount: nextDiscount,
+          discountType: nextType,
+          discountValue: cleanDiscVal,
+          subtotal: nextSubtotal
+        };
+
+        if (isJasaCartItem(updatedBase)) {
+          if (Array.isArray(updatedBase.fee_allocations) && updatedBase.fee_allocations.length > 0) {
+            return recomputeServiceCartSnapshot(updatedBase, updatedBase.fee_allocations, updatedBase.qty);
+          }
+          const role = normalizeServiceFeeRole(updatedBase.penerima_role || 'non_petugas');
+          const tipeFee = normalizeServiceFeeType(updatedBase.tipe_fee || 'nominal');
+          const nilaiFee =
+            role === 'non_petugas' ? 0 : Number(updatedBase.nilai_fee ?? updatedBase.nominal_fee_satuan ?? 0);
+          const cleanQty = Math.max(1, Number(updatedBase.qty) || 1);
+          const { unitFee, totalFee } =
+            role === 'non_petugas'
+              ? { unitFee: 0, totalFee: 0 }
+              : calculateDiscountedServiceFee({
+                  unitPrice: updatedBase.price,
+                  qty: cleanQty,
+                  subtotalAfterDiscount: nextSubtotal,
+                  tipeFee,
+                  nilaiFee
+                });
+          const netUnitPrice = Math.round(nextSubtotal / cleanQty);
+          return {
+            ...updatedBase,
+            nominal_fee_satuan: unitFee,
+            total_fee_item: totalFee,
+            fee_fasilitas_satuan: Math.max(0, netUnitPrice - unitFee),
+            total_fee_fasilitas: Math.max(0, nextSubtotal - totalFee)
+          };
+        }
+        return updatedBase;
       })
     );
   };
@@ -2082,10 +2243,23 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           return prevCart.map((item, idx) => {
             if (idx !== existingIdx) return item;
             const nextQty = item.qty + 1;
+            const discType = item.discountType || 'nominal';
+            const rawDiscVal =
+              discType === 'persen' ? Number(item.discountValue ?? 0) : Number(item.discountValue ?? item.discount ?? 0);
+            const { discount: nextDiscount, discountValue: nextDiscVal } = computeCartItemDiscountRupiah(
+              item.price,
+              nextQty,
+              item.tuslah || 0,
+              discType,
+              rawDiscVal
+            );
             return {
               ...item,
               qty: nextQty,
-              subtotal: Math.max(0, item.price * nextQty + item.tuslah - item.discount)
+              discount: nextDiscount,
+              discountType: discType,
+              discountValue: nextDiscVal,
+              subtotal: Math.max(0, item.price * nextQty + item.tuslah - nextDiscount)
             };
           });
         }
@@ -3266,14 +3440,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           </div>
         )}
 
-        {/* Compact Bar: Petugas Layanan (Jalur Klinik) & Daftar Jasa Layanan (Semua Tier POS) */}
-        <div className={`grid grid-cols-1 ${posJalur === 'KLINIK' ? 'md:grid-cols-2' : ''} gap-2.5`}>
-          {posJalur === 'KLINIK' && (
-            <div className="p-2.5 bg-gradient-to-r from-indigo-50/80 via-white to-sky-50/70 rounded-xl border border-indigo-200/90 space-y-1.5">
+        {/* Compact Bar: Petugas Layanan (Header) & Daftar Jasa Layanan (Semua Tier POS) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className="p-2.5 bg-gradient-to-r from-indigo-50/80 via-white to-sky-50/70 rounded-xl border border-indigo-200/90 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="flex items-center gap-1.5 font-extrabold text-slate-800 text-[11px] uppercase tracking-wide">
                   <Users className="w-3.5 h-3.5 text-indigo-700" />
-                  <span>Petugas Layanan Klinik (Header)</span>
+                  <span>Petugas Layanan ({posJalur})</span>
                 </label>
                 {assignedStaff.length > 0 && (
                   <span className="text-[10px] font-bold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">
@@ -3386,7 +3559,6 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 </div>
               )}
             </div>
-          )}
 
           {/* Kolom Daftar Jasa Layanan (Tersedia untuk semua tier POS: Reguler, DPM Internal/Klinik, Mitra) */}
           <div className="p-2.5 bg-gradient-to-r from-indigo-50/80 via-white to-sky-50/70 rounded-xl border border-indigo-200/90 space-y-1.5">
@@ -3459,7 +3631,6 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       const hasRequired = recipients.some(
                         (r) => r.penerima_role !== 'non_petugas' && r.wajib_pilih_petugas
                       );
-                      const hasActiveStaffRule = recipients.some((r) => r.penerima_role !== 'non_petugas');
                       return (
                         <button
                           key={srv.id}
@@ -3494,32 +3665,12 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                                     className={`px-1.5 py-0 rounded border text-[9px] font-bold ${roleMeta.badgeClass}`}
                                   >
                                     {roleMeta.shortLabel}
-                                    {isSuperAdmin && rcp.penerima_role !== 'non_petugas'
-                                      ? rcp.tipe_fee === 'persen'
-                                        ? ` ${rcp.nilai_fee}%`
-                                        : ` Rp ${rcp.nilai_fee.toLocaleString('id-ID')}`
-                                      : ''}
                                   </span>
                                 );
                               })}
                               {hasRequired && (
                                 <span className="px-1.5 py-0 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[9px] font-bold">
                                   Wajib Petugas
-                                </span>
-                              )}
-                              {isSuperAdmin && srv.price > 0 && srv.total_unit_fee_petugas > 0 && (
-                                <span className="text-emerald-700 font-mono font-semibold">
-                                  Fee Rp {srv.total_unit_fee_petugas.toLocaleString('id-ID')}
-                                </span>
-                              )}
-                              {isSuperAdmin && srv.price > 0 && (
-                                <span className="text-sky-700 font-mono font-semibold">
-                                  · Fasilitas Rp {srv.fee_fasilitas_preview.toLocaleString('id-ID')}
-                                </span>
-                              )}
-                              {isSuperAdmin && srv.price === 0 && hasActiveStaffRule && srv.total_percent_petugas > 0 && (
-                                <span className="text-sky-700 font-mono font-semibold">
-                                  · Fasilitas {Math.max(0, Math.round((100 - srv.total_percent_petugas) * 10) / 10)}%
                                 </span>
                               )}
                             </div>
@@ -3788,7 +3939,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               <th className="p-2.5 border-r text-center w-20">Satuan</th>
               <th className="p-2.5 border-r text-right w-24">Tuslah</th>
               <th className="p-2.5 border-r text-right w-28">Harga Satuan</th>
-              <th className="p-2.5 border-r text-right w-24">Diskon</th>
+              <th className="p-2.5 border-r text-right w-36">Diskon (Rp / %)</th>
               <th className="p-2.5 text-right w-36">Subtotal Netto</th>
               <th className="p-2.5 text-center w-12">#</th>
             </tr>
@@ -3925,186 +4076,50 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                             Konsinyasi
                           </span>
                         )}
-                        {itemAllocations.map((alloc, aIdx) => {
-                          const roleMeta = getServiceFeeRoleMeta(alloc.penerima_role);
+                        {isJasa &&
+                          itemAllocations.map((alloc, aIdx) => {
+                            const allocRole = normalizeServiceFeeRole(alloc.penerima_role);
+                            const roleMeta = getServiceFeeRoleMeta(allocRole);
+                            return (
+                              <span
+                                key={alloc.rule_id || aIdx}
+                                className={`px-1.5 py-0.2 rounded border text-[9px] font-bold shrink-0 ${roleMeta.badgeClass}`}
+                              >
+                                {roleMeta.shortLabel}
+                              </span>
+                            );
+                          })}
+                        {isJasa && missingStaff && (() => {
+                          const missingRoles = Array.from(
+                            new Set(
+                              itemAllocations
+                                .filter(
+                                  (a) =>
+                                    Boolean(a.wajib_pilih_petugas) &&
+                                    normalizeServiceFeeRole(a.penerima_role) !== 'non_petugas' &&
+                                    !String(a.petugas_id || '').trim()
+                                )
+                                .map((a) => getServiceFeeRoleMeta(a.penerima_role).shortLabel)
+                            )
+                          );
                           return (
-                            <span
-                              key={alloc.rule_id || aIdx}
-                              className={`px-1.5 py-0.2 rounded border text-[9px] font-bold shrink-0 ${roleMeta.badgeClass}`}
-                            >
-                              {roleMeta.shortLabel}
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-rose-100 text-rose-700 border border-rose-200 shrink-0 inline-flex items-center gap-0.5">
+                              <AlertCircle className="w-2.5 h-2.5" />
+                              Pilih {missingRoles.join(', ')} di Petugas Layanan
                             </span>
                           );
-                        })}
+                        })()}
+                        {isJasa && feeExceedsSubtotal && (
+                          <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-rose-100 text-rose-700 border border-rose-200 shrink-0">
+                            Total % petugas &gt; 100%
+                          </span>
+                        )}
                         {item.id.startsWith('LAB-FEE-') && (
                           <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-purple-50 text-purple-700 border border-purple-200 shrink-0">
                             Cek Lab
                           </span>
                         )}
                       </div>
-
-                      {isJasa && itemAllocations.some((a) => normalizeServiceFeeRole(a.penerima_role) !== 'non_petugas') && (
-                        <div className="mt-1.5 space-y-1.5 font-normal">
-                          {itemAllocations.map((alloc, aIdx) => {
-                            const allocRole = normalizeServiceFeeRole(alloc.penerima_role);
-                            if (allocRole === 'non_petugas') return null;
-                            const allocRoleMeta = getServiceFeeRoleMeta(allocRole);
-                            const eligibleStaff = filterEligibleStaffForService(staffList, allocRole);
-                            const allocMissing =
-                              Boolean(alloc.wajib_pilih_petugas) && !String(alloc.petugas_id || '').trim();
-                            const allocUnitFee = Number(alloc.nominal_fee_satuan) || 0;
-                            const allocTotalFee = Number(alloc.total_fee_item) || 0;
-
-                            return (
-                              <div key={alloc.rule_id || aIdx} className="flex flex-wrap items-center gap-1.5">
-                                <select
-                                  value={alloc.petugas_id || ''}
-                                  onChange={(e) =>
-                                    handleUpdateServiceAllocationStaff(idx, aIdx, e.target.value)
-                                  }
-                                  className={`px-2 py-1 rounded-lg border text-[11px] font-bold outline-none max-w-[230px] ${
-                                    allocMissing
-                                      ? 'border-rose-400 bg-rose-50 text-rose-900 ring-1 ring-rose-300'
-                                      : alloc.petugas_id
-                                      ? 'border-emerald-300 bg-emerald-50/50 text-slate-900'
-                                      : 'border-slate-300 bg-white text-slate-700'
-                                  }`}
-                                >
-                                  <option value="">
-                                    -- Pilih {allocRoleMeta.shortLabel} {alloc.wajib_pilih_petugas ? '(Wajib)' : '(Opsional)'} --
-                                  </option>
-                                  {eligibleStaff.map((st) => (
-                                    <option key={st.id} value={st.id}>
-                                      {st.name} ({st.role})
-                                    </option>
-                                  ))}
-                                </select>
-
-                                {isSuperAdmin && (
-                                  <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-0.5">
-                                    <div className="inline-flex rounded bg-slate-200/80 p-0.5 text-[10px] font-extrabold">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleUpdateServiceAllocationFeeRule(idx, aIdx, {
-                                            tipe_fee: 'nominal'
-                                          })
-                                        }
-                                        className={`px-1.5 py-0.5 rounded transition cursor-pointer ${
-                                          alloc.tipe_fee === 'nominal'
-                                            ? 'bg-white text-sky-800 shadow-2xs'
-                                            : 'text-slate-600 hover:text-slate-900'
-                                        }`}
-                                      >
-                                        Rp
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleUpdateServiceAllocationFeeRule(idx, aIdx, {
-                                            tipe_fee: 'persen'
-                                          })
-                                        }
-                                        className={`px-1.5 py-0.5 rounded transition cursor-pointer ${
-                                          alloc.tipe_fee === 'persen'
-                                            ? 'bg-white text-emerald-800 shadow-2xs'
-                                            : 'text-slate-600 hover:text-slate-900'
-                                        }`}
-                                      >
-                                        %
-                                      </button>
-                                    </div>
-                                    {alloc.tipe_fee === 'persen' ? (
-                                      <div className="inline-flex items-center">
-                                        <input
-                                          type="number"
-                                          min={0}
-                                          max={100}
-                                          step={0.5}
-                                          value={alloc.nilai_fee}
-                                          onChange={(e) =>
-                                            handleUpdateServiceAllocationFeeRule(idx, aIdx, {
-                                              nilai_fee: Math.max(
-                                                0,
-                                                Math.min(100, Number(e.target.value) || 0)
-                                              )
-                                            })
-                                          }
-                                          className="w-12 px-1 py-0.5 text-right font-mono font-bold text-[11px] bg-white border border-slate-200 rounded outline-none focus:border-emerald-500"
-                                        />
-                                        <span className="ml-0.5 text-[10px] font-bold text-slate-500">%</span>
-                                      </div>
-                                    ) : (
-                                      <div className="w-24">
-                                        <RupiahInput
-                                          value={alloc.nilai_fee}
-                                          prefix=""
-                                          onChangeValue={(val) =>
-                                            handleUpdateServiceAllocationFeeRule(idx, aIdx, {
-                                              nilai_fee: val
-                                            })
-                                          }
-                                          className="w-full py-0.5 px-1.5 text-right font-mono font-bold text-[11px] bg-white border border-slate-200 rounded outline-none focus:border-sky-500"
-                                        />
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-
-                                {allocMissing && (
-                                  <span className="text-[10px] font-extrabold text-rose-600 flex items-center gap-1">
-                                    <AlertCircle className="w-3 h-3" />
-                                    Wajib pilih {allocRoleMeta.shortLabel}!
-                                  </span>
-                                )}
-                                {isSuperAdmin && !allocMissing && allocUnitFee > 0 && alloc.petugas_id && (
-                                  <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
-                                    Fee {allocRoleMeta.shortLabel}: Rp {allocTotalFee.toLocaleString('id-ID')}
-                                    {item.qty > 1 ? ` (@ Rp ${allocUnitFee.toLocaleString('id-ID')} × ${item.qty})` : ''}
-                                  </span>
-                                )}
-                                {eligibleStaff.length === 0 && (
-                                  <span className="text-[10px] text-amber-700 font-semibold">
-                                    Belum ada petugas aktif dengan role {allocRoleMeta.shortLabel}
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                          {isSuperAdmin && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              <span
-                                className={`text-[10px] font-mono font-bold border px-1.5 py-0.5 rounded ${
-                                  feeExceedsSubtotal
-                                    ? 'text-rose-800 bg-rose-50 border-rose-200'
-                                    : 'text-sky-800 bg-sky-50 border-sky-200'
-                                }`}
-                              >
-                                Bagi Hasil Fasilitas: Rp {facilityShare.toLocaleString('id-ID')}
-                                {subtotalLayanan > 0
-                                  ? ` (${Math.round((facilityShare / subtotalLayanan) * 1000) / 10}%)`
-                                  : ''}
-                              </span>
-                              {totalServiceFee > 0 && (
-                                <span className="text-[10px] font-mono text-slate-500">
-                                  (Total Fee Petugas: Rp {totalServiceFee.toLocaleString('id-ID')})
-                                </span>
-                              )}
-                              {feeExceedsSubtotal && (
-                                <span className="text-[10px] font-bold text-rose-600">
-                                  Fee petugas melebihi harga layanan!
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {isSuperAdmin && isJasa && itemAllocations.every((a) => normalizeServiceFeeRole(a.penerima_role) === 'non_petugas') && (
-                        <div className="mt-1 text-[10px] font-normal text-slate-400">
-                          Komponen sarana/administrasi (100% Fasilitas · Fee petugas Rp 0)
-                        </div>
-                      )}
 
                       {item.labConsumedProducts && item.labConsumedProducts.length > 0 && (
                         <div className="mt-0.5 text-[10px] font-medium text-purple-700">
@@ -4171,7 +4186,83 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="p-2.5 border-r text-right font-mono text-rose-600">Rp {item.discount.toLocaleString('id-ID')}</td>
+                    <td className="p-2 border-r text-right font-mono">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <div className="inline-flex rounded bg-slate-100 border border-slate-200 p-0.5 text-[9px] font-extrabold shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateCartItemDiscount(idx, { discountType: 'nominal' })
+                            }
+                            className={`px-1 py-0.5 rounded transition cursor-pointer ${
+                              (item.discountType || 'nominal') === 'nominal'
+                                ? 'bg-white text-rose-700 shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                            title="Diskon Nominal (Rp)"
+                          >
+                            Rp
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateCartItemDiscount(idx, { discountType: 'persen' })
+                            }
+                            className={`px-1 py-0.5 rounded transition cursor-pointer ${
+                              item.discountType === 'persen'
+                                ? 'bg-white text-emerald-700 shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                            title="Diskon Persentase (%)"
+                          >
+                            %
+                          </button>
+                        </div>
+                        {item.discountType === 'persen' ? (
+                          <div className="inline-flex items-center">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={0.5}
+                              value={item.discountValue ?? 0}
+                              onChange={(e) =>
+                                handleUpdateCartItemDiscount(idx, {
+                                  discountType: 'persen',
+                                  discountValue: Math.max(
+                                    0,
+                                    Math.min(100, Number(e.target.value) || 0)
+                                  )
+                                })
+                              }
+                              className="w-12 px-1 py-1 text-right font-mono font-bold text-[11px] bg-white border border-slate-300 rounded-lg text-rose-600 outline-none focus:border-rose-400 focus:ring-1 focus:ring-rose-200"
+                              title="Input diskon persen (%)"
+                            />
+                            <span className="ml-0.5 text-[10px] font-bold text-slate-500">%</span>
+                          </div>
+                        ) : (
+                          <div className="w-20">
+                            <RupiahInput
+                              value={item.discount || 0}
+                              prefix=""
+                              onChangeValue={(val) =>
+                                handleUpdateCartItemDiscount(idx, {
+                                  discountType: 'nominal',
+                                  discountValue: val
+                                })
+                              }
+                              placeholder="0"
+                              className="w-full py-1 px-1.5 text-right font-mono font-bold text-[11px] bg-white border border-slate-300 rounded-lg text-rose-600 outline-none focus:border-rose-400 focus:ring-1 focus:ring-rose-200"
+                            />
+                          </div>
+                        )}
+                      </div>
+                      {item.discountType === 'persen' && item.discount > 0 && (
+                        <div className="text-[9px] text-rose-600 font-semibold mt-0.5">
+                          -Rp {item.discount.toLocaleString('id-ID')}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-2.5 text-right font-mono font-black text-sky-800">Rp {item.subtotal.toLocaleString('id-ID')}</td>
                     <td className="p-2.5 text-center">
                       <button

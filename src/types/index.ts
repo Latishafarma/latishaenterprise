@@ -954,6 +954,8 @@ export interface CartItem {
   tuslah: number;
   price: number;
   discount: number;
+  discountType?: 'nominal' | 'persen';
+  discountValue?: number;
   subtotal: number;
   hpp: number;
   labConsumedProducts?: LabConsumedProduct[];

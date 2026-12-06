@@ -329,6 +329,51 @@ export const calculateTotalServiceFee = (unitFee: number, qty: number): number =
   return Math.round(unit * q);
 };
 
+/**
+ * Menghitung fee petugas final berdasarkan persentase bagian petugas terhadap subtotal setelah diskon.
+ * - Jika tipe_fee === 'persen': totalFee = Math.round(subtotalAfterDiscount * pct / 100)
+ * - Jika tipe_fee === 'nominal' dan terdapat diskon (subtotal < grossTotal):
+ *   proporsi % bagian = (nilaiFee * qty) / grossTotal, lalu totalFee = Math.round(subtotalAfterDiscount * proporsi)
+ * - Jika subtotal <= 0 (diskon 100%): fee petugas = 0.
+ */
+export const calculateDiscountedServiceFee = (params: {
+  unitPrice: number;
+  qty: number;
+  subtotalAfterDiscount: number;
+  tipeFee?: ServiceFeeType;
+  nilaiFee?: number;
+}): { unitFee: number; totalFee: number } => {
+  const cleanQty = Math.max(1, Number(params.qty) || 1);
+  const unitPrice = Math.max(0, Number(params.unitPrice) || 0);
+  const subtotal = Math.max(0, Number(params.subtotalAfterDiscount) || 0);
+  const val = Math.max(0, Number(params.nilaiFee) || 0);
+  const type = normalizeServiceFeeType(params.tipeFee);
+
+  if (subtotal <= 0 || val <= 0) {
+    return { unitFee: 0, totalFee: 0 };
+  }
+
+  if (type === 'persen') {
+    const pct = Math.min(100, val);
+    const totalFee = Math.round((subtotal * pct) / 100);
+    const unitFee = Math.round(totalFee / cleanQty);
+    return { unitFee, totalFee };
+  }
+
+  const grossTotal = unitPrice * cleanQty;
+  const rawTotalFee = Math.round(val * cleanQty);
+  if (grossTotal > 0 && subtotal < grossTotal) {
+    const shareRatio = Math.min(1, rawTotalFee / grossTotal);
+    const totalFee = Math.round(subtotal * shareRatio);
+    const unitFee = Math.round(totalFee / cleanQty);
+    return { unitFee, totalFee };
+  }
+
+  const totalFee = Math.min(subtotal, rawTotalFee);
+  const unitFee = Math.round(totalFee / cleanQty);
+  return { unitFee, totalFee };
+};
+
 export const normalizeRecipientRule = (
   rule: Partial<ServiceFeeRecipientRule>,
   tarifPrice: number,
@@ -654,7 +699,10 @@ export const calculateFacilityShareForCartItem = (
 ): { totalServiceFee: number; facilityShare: number; subtotalLayanan: number } => {
   const qty = Math.max(1, Number(item.qty) || 1);
   const price = Math.max(0, Number(item.price) || 0);
-  const subtotalLayanan = Math.max(0, Number(item.subtotal) || price * qty);
+  const subtotalLayanan =
+    item.subtotal !== undefined && item.subtotal !== null && !Number.isNaN(Number(item.subtotal))
+      ? Math.max(0, Number(item.subtotal))
+      : Math.max(0, price * qty);
 
   let totalServiceFee = 0;
   if (Array.isArray(item.fee_allocations) && item.fee_allocations.length > 0) {
@@ -672,6 +720,176 @@ export const calculateFacilityShareForCartItem = (
     totalServiceFee,
     facilityShare,
     subtotalLayanan
+  };
+};
+
+export const syncJasaCartItemWithAssignedStaff = (
+  item: CartItem,
+  assignedStaff: { staffId: string; staffName: string; role: string; fee?: number }[] = [],
+  staffList: Staff[] = []
+): { item: CartItem; changed: boolean } => {
+  const existingAllocations: CartServiceFeeAllocation[] =
+    Array.isArray(item.fee_allocations) && item.fee_allocations.length > 0
+      ? item.fee_allocations
+      : [
+          {
+            rule_id: 'RCP-1',
+            penerima_role: normalizeServiceFeeRole(item.penerima_role || 'non_petugas'),
+            wajib_pilih_petugas: Boolean(item.wajib_pilih_petugas),
+            tipe_fee: normalizeServiceFeeType(item.tipe_fee || 'nominal'),
+            nilai_fee: Number(item.nilai_fee ?? item.nominal_fee_satuan ?? 0),
+            nominal_fee_satuan: Number(item.nominal_fee_satuan) || 0,
+            total_fee_item: Number(item.total_fee_item) || 0,
+            petugas_id: item.petugas_id || '',
+            nama_petugas: item.nama_petugas || '',
+            role_petugas: item.role_petugas || ''
+          }
+        ];
+
+  const cleanQty = Math.max(1, Number(item.qty) || 1);
+  const price = Math.max(0, Number(item.price) || 0);
+  const subtotal = Math.max(
+    0,
+    price * cleanQty + (Number(item.tuslah) || 0) - (Number(item.discount) || 0)
+  );
+
+  let changed = false;
+
+  const updatedAllocations: CartServiceFeeAllocation[] = existingAllocations.map((alloc) => {
+    const role = normalizeServiceFeeRole(alloc.penerima_role);
+    const tipeFee = normalizeServiceFeeType(alloc.tipe_fee);
+    const nilaiFee = role === 'non_petugas' ? 0 : Math.max(0, Number(alloc.nilai_fee) || 0);
+    const { unitFee, totalFee } =
+      role === 'non_petugas'
+        ? { unitFee: 0, totalFee: 0 }
+        : calculateDiscountedServiceFee({
+            unitPrice: price,
+            qty: cleanQty,
+            subtotalAfterDiscount: subtotal,
+            tipeFee,
+            nilaiFee
+          });
+
+    if (role === 'non_petugas') {
+      return {
+        ...alloc,
+        penerima_role: role,
+        tipe_fee: tipeFee,
+        nilai_fee: 0,
+        nominal_fee_satuan: 0,
+        total_fee_item: 0,
+        petugas_id: '',
+        nama_petugas: '',
+        role_petugas: ''
+      };
+    }
+
+    const eligibleStaff = filterEligibleStaffForService(staffList, role);
+    const matchedFromPool = eligibleStaff.find((st) =>
+      assignedStaff.some(
+        (a) =>
+          (a.staffId && a.staffId === st.id) ||
+          (a.staffName && a.staffName.trim().toLowerCase() === st.name.trim().toLowerCase())
+      )
+    );
+
+    const matchedDirect = !matchedFromPool
+      ? assignedStaff.find((a) =>
+          staffMatchesServiceRole(
+            {
+              id: a.staffId,
+              name: a.staffName,
+              role: a.role as Staff['role'],
+              roles: [a.role as Staff['role']],
+              status: 'Aktif',
+              phone: '',
+              branchId: ''
+            },
+            role
+          )
+        )
+      : undefined;
+
+    const nextPetugasId = matchedFromPool?.id || matchedDirect?.staffId || '';
+    const nextNamaPetugas = matchedFromPool?.name || matchedDirect?.staffName || '';
+    const nextRolePetugas = matchedFromPool?.role || matchedDirect?.role || '';
+
+    if (
+      (alloc.petugas_id || '') !== nextPetugasId ||
+      (alloc.nama_petugas || '') !== nextNamaPetugas ||
+      (alloc.role_petugas || '') !== nextRolePetugas ||
+      (Number(alloc.nominal_fee_satuan) || 0) !== unitFee ||
+      (Number(alloc.total_fee_item) || 0) !== totalFee
+    ) {
+      changed = true;
+    }
+
+    return {
+      ...alloc,
+      penerima_role: role,
+      tipe_fee: tipeFee,
+      nilai_fee: nilaiFee,
+      nominal_fee_satuan: unitFee,
+      total_fee_item: totalFee,
+      petugas_id: nextPetugasId,
+      nama_petugas: nextNamaPetugas,
+      role_petugas: nextRolePetugas
+    };
+  });
+
+  const selectedAllocs = updatedAllocations.filter(
+    (a) =>
+      normalizeServiceFeeRole(a.penerima_role) !== 'non_petugas' &&
+      Boolean(String(a.petugas_id || '').trim())
+  );
+  const primaryAlloc =
+    selectedAllocs[0] ||
+    updatedAllocations.find((a) => normalizeServiceFeeRole(a.penerima_role) !== 'non_petugas') ||
+    updatedAllocations[0];
+
+  const totalStaffUnitFee = selectedAllocs.reduce((sum, a) => sum + a.nominal_fee_satuan, 0);
+  const totalStaffFeeItem = selectedAllocs.reduce((sum, a) => sum + a.total_fee_item, 0);
+  const netUnitPrice = Math.round(subtotal / cleanQty);
+  const feeFasilitasSatuan = Math.max(0, netUnitPrice - totalStaffUnitFee);
+  const totalFeeFasilitas = Math.max(0, subtotal - totalStaffFeeItem);
+
+  const selectedNames = Array.from(
+    new Set(selectedAllocs.map((a) => a.nama_petugas).filter(Boolean))
+  ).join(', ');
+  const selectedRoles = Array.from(
+    new Set(selectedAllocs.map((a) => a.role_petugas).filter(Boolean))
+  ).join(', ');
+
+  if (
+    (item.petugas_id || '') !== (selectedAllocs[0]?.petugas_id || '') ||
+    (item.nama_petugas || '') !== selectedNames ||
+    (Number(item.total_fee_item) || 0) !== totalStaffFeeItem ||
+    (Number(item.total_fee_fasilitas) || 0) !== totalFeeFasilitas
+  ) {
+    changed = true;
+  }
+
+  return {
+    changed,
+    item: {
+      ...item,
+      qty: cleanQty,
+      subtotal,
+      fee_allocations: updatedAllocations,
+      penerima_role: primaryAlloc?.penerima_role || item.penerima_role || 'non_petugas',
+      wajib_pilih_petugas: updatedAllocations.some(
+        (a) => a.wajib_pilih_petugas && a.penerima_role !== 'non_petugas'
+      ),
+      tipe_fee: primaryAlloc?.tipe_fee || item.tipe_fee || 'nominal',
+      nilai_fee: primaryAlloc?.nilai_fee ?? item.nilai_fee ?? 0,
+      petugas_id: selectedAllocs[0]?.petugas_id || '',
+      nama_petugas: selectedNames,
+      role_petugas: selectedRoles,
+      nominal_fee_satuan: totalStaffUnitFee,
+      total_fee_item: totalStaffFeeItem,
+      fee_fasilitas_satuan: feeFasilitasSatuan,
+      total_fee_fasilitas: totalFeeFasilitas
+    }
   };
 };
 
@@ -766,7 +984,12 @@ export const buildFeeLedgerEntriesForTransaction = (
     const matchedRule = tariffMap.get(item.id);
     const qty = Math.max(1, Number(item.qty) || 1);
     const tarifBiaya = Math.max(0, Number(item.price) || 0);
-    const subtotalLayanan = Math.max(0, Number(item.subtotal) || tarifBiaya * qty);
+    const subtotalLayanan =
+      item.subtotal !== undefined && item.subtotal !== null && !Number.isNaN(Number(item.subtotal))
+        ? Math.max(0, Number(item.subtotal))
+        : Math.max(0, tarifBiaya * qty - (Number(item.discount) || 0));
+    const isDiscountedItem =
+      (Number(item.discount) || 0) > 0 || subtotalLayanan < tarifBiaya * qty;
 
     if (Array.isArray(item.fee_allocations) && item.fee_allocations.length > 0) {
       const validAllocations = item.fee_allocations
@@ -781,14 +1004,25 @@ export const buildFeeLedgerEntriesForTransaction = (
           if (!petugasId || role === 'non_petugas') return null;
           const tipeFee = normalizeServiceFeeType(alloc.tipe_fee);
           const nilaiFee = Math.max(0, Number(alloc.nilai_fee) || 0);
+          const discountedCalc = calculateDiscountedServiceFee({
+            unitPrice: tarifBiaya,
+            qty,
+            subtotalAfterDiscount: subtotalLayanan,
+            tipeFee,
+            nilaiFee
+          });
           const unitFee =
-            alloc.nominal_fee_satuan !== undefined && alloc.nominal_fee_satuan !== null
+            isDiscountedItem
+              ? discountedCalc.unitFee
+              : alloc.nominal_fee_satuan !== undefined && alloc.nominal_fee_satuan !== null
               ? Math.max(0, Number(alloc.nominal_fee_satuan))
-              : calculateUnitServiceFee(tarifBiaya, tipeFee, nilaiFee);
+              : discountedCalc.unitFee;
           const totalFeeItem =
-            alloc.total_fee_item !== undefined && alloc.total_fee_item !== null
+            isDiscountedItem
+              ? discountedCalc.totalFee
+              : alloc.total_fee_item !== undefined && alloc.total_fee_item !== null
               ? Math.max(0, Number(alloc.total_fee_item))
-              : calculateTotalServiceFee(unitFee, qty);
+              : discountedCalc.totalFee;
           if (totalFeeItem <= 0) return null;
           return {
             alloc,
@@ -866,14 +1100,25 @@ export const buildFeeLedgerEntriesForTransaction = (
         ? Math.max(0, Number(item.nilai_fee))
         : matchedRule?.nilai_fee ?? 0;
 
+    const discountedLegacy = calculateDiscountedServiceFee({
+      unitPrice: tarifBiaya,
+      qty,
+      subtotalAfterDiscount: subtotalLayanan,
+      tipeFee,
+      nilaiFee
+    });
     const unitFee =
-      item.nominal_fee_satuan !== undefined && item.nominal_fee_satuan !== null
+      isDiscountedItem
+        ? discountedLegacy.unitFee
+        : item.nominal_fee_satuan !== undefined && item.nominal_fee_satuan !== null
         ? Math.max(0, Number(item.nominal_fee_satuan))
-        : calculateUnitServiceFee(tarifBiaya, tipeFee, nilaiFee);
+        : discountedLegacy.unitFee;
     const totalFeeItem =
-      item.total_fee_item !== undefined && item.total_fee_item !== null
+      isDiscountedItem
+        ? discountedLegacy.totalFee
+        : item.total_fee_item !== undefined && item.total_fee_item !== null
         ? Math.max(0, Number(item.total_fee_item))
-        : calculateTotalServiceFee(unitFee, qty);
+        : discountedLegacy.totalFee;
 
     if (totalFeeItem <= 0) return;
 

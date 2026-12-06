@@ -80,7 +80,7 @@ import {
 import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
 import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
-import { resolveExaminerCredentials } from '../utils/examinerHelper';
+import { resolveExaminerCredentials, buildRmeExaminerOptions } from '../utils/examinerHelper';
 
 function toRomanNumeral(num: number): string {
   const n = Math.max(1, Math.round(num || 1));
@@ -352,172 +352,18 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Build complete DPJP / Doctor & Medical Staff dropdown list for Edit e-RME Modal
-  const dpjpDoctorOptions = useMemo(() => {
-    let sourceStaff: Staff[] = Array.isArray(staffList) && staffList.length > 0 ? staffList : [];
-    if (sourceStaff.length === 0) {
-      try {
-        const raw = demoGetItem('latisha_staff');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) sourceStaff = parsed;
-        }
-      } catch {}
-    }
-
-    type DpjpOption = {
-      id: string;
-      name: string;
-      roleLabel: string;
-      license: string;
-      badge: string;
-      isDoctor: boolean;
-      isDpj: boolean;
-      priority: number;
-    };
-
-    const map = new Map<string, DpjpOption>();
-    const dpjNameLower = (dpjProfile?.name || '').trim().toLowerCase();
-    const apjNameLower = (apjProfile?.name || '').trim().toLowerCase();
-
-    // 1. From active Staff list (Doctors first, then other medical/facility staff)
-    sourceStaff
-      .filter(
-        (st) =>
-          st &&
-          st.status !== 'Non-Aktif' &&
-          st.status !== 'Menunggu Validasi' &&
-          String(st.name || '').trim()
-      )
-      .forEach((st) => {
-        const cleanName = String(st.name || '').trim();
-        const key = cleanName.toLowerCase();
-        const activeRoles = getStaffActiveRoles(st, st.role);
-        const isDoc = activeRoles.includes('Dokter');
-        const isDpjMatch = Boolean(st.isDpj || (dpjNameLower && key === dpjNameLower));
-        const isApjMatch = Boolean(apjNameLower && key === apjNameLower);
-        const isClinical =
-          isDoc ||
-          activeRoles.includes('Bidan') ||
-          activeRoles.includes('Perawat') ||
-          activeRoles.includes('Perawat / Nakes Lapangan') ||
-          activeRoles.includes('Apoteker') ||
-          activeRoles.includes('APJ / Owner');
-
-        const license =
-          st.sipNumber?.trim() ||
-          st.sipbNumber?.trim() ||
-          st.estrNumber?.trim() ||
-          (isDpjMatch && isDoc ? dpjProfile?.sip?.trim() || dpjProfile?.idi?.trim() || '' : '') ||
-          (isApjMatch ? apjProfile?.sipa?.trim() || apjProfile?.stra?.trim() || '' : '') ||
-          '';
-
-        const roleLabel = isDoc
-          ? isDpjMatch
-            ? 'Dokter Penanggung Jawab (DPJ)'
-            : 'Dokter Pemeriksa'
-          : st.role === 'APJ / Owner'
-          ? 'Apoteker Penanggung Jawab (APJ)'
-          : st.role || 'Tenaga Kesehatan';
-
-        const badge = isDoc ? (isDpjMatch ? 'DPJ · Dokter' : 'Dokter') : st.role || 'Petugas';
-        const priority = isDoc ? (isDpjMatch ? 1 : 2) : isClinical ? 3 : 4;
-
-        map.set(key, {
-          id: st.id || key,
-          name: cleanName,
-          roleLabel,
-          license,
-          badge,
-          isDoctor: isDoc,
-          isDpj: isDpjMatch && isDoc,
-          priority
-        });
-      });
-
-    // 2. Ensure DPJ Profile doctor is always present
-    if (dpjProfile?.name?.trim()) {
-      const cleanDpj = dpjProfile.name.trim();
-      const key = cleanDpj.toLowerCase();
-      if (!map.has(key)) {
-        map.set(key, {
-          id: 'DPJ-PROFILE',
-          name: cleanDpj,
-          roleLabel: dpjProfile.specialization
-            ? `Dokter Penanggung Jawab (${dpjProfile.specialization})`
-            : 'Dokter Penanggung Jawab (DPJ)',
-          license: dpjProfile.sip?.trim() || dpjProfile.idi?.trim() || '',
-          badge: 'DPJ · Dokter',
-          isDoctor: true,
-          isDpj: true,
-          priority: 1
-        });
-      }
-    }
-
-    // 3. Ensure all doctors from doctors prop (effectiveDoctors) are included
-    (doctors || []).forEach((doc) => {
-      const cleanDoc = String(doc?.name || '').trim();
-      if (!cleanDoc) return;
-      const key = cleanDoc.toLowerCase();
-      if (!map.has(key)) {
-        const isDpjMatch = Boolean(dpjNameLower && key === dpjNameLower);
-        map.set(key, {
-          id: doc.id || `DOC-${key}`,
-          name: cleanDoc,
-          roleLabel: doc.specialization || 'Dokter Pemeriksa',
-          license: doc.sip?.trim() || '',
-          badge: isDpjMatch ? 'DPJ · Dokter' : 'Dokter',
-          isDoctor: true,
-          isDpj: isDpjMatch,
-          priority: isDpjMatch ? 1 : 2
-        });
-      }
-    });
-
-    // 4. Ensure APJ Profile is available if not already in staffList
-    if (apjProfile?.name?.trim()) {
-      const cleanApj = apjProfile.name.trim();
-      const key = cleanApj.toLowerCase();
-      if (!map.has(key)) {
-        map.set(key, {
-          id: 'APJ-PROFILE',
-          name: cleanApj,
-          roleLabel: 'Apoteker Penanggung Jawab (APJ)',
-          license: apjProfile.sipa?.trim() || apjProfile.stra?.trim() || '',
-          badge: 'APJ / Owner',
-          isDoctor: false,
-          isDpj: false,
-          priority: 3
-        });
-      }
-    }
-
-    // 5. Include any historical doctor names recorded in rmeRecords
-    (rmeRecords || []).forEach((rec) => {
-      const cleanRecDoc = String(rec?.doctorName || '').trim();
-      if (!cleanRecDoc || cleanRecDoc === '-') return;
-      const key = cleanRecDoc.toLowerCase();
-      if (!map.has(key)) {
-        const looksLikeDoctor = /^dr\.?\s/i.test(cleanRecDoc);
-        map.set(key, {
-          id: `HIST-${key}`,
-          name: cleanRecDoc,
-          roleLabel: looksLikeDoctor ? 'Dokter Pemeriksa (Riwayat RME)' : 'Pemeriksa Tercatat (Riwayat RME)',
-          license: '',
-          badge: looksLikeDoctor ? 'Dokter' : 'Riwayat RME',
-          isDoctor: looksLikeDoctor,
-          isDpj: false,
-          priority: looksLikeDoctor ? 2 : 5
-        });
-      }
-    });
-
-    return Array.from(map.values()).sort((a, b) => {
-      if (a.priority !== b.priority) return a.priority - b.priority;
-      return a.name.localeCompare(b.name, 'id');
-    });
-  }, [staffList, doctors, dpjProfile, apjProfile, rmeRecords]);
+  // Build complete synchronized Dokter/Petugas Pemeriksa dropdown list for Edit e-RME Modal
+  const dpjpDoctorOptions = useMemo(
+    () =>
+      buildRmeExaminerOptions({
+        staffList,
+        doctors,
+        dpjProfile,
+        apjProfile,
+        rmeRecords
+      }),
+    [staffList, doctors, dpjProfile, apjProfile, rmeRecords]
+  );
 
   const filteredEditDoctorOptions = useMemo(() => {
     if (!isEditDoctorFilterActive) return dpjpDoctorOptions;
@@ -1829,12 +1675,14 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                                   </div>
                                   <div className="text-[10px] text-slate-500 truncate">
                                     {opt.roleLabel}
-                                    {opt.license ? ` · SIP/STR: ${opt.license}` : ''}
+                                    {opt.license ? ` · ${opt.licenseLabel}: ${opt.license}` : ''}
                                   </div>
                                 </div>
                                 <span
                                   className={`shrink-0 text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
-                                    opt.isDpj
+                                    opt.isApjOwner
+                                      ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                      : opt.isDpj
                                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                       : opt.isDoctor
                                       ? 'bg-sky-100 text-sky-800 border border-sky-200'
@@ -2942,6 +2790,8 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
           onClose={() => setIsInputRmeModalOpen(false)}
           patients={patients}
           staffList={staffList}
+          doctors={doctors}
+          rmeRecords={rmeRecords}
           medicines={medicines}
           icd10List={icd10List}
           currentBranchId={currentBranchId}

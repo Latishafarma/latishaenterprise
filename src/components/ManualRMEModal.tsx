@@ -20,6 +20,7 @@ import {
   EPrescription,
   Patient,
   Staff,
+  Doctor,
   Medicine,
   ICD10Item,
   StaffFeeItem,
@@ -31,6 +32,7 @@ import {
 import { useFacilityProfiles } from '../utils/facilityProfileHelper';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
+import { buildRmeExaminerOptions } from '../utils/examinerHelper';
 
 export interface ManualRmeSubmitResult {
   success: boolean;
@@ -45,6 +47,8 @@ interface ManualRMEModalProps {
   onClose: () => void;
   patients: Patient[];
   staffList: Staff[];
+  doctors?: Doctor[];
+  rmeRecords?: RMERecord[];
   medicines: Medicine[];
   icd10List: ICD10Item[];
   currentBranchId?: string;
@@ -58,6 +62,8 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
   onClose,
   patients,
   staffList,
+  doctors,
+  rmeRecords,
   medicines,
   icd10List,
   currentBranchId = 'BR-01',
@@ -65,7 +71,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
   onToggleStaffFeeEnabled,
   onSubmit
 }) => {
-  const { dpjProfile } = useFacilityProfiles();
+  const { dpjProfile, apjProfile } = useFacilityProfiles();
   const isOwnerAdmin = useIsOwnerAdmin();
 
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
@@ -90,6 +96,10 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
   const [visitTime, setVisitTime] = useState(nowTimeStr);
   const [doctorId, setDoctorId] = useState('');
   const [doctorName, setDoctorName] = useState('');
+  const [isDoctorDropdownOpen, setIsDoctorDropdownOpen] = useState(false);
+  const [isDoctorFilterActive, setIsDoctorFilterActive] = useState(false);
+  const [highlightedDoctorIdx, setHighlightedDoctorIdx] = useState(0);
+  const doctorDropdownRef = useRef<HTMLDivElement | null>(null);
 
   // Assigned Staff & Fees
   const [assignedStaff, setAssignedStaff] = useState<StaffFeeItem[]>([]);
@@ -171,10 +181,41 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
       if (medDropdownRef.current && !medDropdownRef.current.contains(target)) {
         setIsMedDropdownOpen(false);
       }
+      if (doctorDropdownRef.current && !doctorDropdownRef.current.contains(target)) {
+        setIsDoctorDropdownOpen(false);
+        setIsDoctorFilterActive(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // Synchronized Dokter/Petugas Pemeriksa dropdown list (identical to Form Edit RME)
+  const examinerOptions = useMemo(
+    () =>
+      buildRmeExaminerOptions({
+        staffList,
+        doctors,
+        dpjProfile,
+        apjProfile,
+        rmeRecords
+      }),
+    [staffList, doctors, dpjProfile, apjProfile, rmeRecords]
+  );
+
+  const filteredExaminerOptions = useMemo(() => {
+    if (!isDoctorFilterActive) return examinerOptions;
+    const q = doctorName.trim().toLowerCase();
+    if (!q) return examinerOptions;
+    const matched = examinerOptions.filter(
+      (opt) =>
+        opt.name.toLowerCase().includes(q) ||
+        opt.roleLabel.toLowerCase().includes(q) ||
+        opt.badge.toLowerCase().includes(q) ||
+        opt.license.toLowerCase().includes(q)
+    );
+    return matched.length > 0 ? matched : examinerOptions;
+  }, [examinerOptions, doctorName, isDoctorFilterActive]);
 
   // Performance: Capped filtered patient suggestions (max 30 rows)
   const filteredPatients = useMemo(() => {
@@ -262,15 +303,11 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
     setFormError(null);
   };
 
-  const handleSelectDoctor = (selectedId: string) => {
-    const found = staffList.find((s) => s.id === selectedId);
-    if (!found) {
-      setDoctorId('');
-      setDoctorName('');
-      return;
-    }
-    setDoctorId(found.id);
-    setDoctorName(found.name);
+  const handlePickExaminer = (opt: { id: string; name: string }) => {
+    setDoctorId(opt.id);
+    setDoctorName(opt.name);
+    setIsDoctorDropdownOpen(false);
+    setIsDoctorFilterActive(false);
   };
 
   const handleToggleStaff = (staff: Staff) => {
@@ -683,39 +720,164 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
               </div>
             </div>
 
-            {/* Dokter/Petugas Pemeriksa */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              <div>
+            {/* Dokter/Petugas Pemeriksa (Sinkron dengan Form Edit RME) */}
+            <div className="pt-1">
+              <div className="relative" ref={doctorDropdownRef}>
                 <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                  Pilih Dokter/Petugas dari Pegawai
+                  Dokter/Petugas Pemeriksa <span className="text-rose-500">*</span>
                 </label>
-                <select
-                  value={doctorId}
-                  onChange={(e) => handleSelectDoctor(e.target.value)}
-                  className="w-full p-2 border border-slate-300 rounded-xl font-bold bg-white text-slate-900"
-                >
-                  <option value="">-- Pilih Dokter/Petugas / Manual --</option>
-                  {staffList
-                    .filter((s) => s.status !== 'Non-Aktif' && s.status !== 'Menunggu Validasi')
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.role})
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                  Nama Dokter/Petugas Pemeriksa <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={doctorName}
-                  onChange={(e) => setDoctorName(e.target.value)}
-                  required
-                  placeholder="Pilih dari daftar atau ketik manual"
-                  className="w-full p-2 border border-slate-300 rounded-xl font-bold bg-white text-slate-900"
-                />
+                <div className="relative">
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    required
+                    value={doctorName}
+                    onFocus={() => {
+                      setIsDoctorDropdownOpen(true);
+                      setIsDoctorFilterActive(false);
+                      setHighlightedDoctorIdx(0);
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDoctorName(val);
+                      const exact = examinerOptions.find(
+                        (o) => o.name.toLowerCase() === val.trim().toLowerCase()
+                      );
+                      setDoctorId(exact ? exact.id : '');
+                      setIsDoctorDropdownOpen(true);
+                      setIsDoctorFilterActive(true);
+                      setHighlightedDoctorIdx(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!isDoctorDropdownOpen) {
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setIsDoctorDropdownOpen(true);
+                          setIsDoctorFilterActive(false);
+                          setHighlightedDoctorIdx(0);
+                        }
+                        return;
+                      }
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setHighlightedDoctorIdx((prev) =>
+                          Math.min(prev + 1, Math.max(0, filteredExaminerOptions.length - 1))
+                        );
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setHighlightedDoctorIdx((prev) => Math.max(prev - 1, 0));
+                      } else if (
+                        e.key === 'Enter' &&
+                        filteredExaminerOptions[highlightedDoctorIdx]
+                      ) {
+                        e.preventDefault();
+                        handlePickExaminer(filteredExaminerOptions[highlightedDoctorIdx]);
+                      } else if (e.key === 'Escape') {
+                        setIsDoctorDropdownOpen(false);
+                        setIsDoctorFilterActive(false);
+                      }
+                    }}
+                    placeholder="Pilih / ketik nama dokter atau petugas pemeriksa..."
+                    className="w-full p-2 pr-12 border border-slate-300 rounded-xl font-bold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                  <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                    {doctorName && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDoctorId('');
+                          setDoctorName('');
+                          setIsDoctorDropdownOpen(true);
+                          setIsDoctorFilterActive(false);
+                          setHighlightedDoctorIdx(0);
+                        }}
+                        title="Kosongkan & pilih ulang Dokter/Petugas Pemeriksa"
+                        className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsDoctorDropdownOpen((prev) => !prev);
+                        setIsDoctorFilterActive(false);
+                        setHighlightedDoctorIdx(0);
+                      }}
+                      title="Tampilkan daftar Dokter/Petugas Pemeriksa"
+                      className="p-1 text-slate-500 hover:text-sky-700 rounded cursor-pointer"
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform ${
+                          isDoctorDropdownOpen ? 'rotate-180 text-sky-600' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {isDoctorDropdownOpen && (
+                  <div className="absolute z-50 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-64 overflow-y-auto divide-y divide-slate-100">
+                    <div className="px-3 py-1.5 bg-slate-100/90 text-[9px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center justify-between">
+                      <span>Daftar Dokter/Petugas Pemeriksa</span>
+                      <span className="text-sky-700 font-mono">
+                        {filteredExaminerOptions.length} opsi
+                      </span>
+                    </div>
+                    {filteredExaminerOptions.length === 0 ? (
+                      <div className="p-3 text-center text-[11px] text-slate-400 italic">
+                        Tidak ada di daftar. Anda tetap dapat mengetik manual.
+                      </div>
+                    ) : (
+                      filteredExaminerOptions.map((opt, idx) => {
+                        const isSelected =
+                          doctorName.trim().toLowerCase() === opt.name.toLowerCase();
+                        const isActive = idx === highlightedDoctorIdx;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onMouseEnter={() => setHighlightedDoctorIdx(idx)}
+                            onClick={() => handlePickExaminer(opt)}
+                            className={`w-full text-left px-3 py-2 transition flex items-start justify-between gap-2 cursor-pointer ${
+                              isSelected
+                                ? 'bg-emerald-50/90 hover:bg-emerald-100/80'
+                                : isActive
+                                ? 'bg-sky-50'
+                                : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-extrabold text-[11px] text-slate-900 truncate flex items-center gap-1.5">
+                                <span className="truncate">{opt.name}</span>
+                                {isSelected && (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {opt.roleLabel}
+                                {opt.license ? ` · ${opt.licenseLabel}: ${opt.license}` : ''}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+                                opt.isApjOwner
+                                  ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                  : opt.isDpj
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : opt.isDoctor
+                                  ? 'bg-sky-100 text-sky-800 border border-sky-200'
+                                  : 'bg-slate-100 text-slate-700 border border-slate-200'
+                              }`}
+                            >
+                              {opt.badge}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>

@@ -490,8 +490,10 @@ import {
   isDemoFeeLedgerId,
   loadLocalFeeLedger,
   reconcileFeeLedgerWithTransactions,
-  saveLocalFeeLedger
+  saveLocalFeeLedger,
+  syncJasaCartItemWithAssignedStaff
 } from './utils/serviceFeeHelper';
+import { isJasaCartItem } from './utils/transactionPrintHelper';
 import {
   applyDeltaAcrossBatchesFEFO,
   reverseOpnameItemOnMedicine
@@ -8251,6 +8253,19 @@ function LatishaMainApp() {
 
       if (!hasChange) return;
 
+      const syncedTrxItems =
+        assignedStaffChanged && Array.isArray(trx.items)
+          ? trx.items.map((it) =>
+              isJasaCartItem(it)
+                ? syncJasaCartItemWithAssignedStaff(
+                    it,
+                    finalRecord.assignedStaff || [],
+                    staffList
+                  ).item
+                : it
+            )
+          : trx.items;
+
       const updatedTrx: Transaction = {
         ...trx,
         rmId: nextRmId || undefined,
@@ -8260,7 +8275,12 @@ function LatishaMainApp() {
         doctorName: nextDoctorName,
         date: nextDate,
         description: nextDescription,
-        ...(assignedStaffChanged ? { assignedStaff: finalRecord.assignedStaff } : {})
+        ...(assignedStaffChanged
+          ? {
+              assignedStaff: finalRecord.assignedStaff,
+              items: syncedTrxItems
+            }
+          : {})
       };
 
       updatedTransactionsMap.set(trx.id, updatedTrx);
@@ -8283,7 +8303,7 @@ function LatishaMainApp() {
       const changedTrxIds = Array.from(updatedTransactionsMap.keys());
       const nowIso = new Date().toISOString();
 
-      // Sinkronkan customer_name / transaction_date / Petugas Bertugas pada ledger fee petugas terkait
+      // Sinkronkan customer_name / transaction_date / Petugas Bertugas & pembagian jasa pada ledger fee petugas terkait
       const updatedFeeRows: StaffFeeLedgerEntry[] = [];
       setFeeLedger((prev) => {
         const assignedStaffUpdated =
@@ -8292,8 +8312,8 @@ function LatishaMainApp() {
         const baseLedger = assignedStaffUpdated
           ? prev.filter((entry) => {
               if (!updatedTransactionsMap.has(entry.transaction_id)) return true;
-              // Hapus entri assignedStaff (-AS-) lama yang belum dibayar agar direkonsiliasi ulang sesuai Petugas Bertugas terbaru
-              if (/-AS-/.test(String(entry.id || '')) && entry.status_pembayaran !== 'dibayar') {
+              // Hapus entri fee lama (baik jasa layanan maupun assignedStaff) yang belum dibayar agar direkonsiliasi ulang sesuai Petugas Bertugas terbaru
+              if (entry.status_pembayaran !== 'dibayar') {
                 return false;
               }
               return true;
