@@ -32,7 +32,9 @@ import {
   Check,
   ArrowRightLeft,
   Package,
-  ShoppingBag
+  ShoppingBag,
+  ShieldCheck,
+  Edit2
 } from 'lucide-react';
 import {
   Transaction,
@@ -64,6 +66,7 @@ import {
 } from '../utils/unitConversionHelper';
 import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
 import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
+import { SalesMedicineCorrectionModal } from './SalesMedicineCorrectionModal';
 import { PaginationControls } from './PaginationControls';
 import {
   summarizeTransactionForDocument,
@@ -86,6 +89,12 @@ import {
 interface SalesHistoryViewProps {
   transactions: Transaction[];
   onUpdateTransaction: (updated: Transaction) => void;
+  onCorrectTransactionItems?: (payload: {
+    transactionId: string;
+    nextItems: CartItem[];
+    reason: string;
+    explicitSwaps: { oldMedicineId: string; oldName: string; newItem: CartItem }[];
+  }) => { success: boolean; message: string };
   onAddTransaction: (trx: Transaction, mutations: StockMutation[]) => void;
   medicines: Medicine[];
   onRestockFromCancelOrReturn: (items: CartItem[], reason: string, refNo: string, type: 'Batal' | 'Retur') => void;
@@ -166,6 +175,7 @@ interface NewInvoiceItem {
 export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   transactions,
   onUpdateTransaction,
+  onCorrectTransactionItems,
   onAddTransaction,
   medicines,
   onRestockFromCancelOrReturn,
@@ -615,6 +625,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [trxToCancel, setTrxToCancel] = useState<Transaction | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [trxToReturn, setTrxToReturn] = useState<Transaction | null>(null);
+  const [trxToCorrectItems, setTrxToCorrectItems] = useState<Transaction | null>(null);
+  const [correctionToast, setCorrectionToast] = useState<string | null>(null);
   const [returnReason, setReturnReason] = useState('Barang Rusak / Cacat Kemasan');
   const [returnNotes, setReturnNotes] = useState('');
   const [pendingApjSalesAction, setPendingApjSalesAction] = useState<{
@@ -2463,17 +2475,28 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                           <button
                             onClick={() => setSelectedTrxForPrint(t)}
                             title="Cetak Dokumen Faktur / Struk Resmi"
-                            className="p-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition"
+                            className="p-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition cursor-pointer"
                           >
                             <Printer className="w-3.5 h-3.5" />
                           </button>
+
+                          {/* Koreksi Obat (Khusus APJ / Owner) */}
+                          {isSuperAdmin && status === 'Selesai' && onCorrectTransactionItems && (
+                            <button
+                              onClick={() => setTrxToCorrectItems(t)}
+                              title="Koreksi Obat Salah Pilih (Khusus APJ/Owner) — Otomatis sesuaikan Stok, Mutasi, Penjualan per Item & RME terkait"
+                              className="p-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
 
                           {/* Batal Button */}
                           {status === 'Selesai' && (
                             <button
                               onClick={() => setTrxToCancel(t)}
                               title="Batalkan Transaksi & Kembalikan Stok"
-                              className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg transition"
+                              className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg transition cursor-pointer"
                             >
                               <Ban className="w-3.5 h-3.5" />
                             </button>
@@ -2484,7 +2507,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                             <button
                               onClick={() => setTrxToReturn(t)}
                               title="Retur Obat & Kembalikan Stok"
-                              className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg transition"
+                              className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg transition cursor-pointer"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
                             </button>
@@ -4370,6 +4393,38 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Toast Konfirmasi Koreksi APJ / Owner */}
+      {correctionToast && (
+        <div className="fixed bottom-5 right-5 z-[80] max-w-md bg-emerald-900 text-white px-4 py-3 rounded-2xl shadow-2xl border border-emerald-700 flex items-start gap-2.5 text-xs">
+          <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+          <div className="flex-1 font-medium leading-relaxed">{correctionToast}</div>
+          <button
+            type="button"
+            onClick={() => setCorrectionToast(null)}
+            className="text-emerald-200 hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Modal Koreksi Obat Transaksi Penjualan (Khusus APJ / Owner) */}
+      {isSuperAdmin && trxToCorrectItems && onCorrectTransactionItems && (
+        <SalesMedicineCorrectionModal
+          transaction={trxToCorrectItems}
+          medicines={medicines}
+          onClose={() => setTrxToCorrectItems(null)}
+          onConfirm={(payload) => {
+            const res = onCorrectTransactionItems(payload);
+            setTrxToCorrectItems(null);
+            if (res?.message) {
+              setCorrectionToast(res.message);
+              window.setTimeout(() => setCorrectionToast(null), 6500);
+            }
+          }}
+        />
       )}
 
       {/* Modal Persetujuan APJ / Owner untuk Retur / Edit Penjualan > 24 Jam */}

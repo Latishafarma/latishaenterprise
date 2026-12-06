@@ -3,6 +3,13 @@ import { useEffect } from 'react';
 const MIN_ZOOM_RATIO = 0.45;
 const FIT_TOLERANCE_PX = 1.5;
 
+interface TableFitSnapshot {
+  containerWidth: number;
+  colCount: number;
+  rowCount: number;
+  contentHash: number;
+}
+
 const isScrollWrapper = (el: HTMLElement): boolean => {
   if (
     el.classList.contains('overflow-x-auto') ||
@@ -16,7 +23,9 @@ const isScrollWrapper = (el: HTMLElement): boolean => {
   return style.overflowX === 'auto' || style.overflowX === 'scroll';
 };
 
-const resolveTableContainer = (table: HTMLTableElement): { container: HTMLElement; scrollWrapper: HTMLElement | null } | null => {
+const resolveTableContainer = (
+  table: HTMLTableElement
+): { container: HTMLElement; scrollWrapper: HTMLElement | null } | null => {
   let scrollWrapper: HTMLElement | null = null;
   let fallbackContainer: HTMLElement | null = null;
   let current: HTMLElement | null = table.parentElement;
@@ -56,14 +65,37 @@ const getAvailableInnerWidth = (el: HTMLElement): number => {
 };
 
 const shouldSkipTable = (table: HTMLTableElement): boolean => {
+  if (!table.isConnected) return true;
   if (table.hasAttribute('data-no-autofit')) return true;
   if (table.closest('.isolated-print-modal-root')) return true;
   if (table.closest('[data-no-autofit="true"]')) return true;
-  // Skip hidden / detached tables
   if (table.offsetParent === null && window.getComputedStyle(table).position !== 'fixed') {
     return true;
   }
   return false;
+};
+
+const computeTableShape = (table: HTMLTableElement): { colCount: number; rowCount: number; contentHash: number } => {
+  const rows = table.rows;
+  const rowCount = rows ? rows.length : 0;
+  let colCount = 0;
+  let contentHash = rowCount * 31;
+
+  if (rowCount > 0) {
+    const headRow = table.tHead?.rows?.[0] || rows[0];
+    colCount = headRow?.cells?.length || 0;
+    contentHash = contentHash * 17 + colCount;
+    // Sample first row, middle row, and last row text lengths (O(1), never scans thousands of cells)
+    const sampleIndices = rowCount <= 3 ? [0, 1, 2] : [0, 1, Math.floor(rowCount / 2), rowCount - 1];
+    for (const idx of sampleIndices) {
+      const r = rows[idx];
+      if (r) {
+        contentHash = (contentHash * 31 + (r.cells?.length || 0) * 13 + (r.textContent?.length || 0)) | 0;
+      }
+    }
+  }
+
+  return { colCount, rowCount, contentHash };
 };
 
 const resetTableFit = (table: HTMLTableElement, scrollWrapper: HTMLElement | null) => {
@@ -78,7 +110,11 @@ const resetTableFit = (table: HTMLTableElement, scrollWrapper: HTMLElement | nul
   }
 };
 
-const fitSingleTable = (table: HTMLTableElement) => {
+const fitSingleTable = (
+  table: HTMLTableElement,
+  fitCache: WeakMap<HTMLTableElement, TableFitSnapshot>,
+  forceRefit: boolean
+) => {
   if (shouldSkipTable(table)) return;
 
   const resolved = resolveTableContainer(table);
@@ -88,6 +124,24 @@ const fitSingleTable = (table: HTMLTableElement) => {
   const availableWidth = getAvailableInnerWidth(container);
   if (availableWidth < 120) return;
 
+  const shape = computeTableShape(table);
+  const prev = fitCache.get(table);
+
+  // Fast path: skip reflow completely if container width & table shape did not change and table still fits
+  if (
+    !forceRefit &&
+    prev &&
+    Math.abs(prev.containerWidth - availableWidth) < 2 &&
+    prev.colCount === shape.colCount &&
+    prev.rowCount === shape.rowCount &&
+    prev.contentHash === shape.contentHash
+  ) {
+    const currentRendered = table.getBoundingClientRect().width;
+    if (currentRendered > 0 && currentRendered <= availableWidth + FIT_TOLERANCE_PX) {
+      return;
+    }
+  }
+
   // Stage 0: Measure natural wrapped width at 100% scale
   resetTableFit(table, scrollWrapper);
 
@@ -96,6 +150,7 @@ const fitSingleTable = (table: HTMLTableElement) => {
     if (scrollWrapper) {
       scrollWrapper.setAttribute('data-table-fitted', 'true');
     }
+    fitCache.set(table, { containerWidth: availableWidth, ...shape });
     return;
   }
 
@@ -106,6 +161,7 @@ const fitSingleTable = (table: HTMLTableElement) => {
     if (scrollWrapper) {
       scrollWrapper.setAttribute('data-table-fitted', 'true');
     }
+    fitCache.set(table, { containerWidth: availableWidth, ...shape });
     return;
   }
 
@@ -129,6 +185,21 @@ const fitSingleTable = (table: HTMLTableElement) => {
       scrollWrapper.removeAttribute('data-table-fitted');
     }
   }
+
+  fitCache.set(table, { containerWidth: availableWidth, ...shape });
+};
+
+const collectTablesFromNode = (node: Node, out: Set<HTMLTableElement>) => {
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const el = node as HTMLElement;
+  if (el.tagName === 'TABLE') {
+    out.add(el as HTMLTableElement);
+    return;
+  }
+  const nested = el.getElementsByTagName('table');
+  for (let i = 0; i < nested.length; i += 1) {
+    out.add(nested[i] as HTMLTableElement);
+  }
 };
 
 export function AutoFitTablesController() {
@@ -141,10 +212,28 @@ export function AutoFitTablesController() {
     let isApplying = false;
     let isPrinting = false;
 
+    const fitCache = new WeakMap<HTMLTableElement, TableFitSnapshot>();
+    const dirtyTables = new Set<HTMLTableElement>();
+    let fitAllPending = false;
+    let forcePending = false;
+
     let resizeObserver: ResizeObserver | null = null;
+    const observedContainers = new Set<Element>();
     const observedWidths = new WeakMap<Element, number>();
+
+    const pruneDisconnectedContainers = () => {
+      if (!resizeObserver || observedContainers.size === 0) return;
+      observedContainers.forEach((el) => {
+        if (!el.isConnected) {
+          resizeObserver!.unobserve(el);
+          observedContainers.delete(el);
+        }
+      });
+    };
+
     const observeContainerWidth = (el: Element | null) => {
-      if (!resizeObserver || !el || observedWidths.has(el)) return;
+      if (!resizeObserver || !el || !el.isConnected || observedContainers.has(el)) return;
+      observedContainers.add(el);
       observedWidths.set(el, Math.round(el.getBoundingClientRect().width));
       resizeObserver.observe(el);
     };
@@ -154,6 +243,11 @@ export function AutoFitTablesController() {
         if (isApplying || isPrinting) return;
         let widthChanged = false;
         for (const entry of entries) {
+          if (!entry.target.isConnected) {
+            resizeObserver?.unobserve(entry.target);
+            observedContainers.delete(entry.target);
+            continue;
+          }
           const nextWidth = Math.round(entry.contentRect.width);
           const prevWidth = observedWidths.get(entry.target);
           if (prevWidth === undefined || Math.abs(nextWidth - prevWidth) >= 2) {
@@ -162,6 +256,7 @@ export function AutoFitTablesController() {
           }
         }
         if (widthChanged) {
+          fitAllPending = true;
           scheduleFit(false);
         }
       });
@@ -169,19 +264,30 @@ export function AutoFitTablesController() {
       observeContainerWidth(document.querySelector('main'));
     }
 
-    const fitAllTables = () => {
+    const flushFit = () => {
       if (isApplying || isPrinting) return;
+      const runAll = fitAllPending;
+      const force = forcePending;
+      fitAllPending = false;
+      forcePending = false;
+
+      const targets: HTMLTableElement[] = runAll
+        ? Array.from(document.querySelectorAll('table'))
+        : Array.from(dirtyTables).filter((t) => t.isConnected);
+      dirtyTables.clear();
+
+      if (targets.length === 0) return;
+
       isApplying = true;
       try {
+        pruneDisconnectedContainers();
         observeContainerWidth(document.querySelector('main'));
-        const tables = Array.from(document.querySelectorAll('table'));
-        // Process outer tables before nested tables so nested containers have stable widths
-        for (const table of tables) {
+        for (const table of targets) {
           const resolved = resolveTableContainer(table);
           if (resolved) {
             observeContainerWidth(resolved.container);
           }
-          fitSingleTable(table);
+          fitSingleTable(table, fitCache, force);
         }
       } finally {
         isApplying = false;
@@ -200,9 +306,9 @@ export function AutoFitTablesController() {
         }
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
-          fitAllTables();
+          flushFit();
         });
-      }, 40);
+      }, 65);
 
       if (withSettlePass) {
         if (settleTimer !== null) {
@@ -210,48 +316,80 @@ export function AutoFitTablesController() {
         }
         settleTimer = window.setTimeout(() => {
           settleTimer = null;
-          fitAllTables();
+          fitAllPending = true;
+          flushFit();
         }, 220);
       }
     };
 
     const handleBeforePrint = () => {
       isPrinting = true;
-      const tables = Array.from(document.querySelectorAll('table'));
-      for (const table of tables) {
-        table.style.zoom = '';
+      const tables = document.getElementsByTagName('table');
+      for (let i = 0; i < tables.length; i += 1) {
+        tables[i].style.zoom = '';
       }
     };
 
     const handleAfterPrint = () => {
       isPrinting = false;
+      fitAllPending = true;
+      forcePending = true;
       scheduleFit(false);
     };
 
     const handleResize = () => {
+      fitAllPending = true;
       scheduleFit(true);
     };
 
-    // Observe DOM additions/removals and visibility class changes (never observing style/data-auto-fit attributes)
+    // Observe only table-relevant DOM mutations (ignore unrelated inputs, dropdowns, tooltips, text nodes)
     const mutationObserver = new MutationObserver((mutations) => {
       if (isApplying || isPrinting) return;
-      let shouldRefit = false;
+      let hasTableImpact = false;
+
       for (const m of mutations) {
         if (m.type === 'childList') {
-          if (m.addedNodes.length > 0 || m.removedNodes.length > 0) {
-            shouldRefit = true;
-            break;
+          const targetEl = m.target instanceof HTMLElement ? m.target : null;
+          const parentTable = targetEl ? (targetEl.closest('table') as HTMLTableElement | null) : null;
+          if (parentTable) {
+            dirtyTables.add(parentTable);
+            hasTableImpact = true;
+            continue;
+          }
+
+          for (let i = 0; i < m.addedNodes.length; i += 1) {
+            const beforeSize = dirtyTables.size;
+            collectTablesFromNode(m.addedNodes[i], dirtyTables);
+            if (dirtyTables.size > beforeSize) {
+              hasTableImpact = true;
+            }
           }
         } else if (m.type === 'attributes') {
-          const target = m.target as HTMLElement | null;
-          if (target && (target.tagName === 'TABLE' || target.querySelector('table'))) {
-            shouldRefit = true;
-            break;
+          const targetEl = m.target instanceof HTMLElement ? m.target : null;
+          if (!targetEl) continue;
+          if (targetEl.tagName === 'TABLE') {
+            dirtyTables.add(targetEl as HTMLTableElement);
+            hasTableImpact = true;
+          } else {
+            const parentTable = targetEl.closest('table') as HTMLTableElement | null;
+            if (parentTable) {
+              dirtyTables.add(parentTable);
+              hasTableImpact = true;
+            } else {
+              const nestedTables = targetEl.getElementsByTagName('table');
+              if (nestedTables.length > 0) {
+                for (let i = 0; i < nestedTables.length; i += 1) {
+                  dirtyTables.add(nestedTables[i] as HTMLTableElement);
+                }
+                hasTableImpact = true;
+              }
+            }
           }
         }
       }
-      if (shouldRefit) {
-        scheduleFit(true);
+
+      if (hasTableImpact) {
+        scheduleFit(false);
       }
     });
 
@@ -268,6 +406,7 @@ export function AutoFitTablesController() {
     window.addEventListener('afterprint', handleAfterPrint);
 
     // Initial fit on mount
+    fitAllPending = true;
     scheduleFit(true);
 
     return () => {
@@ -276,6 +415,8 @@ export function AutoFitTablesController() {
       if (settleTimer !== null) window.clearTimeout(settleTimer);
       mutationObserver.disconnect();
       if (resizeObserver) resizeObserver.disconnect();
+      observedContainers.clear();
+      dirtyTables.clear();
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleResize);
       window.removeEventListener('beforeprint', handleBeforePrint);

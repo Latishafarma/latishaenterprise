@@ -32,9 +32,10 @@ import {
   Users,
   Check,
   GripVertical,
-  TrendingUp
+  TrendingUp,
+  ShieldCheck
 } from 'lucide-react';
-import { PurchaseInvoice, PurchaseItem, Medicine, Supplier, Mitra, PurchaseOrder, Branch, Staff } from '../types';
+import { PurchaseInvoice, PurchaseItem, Medicine, Supplier, Mitra, PurchaseOrder, Branch, Staff, isOwnerAdminRole } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import { isOpeningDebtInvoice, isDraftPurchaseInvoice } from '../utils/supabaseClient';
 import { PaginationControls } from './PaginationControls';
@@ -66,7 +67,11 @@ interface PurchaseInvoiceViewProps {
     error?: string;
   }>;
   onAddInvoice: (invoice: PurchaseInvoice, stockIncrements: { medId: string; qty: number }[]) => void;
-  onUpdateInvoice?: (invoice: PurchaseInvoice, stockIncrements: { medId: string; qty: number }[]) => void;
+  onUpdateInvoice?: (
+    invoice: PurchaseInvoice,
+    stockIncrements: { medId: string; qty: number }[],
+    options?: { isApjCorrection?: boolean; correctionReason?: string }
+  ) => void;
   onDeleteInvoice?: (id: string) => void;
   onProcessReturn?: (invoiceId: string, returnedItems: { medicineId: string; qty: number; unit: string; batchNo?: string; reason?: string }[]) => void;
   onUpdateInvoiceStatus: (id: string, status: 'Lunas' | 'Belum Lunas' | 'Sebagian') => void;
@@ -93,11 +98,14 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   onUpdateInvoiceStatus,
   onSavePurchaseOrder
 }) => {
+  const isSuperAdmin = isOwnerAdminRole(activeRole);
   const [activeSubTab, setActiveSubTab] = useState<'faktur' | 'penerimaan'>('faktur');
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
+  const [editingInvoiceIsProcessed, setEditingInvoiceIsProcessed] = useState(false);
+  const [editingCorrectionReason, setEditingCorrectionReason] = useState('');
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -482,19 +490,25 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   };
 
   const isInvoiceEditable = (inv: PurchaseInvoice): boolean => {
+    if (isSuperAdmin) return true; // APJ / Owner dapat mengoreksi faktur draft maupun yang sudah diproses
     return inv.status !== 'Lunas' && isDraftPurchaseInvoice(inv);
   };
 
   const handleOpenEdit = (inv: PurchaseInvoice) => {
-    if (inv.status === 'Lunas') {
-      alert('Faktur dengan status Lunas tidak dapat diedit lagi!');
-      return;
-    }
-    if (!isDraftPurchaseInvoice(inv)) {
-      alert('Faktur yang sudah diproses (stok sudah ditambahkan) tidak dapat diedit lagi!');
-      return;
+    const isProcessedInv = !isDraftPurchaseInvoice(inv);
+    if (!isSuperAdmin) {
+      if (inv.status === 'Lunas') {
+        setToastMessage({ type: 'error', text: 'Faktur dengan status Lunas hanya dapat dikoreksi oleh akun APJ / Owner.' });
+        return;
+      }
+      if (isProcessedInv) {
+        setToastMessage({ type: 'error', text: 'Faktur yang sudah diproses (stok sudah ditambahkan) hanya dapat dikoreksi oleh akun APJ / Owner.' });
+        return;
+      }
     }
     setEditingInvoiceId(inv.id);
+    setEditingInvoiceIsProcessed(isProcessedInv);
+    setEditingCorrectionReason(isProcessedInv ? 'Koreksi salah pilih obat / data faktur pembelian oleh APJ/Owner' : '');
     setIsAddingCustomTerm(false);
     setCustomTermError(null);
     const matchedSupplier =
@@ -551,7 +565,15 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       return;
     }
 
-    const isProcessed = mode === 'PROCESSED';
+    const isApjProcessedCorrection = Boolean(editingInvoiceId && editingInvoiceIsProcessed && isSuperAdmin);
+    if (isApjProcessedCorrection && !editingCorrectionReason.trim()) {
+      setToastMessage({ type: 'error', text: 'Alasan koreksi APJ / Owner wajib diisi.' });
+      return;
+    }
+
+    const effectiveMode: 'DRAFT' | 'PROCESSED' = isApjProcessedCorrection ? 'PROCESSED' : mode;
+    const isProcessed = effectiveMode === 'PROCESSED';
+    const existingInv = editingInvoiceId ? invoices.find((i) => i.id === editingInvoiceId) : undefined;
     const normalizedInvoiceItems: PurchaseItem[] = items.map((it) => {
       const med = medicines.find((m) => m.id === it.medicineId);
       const resolvedRack = (it.rack || '').trim() || (med?.rack || '').trim();
@@ -561,6 +583,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       };
     });
     const invoiceData: PurchaseInvoice = {
+      ...(existingInv || {}),
       id: editingInvoiceId || `INV-PBF-${Date.now().toString().slice(-6)}`,
       pbfName: form.pbfName,
       invoiceNo: form.invoiceNo,
@@ -575,10 +598,10 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       dpp,
       ppn,
       totalTagihan,
-      status: 'Belum Lunas',
-      branchId: 'BR-01',
-      processingStatus: mode,
-      ...(isProcessed ? { processedAt: new Date().toISOString() } : {})
+      status: existingInv?.status || 'Belum Lunas',
+      branchId: existingInv?.branchId || 'BR-01',
+      processingStatus: effectiveMode,
+      ...(isProcessed ? { processedAt: existingInv?.processedAt || new Date().toISOString() } : {})
     };
 
     const increments = isProcessed
@@ -593,21 +616,36 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       : [];
 
     if (editingInvoiceId && onUpdateInvoice) {
-      onUpdateInvoice(invoiceData, increments);
+      onUpdateInvoice(
+        invoiceData,
+        increments,
+        isApjProcessedCorrection
+          ? { isApjCorrection: true, correctionReason: editingCorrectionReason.trim() }
+          : undefined
+      );
     } else {
       onAddInvoice(invoiceData, increments);
     }
 
     setIsModalOpen(false);
     setEditingInvoiceId(null);
-    if (isProcessed) {
-      alert(
-        `Faktur pembelian ${invoiceData.invoiceNo} dari ${invoiceData.pbfName} berhasil diproses! Stok bertambah otomatis dan faktur tidak dapat diedit lagi.`
-      );
+    setEditingInvoiceIsProcessed(false);
+    setEditingCorrectionReason('');
+    if (isApjProcessedCorrection) {
+      setToastMessage({
+        type: 'success',
+        text: `Koreksi APJ faktur pembelian #${invoiceData.invoiceNo} berhasil! Stok lama, stok pengganti, mutasi Kartu Stok & tagihan otomatis disesuaikan.`
+      });
+    } else if (isProcessed) {
+      setToastMessage({
+        type: 'success',
+        text: `Faktur pembelian ${invoiceData.invoiceNo} dari ${invoiceData.pbfName} berhasil diproses! Stok bertambah otomatis.`
+      });
     } else {
-      alert(
-        `Faktur pembelian ${invoiceData.invoiceNo} dari ${invoiceData.pbfName} disimpan sementara (Draft). Stok belum bertambah dan faktur masih dapat diedit.`
-      );
+      setToastMessage({
+        type: 'success',
+        text: `Faktur pembelian ${invoiceData.invoiceNo} dari ${invoiceData.pbfName} disimpan sementara (Draft).`
+      });
     }
   };
 
@@ -1699,6 +1737,8 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   const openNewInvoiceModal = () => {
     const now = new Date().toISOString().split('T')[0];
     setEditingInvoiceId(null);
+    setEditingInvoiceIsProcessed(false);
+    setEditingCorrectionReason('');
     setIsAddingCustomTerm(false);
     setCustomTermError(null);
     setForm({
@@ -1977,25 +2017,35 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
 
                   <td className="p-3 text-center">
                     <div className="flex items-center justify-center gap-1">
-                      {/* Edit */}
+                      {/* Edit / Koreksi APJ */}
                       <button
                         onClick={() => handleOpenEdit(inv)}
                         disabled={!isInvoiceEditable(inv)}
                         title={
-                          inv.status === 'Lunas'
-                            ? 'Faktur Lunas tidak dapat diedit lagi'
+                          !isDraftPurchaseInvoice(inv) && isSuperAdmin
+                            ? 'Koreksi Faktur Pembelian (Khusus APJ/Owner) — Otomatis sesuaikan Stok, Batch, Mutasi & Hutang PBF'
+                            : inv.status === 'Lunas'
+                            ? 'Faktur Lunas hanya dapat dikoreksi oleh APJ / Owner'
                             : !isDraftPurchaseInvoice(inv)
-                            ? 'Faktur sudah diproses (stok bertambah) dan tidak dapat diedit lagi'
+                            ? 'Faktur sudah diproses dan hanya dapat dikoreksi oleh APJ / Owner'
                             : 'Edit Draft Faktur'
                         }
                         className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 transition ${
                           !isInvoiceEditable(inv)
                             ? 'bg-slate-100 text-slate-400 cursor-not-allowed opacity-60'
+                            : !isDraftPurchaseInvoice(inv) && isSuperAdmin
+                            ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 cursor-pointer'
                             : 'bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200 cursor-pointer'
                         }`}
                       >
-                        {!isInvoiceEditable(inv) ? <Lock className="w-3 h-3" /> : <Edit2 className="w-3 h-3" />}
-                        <span>Edit</span>
+                        {!isInvoiceEditable(inv) ? (
+                          <Lock className="w-3 h-3" />
+                        ) : !isDraftPurchaseInvoice(inv) && isSuperAdmin ? (
+                          <ShieldCheck className="w-3 h-3" />
+                        ) : (
+                          <Edit2 className="w-3 h-3" />
+                        )}
+                        <span>{!isDraftPurchaseInvoice(inv) && isSuperAdmin ? 'Koreksi' : 'Edit'}</span>
                       </button>
 
                       {/* Hapus */}
@@ -2821,11 +2871,23 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       {isModalOpen && (
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-start sm:items-center justify-center z-50 p-2 sm:p-3 overflow-y-auto">
           <div className="bg-white rounded-3xl w-fit min-w-[min(97vw,1140px)] max-w-[97vw] shadow-2xl overflow-hidden border border-slate-200 my-auto">
-            <div className="px-5 py-3.5 bg-slate-900 text-white flex justify-between items-center sticky top-0 z-10">
+            <div
+              className={`px-5 py-3.5 text-white flex justify-between items-center sticky top-0 z-10 ${
+                editingInvoiceIsProcessed ? 'bg-gradient-to-r from-indigo-900 to-slate-900' : 'bg-slate-900'
+              }`}
+            >
               <div className="flex items-center gap-2">
-                <Truck className="w-5 h-5 text-teal-400" />
+                {editingInvoiceIsProcessed ? (
+                  <ShieldCheck className="w-5 h-5 text-amber-400" />
+                ) : (
+                  <Truck className="w-5 h-5 text-teal-400" />
+                )}
                 <h3 className="font-extrabold text-sm uppercase">
-                  {editingInvoiceId ? 'Edit Draft Faktur Pembelian PBF' : 'Input Faktur Pembelian PBF Baru'}
+                  {editingInvoiceId
+                    ? editingInvoiceIsProcessed
+                      ? 'Koreksi Faktur Pembelian PBF (Khusus APJ / Owner)'
+                      : 'Edit Draft Faktur Pembelian PBF'
+                    : 'Input Faktur Pembelian PBF Baru'}
                 </h3>
               </div>
               <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
@@ -2834,6 +2896,29 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
             </div>
 
             <form ref={invoiceFormScrollRef} onSubmit={handleSaveInvoice} className="p-4 sm:p-5 space-y-4 text-xs max-h-[85vh] overflow-y-auto custom-scrollbar">
+              {editingInvoiceIsProcessed && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
+                  <div className="flex items-start gap-2 text-amber-900">
+                    <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="text-xs">
+                      <span className="font-extrabold">Mode Koreksi APJ / Owner (Faktur Sudah Diproses):</span> Anda dapat mengganti obat yang salah pilih, mengubah jumlah, satuan, batch/ED, atau harga. Saat disimpan, stok obat salah otomatis dikurangi, stok obat pengganti otomatis ditambahkan, dan <strong>Kartu Stok/Mutasi, HPP, Riwayat Pembelian &amp; Hutang PBF</strong> langsung disesuaikan.
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-amber-900 mb-1">
+                      Alasan Koreksi APJ / Owner *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editingCorrectionReason}
+                      onChange={(e) => setEditingCorrectionReason(e.target.value)}
+                      placeholder="Contoh: Petugas salah input nama obat saat terima faktur PBF"
+                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                </div>
+              )}
               {/* Header Info: Supplier, Term, Dates */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
                 {/* 1. Supplier Selection with Live Search */}
@@ -3596,22 +3681,41 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                 >
                   Batal
                 </button>
-                <button
-                  type="button"
-                  onClick={() => submitInvoiceWithMode('DRAFT')}
-                  title="Simpan sementara sebagai draft (stok belum bertambah dan faktur masih bisa diedit)"
-                  className="px-5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-black shadow-md uppercase tracking-wider transition active:scale-95 flex items-center gap-2 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>Simpan</span>
-                </button>
+                {!editingInvoiceIsProcessed && (
+                  <button
+                    type="button"
+                    onClick={() => submitInvoiceWithMode('DRAFT')}
+                    title="Simpan sementara sebagai draft (stok belum bertambah dan faktur masih bisa diedit)"
+                    className="px-5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-black shadow-md uppercase tracking-wider transition active:scale-95 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>Simpan</span>
+                  </button>
+                )}
                 <button
                   type="submit"
-                  title="Proses faktur (stok otomatis bertambah dan faktur tidak dapat lagi diedit)"
-                  className="px-6 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-black shadow-md uppercase tracking-wider transition active:scale-95 flex items-center gap-2 cursor-pointer"
+                  title={
+                    editingInvoiceIsProcessed
+                      ? 'Simpan koreksi APJ/Owner dan sesuaikan stok, mutasi Kartu Stok, HPP & tagihan secara otomatis'
+                      : 'Proses faktur (stok otomatis bertambah dan faktur tidak dapat lagi diedit oleh non-APJ)'
+                  }
+                  className={`px-6 py-2.5 text-white rounded-xl font-black shadow-md uppercase tracking-wider transition active:scale-95 flex items-center gap-2 cursor-pointer ${
+                    editingInvoiceIsProcessed
+                      ? 'bg-indigo-600 hover:bg-indigo-700'
+                      : 'bg-teal-600 hover:bg-teal-700'
+                  }`}
                 >
-                  <CheckCircle className="w-4 h-4" />
-                  <span>Proses</span>
+                  {editingInvoiceIsProcessed ? (
+                    <>
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Simpan Koreksi APJ</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle className="w-4 h-4" />
+                      <span>Proses</span>
+                    </>
+                  )}
                 </button>
               </div>
             </form>

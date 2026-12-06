@@ -500,6 +500,13 @@ import {
 } from './utils/opnameReconciliation';
 import { reconcileTransactionsWithMedicinesHppGuard } from './utils/hppConversionGuard';
 import {
+  reconcileSalesTransactionCorrection,
+  reconcileConsignmentLedgerForCorrectedTransaction,
+  buildCorrectedSalesItemsFromRmePrescription,
+  syncPrescriptionItemsFromSalesCorrection,
+  reconcileProcessedPurchaseInvoiceCorrection
+} from './utils/apjCorrectionHelper';
+import {
   getDeletedIdsSet,
   getPendingDeleteIds,
   getPendingSyncIdsSet,
@@ -8158,6 +8165,10 @@ function LatishaMainApp() {
     const updatedTransactionsMap = new Map<string, Transaction>();
     const updatedPosIds: string[] = [];
     const updatedFakturIds: string[] = [];
+    let workingRmeCorrectionMeds = medicinesRef.current;
+    const rmeCorrectedMedsMap = new Map<string, Medicine>();
+    const rmeCorrectionMutations: StockMutation[] = [];
+    const rmeCorrectedSaleTrxIds = new Set<string>();
 
     transactionsRef.current.forEach((trx) => {
       if (String(trx.type || '').toUpperCase() === 'PIUTANG_AWAL') return;
@@ -8241,6 +8252,19 @@ function LatishaMainApp() {
         JSON.stringify(prevRecord?.assignedStaff || []) !==
         JSON.stringify(finalRecord.assignedStaff || []);
 
+      // Jika APJ/Owner mengoreksi obat pada resep RME yang sudah memiliki transaksi POS/Penjualan selesai,
+      // otomatis sesuaikan item transaksi, stok Master Obat, Batch FEFO, Kartu Stok/Mutasi & Penjualan per Item
+      const isActiveCompletedSale =
+        (trx.status || 'Selesai') === 'Selesai' && isOwnerAdminRole(activeRole);
+      const rxSyncCandidate = isActiveCompletedSale
+        ? buildCorrectedSalesItemsFromRmePrescription({
+            trx,
+            prevPrescription: prevRecord?.prescription || [],
+            nextPrescription: finalRecord.prescription || [],
+            medicines: workingRmeCorrectionMeds
+          })
+        : { nextItems: trx.items || [], changed: false };
+
       const hasChange =
         trx.customerName !== nextCustomerName ||
         (trx.rmId || '') !== (nextRmId || '') ||
@@ -8249,13 +8273,45 @@ function LatishaMainApp() {
         (trx.doctorName || '') !== (nextDoctorName || '') ||
         trx.date !== nextDate ||
         (trx.description || '') !== nextDescription ||
-        assignedStaffChanged;
+        assignedStaffChanged ||
+        rxSyncCandidate.changed;
 
       if (!hasChange) return;
 
+      let workingTrxBase: Transaction = {
+        ...trx,
+        rmId: nextRmId || undefined,
+        customerName: nextCustomerName,
+        customerAddress: nextAddress,
+        customerPhone: nextPhone,
+        doctorName: nextDoctorName,
+        date: nextDate,
+        description: nextDescription
+      };
+
+      if (rxSyncCandidate.changed) {
+        const allowNegPos = Boolean(getSavedPharmacyProfile().allowPosZeroOrNegativeStock);
+        const corrRes = reconcileSalesTransactionCorrection({
+          prevTrx: workingTrxBase,
+          nextItems: rxSyncCandidate.nextItems,
+          currentMedicines: workingRmeCorrectionMeds,
+          reason: `Koreksi obat resep e-RME #${finalRecord.id} oleh APJ/Owner`,
+          petugas: userName || 'APJ / Owner',
+          branchId: currentBranch.id,
+          allowNegativeStock: allowNegPos
+        });
+        workingTrxBase = corrRes.updatedTransaction;
+        workingRmeCorrectionMeds = corrRes.nextMedicines;
+        corrRes.modifiedMedicines.forEach((m) => rmeCorrectedMedsMap.set(m.id, m));
+        if (corrRes.newMutations.length > 0) {
+          rmeCorrectionMutations.push(...corrRes.newMutations);
+        }
+        rmeCorrectedSaleTrxIds.add(trx.id);
+      }
+
       const syncedTrxItems =
-        assignedStaffChanged && Array.isArray(trx.items)
-          ? trx.items.map((it) =>
+        assignedStaffChanged && Array.isArray(workingTrxBase.items)
+          ? workingTrxBase.items.map((it) =>
               isJasaCartItem(it)
                 ? syncJasaCartItemWithAssignedStaff(
                     it,
@@ -8264,17 +8320,10 @@ function LatishaMainApp() {
                   ).item
                 : it
             )
-          : trx.items;
+          : workingTrxBase.items;
 
       const updatedTrx: Transaction = {
-        ...trx,
-        rmId: nextRmId || undefined,
-        customerName: nextCustomerName,
-        customerAddress: nextAddress,
-        customerPhone: nextPhone,
-        doctorName: nextDoctorName,
-        date: nextDate,
-        description: nextDescription,
+        ...workingTrxBase,
         ...(assignedStaffChanged
           ? {
               assignedStaff: finalRecord.assignedStaff,
@@ -8291,6 +8340,18 @@ function LatishaMainApp() {
       }
     });
 
+    if (rmeCorrectedMedsMap.size > 0) {
+      medicinesRef.current = workingRmeCorrectionMeds;
+      setMedicines(workingRmeCorrectionMeds);
+    }
+    if (rmeCorrectionMutations.length > 0) {
+      setStockMutations((prev) => {
+        const next = [...rmeCorrectionMutations, ...prev];
+        persistStockMutationsNow(next);
+        return next;
+      });
+    }
+
     if (updatedTransactionsMap.size > 0) {
       const nextTransactions = transactionsRef.current.map(
         (t) => updatedTransactionsMap.get(t.id) || t
@@ -8303,86 +8364,122 @@ function LatishaMainApp() {
       const changedTrxIds = Array.from(updatedTransactionsMap.keys());
       const nowIso = new Date().toISOString();
 
-      // Sinkronkan customer_name / transaction_date / Petugas Bertugas & pembagian jasa pada ledger fee petugas terkait
-      const updatedFeeRows: StaffFeeLedgerEntry[] = [];
-      setFeeLedger((prev) => {
-        const assignedStaffUpdated =
-          JSON.stringify(prevRecord?.assignedStaff || []) !==
-          JSON.stringify(finalRecord.assignedStaff || []);
-        const baseLedger = assignedStaffUpdated
-          ? prev.filter((entry) => {
-              if (!updatedTransactionsMap.has(entry.transaction_id)) return true;
-              // Hapus entri fee lama (baik jasa layanan maupun assignedStaff) yang belum dibayar agar direkonsiliasi ulang sesuai Petugas Bertugas terbaru
-              if (entry.status_pembayaran !== 'dibayar') {
-                return false;
-              }
-              return true;
-            })
-          : prev;
+      // Sinkronkan customer_name / transaction_date / Petugas Bertugas & pembagian jasa pada ledger fee petugas terkait (O(1) hanya transaksi terdampak)
+      const updatedFeeRowMap = new Map<string, StaffFeeLedgerEntry>();
+      const prevFeeLedger = feeLedgerRef.current || [];
+      const prevFeeById = new Map<string, StaffFeeLedgerEntry>(prevFeeLedger.map((e) => [e.id, e]));
+      const assignedStaffUpdated =
+        JSON.stringify(prevRecord?.assignedStaff || []) !==
+        JSON.stringify(finalRecord.assignedStaff || []);
+      const affectedTransactions = Array.from(updatedTransactionsMap.values());
 
-        let changed = assignedStaffUpdated;
-        const patchedLedger = baseLedger.map((entry) => {
-          const syncedTrx = updatedTransactionsMap.get(entry.transaction_id);
-          if (!syncedTrx) return entry;
-          const nextLedgerDate = normalizeTrxYmd(syncedTrx.date) || entry.transaction_date;
-          if (
-            entry.customer_name === syncedTrx.customerName &&
-            entry.transaction_date === nextLedgerDate
-          ) {
-            return entry;
-          }
-          changed = true;
-          const patched: StaffFeeLedgerEntry = {
-            ...entry,
-            customer_name: syncedTrx.customerName,
-            transaction_date: nextLedgerDate,
-            updated_at: nowIso
-          };
-          updatedFeeRows.push(patched);
-          return patched;
-        });
+      const baseLedger = assignedStaffUpdated
+        ? prevFeeLedger.filter((entry) => {
+            if (!updatedTransactionsMap.has(entry.transaction_id)) return true;
+            // Hapus entri fee lama yang belum dibayar agar direkonsiliasi ulang sesuai Petugas Bertugas terbaru
+            return entry.status_pembayaran === 'dibayar';
+          })
+        : prevFeeLedger;
 
-        const reconciled = assignedStaffUpdated
-          ? reconcileFeeLedgerWithTransactions(
-              patchedLedger,
-              nextTransactions,
-              feeConfig,
-              staffList
-            )
-          : patchedLedger;
-
-        if (assignedStaffUpdated) {
-          reconciled.forEach((entry) => {
-            if (updatedTransactionsMap.has(entry.transaction_id)) {
-              updatedFeeRows.push(entry);
-            }
-          });
+      let feeLedgerChanged = assignedStaffUpdated && baseLedger.length !== prevFeeLedger.length;
+      const patchedLedger = baseLedger.map((entry) => {
+        const syncedTrx = updatedTransactionsMap.get(entry.transaction_id);
+        if (!syncedTrx) return entry;
+        const nextLedgerDate = normalizeTrxYmd(syncedTrx.date) || entry.transaction_date;
+        if (
+          entry.customer_name === syncedTrx.customerName &&
+          entry.transaction_date === nextLedgerDate
+        ) {
+          return entry;
         }
-
-        if (changed) persistFeeLedgerNow(reconciled);
-        return changed ? reconciled : prev;
+        feeLedgerChanged = true;
+        const patched: StaffFeeLedgerEntry = {
+          ...entry,
+          customer_name: syncedTrx.customerName,
+          transaction_date: nextLedgerDate,
+          updated_at: nowIso
+        };
+        updatedFeeRowMap.set(patched.id, patched);
+        return patched;
       });
 
-      // Sinkronkan customerName pada ledger konsinyasi terkait (jika ada)
-      const updatedConsEntries: ConsignmentSaleLedgerEntry[] = [];
-      setConsignmentSalesLedger((prev) => {
-        let changed = false;
-        const next = prev.map((entry) => {
-          const syncedTrx = updatedTransactionsMap.get(entry.transactionId);
-          if (!syncedTrx) return entry;
-          if (entry.customerName === syncedTrx.customerName) return entry;
-          changed = true;
-          const patched: ConsignmentSaleLedgerEntry = {
-            ...entry,
-            customerName: syncedTrx.customerName,
-            updatedAt: nowIso
-          };
-          updatedConsEntries.push(patched);
-          return patched;
+      const reconciledFeeLedger = assignedStaffUpdated
+        ? reconcileFeeLedgerWithTransactions(
+            patchedLedger,
+            affectedTransactions,
+            feeConfig,
+            staffList
+          )
+        : patchedLedger;
+
+      if (assignedStaffUpdated) {
+        reconciledFeeLedger.forEach((entry) => {
+          if (!updatedTransactionsMap.has(entry.transaction_id)) return;
+          const prevEntry = prevFeeById.get(entry.id);
+          const isMateriallyChanged =
+            !prevEntry ||
+            prevEntry.petugas_id !== entry.petugas_id ||
+            prevEntry.nama_petugas !== entry.nama_petugas ||
+            prevEntry.role_petugas !== entry.role_petugas ||
+            prevEntry.total_fee_item !== entry.total_fee_item ||
+            prevEntry.subtotal_layanan !== entry.subtotal_layanan ||
+            prevEntry.customer_name !== entry.customer_name ||
+            prevEntry.transaction_date !== entry.transaction_date;
+          if (isMateriallyChanged) {
+            feeLedgerChanged = true;
+            updatedFeeRowMap.set(entry.id, entry);
+          }
         });
-        if (changed) saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, next);
-        return changed ? next : prev;
+      }
+
+      if (feeLedgerChanged) {
+        persistFeeLedgerNow(reconciledFeeLedger);
+        setFeeLedger(reconciledFeeLedger);
+      }
+      const updatedFeeRows = Array.from(updatedFeeRowMap.values());
+
+      // Sinkronkan customerName & koreksi item konsinyasi pada ledger konsinyasi terkait (jika ada)
+      const updatedConsMap = new Map<string, ConsignmentSaleLedgerEntry>();
+      let workingConsLedger = consignmentSalesLedgerRef.current || [];
+      let consLedgerChanged = false;
+
+      if (rmeCorrectedSaleTrxIds.size > 0) {
+        rmeCorrectedSaleTrxIds.forEach((trxId) => {
+          const correctedTrx = updatedTransactionsMap.get(trxId);
+          if (!correctedTrx) return;
+          const consRes = reconcileConsignmentLedgerForCorrectedTransaction({
+            prevLedger: workingConsLedger,
+            updatedTrx: correctedTrx,
+            medicines: workingRmeCorrectionMeds,
+            reason: `Koreksi obat resep e-RME #${finalRecord.id} oleh APJ/Owner`
+          });
+          if (consRes.changed) {
+            workingConsLedger = consRes.nextLedger;
+            consLedgerChanged = true;
+            consRes.changedEntries.forEach((e) => updatedConsMap.set(e.id, e));
+          }
+        });
+      }
+
+      workingConsLedger = workingConsLedger.map((entry) => {
+        const syncedTrx = updatedTransactionsMap.get(entry.transactionId);
+        if (!syncedTrx) return entry;
+        if (entry.customerName === syncedTrx.customerName) return entry;
+        consLedgerChanged = true;
+        const patched: ConsignmentSaleLedgerEntry = {
+          ...entry,
+          customerName: syncedTrx.customerName,
+          updatedAt: nowIso
+        };
+        updatedConsMap.set(patched.id, patched);
+        return patched;
       });
+
+      if (consLedgerChanged) {
+        saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, workingConsLedger);
+        setConsignmentSalesLedger(workingConsLedger);
+      }
+      const updatedConsEntries = Array.from(updatedConsMap.values());
 
       if (!isDemoActive && !isDemoMode()) {
         markIdsPendingSync('transactions', changedTrxIds);
@@ -8394,6 +8491,24 @@ function LatishaMainApp() {
             })
             .catch((err) => console.warn('Supabase linked sales sync error:', err));
         });
+
+        if (rmeCorrectedMedsMap.size > 0) {
+          rmeCorrectedMedsMap.forEach((med) => {
+            syncMedicineWithTracking(med).catch((err) =>
+              console.warn('Supabase medicine sync after RME prescription correction error:', err)
+            );
+          });
+        }
+        if (rmeCorrectionMutations.length > 0) {
+          const mutIds = rmeCorrectionMutations.map((m) => m.id).filter(Boolean);
+          markIdsPendingSync('stock_mutations', mutIds);
+          seedStockMutationsToSupabase(rmeCorrectionMutations)
+            .then((res) => {
+              if (res.needsTableSetup) setStockMutationsNeedsTableSetup(true);
+              if (res.success) confirmCloudSync('stock_mutations', mutIds);
+            })
+            .catch((err) => console.warn('Supabase stock mutation sync after RME correction error:', err));
+        }
 
         if (updatedFeeRows.length > 0) {
           upsertFeeLedgerEntriesToSupabase(updatedFeeRows)
@@ -9590,6 +9705,249 @@ function LatishaMainApp() {
       'Riwayat Penjualan',
       `Transaksi #${updated.id} diperbarui (Jalur: ${updated.type || 'REGULER'}, Status: ${updated.status || 'Selesai'})`
     );
+  };
+
+  // Handler: Koreksi Obat pada Transaksi POS / Faktur Penjualan (Khusus APJ / Owner)
+  // Otomatis menyesuaikan: Master Obat & Batch FEFO, Kartu Stok/Mutasi, Riwayat Penjualan, Penjualan per Item,
+  // Arsip RME & Antrean E-Resep terkait, Rekap Konsinyasi, Keuangan & Piutang, serta sinkron minimal ke Supabase.
+  const handleCorrectSalesTransactionItems = (payload: {
+    transactionId: string;
+    nextItems: CartItem[];
+    reason: string;
+    explicitSwaps: { oldMedicineId: string; oldName: string; newItem: CartItem }[];
+  }): { success: boolean; message: string } => {
+    if (!isOwnerAdminRole(activeRole)) {
+      return {
+        success: false,
+        message: 'Hanya akun APJ / Owner yang memiliki kewenangan mengoreksi obat pada transaksi penjualan.'
+      };
+    }
+
+    const prevTrx = transactionsRef.current.find((t) => t.id === payload.transactionId);
+    if (!prevTrx) {
+      return { success: false, message: 'Transaksi tidak ditemukan.' };
+    }
+    if ((prevTrx.status || 'Selesai') !== 'Selesai') {
+      return {
+        success: false,
+        message: 'Hanya transaksi berstatus Selesai yang dapat dikoreksi item obatnya.'
+      };
+    }
+
+    const allowNegativePosStock = Boolean(getSavedPharmacyProfile().allowPosZeroOrNegativeStock);
+    const result = reconcileSalesTransactionCorrection({
+      prevTrx,
+      nextItems: payload.nextItems,
+      currentMedicines: medicinesRef.current,
+      reason: payload.reason,
+      petugas: userName || 'APJ / Owner',
+      branchId: currentBranch.id,
+      allowNegativeStock: allowNegativePosStock,
+      explicitSwaps: payload.explicitSwaps
+    });
+
+    if (!result.changed) {
+      return { success: false, message: 'Tidak ada perubahan obat atau nominal yang perlu disimpan.' };
+    }
+
+    // 1. Update Master Obat & FEFO Batches
+    if (result.modifiedMedicines.length > 0) {
+      medicinesRef.current = result.nextMedicines;
+      setMedicines(result.nextMedicines);
+    }
+
+    // 2. Append Delta Stock Mutations ke Kartu Stok
+    if (result.newMutations.length > 0) {
+      setStockMutations((prev) => {
+        const next = [...result.newMutations, ...prev];
+        persistStockMutationsNow(next);
+        return next;
+      });
+    }
+
+    // 3. Update Transaction (otomatis memperbarui Riwayat Penjualan, Penjualan per Item, Keuangan & Piutang)
+    const nextTransactions = transactionsRef.current.map((t) =>
+      t.id === result.updatedTransaction.id ? result.updatedTransaction : t
+    );
+    persistTransactionsNow(nextTransactions);
+    setTransactions(nextTransactions);
+
+    // Perbarui snapshot cetak aktif bila sedang menunjuk transaksi ini
+    try {
+      const activePrintTrx = demoGetItem('latisha_active_print_trx');
+      if (activePrintTrx) {
+        const parsed = JSON.parse(activePrintTrx);
+        if (parsed?.id === result.updatedTransaction.id) {
+          demoSetItem('latisha_active_print_trx', JSON.stringify(result.updatedTransaction));
+        }
+      }
+      const activePrintReceipt = demoGetItem('latisha_active_print_receipt');
+      if (activePrintReceipt) {
+        const parsed = JSON.parse(activePrintReceipt);
+        if (parsed?.id === result.updatedTransaction.id) {
+          demoSetItem('latisha_active_print_receipt', JSON.stringify(result.updatedTransaction));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    // 4. Reconcile Consignment Sales Ledger jika obat lama/baru adalah barang konsinyasi
+    const consSync = reconcileConsignmentLedgerForCorrectedTransaction({
+      prevLedger: consignmentSalesLedgerRef.current || [],
+      updatedTrx: result.updatedTransaction,
+      medicines: result.nextMedicines,
+      reason: payload.reason
+    });
+    if (consSync.changed) {
+      saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, consSync.nextLedger);
+      setConsignmentSalesLedger(consSync.nextLedger);
+    }
+
+    // 5. Back-sync ke Arsip RME & Antrean E-Resep terkait (jika transaksi berasal dari RME/E-Resep)
+    const descLower = (prevTrx.description || '').toLowerCase();
+    const linkedPrescriptionsToSync: EPrescription[] = [];
+    const linkedRmeIdsFromRx = new Set<string>();
+
+    const nextPrescriptions = prescriptionsRef.current.map((rx) => {
+      const isLinkedRx =
+        rx.screeningChecks?.posQueueMeta?.processedPosTrxId === prevTrx.id ||
+        descLower.includes(`#${rx.id.toLowerCase()}`) ||
+        (prevTrx.items || []).some((it) => it.prescriptionId === rx.id);
+      if (!isLinkedRx) return rx;
+      if (rx.rmeRecordId) linkedRmeIdsFromRx.add(rx.rmeRecordId);
+
+      const rxPatch = syncPrescriptionItemsFromSalesCorrection({
+        items: rx.items || [],
+        swappedPairs: result.swappedPairs,
+        removedMedicineIds: result.removedMedicineIds,
+        finalCartItems: result.updatedTransaction.items,
+        medicines: result.nextMedicines
+      });
+      if (!rxPatch.changed) return rx;
+
+      const updatedRx: EPrescription = {
+        ...rx,
+        items: rxPatch.nextPrescription
+      };
+      linkedPrescriptionsToSync.push(updatedRx);
+      return updatedRx;
+    });
+
+    if (linkedPrescriptionsToSync.length > 0) {
+      persistPrescriptionsNow(nextPrescriptions);
+      setPrescriptions(nextPrescriptions);
+    }
+
+    const linkedRmesToSync: RMERecord[] = [];
+    const nextRmes = rmeRecordsRef.current.map((rec) => {
+      const isLinkedRme =
+        linkedRmeIdsFromRx.has(rec.id) ||
+        descLower.includes(rec.id.toLowerCase()) ||
+        Boolean(
+          prevTrx.rmId &&
+            rec.rmId &&
+            rec.rmId.trim().toLowerCase() === prevTrx.rmId.trim().toLowerCase() &&
+            String(prevTrx.date || '').includes(rec.date)
+        );
+      if (!isLinkedRme) return rec;
+
+      const rmePatch = syncPrescriptionItemsFromSalesCorrection({
+        items: rec.prescription || [],
+        swappedPairs: result.swappedPairs,
+        removedMedicineIds: result.removedMedicineIds,
+        finalCartItems: result.updatedTransaction.items,
+        medicines: result.nextMedicines
+      });
+      if (!rmePatch.changed) return rec;
+
+      const updatedRme: RMERecord = {
+        ...rec,
+        prescription: rmePatch.nextPrescription
+      };
+      linkedRmesToSync.push(updatedRme);
+      return updatedRme;
+    });
+
+    if (linkedRmesToSync.length > 0) {
+      persistRmeNow(nextRmes);
+      setRmeRecords(nextRmes);
+    }
+
+    // 6. Sinkronisasi minimal ke Supabase (hanya record yang benar-benar berubah — hemat kuota)
+    if (!isDemoActive && !isDemoMode()) {
+      markIdsPendingSync('transactions', [result.updatedTransaction.id]);
+      syncTransactionToSupabase(result.updatedTransaction)
+        .then((res) => {
+          if (res.needsTableSetup) setTransactionsNeedsTableSetup(true);
+          if (res.success) confirmCloudSync('transactions', [result.updatedTransaction.id]);
+        })
+        .catch((err) => console.warn('Supabase sales correction sync error:', err));
+
+      result.modifiedMedicines.forEach((med) => {
+        syncMedicineWithTracking(med).catch((err) =>
+          console.warn('Supabase medicine sync after sales correction error:', err)
+        );
+      });
+
+      if (result.newMutations.length > 0) {
+        const mutIds = result.newMutations.map((m) => m.id).filter(Boolean);
+        markIdsPendingSync('stock_mutations', mutIds);
+        seedStockMutationsToSupabase(result.newMutations)
+          .then((res) => {
+            if (res.needsTableSetup) setStockMutationsNeedsTableSetup(true);
+            if (res.success) confirmCloudSync('stock_mutations', mutIds);
+          })
+          .catch((err) => console.warn('Supabase sales correction mutation sync error:', err));
+      }
+
+      if (consSync.changedEntries.length > 0) {
+        syncConsignmentLedgerEntriesToSupabase(consSync.changedEntries).catch((err) =>
+          console.warn('Supabase sales correction consignment sync error:', err)
+        );
+      }
+
+      linkedPrescriptionsToSync.forEach((rx) => {
+        markIdsPendingSync('prescriptions', [rx.id]);
+        syncPrescriptionToSupabase(rx)
+          .then((res) => {
+            if (res.success) confirmCloudSync('prescriptions', [rx.id]);
+          })
+          .catch((err) => console.warn('Supabase linked prescription back-sync error:', err));
+      });
+
+      linkedRmesToSync.forEach((rec) => {
+        markIdsPendingSync('rme_records', [rec.id]);
+        syncRmeToSupabase(rec)
+          .then((res) => {
+            if (res.success) confirmCloudSync('rme_records', [rec.id]);
+          })
+          .catch((err) => console.warn('Supabase linked RME back-sync error:', err));
+      });
+    }
+
+    const stockSummaryText = result.stockChanges
+      .map((s) => `${s.medicineName} (${s.deltaBaseQty > 0 ? `+${s.deltaBaseQty}` : s.deltaBaseQty} ${s.unitLabel})`)
+      .join(', ');
+
+    addAuditLog(
+      'Koreksi APJ Penjualan',
+      `Koreksi obat transaksi #${prevTrx.id} (${prevTrx.customerName || 'Reguler'}): ${payload.reason}. Penyesuaian stok: ${stockSummaryText || 'nominal/item diperbarui'}. Total: Rp ${prevTrx.total.toLocaleString('id-ID')} -> Rp ${result.updatedTransaction.total.toLocaleString('id-ID')}.`
+    );
+
+    const syncedModules = [
+      'Riwayat Penjualan',
+      'Penjualan per Item',
+      result.modifiedMedicines.length > 0 ? `${result.modifiedMedicines.length} Stok Obat & Batch` : '',
+      result.newMutations.length > 0 ? `${result.newMutations.length} Mutasi Kartu Stok` : '',
+      linkedRmesToSync.length > 0 ? 'Arsip RME & E-Resep' : '',
+      consSync.changed ? 'Konsinyasi' : ''
+    ].filter(Boolean);
+
+    return {
+      success: true,
+      message: `Koreksi APJ transaksi #${prevTrx.id} berhasil disimpan! Otomatis disesuaikan: ${syncedModules.join(', ')}.`
+    };
   };
 
   // ============================================================================
@@ -11731,18 +12089,106 @@ function LatishaMainApp() {
     addAuditLog('Faktur PBF', `Proses faktur pembelian #${invoice.invoiceNo} dari ${invoice.pbfName} (Stok ditambahkan)`);
   };
 
-  // Handler: Update Purchase Invoice (only DRAFT invoices can be edited; can stay DRAFT or be PROCESSED)
+  // Handler: Update Purchase Invoice (DRAFT editable by staff; PROCESSED/Lunas editable exclusively by APJ/Owner with full stock/batch/mutation/AP reconciliation)
   const handleUpdatePurchaseInvoice = (
     updated: PurchaseInvoice,
-    stockIncrements: { medId: string; qty: number }[] = []
+    stockIncrements: { medId: string; qty: number }[] = [],
+    options?: { isApjCorrection?: boolean; correctionReason?: string }
   ) => {
     const existing = purchaseInvoicesRef.current.find((i) => i.id === updated.id);
-    if (existing && existing.status === 'Lunas') {
-      alert('Faktur dengan status Lunas tidak dapat diedit lagi!');
-      return;
-    }
-    if (existing && existing.processingStatus !== 'DRAFT') {
-      alert('Faktur yang sudah diproses (stok sudah masuk) tidak dapat diedit lagi!');
+    const isSuperAdminAction = isOwnerAdminRole(activeRole);
+    const isProcessedExisting = Boolean(existing && existing.processingStatus !== 'DRAFT');
+
+    if (isProcessedExisting || (existing && existing.status === 'Lunas')) {
+      if (!isSuperAdminAction) {
+        alert('Faktur yang sudah diproses atau berstatus Lunas hanya dapat dikoreksi oleh akun APJ / Owner!');
+        return;
+      }
+
+      // APJ / Owner Processed Purchase Invoice Correction Mode (FEFO batch-aware delta reconciliation)
+      const correctionReason =
+        (options?.correctionReason || '').trim() ||
+        'Koreksi salah pilih obat / data faktur pembelian oleh APJ/Owner';
+
+      const prevMedsByIdForCorr = new Map(medicinesRef.current.map((m) => [m.id, m]));
+      const corrResult = reconcileProcessedPurchaseInvoiceCorrection({
+        existing: existing!,
+        updated,
+        currentMedicines: medicinesRef.current,
+        computePricing: (baseMed, invItem, addedBaseQty, inv, prevStock) =>
+          computeMedicinePricingFromPurchase(baseMed, invItem, addedBaseQty, inv, prevStock),
+        reason: correctionReason,
+        petugas: userName || 'APJ / Owner',
+        branchId: currentBranch.id
+      });
+
+      if (corrResult.modifiedMedicines.length > 0) {
+        medicinesRef.current = corrResult.nextMedicines;
+        setMedicines(corrResult.nextMedicines);
+      }
+
+      const changedPriceMedsOnCorr = corrResult.modifiedMedicines.filter((m) =>
+        hasMedicinePricingChanged(prevMedsByIdForCorr.get(m.id), m)
+      );
+      if (changedPriceMedsOnCorr.length > 0) {
+        syncPendingMitraOrdersRef.current?.(
+          changedPriceMedsOnCorr,
+          new Set(changedPriceMedsOnCorr.map((m) => m.id)),
+          `Koreksi APJ Faktur Pembelian #${corrResult.updatedInvoice.invoiceNo}`
+        );
+      }
+
+      purchaseInvoicesMutationEpochRef.current += 1;
+      const nextInvoices = purchaseInvoicesRef.current.map((i) =>
+        i.id === corrResult.updatedInvoice.id ? corrResult.updatedInvoice : i
+      );
+      setPurchaseInvoices(nextInvoices);
+      persistPurchaseInvoicesNow(nextInvoices);
+
+      if (corrResult.newMutations.length > 0) {
+        setStockMutations((prev) => {
+          const next = [...corrResult.newMutations, ...prev];
+          persistStockMutationsNow(next);
+          return next;
+        });
+      }
+
+      if (!isDemoActive && !isDemoMode()) {
+        markIdsPendingSync('purchase_invoices', [corrResult.updatedInvoice.id]);
+        syncPurchaseInvoiceToSupabase(corrResult.updatedInvoice)
+          .then((res) => {
+            if (res.success) confirmCloudSync('purchase_invoices', [corrResult.updatedInvoice.id]);
+          })
+          .catch((err) => console.warn('Supabase purchase invoice APJ correction sync error:', err));
+
+        corrResult.modifiedMedicines.forEach((med) => {
+          syncMedicineWithTracking(med).catch((err) =>
+            console.warn('Supabase medicine sync after purchase APJ correction error:', err)
+          );
+        });
+
+        if (corrResult.newMutations.length > 0) {
+          const mutIds = corrResult.newMutations.map((m) => m.id).filter(Boolean);
+          markIdsPendingSync('stock_mutations', mutIds);
+          seedStockMutationsToSupabase(corrResult.newMutations)
+            .then((res) => {
+              if (res.needsTableSetup) setStockMutationsNeedsTableSetup(true);
+              if (res.needsBatchColumnMigration !== undefined) {
+                setStockMutationsNeedsBatchMigration(Boolean(res.needsBatchColumnMigration));
+              }
+              if (res.success) confirmCloudSync('stock_mutations', mutIds);
+            })
+            .catch((err) => console.warn('Supabase purchase APJ correction mutation sync error:', err));
+        }
+      }
+
+      const deltaText = corrResult.stockChanges
+        .map((s) => `${s.medicineName} (${s.deltaBaseQty > 0 ? `+${s.deltaBaseQty}` : s.deltaBaseQty} ${s.unitLabel})`)
+        .join(', ');
+      addAuditLog(
+        'Koreksi APJ Pembelian',
+        `Koreksi faktur PBF #${corrResult.updatedInvoice.invoiceNo} (${corrResult.updatedInvoice.pbfName}): ${correctionReason}. Penyesuaian stok: ${deltaText || 'harga/metadata diperbarui'}. Tagihan: Rp ${existing!.totalTagihan.toLocaleString('id-ID')} -> Rp ${corrResult.updatedInvoice.totalTagihan.toLocaleString('id-ID')}.`
+      );
       return;
     }
 
@@ -21400,6 +21846,7 @@ function LatishaMainApp() {
                 <SalesHistoryView
                   transactions={transactions}
                   onUpdateTransaction={handleUpdateTransaction}
+                  onCorrectTransactionItems={handleCorrectSalesTransactionItems}
                   onAddTransaction={handleAddSalesInvoice}
                   medicines={medicines}
                   onRestockFromCancelOrReturn={handleRestockFromCancelOrReturn}

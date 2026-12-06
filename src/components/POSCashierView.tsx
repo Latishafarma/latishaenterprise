@@ -1365,6 +1365,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   // Sinkronisasi otomatis pembagian jasa item keranjang POS dari Petugas Layanan (Header POS / RME / Ruang Periksa)
   useEffect(() => {
     setCart((prev) => {
+      if (prev.length === 0) return prev;
       let anyChanged = false;
       const next = prev.map((item) => {
         if (!isJasaCartItem(item)) return item;
