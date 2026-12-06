@@ -16,7 +16,8 @@ import {
   Bell,
   Sparkles,
   Handshake,
-  UserCheck
+  UserCheck,
+  Radio
 } from 'lucide-react';
 import { Branch, CashierShiftSession, Staff, StaffRole, getStaffActiveRoles, isOwnerAdminRole } from '../types';
 
@@ -55,6 +56,10 @@ interface HeaderProps {
   onOpenAppUpdateModal?: () => void;
   activeCashierShift?: CashierShiftSession | null;
   onNavigateToCashier?: () => void;
+  onlineStaffCount?: number;
+  quotaRiskLevel?: 'safe' | 'watch' | 'high';
+  hasActiveStaffWarning?: boolean;
+  onOpenStaffMonitor?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = React.memo(({
@@ -91,7 +96,11 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   hasPendingAppUpdate = false,
   onOpenAppUpdateModal,
   activeCashierShift = null,
-  onNavigateToCashier
+  onNavigateToCashier,
+  onlineStaffCount = 0,
+  quotaRiskLevel = 'safe',
+  hasActiveStaffWarning = false,
+  onOpenStaffMonitor
 }) => {
   const assignedRoles = getStaffActiveRoles(currentStaff, activeRole as StaffRole);
   const hasSuperAdminRole =
@@ -304,8 +313,58 @@ export const Header: React.FC<HeaderProps> = React.memo(({
         )}
       </div>
 
-      {/* Zone 3: App Update Icon, Notifications, Mobile Mode Toggle, Logged-in User Display & Settings */}
+      {/* Zone 3: App Update Icon, APJ Monitor, Notifications, Mobile Mode Toggle, Logged-in User Display & Settings */}
       <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        {hasSuperAdminRole && onOpenStaffMonitor && (
+          <button
+            type="button"
+            onClick={onOpenStaffMonitor}
+            aria-label={`Pemantauan Petugas Aktif (${onlineStaffCount} online)`}
+            title={
+              quotaRiskLevel === 'high'
+                ? `Pemantauan Petugas Aktif (${onlineStaffCount} sesi) — PERINGATAN: Terdeteksi potensi kuota Supabase boros! Klik untuk detail & kirim peringatan.`
+                : quotaRiskLevel === 'watch'
+                ? `Pemantauan Petugas Aktif (${onlineStaffCount} sesi) — Perlu perhatian kuota Supabase. Klik untuk detail.`
+                : `Pemantauan Petugas Aktif (${onlineStaffCount} sesi online · 0% Kuota Supabase) — Klik untuk melihat aktivitas petugas & kirim pesan peringatan.`
+            }
+            className={`relative inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all shadow-xs cursor-pointer shrink-0 whitespace-nowrap ${
+              quotaRiskLevel === 'high'
+                ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300 ring-2 ring-rose-200'
+                : quotaRiskLevel === 'watch'
+                ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+            }`}
+          >
+            <Radio
+              className={`w-4 h-4 shrink-0 ${
+                quotaRiskLevel === 'high'
+                  ? 'text-rose-600 animate-pulse'
+                  : quotaRiskLevel === 'watch'
+                  ? 'text-amber-600'
+                  : 'text-emerald-600'
+              }`}
+            />
+            <span className="hidden lg:inline">Pantau Petugas</span>
+            <span
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-black leading-none tabular-nums ${
+                quotaRiskLevel === 'high'
+                  ? 'bg-rose-600 text-white'
+                  : quotaRiskLevel === 'watch'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-emerald-600 text-white'
+              }`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+              {onlineStaffCount}
+            </span>
+            {hasActiveStaffWarning && (
+              <span
+                className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white"
+                title="Pesan peringatan sedang tayang di sidebar non-APJ"
+              />
+            )}
+          </button>
+        )}
         {onOpenAppUpdateModal && (
           <button
             type="button"

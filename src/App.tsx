@@ -99,6 +99,8 @@ import {
   evaluateOperationalHoursAccess,
   isWithinNonApjOperationalHours
 } from './utils/operationalHoursGuard';
+import { useStaffPresenceMonitor } from './utils/staffPresenceClient';
+import { StaffActivityMonitorModal } from './components/StaffActivityMonitorModal';
 
 import {
   Branch,
@@ -19115,6 +19117,26 @@ function LatishaMainApp() {
     ]
   );
 
+  // Real-Time Active Staff Monitoring, Supabase Quota Risk Detector & APJ Warning Broadcast (0% Supabase)
+  const [isStaffMonitorOpen, setIsStaffMonitorOpen] = useState<boolean>(false);
+  const isEffectiveOwnerAdmin =
+    isOwnerAdminRole(activeRole) || currentStaffRoles.some((r) => isOwnerAdminRole(r));
+  const staffPresence = useStaffPresenceMonitor({
+    enabled:
+      isLoggedIn &&
+      !isDemoActive &&
+      !showPublicPortal &&
+      !showMitraPortal &&
+      !showStaffRegistration,
+    staffId: currentStaff?.id || activeStaffId || '',
+    staffName: currentStaff?.name || userName || 'Petugas',
+    role: activeRole,
+    isOwnerAdmin: isEffectiveOwnerAdmin,
+    branchName: currentBranch?.name || 'Pusat',
+    isMobileMode,
+    activeTab
+  });
+
   // While desktop access is locked by the Attendance Gate, periodically sync from Supabase (60s, delta-synced, visible tab only)
   // so checking in on mobile automatically unlocks desktop without manual refresh.
   useEffect(() => {
@@ -20727,7 +20749,33 @@ function LatishaMainApp() {
         onNavigateToCashier={() => {
           if (attendanceGate.canAccessDesktop) handleNavigateTab('pos-kasir');
         }}
+        onlineStaffCount={staffPresence.snapshot.onlineCount}
+        quotaRiskLevel={staffPresence.snapshot.diagnostics.riskLevel}
+        hasActiveStaffWarning={Boolean(staffPresence.activeAlert)}
+        onOpenStaffMonitor={
+          isEffectiveOwnerAdmin
+            ? () => {
+                setIsStaffMonitorOpen(true);
+                staffPresence.refreshSnapshot();
+              }
+            : undefined
+        }
       />
+      )}
+
+      {/* Modal Pemantauan Petugas Aktif, Deteksi Kuota Supabase & Pesan Peringatan (Khusus APJ / Owner) */}
+      {isEffectiveOwnerAdmin && (
+        <StaffActivityMonitorModal
+          isOpen={isStaffMonitorOpen}
+          onClose={() => setIsStaffMonitorOpen(false)}
+          isWsConnected={staffPresence.isWsConnected}
+          snapshot={staffPresence.snapshot}
+          activeAlert={staffPresence.activeAlert}
+          staffList={staffList}
+          onRefresh={staffPresence.refreshSnapshot}
+          onPublishAlert={staffPresence.publishAlert}
+          onClearAlert={staffPresence.clearAlert}
+        />
       )}
 
       {/* Global Application Update Notification Banner for Each Staff Account Before Transactions */}
@@ -21151,6 +21199,7 @@ function LatishaMainApp() {
             isMobileDrawerOpen={isSidebarOpen}
             onCloseMobileDrawer={() => setIsSidebarOpen(false)}
             isDesktopCollapsed={isDesktopSidebarCollapsed}
+            apjStaffAlert={staffPresence.visibleSidebarAlertForNonApj}
           />
         )}
 
@@ -21162,6 +21211,32 @@ function LatishaMainApp() {
               : 'flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6 pb-24 sm:pb-20 lg:pb-20 custom-scrollbar bg-slate-100 print:p-0 print:bg-white'
           }
         >
+          {/* Pesan Peringatan APJ untuk pengguna Non-APJ yang sedang membuka Mode Mobile (karena Sidebar Desktop disembunyikan) */}
+          {isMobileMode &&
+            !isEffectiveOwnerAdmin &&
+            staffPresence.visibleSidebarAlertForNonApj && (
+              <div
+                role="alert"
+                className={`no-print print:hidden mb-3 p-3 rounded-2xl border shadow-xs text-xs ${
+                  staffPresence.visibleSidebarAlertForNonApj.severity === 'danger'
+                    ? 'bg-rose-50 border-rose-300 text-rose-950'
+                    : staffPresence.visibleSidebarAlertForNonApj.severity === 'info'
+                    ? 'bg-sky-50 border-sky-300 text-sky-950'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}
+              >
+                <div className="font-black text-[11px] uppercase tracking-wider">
+                  {staffPresence.visibleSidebarAlertForNonApj.severity === 'danger'
+                    ? 'Peringatan Penting APJ / Owner'
+                    : staffPresence.visibleSidebarAlertForNonApj.severity === 'info'
+                    ? 'Informasi APJ / Owner'
+                    : 'Peringatan APJ / Owner'}
+                </div>
+                <p className="mt-1 font-semibold leading-relaxed whitespace-pre-wrap">
+                  {staffPresence.visibleSidebarAlertForNonApj.message}
+                </p>
+              </div>
+            )}
           {/* Pre-Enforcement Notice Banner (before 1 Desember 2026) for all non-APJ/Owner accounts in non-Demo mode */}
           {!isMobileMode && attendanceGate.state === 'PRE_ENFORCEMENT' && !dismissedPreGateBanner && (
             <div className="no-print print:hidden mb-4 p-3.5 rounded-2xl bg-slate-900 text-white border border-teal-500/50 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">

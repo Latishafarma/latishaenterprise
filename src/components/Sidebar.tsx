@@ -38,6 +38,7 @@ import {
   Wallet
 } from 'lucide-react';
 import { isOwnerAdminRole } from '../types';
+import { StaffBroadcastAlert } from '../utils/staffPresenceClient';
 
 interface SidebarProps {
   activeTab: string;
@@ -52,6 +53,7 @@ interface SidebarProps {
   isMobileDrawerOpen?: boolean;
   onCloseMobileDrawer?: () => void;
   isDesktopCollapsed?: boolean;
+  apjStaffAlert?: StaffBroadcastAlert | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(({
@@ -66,7 +68,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   staffRoles = [],
   isMobileDrawerOpen = false,
   onCloseMobileDrawer,
-  isDesktopCollapsed = false
+  isDesktopCollapsed = false,
+  apjStaffAlert = null
 }) => {
   const handleSelectTab = (tabId: string) => {
     setActiveTab(tabId);
@@ -210,6 +213,74 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Pesan Peringatan Otomatis dari APJ / Owner (Hanya tampil di Sidebar Atas Akun Non-APJ) */}
+        {!isAdmin && apjStaffAlert && apjStaffAlert.message.trim() && (
+          <div
+            role="alert"
+            aria-live="polite"
+            className={`px-3 pt-3 pb-2.5 border-b ${
+              apjStaffAlert.severity === 'danger'
+                ? 'bg-rose-950/90 border-rose-500/50 text-rose-50'
+                : apjStaffAlert.severity === 'info'
+                ? 'bg-sky-950/90 border-sky-500/50 text-sky-50'
+                : 'bg-amber-950/85 border-amber-500/50 text-amber-50'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              <div
+                className={`p-1.5 rounded-lg shrink-0 mt-0.5 ${
+                  apjStaffAlert.severity === 'danger'
+                    ? 'bg-rose-500/25 text-rose-300'
+                    : apjStaffAlert.severity === 'info'
+                    ? 'bg-sky-500/25 text-sky-300'
+                    : 'bg-amber-500/25 text-amber-300'
+                }`}
+              >
+                <Megaphone className="w-3.5 h-3.5 animate-pulse" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className={`text-[10px] font-black uppercase tracking-wider ${
+                      apjStaffAlert.severity === 'danger'
+                        ? 'text-rose-300'
+                        : apjStaffAlert.severity === 'info'
+                        ? 'text-sky-300'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {apjStaffAlert.severity === 'danger'
+                      ? 'Peringatan Penting APJ'
+                      : apjStaffAlert.severity === 'info'
+                      ? 'Info APJ / Owner'
+                      : 'Peringatan APJ / Owner'}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed font-semibold mt-1 break-words whitespace-pre-wrap text-white/95">
+                  {apjStaffAlert.message}
+                </p>
+                <div className="text-[9px] text-white/60 mt-1 flex items-center justify-between gap-1">
+                  <span className="truncate">Dari: {apjStaffAlert.senderName || 'APJ / Owner'}</span>
+                  <span className="font-mono shrink-0">
+                    {(() => {
+                      try {
+                        return new Intl.DateTimeFormat('id-ID', {
+                          timeZone: 'Asia/Jakarta',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: false
+                        }).format(new Date(apjStaffAlert.createdAt)) + ' WIB';
+                      } catch {
+                        return '';
+                      }
+                    })()}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Search Input Header */}
         <div className="p-3 border-b border-slate-800 relative">

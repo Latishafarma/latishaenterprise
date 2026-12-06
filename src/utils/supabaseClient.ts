@@ -599,9 +599,124 @@ function formatSupabaseNetworkError(rawMsg: string): string {
   return rawMsg;
 }
 
+// ============================================================================
+// LIGHTWEIGHT IN-MEMORY SUPABASE QUOTA TELEMETRY (0% DB / Network Overhead)
+// Tracks recent REST requests in client RAM so APJ/Owner can diagnose quota spikes
+// ============================================================================
+export interface LocalSupabaseQuotaTelemetry {
+  requestsLast5Min: number;
+  writesLast5Min: number;
+  failedOr522Last5Min: number;
+  estimatedKbLast5Min: number;
+  totalRequestsSession: number;
+  topTables: Array<{ table: string; count: number }>;
+  lastRequestAt: number | null;
+}
+
+interface SupabaseTelemetryEvent {
+  ts: number;
+  table: string;
+  isWrite: boolean;
+  isError: boolean;
+  estBytes: number;
+}
+
+const SUPABASE_TELEMETRY_WINDOW_MS = 5 * 60 * 1000;
+const supabaseTelemetryEvents: SupabaseTelemetryEvent[] = [];
+let supabaseTotalRequestsSession = 0;
+let supabaseLastRequestAt: number | null = null;
+
+function extractSupabaseTableName(input: RequestInfo | URL): string {
+  try {
+    const rawUrl =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+        ? input.href
+        : input.url;
+    const u = new URL(rawUrl);
+    const restMatch = u.pathname.match(/\/rest\/v1\/([^/?#]+)/i);
+    if (restMatch && restMatch[1]) return restMatch[1];
+    const rpcMatch = u.pathname.match(/\/rest\/v1\/rpc\/([^/?#]+)/i);
+    if (rpcMatch && rpcMatch[1]) return `rpc:${rpcMatch[1]}`;
+    const storageMatch = u.pathname.match(/\/storage\/v1\/([^/?#]+)/i);
+    if (storageMatch && storageMatch[1]) return `storage:${storageMatch[1]}`;
+    return 'supabase-api';
+  } catch {
+    return 'supabase-api';
+  }
+}
+
+function recordSupabaseTelemetry(
+  input: RequestInfo | URL,
+  method: string,
+  status: number | null,
+  estBytes: number
+): void {
+  const now = Date.now();
+  supabaseTotalRequestsSession++;
+  supabaseLastRequestAt = now;
+  const isWrite = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+  const isError = status === null || status >= 400;
+  supabaseTelemetryEvents.push({
+    ts: now,
+    table: extractSupabaseTableName(input),
+    isWrite,
+    isError,
+    estBytes: Math.max(0, Math.round(estBytes || 0))
+  });
+  // Prune events older than 5 minutes & cap array length to keep RAM tiny
+  const cutoff = now - SUPABASE_TELEMETRY_WINDOW_MS;
+  while (
+    supabaseTelemetryEvents.length > 0 &&
+    (supabaseTelemetryEvents[0].ts < cutoff || supabaseTelemetryEvents.length > 400)
+  ) {
+    supabaseTelemetryEvents.shift();
+  }
+}
+
+export function getLocalSupabaseQuotaTelemetry(): LocalSupabaseQuotaTelemetry {
+  const cutoff = Date.now() - SUPABASE_TELEMETRY_WINDOW_MS;
+  while (supabaseTelemetryEvents.length > 0 && supabaseTelemetryEvents[0].ts < cutoff) {
+    supabaseTelemetryEvents.shift();
+  }
+  let writesLast5Min = 0;
+  let failedOr522Last5Min = 0;
+  let totalBytes = 0;
+  const tableCounts = new Map<string, number>();
+
+  for (const ev of supabaseTelemetryEvents) {
+    if (ev.isWrite) writesLast5Min++;
+    if (ev.isError) failedOr522Last5Min++;
+    totalBytes += ev.estBytes;
+    tableCounts.set(ev.table, (tableCounts.get(ev.table) || 0) + 1);
+  }
+
+  const topTables = Array.from(tableCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([table, count]) => ({ table, count }));
+
+  return {
+    requestsLast5Min: supabaseTelemetryEvents.length,
+    writesLast5Min,
+    failedOr522Last5Min,
+    estimatedKbLast5Min: Math.round((totalBytes / 1024) * 10) / 10,
+    totalRequestsSession: supabaseTotalRequestsSession,
+    topTables,
+    lastRequestAt: supabaseLastRequestAt
+  };
+}
+
 const resilientSupabaseFetch: typeof fetch = async (input, init) => {
   const method = String(init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
   const isIdempotentRead = method === 'GET' || method === 'HEAD';
+  const reqBodyBytes =
+    typeof init?.body === 'string'
+      ? init.body.length
+      : init?.body instanceof Blob
+      ? init.body.size
+      : 0;
 
   // Fast-fail queued background reads during active 30s outage cooldown so browser & DB aren't hammered
   if (isIdempotentRead && Date.now() < supabaseOutageCooldownUntil) {
@@ -636,6 +751,11 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
         ...init,
         signal: controller ? controller.signal : init?.signal
       });
+      const contentLenHeader = Number(response.headers.get('content-length') || 0);
+      const estBytes =
+        (Number.isFinite(contentLenHeader) && contentLenHeader > 0 ? contentLenHeader : 1024) +
+        reqBodyBytes;
+      recordSupabaseTelemetry(input, method, response.status, estBytes);
 
       if (TRANSIENT_GATEWAY_STATUSES.has(response.status)) {
         consecutiveGatewayFailures++;
@@ -659,6 +779,7 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
       if (externalSignal?.aborted) {
         throw err;
       }
+      recordSupabaseTelemetry(input, method, null, reqBodyBytes);
       consecutiveGatewayFailures++;
       if (consecutiveGatewayFailures >= 4) {
         supabaseOutageCooldownUntil = Date.now() + 30_000;

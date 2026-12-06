@@ -16,8 +16,83 @@ const PROMO_DISCOUNT_FILE = path.resolve(__dirname, 'promo-discount.json');
 const PATIENT_LIVE_CHAT_FILE = path.resolve(__dirname, 'patient-live-chat.json');
 const PUBLIC_CHAT_CONTEXT_FILE = path.resolve(__dirname, 'public-chat-context.json');
 const MITRA_REGISTRATIONS_FILE = path.resolve(__dirname, 'mitra-registrations.json');
+const STAFF_ALERT_FILE = path.resolve(__dirname, 'apj-staff-alert.json');
 
 // Latisha Farma - Single-Tenant Server Configuration
+
+interface StaffPresenceSupabaseStats {
+  requestsLast5Min: number;
+  writesLast5Min: number;
+  failedOr522Last5Min: number;
+  estimatedKbLast5Min: number;
+  totalRequestsSession: number;
+  topTables: Array<{ table: string; count: number }>;
+  lastRequestAt: number | null;
+}
+
+interface ActiveStaffSession {
+  sessionId: string;
+  staffId: string;
+  staffName: string;
+  role: string;
+  isOwnerAdmin: boolean;
+  branchName: string;
+  deviceMode: 'Desktop' | 'Mobile';
+  activeTab: string;
+  activeTabLabel: string;
+  pageVisibility: 'visible' | 'hidden';
+  connectedAt: number;
+  lastActivityAt: number;
+  supabaseStats: StaffPresenceSupabaseStats;
+}
+
+interface StaffBroadcastAlert {
+  id: string;
+  message: string;
+  severity: 'warning' | 'danger' | 'info';
+  targetStaffName: string; // '' = semua petugas non-APJ
+  senderName: string;
+  createdAt: string;
+  updatedAt: number;
+}
+
+function readStoredStaffAlert(): StaffBroadcastAlert | null {
+  try {
+    if (fs.existsSync(STAFF_ALERT_FILE)) {
+      const raw = fs.readFileSync(STAFF_ALERT_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+        return {
+          id: String(parsed.id || `ALT-${Date.now()}`),
+          message: String(parsed.message).trim().slice(0, 500),
+          severity:
+            parsed.severity === 'danger' || parsed.severity === 'info' ? parsed.severity : 'warning',
+          targetStaffName: String(parsed.targetStaffName || '').trim().slice(0, 120),
+          senderName: String(parsed.senderName || 'APJ / Owner').trim().slice(0, 120),
+          createdAt: String(parsed.createdAt || new Date().toISOString()),
+          updatedAt: Number(parsed.updatedAt || Date.now())
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to read apj-staff-alert.json:', err);
+  }
+  return null;
+}
+
+function writeStoredStaffAlert(alert: StaffBroadcastAlert | null) {
+  try {
+    if (!alert) {
+      if (fs.existsSync(STAFF_ALERT_FILE)) {
+        fs.unlinkSync(STAFF_ALERT_FILE);
+      }
+      return;
+    }
+    fs.writeFileSync(STAFF_ALERT_FILE, JSON.stringify(alert, null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('Failed to write apj-staff-alert.json:', err);
+  }
+}
 
 
 interface LiveChatMessage {
@@ -1911,6 +1986,288 @@ ${contextLines.join('\n')}`;
     res.json({ ok: true });
   });
 
+  // ==================== IN-MEMORY STAFF PRESENCE, QUOTA MONITOR & APJ ALERT (0% SUPABASE) ====================
+  const activeStaffSessions = new Map<string, ActiveStaffSession>();
+  const presenceWsClients = new Map<WebSocket, { sessionId: string; isOwnerAdmin: boolean; staffName: string }>();
+  let activeStaffAlert: StaffBroadcastAlert | null = readStoredStaffAlert();
+  const PRESENCE_STALE_TTL_MS = 65_000;
+
+  const normalizeStats = (raw: any): StaffPresenceSupabaseStats => {
+    const topTables = Array.isArray(raw?.topTables)
+      ? raw.topTables
+          .slice(0, 4)
+          .map((t: any) => ({
+            table: String(t?.table || '').slice(0, 60),
+            count: Math.max(0, Math.round(Number(t?.count || 0)))
+          }))
+          .filter((t: any) => t.table)
+      : [];
+    return {
+      requestsLast5Min: Math.max(0, Math.round(Number(raw?.requestsLast5Min || 0))),
+      writesLast5Min: Math.max(0, Math.round(Number(raw?.writesLast5Min || 0))),
+      failedOr522Last5Min: Math.max(0, Math.round(Number(raw?.failedOr522Last5Min || 0))),
+      estimatedKbLast5Min: Math.max(0, Math.round(Number(raw?.estimatedKbLast5Min || 0) * 10) / 10),
+      totalRequestsSession: Math.max(0, Math.round(Number(raw?.totalRequestsSession || 0))),
+      topTables,
+      lastRequestAt: raw?.lastRequestAt ? Number(raw.lastRequestAt) : null
+    };
+  };
+
+  const pruneStaleStaffSessions = () => {
+    const now = Date.now();
+    let pruned = false;
+    for (const [sid, session] of activeStaffSessions.entries()) {
+      if (now - session.lastActivityAt > PRESENCE_STALE_TTL_MS) {
+        activeStaffSessions.delete(sid);
+        pruned = true;
+      }
+    }
+    return pruned;
+  };
+
+  const buildQuotaDiagnostics = (sessions: ActiveStaffSession[]) => {
+    const tableTotals = new Map<string, number>();
+    const accountCounts = new Map<string, ActiveStaffSession[]>();
+    let totalReq5Min = 0;
+    let totalWrites5Min = 0;
+    let totalErrors5Min = 0;
+    let totalKb5Min = 0;
+
+    for (const s of sessions) {
+      totalReq5Min += s.supabaseStats.requestsLast5Min;
+      totalWrites5Min += s.supabaseStats.writesLast5Min;
+      totalErrors5Min += s.supabaseStats.failedOr522Last5Min;
+      totalKb5Min += s.supabaseStats.estimatedKbLast5Min;
+      for (const t of s.supabaseStats.topTables) {
+        tableTotals.set(t.table, (tableTotals.get(t.table) || 0) + t.count);
+      }
+      const key = (s.staffId || s.staffName || '').trim().toLowerCase();
+      if (key) {
+        const list = accountCounts.get(key) || [];
+        list.push(s);
+        accountCounts.set(key, list);
+      }
+    }
+
+    const alerts: Array<{
+      id: string;
+      severity: 'high' | 'medium' | 'info';
+      title: string;
+      detail: string;
+      suggestedWarning: string;
+    }> = [];
+
+    // 1. Deteksi Tab/Perangkat Ganda pada Akun yang Sama
+    for (const [, list] of accountCounts.entries()) {
+      if (list.length > 1) {
+        const name = list[0].staffName;
+        const modes = list.map((x) => `${x.deviceMode} (${x.activeTabLabel})`).join(', ');
+        alerts.push({
+          id: `dup-${name}`,
+          severity: list.length >= 3 ? 'high' : 'medium',
+          title: `Tab / Sesi Ganda Terdeteksi: ${name} (${list.length} tab aktif)`,
+          detail: `Membuka ${list.length} tab bersamaan (${modes}). Setiap tab menjalankan sinkronisasi terpisah sehingga menggandakan konsumsi kuota Supabase.`,
+          suggestedWarning: `Halo ${name}, terdeteksi membuka ${list.length} tab aplikasi bersamaan. Mohon tutup tab ganda agar kuota database tetap hemat dan aplikasi lancar.`
+        });
+      }
+    }
+
+    // 2. Deteksi Sesi dengan Frekuensi Request Tinggi
+    for (const s of sessions) {
+      if (s.supabaseStats.requestsLast5Min >= 25) {
+        const topTbl = s.supabaseStats.topTables
+          .slice(0, 2)
+          .map((t) => `${t.table} (${t.count}x)`)
+          .join(', ');
+        alerts.push({
+          id: `spike-${s.sessionId}`,
+          severity: s.supabaseStats.requestsLast5Min >= 50 ? 'high' : 'medium',
+          title: `Lonjakan Akses Database: ${s.staffName} (${s.supabaseStats.requestsLast5Min} req/5 mnt)`,
+          detail: `Sedang di menu "${s.activeTabLabel}" (${s.deviceMode})${topTbl ? ` · Tabel tertinggi: ${topTbl}` : ''}. Hindari klik Sinkronkan / Refresh halaman berulang kali.`,
+          suggestedWarning: `Halo ${s.staffName}, aktivitas sinkronisasi di menu ${s.activeTabLabel} terdeteksi tinggi. Mohon tidak menekan tombol Refresh / Sinkronkan berulang kali.`
+        });
+      }
+    }
+
+    // 3. Deteksi Retry / Error / HTTP 522 / 429 Berulang
+    for (const s of sessions) {
+      if (s.supabaseStats.failedOr522Last5Min >= 3) {
+        alerts.push({
+          id: `err-${s.sessionId}`,
+          severity: 'high',
+          title: `Retry / Gagal Koneksi Berulang: ${s.staffName} (${s.supabaseStats.failedOr522Last5Min}x / 5 mnt)`,
+          detail: `Perangkat mengalami error/timeout berulang saat menghubungi Supabase sehingga memicu percobaan ulang otomatis yang memboroskan request.`,
+          suggestedWarning: `Halo ${s.staffName}, koneksi internet perangkat Anda terdeteksi tidak stabil. Mohon periksa WiFi/jaringan agar sistem tidak melakukan retry terus-menerus.`
+        });
+      }
+    }
+
+    // 4. Deteksi Tab Latar Belakang (Hidden/Idle) Terbuka > 15 Menit
+    const now = Date.now();
+    const hiddenLongSessions = sessions.filter(
+      (s) => s.pageVisibility === 'hidden' && now - s.connectedAt > 15 * 60 * 1000 && !s.isOwnerAdmin
+    );
+    if (hiddenLongSessions.length > 0) {
+      const names = Array.from(new Set(hiddenLongSessions.map((s) => s.staffName))).join(', ');
+      alerts.push({
+        id: 'hidden-tabs',
+        severity: 'info',
+        title: `${hiddenLongSessions.length} Tab Dibiarkan Terbuka di Latar Belakang`,
+        detail: `Petugas: ${names}. Membiarkan aplikasi terbuka saat tidak dipakai dapat memicu sinkronisasi berkala setiap kali tab dibuka kembali.`,
+        suggestedWarning: `Mohon tutup tab Latisha Enterprise atau logout apabila sudah tidak digunakan agar menghemat kuota server.`
+      });
+    }
+
+    // 5. Deteksi Egress / Bandwidth Tinggi (> 1.5 MB / 5 menit)
+    if (totalKb5Min >= 1536) {
+      alerts.push({
+        id: 'egress-high',
+        severity: totalKb5Min >= 4096 ? 'high' : 'medium',
+        title: `Estimasi Transfer Data (Egress) Tinggi: ${(totalKb5Min / 1024).toFixed(2)} MB / 5 mnt`,
+        detail: `Total transfer data gabungan seluruh perangkat cukup besar. Hindari reload penuh (F5) atau sinkronisasi seluruh data saat jam sibuk.`,
+        suggestedWarning: `Perhatian seluruh petugas: hindari refresh penuh (F5) atau menekan tombol SyncSemuaAkun berulang kali untuk menjaga kuota database.`
+      });
+    }
+
+    const topTables = Array.from(tableTotals.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([table, count]) => ({ table, count }));
+
+    const hasHigh = alerts.some((a) => a.severity === 'high') || totalReq5Min >= 90;
+    const hasMedium = alerts.some((a) => a.severity === 'medium') || totalReq5Min >= 45;
+    const riskLevel: 'safe' | 'watch' | 'high' = hasHigh ? 'high' : hasMedium ? 'watch' : 'safe';
+
+    return {
+      riskLevel,
+      totalReq5Min,
+      totalWrites5Min,
+      totalErrors5Min,
+      totalKb5Min: Math.round(totalKb5Min * 10) / 10,
+      topTables,
+      alerts
+    };
+  };
+
+  const buildPresenceSnapshot = () => {
+    pruneStaleStaffSessions();
+    const sessions = Array.from(activeStaffSessions.values()).sort(
+      (a, b) => b.lastActivityAt - a.lastActivityAt
+    );
+    const diagnostics = buildQuotaDiagnostics(sessions);
+    return {
+      sessions,
+      onlineCount: sessions.length,
+      nonAdminOnlineCount: sessions.filter((s) => !s.isOwnerAdmin).length,
+      diagnostics,
+      activeAlert: activeStaffAlert,
+      serverTime: Date.now()
+    };
+  };
+
+  const broadcastPresenceToAdmins = () => {
+    const snapshot = buildPresenceSnapshot();
+    const payload = JSON.stringify({ type: 'presence:snapshot', ...snapshot });
+    for (const [clientWs, meta] of presenceWsClients.entries()) {
+      if (meta.isOwnerAdmin && clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.send(payload);
+        } catch {
+          // ignore broken socket
+        }
+      }
+    }
+  };
+
+  const broadcastAlertToAllPresenceClients = () => {
+    const payload = JSON.stringify({
+      type: 'presence:alert_updated',
+      activeAlert: activeStaffAlert
+    });
+    for (const [clientWs] of presenceWsClients.entries()) {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.send(payload);
+        } catch {
+          // ignore broken socket
+        }
+      }
+    }
+  };
+
+  // Periodic cleanup of stale sessions every 30s
+  const presencePruneInterval = setInterval(() => {
+    if (pruneStaleStaffSessions()) {
+      broadcastPresenceToAdmins();
+    }
+  }, 30_000);
+  if (typeof presencePruneInterval.unref === 'function') {
+    presencePruneInterval.unref();
+  }
+
+  app.use('/api/staff-presence', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
+
+  app.get('/api/staff-presence/snapshot', (_req, res) => {
+    res.json(buildPresenceSnapshot());
+  });
+
+  app.get('/api/staff-presence/alert', (_req, res) => {
+    res.json({ activeAlert: activeStaffAlert });
+  });
+
+  app.post('/api/staff-presence/alert', (req, res) => {
+    try {
+      const body = req.body || {};
+      if (!body.isOwnerAdmin) {
+        return res.status(403).json({ ok: false, error: 'Hanya akun APJ / Owner yang diizinkan mengelola pesan peringatan.' });
+      }
+      const cleanMessage = String(body.message || '').trim().slice(0, 500);
+      if (!cleanMessage) {
+        activeStaffAlert = null;
+        writeStoredStaffAlert(null);
+        broadcastAlertToAllPresenceClients();
+        broadcastPresenceToAdmins();
+        return res.json({ ok: true, activeAlert: null });
+      }
+      const severity: 'warning' | 'danger' | 'info' =
+        body.severity === 'danger' || body.severity === 'info' ? body.severity : 'warning';
+      const targetStaffName = String(body.targetStaffName || '').trim().slice(0, 120);
+      const senderName = String(body.senderName || 'APJ / Owner').trim().slice(0, 120);
+      activeStaffAlert = {
+        id: `ALT-${Date.now()}`,
+        message: cleanMessage,
+        severity,
+        targetStaffName,
+        senderName,
+        createdAt: new Date().toISOString(),
+        updatedAt: Date.now()
+      };
+      writeStoredStaffAlert(activeStaffAlert);
+      broadcastAlertToAllPresenceClients();
+      broadcastPresenceToAdmins();
+      res.json({ ok: true, activeAlert: activeStaffAlert });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal memperbarui pesan peringatan.' });
+    }
+  });
+
+  app.delete('/api/staff-presence/alert', (req, res) => {
+    const isOwnerAdminHeader = String(req.headers['x-is-owner-admin'] || '').toLowerCase() === 'true';
+    const isOwnerAdminBody = Boolean(req.body?.isOwnerAdmin);
+    if (!isOwnerAdminHeader && !isOwnerAdminBody) {
+      return res.status(403).json({ ok: false, error: 'Hanya akun APJ / Owner yang diizinkan menghapus pesan peringatan.' });
+    }
+    activeStaffAlert = null;
+    writeStoredStaffAlert(null);
+    broadcastAlertToAllPresenceClients();
+    broadcastPresenceToAdmins();
+    res.json({ ok: true, activeAlert: null });
+  });
+
   // Serve standalone patient self-registration portal
   app.get(['/pendaftaran-pasien.html', '/pendaftaran', '/daftar-online'], (_req, res) => {
     res.sendFile(path.resolve(__dirname, 'public', 'pendaftaran-pasien.html'));
@@ -1931,7 +2288,108 @@ ${contextLines.join('\n')}`;
   }
 
   const httpServer = http.createServer(app);
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws/patient-chat' });
+  const wss = new WebSocketServer({ noServer: true });
+  const presenceWss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws/patient-chat') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    } else if (pathname === '/ws/staff-presence') {
+      presenceWss.handleUpgrade(request, socket, head, (ws) => {
+        presenceWss.emit('connection', ws, request);
+      });
+    } else {
+      socket.destroy();
+    }
+  });
+
+  presenceWss.on('connection', (ws) => {
+    let boundSessionId = '';
+
+    // Send current active warning alert immediately upon connect
+    try {
+      ws.send(JSON.stringify({ type: 'presence:alert_updated', activeAlert: activeStaffAlert }));
+    } catch {
+      // ignore
+    }
+
+    ws.on('message', (rawData) => {
+      try {
+        const event = JSON.parse(String(rawData || '{}'));
+        if (!event || typeof event.type !== 'string') return;
+
+        if (event.type === 'presence:hello' || event.type === 'presence:heartbeat') {
+          const sid = String(event.sessionId || boundSessionId || '').trim().slice(0, 80);
+          if (!sid) return;
+          boundSessionId = sid;
+          const now = Date.now();
+          const prev = activeStaffSessions.get(sid);
+          const isOwnerAdmin = Boolean(event.isOwnerAdmin);
+          const staffName = String(event.staffName || prev?.staffName || 'Petugas').trim().slice(0, 100);
+          const session: ActiveStaffSession = {
+            sessionId: sid,
+            staffId: String(event.staffId || prev?.staffId || '').trim().slice(0, 60),
+            staffName,
+            role: String(event.role || prev?.role || 'Petugas').trim().slice(0, 80),
+            isOwnerAdmin,
+            branchName: String(event.branchName || prev?.branchName || 'Pusat').trim().slice(0, 100),
+            deviceMode: event.deviceMode === 'Mobile' ? 'Mobile' : 'Desktop',
+            activeTab: String(event.activeTab || prev?.activeTab || 'dashboard').trim().slice(0, 80),
+            activeTabLabel: String(event.activeTabLabel || prev?.activeTabLabel || 'Dashboard').trim().slice(0, 120),
+            pageVisibility: event.pageVisibility === 'hidden' ? 'hidden' : 'visible',
+            connectedAt: prev?.connectedAt || now,
+            lastActivityAt: now,
+            supabaseStats: normalizeStats(event.supabaseStats || prev?.supabaseStats)
+          };
+          activeStaffSessions.set(sid, session);
+          presenceWsClients.set(ws, { sessionId: sid, isOwnerAdmin, staffName });
+
+          if (isOwnerAdmin) {
+            const snapshot = buildPresenceSnapshot();
+            ws.send(JSON.stringify({ type: 'presence:snapshot', ...snapshot }));
+          }
+          broadcastPresenceToAdmins();
+          return;
+        }
+
+        if (event.type === 'presence:request_snapshot') {
+          const meta = presenceWsClients.get(ws);
+          if (meta?.isOwnerAdmin) {
+            const snapshot = buildPresenceSnapshot();
+            ws.send(JSON.stringify({ type: 'presence:snapshot', ...snapshot }));
+          }
+          return;
+        }
+
+        if (event.type === 'presence:leave') {
+          const sid = String(event.sessionId || boundSessionId || '').trim();
+          if (sid && activeStaffSessions.has(sid)) {
+            activeStaffSessions.delete(sid);
+            broadcastPresenceToAdmins();
+          }
+          return;
+        }
+      } catch {
+        // ignore invalid payload
+      }
+    });
+
+    const handleDisconnect = () => {
+      const meta = presenceWsClients.get(ws);
+      presenceWsClients.delete(ws);
+      const sid = meta?.sessionId || boundSessionId;
+      if (sid && activeStaffSessions.has(sid)) {
+        activeStaffSessions.delete(sid);
+        broadcastPresenceToAdmins();
+      }
+    };
+
+    ws.on('close', handleDisconnect);
+    ws.on('error', handleDisconnect);
+  });
 
   wss.on('connection', (ws, req) => {
     pruneExpiredLiveChatSessions();
