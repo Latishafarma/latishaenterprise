@@ -19001,11 +19001,17 @@ function LatishaMainApp() {
   const [dismissedCheckInBanner, setDismissedCheckInBanner] = useState<boolean>(false);
   const [dismissedPreGateBanner, setDismissedPreGateBanner] = useState<boolean>(false);
   const [todayIsoForGate, setTodayIsoForGate] = useState<string>(() => getWibDateTimeSnapshot().isoDate);
+  const [gateClockMinuteKey, setGateClockMinuteKey] = useState<string>(() => {
+    const snap = getWibDateTimeSnapshot();
+    return `${snap.isoDate}-${snap.hhmm}`;
+  });
 
   useEffect(() => {
     const refreshIso = () => {
-      const nextIso = getWibDateTimeSnapshot().isoDate;
-      setTodayIsoForGate((prev) => (prev === nextIso ? prev : nextIso));
+      const snap = getWibDateTimeSnapshot();
+      setTodayIsoForGate((prev) => (prev === snap.isoDate ? prev : snap.isoDate));
+      const nextMinuteKey = `${snap.isoDate}-${snap.hhmm}`;
+      setGateClockMinuteKey((prev) => (prev === nextMinuteKey ? prev : nextMinuteKey));
     };
     const timer = window.setInterval(refreshIso, 30000);
     window.addEventListener('focus', refreshIso);
@@ -19104,7 +19110,8 @@ function LatishaMainApp() {
       activeRole,
       currentStaffRoles,
       isDemoActive,
-      todayIsoForGate
+      todayIsoForGate,
+      gateClockMinuteKey
     ]
   );
 

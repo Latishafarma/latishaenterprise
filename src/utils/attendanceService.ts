@@ -944,8 +944,9 @@ export const createQuickCheckInRecord = (params: {
   isOwnerAdmin: boolean;
   notes?: string;
 }): StaffAttendanceRecord => {
-  const date = params.date || getTodayIsoLocal();
-  const checkInTime = params.checkInTime || getCurrentTimeHHMM();
+  const wibNow = getWibDateTimeSnapshot();
+  const date = params.date || wibNow.isoDate;
+  const checkInTime = params.checkInTime || wibNow.hhmm;
   const shift = findMatchingShiftForStaffOnDate(params.staff.id, date, params.schedules);
   const sunday = isSundayDate(date);
   const hasShift = Boolean(shift);
@@ -1308,6 +1309,11 @@ const isAttendanceRecordExpiredForAutoCheckOut = (
   }
 
   if (record.date === wibNow.isoDate && !isCrossMidnightShift) {
+    // Jangan auto check-out mundur jika petugas baru check-in pada/setelah jam akhir jadwal lama (misal shift pengganti/sore)
+    const checkInMins = parseTimeToMinutes(record.checkInTime);
+    if (checkInMins !== null && checkInMins >= endMins) {
+      return { expired: false };
+    }
     // Contoh: shift 08.00–14.00 -> aktif manual di 14.00, otomatis check-out di 14.01 (endMins + 1)
     if (wibNow.totalMinutes >= endMins + 1) {
       return { expired: true, scheduledStartTime: startTime, scheduledEndTime: endTime };
@@ -1832,16 +1838,48 @@ export interface AttendanceAccessGateResult {
 }
 
 /**
+ * Menentukan apakah catatan kehadiran sudah benar-benar Check-Out saat ini (WIB).
+ * - Jika `checkOutTime` kosong -> belum Check-Out (`false`).
+ * - Jika tanggal catatan adalah hari ini (WIB) dan `checkOutTime` masih berada di waktu mendatang
+ *   (misal pengajuan Lembur Terencana 08:00–17:00 saat baru pukul 10:45 WIB, atau jam pulang terencana
+ *   yang belum tercapai) -> dianggap MASIH AKTIF (`false`) hingga jam tersebut tiba.
+ * - Jika `checkOutTime` sudah tercapai/terlewati atau merupakan tanggal lampau -> sudah Check-Out (`true`).
+ */
+export const isAttendanceRecordCheckedOutNow = (
+  record: StaffAttendanceRecord | null | undefined,
+  now?: Date
+): boolean => {
+  if (!record || record.status === 'Cuti') return false;
+  const checkOut = (record.checkOutTime || '').trim();
+  if (!checkOut) return false;
+
+  const wibNow = getWibDateTimeSnapshot(now);
+  if (record.date === wibNow.isoDate) {
+    const inMins = parseTimeToMinutes(record.checkInTime);
+    const outMins = parseTimeToMinutes(checkOut);
+    if (outMins !== null) {
+      const isCrossMidnight = inMins !== null && outMins <= inMins;
+      if (!isCrossMidnight && wibNow.totalMinutes < outMins) {
+        return false;
+      }
+    }
+  }
+  return true;
+};
+
+/**
  * Resolves the best matching attendance record for a given staff member on a specific ISO date.
- * Prioritizes active checked-in shifts, then completed shifts, then leave records, tie-breaking by latest updatedAt.
+ * Prioritizes active checked-in shifts (without checkout, then with future planned checkout),
+ * then completed shifts, then leave records, tie-breaking by latest updatedAt.
  */
 export const findTodayAttendanceRecordForStaff = (params: {
   records: StaffAttendanceRecord[];
   todayIso: string;
   staffId?: string;
   staffName?: string;
+  now?: Date;
 }): StaffAttendanceRecord | null => {
-  const { records, todayIso, staffId, staffName } = params;
+  const { records, todayIso, staffId, staffName, now } = params;
   const cleanName = (staffName || '').trim().toLowerCase();
   if (!staffId && !cleanName) return null;
 
@@ -1860,8 +1898,10 @@ export const findTodayAttendanceRecordForStaff = (params: {
   const rankRecord = (r: StaffAttendanceRecord): number => {
     const hasCheckIn = Boolean(r.checkInTime && r.checkInTime.trim() !== '');
     const hasCheckOut = Boolean(r.checkOutTime && r.checkOutTime.trim() !== '');
-    if (r.status !== 'Cuti' && hasCheckIn && !hasCheckOut) return 3;
-    if (r.status !== 'Cuti' && hasCheckIn && hasCheckOut) return 2;
+    const isCheckedOutNow = isAttendanceRecordCheckedOutNow(r, now);
+    if (r.status !== 'Cuti' && hasCheckIn && !hasCheckOut) return 4;
+    if (r.status !== 'Cuti' && hasCheckIn && !isCheckedOutNow) return 3;
+    if (r.status !== 'Cuti' && hasCheckIn && isCheckedOutNow) return 2;
     if (r.status === 'Cuti') return 1;
     return 0;
   };
@@ -1878,7 +1918,8 @@ export const findTodayAttendanceRecordForStaff = (params: {
  * - Demo Mode is exempt.
  * - APJ / Owner accounts are exempt.
  * - All non-APJ/Owner accounts require Check-In starting 2026-12-01.
- * - After Check-Out, non-APJ/Owner staff can ONLY access Cek Stok (and Absensi summary) in Mode Mobile.
+ * - After Check-Out (when checkOutTime has actually been reached/passed), non-APJ/Owner staff
+ *   can ONLY access Cek Stok (and Absensi summary) in Mode Mobile.
  */
 export const evaluateAttendanceAccessGate = (params: {
   records: StaffAttendanceRecord[];
@@ -1887,15 +1928,17 @@ export const evaluateAttendanceAccessGate = (params: {
   isOwnerAdmin: boolean;
   isDemo: boolean;
   todayIso?: string;
+  now?: Date;
 }): AttendanceAccessGateResult => {
-  const todayIso = params.todayIso || getTodayIsoLocal();
+  const todayIso = params.todayIso || getWibDateTimeSnapshot(params.now).isoDate;
   const isEnforcedDate = todayIso >= ATTENDANCE_GATE_EFFECTIVE_DATE;
 
   const todayRecord = findTodayAttendanceRecordForStaff({
     records: params.records,
     todayIso,
     staffId: params.staffId,
-    staffName: params.staffName
+    staffName: params.staffName,
+    now: params.now
   });
 
   if (params.isDemo) {
@@ -1961,9 +2004,9 @@ export const evaluateAttendanceAccessGate = (params: {
     }
 
     const hasCheckIn = Boolean(todayRecord.checkInTime && todayRecord.checkInTime.trim() !== '');
-    const hasCheckOut = Boolean(todayRecord.checkOutTime && todayRecord.checkOutTime.trim() !== '');
+    const isCheckedOutNow = isAttendanceRecordCheckedOutNow(todayRecord, params.now);
 
-    if (hasCheckIn && !hasCheckOut) {
+    if (hasCheckIn && !isCheckedOutNow) {
       return {
         state: 'ACTIVE_SHIFT',
         effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
@@ -1978,7 +2021,7 @@ export const evaluateAttendanceAccessGate = (params: {
       };
     }
 
-    if (hasCheckIn && hasCheckOut) {
+    if (hasCheckIn && isCheckedOutNow) {
       return {
         state: 'CHECKED_OUT',
         effectiveDate: ATTENDANCE_GATE_EFFECTIVE_DATE,
@@ -2007,4 +2050,5 @@ export const evaluateAttendanceAccessGate = (params: {
     todayRecord
   };
 };
+
 

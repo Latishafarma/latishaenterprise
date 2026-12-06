@@ -26,7 +26,8 @@ import {
   BarChart3,
   X,
   Info,
-  MapPin
+  MapPin,
+  RotateCcw
 } from 'lucide-react';
 import {
   DutySchedule,
@@ -58,7 +59,8 @@ import {
   applyCheckOutOnRecord,
   verifyAttendanceLocationWithinRadius,
   evaluateCheckOutAvailability,
-  getWibDateTimeSnapshot
+  getWibDateTimeSnapshot,
+  isAttendanceRecordCheckedOutNow
 } from '../utils/attendanceService';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 
@@ -395,6 +397,43 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     );
   };
 
+  // Cancel / reopen accidental or premature Check-Out (APJ / Owner only)
+  const handleCancelCheckOut = (rec: StaffAttendanceRecord) => {
+    if (!isOwnerAdmin || rec.status === 'Cuti') return;
+    const nowIso = new Date().toISOString();
+    const cleanedNotes = (rec.notes || '')
+      .replace(/\s*•?\s*\[Auto Check-Out[^\]]*\]/g, '')
+      .trim();
+    const metrics = evaluateAttendanceMetrics({
+      date: rec.date,
+      requestedStatus: rec.status,
+      checkInTime: rec.checkInTime,
+      checkOutTime: undefined,
+      scheduledStartTime: rec.scheduledStartTime,
+      scheduledEndTime: rec.scheduledEndTime,
+      hasScheduledShift: Boolean(rec.scheduledStartTime && rec.scheduledEndTime),
+      requestedOvertimeType: rec.overtimeType
+    });
+    const reopened: StaffAttendanceRecord = {
+      ...rec,
+      checkOutTime: undefined,
+      workDurationMinutes: metrics.workDurationMinutes,
+      overtimeMinutes: metrics.overtimeMinutes,
+      notes: cleanedNotes,
+      updatedAt: nowIso
+    };
+    const next = upsertAttendanceRecord(reopened);
+    setRecords(next);
+    onAuditLog?.(
+      'Kehadiran Pegawai',
+      `Batalkan Check-Out / Aktifkan kembali shift ${rec.staffName} (${rec.date}) oleh ${currentUserName}`
+    );
+    showNotice(
+      'success',
+      `Status Check-Out untuk ${rec.staffName} dibatalkan. Shift kembali aktif bertugas.`
+    );
+  };
+
   // Modal Open Helpers
   const openNewFormModal = (presetStatus: AttendanceStatus = 'Hadir') => {
     const initialDate = todayIso;
@@ -408,8 +447,9 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     setFormStaffId(targetStaffId);
     setFormDate(initialDate);
     setFormStatus(safeStatus);
-    setFormCheckIn(matchedShift?.startTime || '08:00');
-    setFormCheckOut(matchedShift?.endTime || '17:00');
+    setFormCheckIn(matchedShift?.startTime || getWibDateTimeSnapshot().hhmm);
+    // Hanya isi default jam pulang jika mencatat sesi Lembur terencana; untuk Hadir hari ini kosongkan agar tidak langsung ter-Check-Out
+    setFormCheckOut(safeStatus === 'Lembur' ? matchedShift?.endTime || '17:00' : '');
     setFormOvertimeType(matchedShift ? 'Lembur Terencana' : 'Lembur di Luar Jadwal');
     setFormLeaveReason('Cuti Tahunan');
     setFormNotes('');
@@ -422,7 +462,8 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     setFormDate(rec.date);
     setFormStatus(rec.status);
     setFormCheckIn(rec.checkInTime || rec.scheduledStartTime || '08:00');
-    setFormCheckOut(rec.checkOutTime || rec.scheduledEndTime || '17:00');
+    // Pertahankan kosong jika pegawai belum benar-benar Check-Out (jangan auto-isi jam selesai shift!)
+    setFormCheckOut(rec.checkOutTime || '');
     setFormOvertimeType(rec.overtimeType || 'Lembur Terencana');
     setFormLeaveReason(rec.leaveReason || 'Cuti Tahunan');
     setFormNotes(rec.notes || '');
@@ -1016,43 +1057,59 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                   <span className="px-3.5 py-2 rounded-xl bg-amber-100 text-amber-900 border border-amber-300 text-xs font-extrabold">
                     Status Hari Ini: Cuti ({quickTodayRecord.leaveReason || 'Izin'})
                   </span>
-                ) : !quickTodayRecord.checkOutTime ? (
+                ) : !isAttendanceRecordCheckedOutNow(quickTodayRecord, new Date(attendanceClockTick)) ? (
                   <div className="flex flex-col items-end gap-1.5 w-full sm:w-auto">
                     <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
                       <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-xl">
-                        Masuk: {quickTodayRecord.checkInTime} WIB
+                        {quickTodayRecord.checkOutTime
+                          ? `Aktif: ${quickTodayRecord.checkInTime}–${quickTodayRecord.checkOutTime} WIB`
+                          : `Masuk: ${quickTodayRecord.checkInTime} WIB`}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => handleQuickCheckOut(quickTodayRecord)}
-                        disabled={!quickCheckOutAvailability.canCheckOut}
-                        title={
-                          quickCheckOutAvailability.canCheckOut
-                            ? 'Check-Out Sekarang'
-                            : quickCheckOutAvailability.reason
-                        }
-                        className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition ${
-                          quickCheckOutAvailability.canCheckOut
-                            ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm cursor-pointer'
-                            : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
-                        }`}
-                      >
-                        <LogOut className="w-4 h-4" />
-                        <span>
-                          {quickCheckOutAvailability.canCheckOut
-                            ? 'Check-Out Sekarang'
-                            : `Aktif Pkl ${quickCheckOutAvailability.scheduledEndTime || '--:--'} WIB`}
-                        </span>
-                      </button>
+                      {!quickTodayRecord.checkOutTime ? (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickCheckOut(quickTodayRecord)}
+                          disabled={!quickCheckOutAvailability.canCheckOut}
+                          title={
+                            quickCheckOutAvailability.canCheckOut
+                              ? 'Check-Out Sekarang'
+                              : quickCheckOutAvailability.reason
+                          }
+                          className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition ${
+                            quickCheckOutAvailability.canCheckOut
+                              ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm cursor-pointer'
+                              : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
+                          }`}
+                        >
+                          <LogOut className="w-4 h-4" />
+                          <span>
+                            {quickCheckOutAvailability.canCheckOut
+                              ? 'Check-Out Sekarang'
+                              : `Aktif Pkl ${quickCheckOutAvailability.scheduledEndTime || '--:--'} WIB`}
+                          </span>
+                        </button>
+                      ) : (
+                        isOwnerAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleCancelCheckOut(quickTodayRecord)}
+                            className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                            title="Kosongkan jam pulang terencana agar absensi menunggu Check-Out aktual"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Kosongkan Jam Pulang</span>
+                          </button>
+                        )
+                      )}
                     </div>
-                    {quickCheckOutAvailability.isLockedBeforeShiftEnd && (
+                    {!quickTodayRecord.checkOutTime && quickCheckOutAvailability.isLockedBeforeShiftEnd && (
                       <span className="text-[10px] font-semibold text-amber-700">
                         Check-Out nonaktif hingga pkl {quickCheckOutAvailability.scheduledEndTime} WIB (otomatis 1 menit setelahnya)
                       </span>
                     )}
                   </div>
                 ) : (
-                  <div className="text-right text-[11px]">
+                  <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                       <span>
@@ -1061,6 +1118,17 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                           ` (Lembur ${formatMinutesDuration(quickTodayRecord.overtimeMinutes)})`}
                       </span>
                     </span>
+                    {isOwnerAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelCheckOut(quickTodayRecord)}
+                        className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                        title="Batalkan Check-Out dan aktifkan kembali shift hari ini"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Aktifkan Lagi</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1317,6 +1385,12 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                               <span className="font-mono font-bold text-slate-800">
                                 {rec.checkInTime || '--:--'} → {rec.checkOutTime || 'Aktif'}
                               </span>
+                              {rec.checkOutTime &&
+                                !isAttendanceRecordCheckedOutNow(rec, new Date(attendanceClockTick)) && (
+                                  <div className="text-[10px] font-bold text-emerald-700">
+                                    Aktif bertugas s/d {rec.checkOutTime} WIB
+                                  </div>
+                                )}
                               {rec.workDurationMinutes > 0 && (
                                 <div className="text-[10px] text-slate-500">
                                   Kerja: {formatMinutesDuration(rec.workDurationMinutes)}
@@ -1409,6 +1483,17 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                                 </button>
                               );
                             })()}
+                            {isOwnerAdmin && rec.status !== 'Cuti' && rec.checkOutTime && rec.date === todayIso && (
+                              <button
+                                type="button"
+                                onClick={() => handleCancelCheckOut(rec)}
+                                className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer"
+                                title="Batalkan Check-Out / Kosongkan jam pulang agar shift kembali aktif"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Aktifkan Lagi</span>
+                              </button>
+                            )}
                             {isOwnerAdmin && rec.approvalStatus === 'Menunggu Persetujuan' && (
                               <>
                                 <button
@@ -1788,7 +1873,7 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                       const matched = findMatchingShiftForStaffOnDate(nextId, formDate, schedules);
                       if (matched && !editingId) {
                         setFormCheckIn(matched.startTime);
-                        setFormCheckOut(matched.endTime);
+                        setFormCheckOut(formDate < todayIso || formStatus === 'Lembur' ? matched.endTime : '');
                         setFormOvertimeType('Lembur Terencana');
                       } else if (!matched && !editingId) {
                         setFormOvertimeType('Lembur di Luar Jadwal');
@@ -1818,7 +1903,7 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                       const matched = findMatchingShiftForStaffOnDate(formStaffId, nextDate, schedules);
                       if (matched && !editingId) {
                         setFormCheckIn(matched.startTime);
-                        setFormCheckOut(matched.endTime);
+                        setFormCheckOut(nextDate < todayIso || formStatus === 'Lembur' ? matched.endTime : '');
                         setFormOvertimeType('Lembur Terencana');
                       } else if (!matched && !editingId) {
                         setFormOvertimeType('Lembur di Luar Jadwal');
@@ -1900,13 +1985,27 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1">Jam Check-Out</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block font-bold text-slate-700">Jam Check-Out</label>
+                        {formCheckOut && (
+                          <button
+                            type="button"
+                            onClick={() => setFormCheckOut('')}
+                            className="text-[10px] font-bold text-amber-700 hover:text-amber-900 underline cursor-pointer"
+                          >
+                            Kosongkan (Masih Aktif)
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="time"
                         value={formCheckOut}
                         onChange={(e) => setFormCheckOut(e.target.value)}
                         className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-slate-800 outline-none focus:bg-white"
                       />
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Kosongkan jika petugas masih aktif bertugas (belum Check-Out).
+                      </p>
                     </div>
                   </div>
 
