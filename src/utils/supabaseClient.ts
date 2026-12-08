@@ -1345,6 +1345,8 @@ export async function fetchPatientsPaginatedFromSupabase(params: {
   pageSize: number;
   searchQuery?: string;
   categoryFilter?: string;
+  sortBy?: 'default' | 'name';
+  sortDir?: 'asc' | 'desc';
 }): Promise<PaginatedQueryResult<Patient>> {
   const safePage = Math.max(1, Math.floor(params.page || 1));
   const safePageSize = Math.min(100, Math.max(1, Math.floor(params.pageSize || 25)));
@@ -1411,9 +1413,12 @@ export async function fetchPatientsPaginatedFromSupabase(params: {
         query = query.or(orClauses.join(','));
       }
 
-      return query
-        .order('created_at', { ascending: false })
-        .range(from, to);
+      const orderedQuery =
+        params.sortBy === 'name'
+          ? query.order('nama_lengkap', { ascending: params.sortDir !== 'desc' })
+          : query.order('created_at', { ascending: false });
+
+      return orderedQuery.range(from, to);
     };
 
     let { data, count, error } = await buildPaginatedQuery(true);

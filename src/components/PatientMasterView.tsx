@@ -18,7 +18,10 @@ import {
   Check,
   CheckCircle2,
   Code,
-  Loader2
+  Loader2,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import { Patient, RMERecord, LabTestRecord, PatientQueue } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
@@ -40,6 +43,8 @@ import {
 } from '../utils/patientClinicalRiskHelper';
 
 type RiskFilterOption = 'SEMUA' | 'ALL_RISK' | Exclude<PatientClinicalRiskLevel, 'NONE'>;
+type PatientSortField = 'default' | 'name' | 'visitCount';
+type SortDirection = 'asc' | 'desc';
 
 interface PatientMasterViewProps {
   patients: Patient[];
@@ -72,6 +77,8 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('SEMUA');
   const [riskFilter, setRiskFilter] = useState<RiskFilterOption>('SEMUA');
+  const [sortField, setSortField] = useState<PatientSortField>('default');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
 
   // Pagination states (default 25 rows/page)
   const [pageSize, setPageSize] = useState<number>(() => {
@@ -91,7 +98,11 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
   const [serverRefreshTick, setServerRefreshTick] = useState<number>(0);
 
   const useServerPagination =
-    isSupabaseConfigured && !isDemoSandbox && !serverNeedsTableSetup && riskFilter === 'SEMUA';
+    isSupabaseConfigured &&
+    !isDemoSandbox &&
+    !serverNeedsTableSetup &&
+    riskFilter === 'SEMUA' &&
+    sortField !== 'visitCount';
 
   // Modals & UI feedback states
   const [selectedCardPatient, setSelectedCardPatient] = useState<Patient | null>(null);
@@ -129,10 +140,37 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
     return () => clearTimeout(timer);
   }, [searchTerm]);
 
-  // Reset back to page 1 when search, category, or clinical risk filter changes
+  // Reset back to page 1 when search, category, risk filter, or sort changes
   useEffect(() => {
     setCurrentPage(1);
-  }, [debouncedSearchTerm, categoryFilter, riskFilter]);
+  }, [debouncedSearchTerm, categoryFilter, riskFilter, sortField, sortDir]);
+
+  const handleToggleSort = useCallback(
+    (field: 'name' | 'visitCount') => {
+      if (sortField !== field) {
+        setSortField(field);
+        // Nama Pasien mulai dari A->Z (asc), Jumlah Kunjungan mulai dari Terbanyak (desc)
+        setSortDir(field === 'visitCount' ? 'desc' : 'asc');
+        return;
+      }
+      if (field === 'visitCount') {
+        if (sortDir === 'desc') {
+          setSortDir('asc');
+        } else {
+          setSortField('default');
+          setSortDir('asc');
+        }
+      } else {
+        if (sortDir === 'asc') {
+          setSortDir('desc');
+        } else {
+          setSortField('default');
+          setSortDir('asc');
+        }
+      }
+    },
+    [sortField, sortDir]
+  );
 
   const triggerServerRefresh = useCallback(() => {
     setServerRefreshTick((t) => t + 1);
@@ -149,7 +187,9 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
       page: currentPage,
       pageSize,
       searchQuery: debouncedSearchTerm,
-      categoryFilter
+      categoryFilter,
+      sortBy: sortField === 'name' ? 'name' : 'default',
+      sortDir
     })
       .then((res) => {
         if (cancelled) return;
@@ -178,6 +218,8 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
     pageSize,
     debouncedSearchTerm,
     categoryFilter,
+    sortField,
+    sortDir,
     serverRefreshTick
   ]);
 
@@ -288,7 +330,7 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
   const localFilteredPatients = useMemo(() => {
     if (useServerPagination) return [];
     const q = debouncedSearchTerm.toLowerCase();
-    return dedupedLocalPatients.filter((p) => {
+    const filtered = dedupedLocalPatients.filter((p) => {
       const matchCat = categoryFilter === 'SEMUA' || p.category === categoryFilter;
       if (!matchCat) return false;
       if (riskFilter !== 'SEMUA') {
@@ -309,12 +351,33 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
         p.phone.toLowerCase().includes(q)
       );
     });
+
+    if (sortField === 'name') {
+      const dir = sortDir === 'desc' ? -1 : 1;
+      return [...filtered].sort((a, b) =>
+        (a.name || '').localeCompare(b.name || '', 'id', { sensitivity: 'base' }) * dir
+      );
+    }
+
+    if (sortField === 'visitCount') {
+      const dir = sortDir === 'desc' ? -1 : 1;
+      return [...filtered].sort((a, b) => {
+        const countA = getPatientClinicalSummary(a)?.visitCount ?? 0;
+        const countB = getPatientClinicalSummary(b)?.visitCount ?? 0;
+        if (countA !== countB) return (countA - countB) * dir;
+        return (a.name || '').localeCompare(b.name || '', 'id', { sensitivity: 'base' });
+      });
+    }
+
+    return filtered;
   }, [
     useServerPagination,
     dedupedLocalPatients,
     debouncedSearchTerm,
     categoryFilter,
     riskFilter,
+    sortField,
+    sortDir,
     getPatientClinicalSummary
   ]);
 
@@ -519,7 +582,9 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
           page: currentPage,
           pageSize,
           searchQuery: debouncedSearchTerm,
-          categoryFilter
+          categoryFilter,
+          sortBy: sortField === 'name' ? 'name' : 'default',
+          sortDir
         });
         if (res.needsTableSetup) {
           setServerNeedsTableSetup(true);
@@ -723,12 +788,64 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
               <tr>
                 <th className="p-3 w-16 text-center">Aksi</th>
                 <th className="p-3">No. RM &amp; NIK</th>
-                <th className="p-3">Nama Pasien</th>
+                <th className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('name')}
+                    title={
+                      sortField === 'name'
+                        ? sortDir === 'asc'
+                          ? 'Diurutkan A → Z (klik untuk Z → A)'
+                          : 'Diurutkan Z → A (klik untuk reset urutan)'
+                        : 'Urutkan berdasarkan Nama Pasien (A → Z)'
+                    }
+                    className={`inline-flex items-center gap-1.5 uppercase tracking-wider font-bold transition cursor-pointer hover:text-sky-700 ${
+                      sortField === 'name' ? 'text-sky-700' : 'text-slate-600'
+                    }`}
+                  >
+                    <span>Nama Pasien</span>
+                    {sortField === 'name' ? (
+                      sortDir === 'asc' ? (
+                        <ArrowUp className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      ) : (
+                        <ArrowDown className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+                </th>
                 <th className="p-3">Kategori</th>
                 <th className="p-3">Kontak &amp; Alamat</th>
                 <th className="p-3">Flag Alergi Obat</th>
                 <th className="p-3 text-center">Kartu QR</th>
-                <th className="p-3 text-center">Jumlah Kunjungan</th>
+                <th className="p-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('visitCount')}
+                    title={
+                      sortField === 'visitCount'
+                        ? sortDir === 'desc'
+                          ? 'Diurutkan Terbanyak → Tersedikit (klik untuk Tersedikit → Terbanyak)'
+                          : 'Diurutkan Tersedikit → Terbanyak (klik untuk reset urutan)'
+                        : 'Urutkan berdasarkan Jumlah Kunjungan (Terbanyak)'
+                    }
+                    className={`inline-flex items-center justify-center gap-1.5 uppercase tracking-wider font-bold transition cursor-pointer hover:text-sky-700 ${
+                      sortField === 'visitCount' ? 'text-sky-700' : 'text-slate-600'
+                    }`}
+                  >
+                    <span>Jumlah Kunjungan</span>
+                    {sortField === 'visitCount' ? (
+                      sortDir === 'desc' ? (
+                        <ArrowDown className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      ) : (
+                        <ArrowUp className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
