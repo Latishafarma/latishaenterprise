@@ -21332,6 +21332,9 @@ function LatishaMainApp() {
               {activeTab === 'fo-pasien' && (
                 <PatientMasterView
                   patients={patients}
+                  rmeRecords={rmeRecords}
+                  labRecords={labRecords}
+                  queue={queue}
                   isDemoSandbox={isDemoActive}
                   onAddPatient={async (p) => {
                     setPatients((prev) => {
@@ -21452,38 +21455,6 @@ function LatishaMainApp() {
                       return { success: true, count: remoteClean.length };
                     }
                     return { success: false, error: res.error || 'Tidak ada data di Supabase' };
-                  }}
-                  onSendToQueue={(p) => {
-                    const nextNum = `A-${String(queue.length + 1).padStart(3, '0')}`;
-                    const newQueueItem: PatientQueue = {
-                      nomor: nextNum,
-                      rmId: p.id,
-                      name: p.name,
-                      nik: p.nik || undefined,
-                      age: resolveSafePatientAge(p),
-                      gender: p.gender,
-                      vital: { td: '120/80', suhu: 36.5, nadi: 80, spo2: 98 },
-                      status: 'Menunggu',
-                      doctorId: currentDoctor.id,
-                      doctorName: currentDoctor.name,
-                      examinerStaffId: effectiveStaffList.find(
-                        (s) => s.name.trim().toLowerCase() === currentDoctor.name.trim().toLowerCase()
-                      )?.id,
-                      examinerRole: currentDoctor.specialization,
-                      checkinTime: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-                      checkinDate: (() => {
-                        const d = new Date();
-                        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-                      })(),
-                      checkedInAtIso: new Date().toISOString(),
-                      source: 'Pendaftaran Langsung (Walk-in)',
-                      complaint: 'Pemeriksaan Dokter Umum',
-                      serviceType: 'Poli Umum',
-                      branchId: currentBranch.id
-                    };
-                    setQueue((prev) => [...prev, newQueueItem]);
-                    handleNavigateTab('fo-antrean');
-                    addAuditLog('Front Office', `Pasien ${p.name} didaftarkan ke antrean ${nextNum}`);
                   }}
                 />
               )}

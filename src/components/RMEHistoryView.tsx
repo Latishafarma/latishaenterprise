@@ -27,7 +27,7 @@ import {
   ChevronDown,
   Tag
 } from 'lucide-react';
-import { INITIAL_PATIENTS } from '../data/initialData';
+import { INITIAL_PATIENTS, INITIAL_ICD10_LIST } from '../data/initialData';
 import {
   RMERecord,
   EPrescription,
@@ -316,6 +316,33 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
   const [editSoapO, setEditSoapO] = useState('');
   const [editSoapA, setEditSoapA] = useState('');
   const [editSoapP, setEditSoapP] = useState('');
+  const [editSelectedIcds, setEditSelectedIcds] = useState<ICD10Item[]>([]);
+  const [editIcdQuery, setEditIcdQuery] = useState('');
+  const [isEditIcdDropdownOpen, setIsEditIcdDropdownOpen] = useState(false);
+  const [highlightedEditIcdIdx, setHighlightedEditIcdIdx] = useState(0);
+  const editIcdDropdownRef = useRef<HTMLDivElement | null>(null);
+  const deferredEditIcdQuery = useDeferredValue(editIcdQuery);
+  const effectiveIcd10Pool = useMemo(
+    () => (icd10List && icd10List.length > 0 ? icd10List : INITIAL_ICD10_LIST),
+    [icd10List]
+  );
+  const filteredEditIcds = useMemo(() => {
+    const q = deferredEditIcdQuery.trim().toLowerCase();
+    if (!q) return effectiveIcd10Pool.slice(0, 35);
+    const matches: ICD10Item[] = [];
+    for (let i = 0; i < effectiveIcd10Pool.length; i++) {
+      const item = effectiveIcd10Pool[i];
+      if (
+        item.code.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q) ||
+        (item.category || '').toLowerCase().includes(q)
+      ) {
+        matches.push(item);
+        if (matches.length >= 35) break;
+      }
+    }
+    return matches;
+  }, [effectiveIcd10Pool, deferredEditIcdQuery]);
   const [editAssignedStaff, setEditAssignedStaff] = useState<StaffFeeItem[]>([]);
   const [editPrescription, setEditPrescription] = useState<PrescriptionItem[]>([]);
   const [isEditRxModalOpen, setIsEditRxModalOpen] = useState(false);
@@ -347,6 +374,9 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       if (editDoctorDropdownRef.current && !editDoctorDropdownRef.current.contains(target)) {
         setIsEditDoctorDropdownOpen(false);
         setIsEditDoctorFilterActive(false);
+      }
+      if (editIcdDropdownRef.current && !editIcdDropdownRef.current.contains(target)) {
+        setIsEditIcdDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -640,6 +670,56 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     setEditSoapO(rec.soapO || '');
     setEditSoapA(rec.soapA || '');
     setEditSoapP(rec.soapP || '');
+
+    // Hydrate selected ICD-10 diagnoses from icdList or icdCode/icdName/soapA
+    const initialIcds: ICD10Item[] = [];
+    const seenCodes = new Set<string>();
+    const pushUniqueIcd = (item: ICD10Item) => {
+      const cleanCode = String(item.code || '').trim().toUpperCase();
+      if (!cleanCode || seenCodes.has(cleanCode)) return;
+      seenCodes.add(cleanCode);
+      const fromMaster = effectiveIcd10Pool.find((m) => m.code.toUpperCase() === cleanCode);
+      initialIcds.push(
+        fromMaster || {
+          code: cleanCode,
+          name: String(item.name || '').trim() || cleanCode,
+          category: String(item.category || 'Umum')
+        }
+      );
+    };
+
+    if (Array.isArray(rec.icdList) && rec.icdList.length > 0) {
+      rec.icdList.forEach(pushUniqueIcd);
+    } else if (rec.icdCode && rec.icdCode.trim() && rec.icdCode.trim() !== '-') {
+      const codes = rec.icdCode
+        .split(/[,;]+/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const names = (rec.icdName || '')
+        .split(/[;]+/)
+        .map((n) => n.trim())
+        .filter(Boolean);
+      codes.forEach((code, idx) => {
+        pushUniqueIcd({
+          code,
+          name: names[idx] || (codes.length === 1 ? rec.icdName || rec.soapA || code : code),
+          category: 'Umum'
+        });
+      });
+    } else if (rec.soapA && rec.soapA.trim()) {
+      const segments = rec.soapA.split(';').map((s) => s.trim()).filter(Boolean);
+      segments.forEach((seg) => {
+        const match = seg.match(/^([A-Za-z]\d{2}(?:\.\d{1,2})?)\s*[-–:]\s*(.+)$/);
+        if (match) {
+          pushUniqueIcd({ code: match[1].toUpperCase(), name: match[2].trim(), category: 'Umum' });
+        }
+      });
+    }
+
+    setEditSelectedIcds(initialIcds);
+    setEditIcdQuery('');
+    setIsEditIcdDropdownOpen(false);
+    setHighlightedEditIcdIdx(0);
     const defaultDocFee = feeConfig?.doctorFee ?? 20000;
     const defaultSupportFee = feeConfig?.medicalSupportFee ?? 5000;
     const defaultAdminFee = feeConfig?.adminFee ?? 1000;
@@ -684,6 +764,33 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     setMedSearchQuery('');
     setIsMedDropdownOpen(false);
     setHighlightedMedIdx(0);
+  };
+
+  // ICD-10 diagnosis add/remove handlers in Edit Catatan e-RME modal
+  const handleAddEditIcd = (item: ICD10Item) => {
+    const cleanCode = String(item.code || '').trim().toUpperCase();
+    if (!cleanCode) return;
+    if (!editSelectedIcds.some((i) => i.code.toUpperCase() === cleanCode)) {
+      const next = [...editSelectedIcds, item];
+      setEditSelectedIcds(next);
+      setEditSoapA(next.map((i) => `${i.code} - ${i.name}`).join('; '));
+    }
+    setEditIcdQuery('');
+    setIsEditIcdDropdownOpen(false);
+    setHighlightedEditIcdIdx(0);
+  };
+
+  const handleRemoveEditIcd = (code: string) => {
+    const target = code.toUpperCase();
+    const next = editSelectedIcds.filter((i) => i.code.toUpperCase() !== target);
+    setEditSelectedIcds(next);
+    setEditSoapA(next.length > 0 ? next.map((i) => `${i.code} - ${i.name}`).join('; ') : '');
+  };
+
+  const handleClearAllEditIcds = () => {
+    setEditSelectedIcds([]);
+    setEditSoapA('');
+    setEditIcdQuery('');
   };
 
   // Staff checklist toggle in edit form (tidak mengubah Dokter Pemeriksa)
@@ -878,6 +985,49 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     const hasAssignedSupport = finalAssignedStaff.some((s) => isClinicalSupportRole(s.role));
     const hasAssignedAdmin = finalAssignedStaff.some((s) => s.role === 'Kasir & Front Office');
 
+    const trimmedSoapA = editSoapA.trim();
+    let finalIcdList: ICD10Item[] = editSelectedIcds;
+    if (finalIcdList.length === 0 && trimmedSoapA) {
+      const parsedFromText: ICD10Item[] = [];
+      trimmedSoapA
+        .split(';')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((seg) => {
+          const m = seg.match(/^([A-Za-z]\d{2}(?:\.\d{1,2})?)\s*[-–:]\s*(.+)$/);
+          if (m) {
+            const code = m[1].toUpperCase();
+            const master = effectiveIcd10Pool.find((i) => i.code.toUpperCase() === code);
+            parsedFromText.push(master || { code, name: m[2].trim(), category: 'Umum' });
+          }
+        });
+      if (parsedFromText.length > 0) {
+        finalIcdList = parsedFromText;
+      } else {
+        finalIcdList = [
+          {
+            code: editingRecord.icdCode || 'Z00.0',
+            name: trimmedSoapA,
+            category: 'Umum'
+          }
+        ];
+      }
+    }
+
+    const finalIcdCode =
+      finalIcdList.length > 0
+        ? finalIcdList.map((i) => i.code).join(', ')
+        : editingRecord.icdCode || '';
+    const finalIcdName =
+      finalIcdList.length > 0
+        ? finalIcdList.map((i) => i.name).join('; ')
+        : trimmedSoapA || editingRecord.icdName || '';
+    const finalSoapA =
+      trimmedSoapA ||
+      (finalIcdList.length > 0
+        ? finalIcdList.map((i) => `${i.code} - ${i.name}`).join('; ')
+        : editingRecord.soapA);
+
     const updatedRecord: RMERecord = {
       ...editingRecord,
       patientName: cleanPatientName,
@@ -891,8 +1041,11 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       vitalSign: editVital,
       soapS: editSoapS,
       soapO: editSoapO,
-      soapA: editSoapA,
+      soapA: finalSoapA,
       soapP: editSoapP,
+      icdCode: finalIcdCode,
+      icdName: finalIcdName,
+      icdList: finalIcdList,
       assignedStaff: finalAssignedStaff,
       prescription: editPrescription,
       doctorFee: hasAssignedDoctor ? effectiveDoctorFee : 0,
@@ -1996,10 +2149,139 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] font-bold text-emerald-800 mb-1 uppercase">
-                      A - Assessment (Diagnosis ICD-10)
-                    </label>
+                  <div ref={editIcdDropdownRef} className="relative space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-[10px] font-bold text-emerald-800 uppercase">
+                        A - Assessment (Diagnosis ICD-10)
+                      </label>
+                      {editSelectedIcds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearAllEditIcds}
+                          className="text-[10px] font-bold text-rose-600 hover:text-rose-700 hover:underline cursor-pointer"
+                        >
+                          Bersihkan Diagnosis
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Searchable ICD-10 Picker */}
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={editIcdQuery}
+                        onFocus={() => {
+                          setIsEditIcdDropdownOpen(true);
+                          setHighlightedEditIcdIdx(0);
+                        }}
+                        onChange={(e) => {
+                          setEditIcdQuery(e.target.value);
+                          setIsEditIcdDropdownOpen(true);
+                          setHighlightedEditIcdIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                          if (!isEditIcdDropdownOpen) {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              setIsEditIcdDropdownOpen(true);
+                            }
+                            return;
+                          }
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setHighlightedEditIcdIdx((prev) =>
+                              Math.min(prev + 1, Math.max(0, filteredEditIcds.length - 1))
+                            );
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setHighlightedEditIcdIdx((prev) => Math.max(prev - 1, 0));
+                          } else if (e.key === 'Enter' && filteredEditIcds[highlightedEditIcdIdx]) {
+                            e.preventDefault();
+                            handleAddEditIcd(filteredEditIcds[highlightedEditIcdIdx]);
+                          } else if (e.key === 'Escape') {
+                            setIsEditIcdDropdownOpen(false);
+                          }
+                        }}
+                        placeholder="Cari & tambah/ganti kode atau nama penyakit ICD-10 (contoh: J00, I10, demam)..."
+                        autoComplete="off"
+                        className="w-full pl-9 pr-3 py-2 border border-emerald-300 rounded-xl bg-white text-slate-800 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                      />
+                      {isEditIcdDropdownOpen && (
+                        <div className="absolute left-0 right-0 mt-1 bg-white border border-emerald-300 rounded-xl shadow-xl z-50 max-h-52 overflow-y-auto divide-y divide-slate-100">
+                          {filteredEditIcds.length === 0 ? (
+                            <div className="p-2.5 text-center text-[11px] text-slate-400 italic">
+                              Kode ICD-10 tidak ditemukan — Anda tetap dapat mengetik diagnosis langsung di kolom teks di bawah.
+                            </div>
+                          ) : (
+                            filteredEditIcds.map((item, idx) => {
+                              const alreadySelected = editSelectedIcds.some(
+                                (sel) => sel.code.toUpperCase() === item.code.toUpperCase()
+                              );
+                              const isActive = idx === highlightedEditIcdIdx;
+                              return (
+                                <button
+                                  key={item.code}
+                                  type="button"
+                                  onMouseEnter={() => setHighlightedEditIcdIdx(idx)}
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    handleAddEditIcd(item);
+                                  }}
+                                  className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between gap-2 cursor-pointer transition ${
+                                    isActive
+                                      ? 'bg-emerald-50'
+                                      : alreadySelected
+                                      ? 'bg-emerald-50/50'
+                                      : 'hover:bg-emerald-50'
+                                  }`}
+                                >
+                                  <div className="truncate">
+                                    <span className="font-mono font-extrabold text-emerald-800 mr-2">
+                                      {item.code}
+                                    </span>
+                                    <span className="text-slate-800 font-medium">{item.name}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {alreadySelected && (
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold">
+                                        <Check className="w-2.5 h-2.5" /> Dipilih
+                                      </span>
+                                    )}
+                                    <span className="text-[10px] text-slate-400">{item.category}</span>
+                                  </div>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Selected ICD-10 Diagnosis Chips */}
+                    {editSelectedIcds.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {editSelectedIcds.map((item) => (
+                          <span
+                            key={item.code}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-lg text-[10px] font-bold"
+                          >
+                            <span>
+                              <span className="font-mono font-extrabold">{item.code}</span> - {item.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveEditIcd(item.code)}
+                              title={`Hapus diagnosis ${item.code}`}
+                              className="text-emerald-700 hover:text-rose-600 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
                     <input
                       type="text"
                       value={editSoapA}

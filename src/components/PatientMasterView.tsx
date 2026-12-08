@@ -9,7 +9,8 @@ import {
   AlertTriangle,
   Printer,
   X,
-  Send,
+  Activity,
+  HeartPulse,
   ShieldAlert,
   Database,
   RefreshCw,
@@ -19,7 +20,7 @@ import {
   Code,
   Loader2
 } from 'lucide-react';
-import { Patient } from '../types';
+import { Patient, RMERecord, LabTestRecord, PatientQueue } from '../types';
 import { openPrintWindow } from '../utils/printHelper';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import {
@@ -33,24 +34,34 @@ import {
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import { PaginationControls, DEFAULT_PAGE_SIZE_OPTIONS } from './PaginationControls';
 import { calculateSafeAgeFromBirthDate } from '../utils/patientHelper';
+import {
+  buildPatientClinicalSummaryIndex,
+  PatientClinicalRiskLevel
+} from '../utils/patientClinicalRiskHelper';
+
+type RiskFilterOption = 'SEMUA' | 'ALL_RISK' | Exclude<PatientClinicalRiskLevel, 'NONE'>;
 
 interface PatientMasterViewProps {
   patients: Patient[];
+  rmeRecords?: RMERecord[];
+  labRecords?: LabTestRecord[];
+  queue?: PatientQueue[];
   isDemoSandbox?: boolean;
   onAddPatient: (patient: Patient) => void | Promise<any>;
   onUpdatePatient: (patient: Patient) => void | Promise<any>;
   onDeletePatient: (id: string) => void | Promise<any>;
-  onSendToQueue: (patient: Patient) => void;
   onReloadFromSupabase?: () => Promise<{ success: boolean; count?: number; error?: string }>;
 }
 
 export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
   patients,
+  rmeRecords = [],
+  labRecords = [],
+  queue = [],
   isDemoSandbox = false,
   onAddPatient,
   onUpdatePatient,
   onDeletePatient,
-  onSendToQueue,
   onReloadFromSupabase
 }) => {
   const { pharmacyProfile } = useFacilityProfiles();
@@ -60,6 +71,7 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('SEMUA');
+  const [riskFilter, setRiskFilter] = useState<RiskFilterOption>('SEMUA');
 
   // Pagination states (default 25 rows/page)
   const [pageSize, setPageSize] = useState<number>(() => {
@@ -78,7 +90,8 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
   const [serverNeedsTableSetup, setServerNeedsTableSetup] = useState<boolean>(false);
   const [serverRefreshTick, setServerRefreshTick] = useState<number>(0);
 
-  const useServerPagination = isSupabaseConfigured && !isDemoSandbox && !serverNeedsTableSetup;
+  const useServerPagination =
+    isSupabaseConfigured && !isDemoSandbox && !serverNeedsTableSetup && riskFilter === 'SEMUA';
 
   // Modals & UI feedback states
   const [selectedCardPatient, setSelectedCardPatient] = useState<Patient | null>(null);
@@ -116,10 +129,10 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
     return () => clearTimeout(timer);
   }, [searchTerm]);
 
-  // Reset back to page 1 when search or category filter changes
+  // Reset back to page 1 when search, category, or clinical risk filter changes
   useEffect(() => {
     setCurrentPage(1);
-  }, [debouncedSearchTerm, categoryFilter]);
+  }, [debouncedSearchTerm, categoryFilter, riskFilter]);
 
   const triggerServerRefresh = useCallback(() => {
     setServerRefreshTick((t) => t + 1);
@@ -242,11 +255,35 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
     }
   }, [patients, useServerPagination, triggerServerRefresh]);
 
-  // Local fallback filtering & pagination when Supabase is offline or Demo Sandbox is active
+  // Indeks jumlah kunjungan (Arsip e-RME) & klasifikasi risiko klinis (TD > 140 + komplikasi RME/Lab)
+  // Menggunakan data lokal yang sudah tersinkron di memori (0 kuota egress Supabase tambahan)
+  const clinicalSummaryIndex = useMemo(() => {
+    const combinedPatients = deduplicatePatients([...serverPatients, ...patients]);
+    return buildPatientClinicalSummaryIndex({
+      patients: combinedPatients,
+      rmeRecords,
+      labRecords,
+      queue
+    });
+  }, [patients, serverPatients, rmeRecords, labRecords, queue]);
+
+  const getPatientClinicalSummary = useCallback(
+    (p: Patient) => {
+      const primaryKey = String(p.dbId || p.id || p.noRm || '').trim();
+      return (
+        (primaryKey ? clinicalSummaryIndex.get(primaryKey) : undefined) ||
+        (p.id ? clinicalSummaryIndex.get(String(p.id).trim()) : undefined) ||
+        (p.noRm ? clinicalSummaryIndex.get(String(p.noRm).trim()) : undefined)
+      );
+    },
+    [clinicalSummaryIndex]
+  );
+
+  // Local fallback filtering & pagination when Supabase is offline, Demo Sandbox is active, or Risk Filter is active
   const dedupedLocalPatients = useMemo(() => {
     if (useServerPagination) return [];
-    return deduplicatePatients(patients);
-  }, [useServerPagination, patients]);
+    return deduplicatePatients([...patients, ...serverPatients]);
+  }, [useServerPagination, patients, serverPatients]);
 
   const localFilteredPatients = useMemo(() => {
     if (useServerPagination) return [];
@@ -254,6 +291,14 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
     return dedupedLocalPatients.filter((p) => {
       const matchCat = categoryFilter === 'SEMUA' || p.category === categoryFilter;
       if (!matchCat) return false;
+      if (riskFilter !== 'SEMUA') {
+        const riskLevel = getPatientClinicalSummary(p)?.riskLevel || 'NONE';
+        if (riskFilter === 'ALL_RISK') {
+          if (riskLevel === 'NONE') return false;
+        } else if (riskLevel !== riskFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -264,7 +309,14 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
         p.phone.toLowerCase().includes(q)
       );
     });
-  }, [useServerPagination, dedupedLocalPatients, debouncedSearchTerm, categoryFilter]);
+  }, [
+    useServerPagination,
+    dedupedLocalPatients,
+    debouncedSearchTerm,
+    categoryFilter,
+    riskFilter,
+    getPatientClinicalSummary
+  ]);
 
   const totalCount = useServerPagination ? serverTotalCount : localFilteredPatients.length;
   const totalPages = useServerPagination
@@ -567,6 +619,19 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
             <option value="Pasien Umum">Pasien Umum</option>
             <option value="Mitra Perusahaan">Mitra Perusahaan</option>
           </select>
+
+          <select
+            aria-label="Filter status risiko klinis pasien"
+            value={riskFilter}
+            onChange={(e) => setRiskFilter(e.target.value as RiskFilterOption)}
+            className="px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold bg-white text-slate-700 outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
+          >
+            <option value="SEMUA">Semua Status Risiko</option>
+            <option value="ALL_RISK">Semua Pasien Beresiko</option>
+            <option value="BERESIKO_TINGGI">Beresiko Tinggi</option>
+            <option value="BERESIKO_SEDANG">Beresiko Sedang</option>
+            <option value="BERESIKO">Beresiko</option>
+          </select>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -663,7 +728,7 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
                 <th className="p-3">Kontak &amp; Alamat</th>
                 <th className="p-3">Flag Alergi Obat</th>
                 <th className="p-3 text-center">Kartu QR</th>
-                <th className="p-3 text-center">Antrean</th>
+                <th className="p-3 text-center">Jumlah Kunjungan</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
@@ -679,112 +744,170 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
               ) : displayedPatients.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="p-10 text-center text-slate-400 italic">
-                    {debouncedSearchTerm || categoryFilter !== 'SEMUA'
-                      ? 'Tidak ada data pasien yang sesuai dengan pencarian / filter di server.'
+                    {debouncedSearchTerm || categoryFilter !== 'SEMUA' || riskFilter !== 'SEMUA'
+                      ? 'Tidak ada data pasien yang sesuai dengan pencarian / filter.'
                       : 'Belum ada data pasien terdaftar.'}
                   </td>
                 </tr>
               ) : (
-                displayedPatients.map((patient) => (
-                  <tr
-                    key={patient.dbId || patient.id}
-                    className={`hover:bg-slate-50 transition-colors ${
-                      isServerLoading ? 'opacity-60' : ''
-                    }`}
-                  >
-                    <td className="p-3 text-center whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5 justify-center">
+                displayedPatients.map((patient) => {
+                  const summary = getPatientClinicalSummary(patient);
+                  const visitCount = summary?.visitCount ?? 0;
+                  const riskLevel = summary?.riskLevel ?? 'NONE';
+                  const riskLabel = summary?.riskLabel ?? null;
+                  const criteriaSummary = summary?.criteriaSummary ?? [];
+
+                  const riskBadgeStyle =
+                    riskLevel === 'BERESIKO_TINGGI'
+                      ? 'bg-rose-100 text-rose-800 border-rose-300'
+                      : riskLevel === 'BERESIKO_SEDANG'
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : 'bg-yellow-100 text-yellow-900 border-yellow-300';
+
+                  return (
+                    <tr
+                      key={patient.dbId || patient.id}
+                      className={`hover:bg-slate-50 transition-colors ${
+                        isServerLoading ? 'opacity-60' : ''
+                      }`}
+                    >
+                      <td className="p-3 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5 justify-center">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(patient)}
+                            title="Edit Pasien"
+                            className="p-1.5 text-sky-600 hover:text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition inline-flex items-center cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(patient)}
+                            title="Hapus Pasien"
+                            className="p-1.5 text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition inline-flex items-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                      <td className="p-3 font-mono tabular-nums">
+                        <span className="font-extrabold text-sky-700 block">{patient.noRm || patient.id}</span>
+                        {patient.dbId && patient.dbId !== (patient.noRm || patient.id) && (
+                          <span className="text-[9px] text-slate-400 font-normal block">
+                            ID: {patient.dbId}
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-400 font-normal block">
+                          NIK: {patient.nik}
+                        </span>
+                        {patient.ihsNumber && (
+                          <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-extrabold">
+                            IHS: {patient.ihsNumber}
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-800">{patient.name}</span>
+                          {riskLabel && (
+                            <span
+                              title={
+                                criteriaSummary.length > 0
+                                  ? `Kriteria terdeteksi: ${criteriaSummary.join(', ')}`
+                                  : riskLabel
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold tracking-tight ${riskBadgeStyle}`}
+                            >
+                              {riskLevel === 'BERESIKO_TINGGI' ? (
+                                <HeartPulse className="w-3 h-3 shrink-0" />
+                              ) : riskLevel === 'BERESIKO_SEDANG' ? (
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                              ) : (
+                                <Activity className="w-3 h-3 shrink-0" />
+                              )}
+                              <span>{riskLabel}</span>
+                            </span>
+                          )}
+                        </div>
+                        {criteriaSummary.length > 0 && (
+                          <span
+                            title={criteriaSummary.join(' · ')}
+                            className="text-[10px] text-rose-700/90 font-semibold block mt-0.5 max-w-[280px] truncate"
+                          >
+                            {criteriaSummary.join(' · ')}
+                          </span>
+                        )}
+                        {patient.husbandName && (
+                          <span className="text-[10px] text-slate-600 block">
+                            Suami: <strong className="font-semibold text-slate-700">{patient.husbandName}</strong>
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-500">
+                          {patient.gender}, {patient.age} thn · Tgl Lahir: {patient.birthDate || '-'}
+                        </span>
+                      </td>
+                      <td className="p-3">
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px]">
+                          {patient.category}
+                        </span>
+                      </td>
+                      <td className="p-3">
+                        <span className="block font-mono text-[11px] tabular-nums">
+                          {patient.phone || '-'}
+                        </span>
+                        <span className="text-[10px] text-slate-500 truncate block max-w-[180px]">
+                          {patient.address || '-'}
+                        </span>
+                      </td>
+                      <td className="p-3">
+                        {patient.allergy && patient.allergy !== 'Tidak Ada' ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-50 text-rose-700 font-bold border border-rose-200 text-[10px]">
+                            <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
+                            {patient.allergy}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 text-[11px]">Tidak Ada Alergi</span>
+                        )}
+                      </td>
+                      <td className="p-3 text-center">
                         <button
                           type="button"
-                          onClick={() => handleOpenEdit(patient)}
-                          title="Edit Pasien"
-                          className="p-1.5 text-sky-600 hover:text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition inline-flex items-center cursor-pointer"
+                          onClick={() => setSelectedCardPatient(patient)}
+                          className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1 mx-auto cursor-pointer"
                         >
-                          <Edit2 className="w-3.5 h-3.5" />
+                          <QrCode className="w-3 h-3" />
+                          <span>Cetak QR</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(patient)}
-                          title="Hapus Pasien"
-                          className="p-1.5 text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition inline-flex items-center cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                    <td className="p-3 font-mono tabular-nums">
-                      <span className="font-extrabold text-sky-700 block">{patient.noRm || patient.id}</span>
-                      {patient.dbId && patient.dbId !== (patient.noRm || patient.id) && (
-                        <span className="text-[9px] text-slate-400 font-normal block">
-                          ID: {patient.dbId}
-                        </span>
-                      )}
-                      <span className="text-[10px] text-slate-400 font-normal block">
-                        NIK: {patient.nik}
-                      </span>
-                      {patient.ihsNumber && (
-                        <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-extrabold">
-                          IHS: {patient.ihsNumber}
-                        </span>
-                      )}
-                    </td>
-                    <td className="p-3">
-                      <span className="font-bold text-slate-800 block">{patient.name}</span>
-                      {patient.husbandName && (
-                        <span className="text-[10px] text-slate-600 block">
-                          Suami: <strong className="font-semibold text-slate-700">{patient.husbandName}</strong>
-                        </span>
-                      )}
-                      <span className="text-[10px] text-slate-500">
-                        {patient.gender}, {patient.age} thn · Tgl Lahir: {patient.birthDate || '-'}
-                      </span>
-                    </td>
-                    <td className="p-3">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px]">
-                        {patient.category}
-                      </span>
-                    </td>
-                    <td className="p-3">
-                      <span className="block font-mono text-[11px] tabular-nums">
-                        {patient.phone || '-'}
-                      </span>
-                      <span className="text-[10px] text-slate-500 truncate block max-w-[180px]">
-                        {patient.address || '-'}
-                      </span>
-                    </td>
-                    <td className="p-3">
-                      {patient.allergy && patient.allergy !== 'Tidak Ada' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-50 text-rose-700 font-bold border border-rose-200 text-[10px]">
-                          <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
-                          {patient.allergy}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 text-[11px]">Tidak Ada Alergi</span>
-                      )}
-                    </td>
-                    <td className="p-3 text-center">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedCardPatient(patient)}
-                        className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1 mx-auto cursor-pointer"
-                      >
-                        <QrCode className="w-3 h-3" />
-                        <span>Cetak QR</span>
-                      </button>
-                    </td>
-                    <td className="p-3 text-center">
-                      <button
-                        type="button"
-                        onClick={() => onSendToQueue(patient)}
-                        title="Kirim pasien langsung ke antrean poli"
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1 mx-auto cursor-pointer"
-                      >
-                        <Send className="w-3 h-3" />
-                        <span>+ Antrean</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td className="p-3 text-center whitespace-nowrap">
+                        <div className="inline-flex flex-col items-center">
+                          <span
+                            title={
+                              visitCount > 0
+                                ? `${visitCount} kunjungan tercatat di Arsip e-RME & Riwayat${
+                                    summary?.lastVisitDate ? ` (Terakhir: ${summary.lastVisitDate})` : ''
+                                  }`
+                                : 'Belum ada riwayat kunjungan di Arsip e-RME'
+                            }
+                            className={`inline-flex items-center justify-center min-w-[2.25rem] px-2.5 py-1 rounded-lg text-xs font-extrabold tabular-nums border ${
+                              visitCount > 0
+                                ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                : 'bg-slate-50 text-slate-400 border-slate-200'
+                            }`}
+                          >
+                            {visitCount}
+                          </span>
+                          {summary?.lastVisitDate && (
+                            <span className="text-[9px] text-slate-400 font-mono tabular-nums mt-0.5">
+                              {summary.lastVisitDate}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
