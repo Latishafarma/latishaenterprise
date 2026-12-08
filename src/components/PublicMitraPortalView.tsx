@@ -72,22 +72,14 @@ import {
 import { recordPortalActivity } from '../utils/portalActivityLogger';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import {
-  fetchPublicMedicinesCatalog,
-  subscribeMedicinesRealtime,
-  syncMitraOrderToSupabase,
-  fetchMitraOrdersFromSupabase,
-  subscribeMitraOrdersRealtime,
-  fetchFacilityProfilesFromSupabase,
-  fetchMitraFromSupabase,
-  verifyMitraLoginFromSupabase,
-  syncMitraToSupabase,
-  subscribeMitraRealtime,
-  fetchDiscountsPromosFromSupabase,
-  subscribeDiscountsPromosRealtime,
-  fetchDiscountsPromosFromServerBridge,
-  getSupabaseClient,
-  getSupabaseConfig
-} from '../utils/supabaseClient';
+  fetchPortalCatalogFromServer,
+  fetchPortalOrdersFromServer,
+  savePortalOrderToServer,
+  fetchPortalMitraDirectoryFromServer,
+  verifyPortalMitraLoginFromServer,
+  fetchPortalPromosDiscountsFromServer,
+  connectPortalSyncWebSocket
+} from '../utils/portalServerBridge';
 import {
   PROMO_BANNER_THEMES,
   findBestCartDiscount,
@@ -375,7 +367,8 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
   }, [registrationPreviewObject]);
 
   const [catalog, setCatalog] = useState<Medicine[]>(initialMedicines);
-  const [catalogSource, setCatalogSource] = useState<'supabase' | 'local'>('local');
+  const [catalogSource, setCatalogSource] = useState<'server' | 'local'>('local');
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [isLoadingCatalog, setIsLoadingCatalog] = useState<boolean>(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
 
@@ -560,24 +553,15 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     setBankAccounts(localBanks);
     if (demoActive) return;
     try {
-      const sbRes = await fetchFacilityProfilesFromSupabase();
-      if (sbRes.data) {
-        const applied = applyRemoteFacilityProfiles(sbRes.data);
-        const sbBanks = filterPortalBankAccounts(getOfficialBankAccounts(applied.pharmacy));
-        if (sbBanks.length > 0) {
-          setBankAccounts(sbBanks);
-          return;
-        }
-      }
       const res = await safeBackendFetch('/api/facility-profile');
       if (res && res.ok) {
         const data = await res.json();
-        const serverBanks = data?.pharmacy?.bankAccounts;
-        if (Array.isArray(serverBanks) && serverBanks.length > 0) {
-          const valid = filterPortalBankAccounts(serverBanks).filter(
-            (b: PharmacyBankAccount) => (b.bankName || '').trim() && (b.accountNumber || '').trim()
-          );
-          if (valid.length > 0) setBankAccounts(valid);
+        if (data?.pharmacy) {
+          applyRemoteFacilityProfiles(data);
+          const serverBanks = filterPortalBankAccounts(getOfficialBankAccounts(data.pharmacy));
+          if (serverBanks.length > 0) {
+            setBankAccounts(serverBanks);
+          }
         }
       }
     } catch {}
@@ -585,7 +569,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
   const loadCatalog = async () => {
     setIsLoadingCatalog(true);
-    const res = await fetchPublicMedicinesCatalog();
+    const res = await fetchPortalCatalogFromServer();
     if (res.data && res.data.length > 0) {
       setCatalog(res.data);
       setCatalogSource(res.source);
@@ -623,9 +607,9 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     const handleProfileUpdated = () => loadBankAccounts();
     window.addEventListener('latisha_profile_updated', handleProfileUpdated);
 
-    // Load initial orders from Supabase (blocked automatically when Demo Mode active)
-    if (!demoActive) {
-      fetchMitraOrdersFromSupabase().then((res) => {
+    const refreshOrdersFromServer = () => {
+      if (demoActive) return;
+      fetchPortalOrdersFromServer().then((res) => {
         if (res.data && res.data.length > 0) {
           setMyOrders((prev) => {
             const map = new Map<string, MitraOrder>();
@@ -641,20 +625,31 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
           });
         }
       });
-      // Fetch registered Mitra into React memory only (do NOT expose full list to localStorage/autofill)
-      fetchMitraFromSupabase().then((res) => {
+    };
+
+    const refreshMitraFromServer = () => {
+      if (demoActive) return;
+      fetchPortalMitraDirectoryFromServer().then((res) => {
         if (res.data && res.data.length > 0) {
           setRegisteredMitraList((prev) => {
             const map = new Map<string, Mitra>();
             prev.forEach((m) => map.set(m.id, m));
-            res.data!.forEach((m) => map.set(m.id, m));
-            return Array.from(map.values());
+            res.data.forEach((m) => map.set(m.id, m));
+            const merged = Array.from(map.values());
+            setVerifiedMitraSession((curr) => {
+              if (!curr) return null;
+              const latest = map.get(curr.id);
+              return latest ? { ...curr, ...latest } : curr;
+            });
+            return merged;
           });
         }
       });
+    };
 
-      // Fetch live promos & discounts from server bridge and Supabase
-      fetchDiscountsPromosFromServerBridge().then((bridgeRes) => {
+    const refreshPromosFromServer = () => {
+      if (demoActive) return;
+      fetchPortalPromosDiscountsFromServer().then((bridgeRes) => {
         if (bridgeRes) {
           if (bridgeRes.promos.length > 0) {
             setPromos(bridgeRes.promos);
@@ -670,134 +665,67 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
           }
         }
       });
+    };
 
-      fetchDiscountsPromosFromSupabase().then((sbPromoRes) => {
-        if (!sbPromoRes.error) {
-          if (sbPromoRes.promos.length > 0) {
-            setPromos(sbPromoRes.promos);
-            try {
-              demoSetItem('latisha_promo_ads', JSON.stringify(sbPromoRes.promos));
-            } catch {}
-          }
-          if (sbPromoRes.discounts.length > 0) {
-            setDiscounts(sbPromoRes.discounts);
-            try {
-              demoSetItem('latisha_sales_discounts', JSON.stringify(sbPromoRes.discounts));
-            } catch {}
-          }
-        }
-      });
+    // Load initial portal state 100% from internal server (0% Supabase quota)
+    if (!demoActive) {
+      refreshOrdersFromServer();
+      refreshMitraFromServer();
+      refreshPromosFromServer();
     }
 
-    const promoDiscountChannel = subscribeDiscountsPromosRealtime(
-      (item) => {
-        if (item.kind === 'PROMO' && item.promo) {
-          setPromos((prev) => {
-            const exists = prev.some((p) => p.id === item.promo!.id);
-            const updated = exists
-              ? prev.map((p) => (p.id === item.promo!.id ? item.promo! : p))
-              : [item.promo!, ...prev];
-            try {
-              demoSetItem('latisha_promo_ads', JSON.stringify(updated));
-            } catch {}
-            return updated;
-          });
-        } else if (item.kind === 'DISCOUNT' && item.discount) {
-          setDiscounts((prev) => {
-            const exists = prev.some((d) => d.id === item.discount!.id);
-            const updated = exists
-              ? prev.map((d) => (d.id === item.discount!.id ? item.discount! : d))
-              : [item.discount!, ...prev];
-            try {
-              demoSetItem('latisha_sales_discounts', JSON.stringify(updated));
-            } catch {}
-            return updated;
-          });
-        }
-      },
-      (deletedId) => {
-        setPromos((prev) => prev.filter((p) => p.id !== deletedId));
-        setDiscounts((prev) => prev.filter((d) => d.id !== deletedId));
-      }
-    );
-
-    // Realtime subscription for Master Data Mitra
-    const mitraChannel = subscribeMitraRealtime(
-      (newM) => {
-        setRegisteredMitraList((prev) => {
-          const exists = prev.some((m) => m.id === newM.id);
-          const updated = exists
-            ? prev.map((m) => (m.id === newM.id ? newM : m))
-            : [newM, ...prev];
-          try {
-            demoSetItem('latisha_mitra', JSON.stringify(updated));
-          } catch {}
-          return updated;
-        });
-      },
-      (updatedM) => {
-        setRegisteredMitraList((prev) => {
-          const updated = prev.map((m) => (m.id === updatedM.id ? updatedM : m));
-          try {
-            demoSetItem('latisha_mitra', JSON.stringify(updated));
-          } catch {}
-          return updated;
-        });
-      },
-      (deletedId) => {
-        setRegisteredMitraList((prev) => {
-          const updated = prev.filter((m) => m.id !== deletedId);
-          try {
-            demoSetItem('latisha_mitra', JSON.stringify(updated));
-          } catch {}
-          return updated;
-        });
-      }
-    );
-
-    // Realtime subscription for medicine catalog (stock & price changes in real time)
-    const medChannel = subscribeMedicinesRealtime(
-      (newMed) => {
-        setCatalog((prev) => {
-          const exists = prev.some((m) => m.id === newMed.id);
-          if (exists) return prev.map((m) => (m.id === newMed.id ? newMed : m));
-          return [newMed, ...prev].sort((a, b) => a.name.localeCompare(b.name));
-        });
-        setCatalogSource('supabase');
-        setLastSyncedAt(
-          new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-        );
-      },
-      (updatedMed) => {
-        setCatalog((prev) => prev.map((m) => (m.id === updatedMed.id ? updatedMed : m)));
-        setCatalogSource('supabase');
-        setLastSyncedAt(
-          new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-        );
-      },
-      (deletedId) => {
-        setCatalog((prev) => prev.filter((m) => m.id !== deletedId));
-      }
-    );
-
-    // Realtime subscription for partner order status updates
-    const orderChannel = subscribeMitraOrdersRealtime(
-      (newOrd) => {
-        setMyOrders((prev) => {
-          if (prev.some((o) => o.id === newOrd.id)) {
-            return prev.map((o) => (o.id === newOrd.id ? newOrd : o));
+    // Single lightweight WebSocket channel (/ws/portal-sync) replacing all 4 Supabase Realtime subscriptions
+    const disconnectPortalWs = demoActive
+      ? () => {}
+      : connectPortalSyncWebSocket({
+          onConnected: () => setWsConnected(true),
+          onDisconnected: () => setWsConnected(false),
+          onCatalogUpdated: () => {
+            loadCatalog();
+          },
+          onOrderUpdated: (updatedOrd) => {
+            setMyOrders((prev) => {
+              const exists = prev.some((o) => o.id === updatedOrd.id);
+              const next = exists
+                ? prev.map((o) => (o.id === updatedOrd.id ? updatedOrd : o))
+                : [updatedOrd, ...prev];
+              try {
+                demoSetItem('latisha_mitra_orders', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+            setConfirmedOrder((curr) => (curr && curr.id === updatedOrd.id ? updatedOrd : curr));
+          },
+          onOrdersSynced: () => {
+            refreshOrdersFromServer();
+          },
+          onOrderDeleted: (deletedId) => {
+            setMyOrders((prev) => prev.filter((o) => o.id !== deletedId));
+          },
+          onMitraUpdated: (updatedM) => {
+            setRegisteredMitraList((prev) => {
+              const exists = prev.some((m) => m.id === updatedM.id);
+              return exists
+                ? prev.map((m) => (m.id === updatedM.id ? { ...m, ...updatedM } : m))
+                : [updatedM, ...prev];
+            });
+            setVerifiedMitraSession((curr) =>
+              curr && curr.id === updatedM.id ? { ...curr, ...updatedM } : curr
+            );
+          },
+          onMitraDirectoryUpdated: () => {
+            refreshMitraFromServer();
+          },
+          onMitraDeleted: (deletedId) => {
+            setRegisteredMitraList((prev) => prev.filter((m) => m.id !== deletedId));
+          },
+          onPromoUpdated: () => {
+            refreshPromosFromServer();
+          },
+          onFacilityUpdated: () => {
+            loadBankAccounts();
           }
-          return [newOrd, ...prev];
         });
-      },
-      (updatedOrd) => {
-        setMyOrders((prev) => prev.map((o) => (o.id === updatedOrd.id ? updatedOrd : o)));
-        setConfirmedOrder((curr) => (curr && curr.id === updatedOrd.id ? updatedOrd : curr));
-      },
-      (deletedId) => {
-        setMyOrders((prev) => prev.filter((o) => o.id !== deletedId));
-      }
-    );
 
     // Cross-tab BroadcastChannel sync for offline/local-first environments (isolated in Demo Mode)
     let bc: BroadcastChannel | null = null;
@@ -887,19 +815,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     return () => {
       window.removeEventListener('latisha_profile_updated', handleProfileUpdated);
       window.removeEventListener('storage', handleStorageSync);
-      const activeClient = getSupabaseClient();
-      const removeCh = (ch: ReturnType<typeof subscribeMitraRealtime>) => {
-        if (!ch) return;
-        if (activeClient) {
-          activeClient.removeChannel(ch).catch(() => {});
-        } else {
-          ch.unsubscribe().catch(() => {});
-        }
-      };
-      removeCh(mitraChannel);
-      removeCh(medChannel);
-      removeCh(orderChannel);
-      removeCh(promoDiscountChannel);
+      disconnectPortalWs();
       if (bc) bc.close();
       if (mitraBc) mitraBc.close();
       if (promoBc) promoBc.close();
@@ -1304,12 +1220,12 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       );
 
       if (!matched && !demoActive) {
-        const sbRes = await verifyMitraLoginFromSupabase(loginMitraName, loginMitraId);
-        if (sbRes.mitra) {
-          matched = sbRes.mitra;
+        const srvRes = await verifyPortalMitraLoginFromServer(loginMitraName, loginMitraId);
+        if (srvRes.mitra) {
+          matched = srvRes.mitra;
           setRegisteredMitraList((prev) => {
-            if (prev.some((m) => m.id === sbRes.mitra!.id)) return prev;
-            return [sbRes.mitra!, ...prev];
+            if (prev.some((m) => m.id === srvRes.mitra!.id)) return prev;
+            return [srvRes.mitra!, ...prev];
           });
         }
       }
@@ -1499,14 +1415,14 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
           if (m?.id) poolMap.set(m.id.trim(), m);
         });
         if (!demoActive) {
-          const [sbFetchRes, bridgeItems] = await Promise.all([
-            fetchMitraFromSupabase().catch(() => ({ data: [] as Mitra[] })),
+          const [dirRes, bridgeItems] = await Promise.all([
+            fetchPortalMitraDirectoryFromServer().catch(() => ({ data: [] as Mitra[] })),
             fetchMitraFromServerBridge().catch(() => [] as any[])
           ]);
           (Array.isArray(bridgeItems) ? bridgeItems : []).forEach((m: any) => {
             if (m?.id) poolMap.set(String(m.id).trim(), m as Mitra);
           });
-          (Array.isArray(sbFetchRes?.data) ? sbFetchRes.data : []).forEach((m) => {
+          (Array.isArray(dirRes?.data) ? dirRes.data : []).forEach((m) => {
             if (m?.id) poolMap.set(m.id.trim(), m);
           });
         }
@@ -1591,8 +1507,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
         uploadedAt: newMitra.licenseUploadedAt
       });
 
-      // 1. Kirim ke Server Bridge & Supabase Cloud secara terverifikasi (anti gagal diam-diam)
-      let syncedToCloud = demoActive;
+      // 1. Kirim ke Server Internal (0% Kuota Supabase) secara terverifikasi + real-time broadcast ke ERP
       let savedToBridge = demoActive;
       let syncFailureMsg = '';
       let finalMitra: Mitra = newMitra;
@@ -1601,33 +1516,27 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
         const bridgeRes = await saveMitraToServerBridge(newMitra);
         savedToBridge = bridgeRes.ok;
 
-        const sbRes = await syncMitraToSupabase(newMitra, 25000, {
-          fallbackFileUrl: bridgeRes.fileUrl
-        });
-        syncedToCloud = Boolean(sbRes.success);
-
-        if (sbRes.resolvedLicenseFileUrl && sbRes.resolvedLicenseFileUrl !== newMitra.licenseFileUrl) {
+        if (bridgeRes.fileUrl && bridgeRes.fileUrl !== newMitra.licenseFileUrl) {
           finalMitra = {
             ...newMitra,
-            licenseFileUrl: sbRes.resolvedLicenseFileUrl
+            licenseFileUrl: bridgeRes.fileUrl
           };
           cacheMitraLicenseFile(finalMitra.id, {
-            dataUrl: sbRes.resolvedLicenseFileUrl,
+            dataUrl: newMitra.licenseFileUrl,
             fileName: finalMitra.licenseFileName,
             fileType: finalMitra.licenseFileType as 'application/pdf' | 'image/jpeg',
             uploadedAt: finalMitra.licenseUploadedAt
           });
         }
 
-        if (!syncedToCloud && !savedToBridge) {
+        if (!savedToBridge) {
           syncFailureMsg =
-            sbRes.error ||
             bridgeRes.error ||
-            'Koneksi internet terputus atau server belum merespons.';
+            'Koneksi internet terputus atau server internal belum merespons.';
         }
       }
 
-      if (!demoActive && !syncedToCloud && !savedToBridge) {
+      if (!demoActive && !savedToBridge) {
         setJadiMitraError(
           `Pendaftaran gagal terkirim ke sistem Apotek (${syncFailureMsg}). Pastikan koneksi internet stabil lalu klik tombol daftar kembali.`
         );
@@ -1755,14 +1664,15 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
     setIsSubmitting(true);
 
-    // Live concurrent stock validation against Supabase before creating order
+    // Live concurrent stock validation against internal server before creating order (0% Supabase)
     let liveCatalogCheck = catalog;
-    if (!demoActive && getSupabaseConfig().url && getSupabaseConfig().key) {
+    if (!demoActive) {
       try {
-        const freshRes = await fetchPublicMedicinesCatalog();
+        const freshRes = await fetchPortalCatalogFromServer();
         if (freshRes.data && freshRes.data.length > 0) {
           liveCatalogCheck = freshRes.data;
           setCatalog(freshRes.data);
+          setCatalogSource(freshRes.source);
         }
       } catch {}
     }
@@ -1940,8 +1850,8 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       mitraName: newOrder.mitraName
     });
 
-    // Sync to Supabase
-    await syncMitraOrderToSupabase(newOrder);
+    // Sync to Internal Server Store + Real-time WebSocket (0% Kuota Supabase)
+    await savePortalOrderToServer(newOrder);
 
     onOrderSubmitted?.(newOrder);
     setCartByRoom((prev) => ({ ...prev, [activeRoom]: {} }));
@@ -2039,10 +1949,8 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       } catch {}
     }
 
-    const res = await syncMitraOrderToSupabase(updatedOrder);
-    if (res.needsMigration) {
-      setProofSuccessMessage('Bukti transfer tersimpan! Menunggu validasi Admin apotek.');
-    } else if (!res.success && res.error) {
+    const res = await savePortalOrderToServer(updatedOrder);
+    if (!res.success && res.error) {
       setProofSuccessMessage('Bukti transfer tersimpan lokal. Menunggu verifikasi Admin apotek.');
     } else {
       setProofSuccessMessage('Bukti pembayaran berhasil dikirim ke sistem & menunggu validasi Admin!');
@@ -2100,7 +2008,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
     }).length;
   }, [myOrders, sessionOrderIds, isVerifiedMitra, verifiedMitraRecord]);
 
-  const supabaseConfigured = Boolean(getSupabaseConfig().url && getSupabaseConfig().key);
+  const internalRealtimeActive = wsConnected || catalogSource === 'server';
 
   const handlePortalResetDemo = async () => {
     if (onResetDemo) {
@@ -2184,10 +2092,8 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                 <span>
                   {demoActive
                     ? 'Mode Demo Terisolasi (Dummy Data Lokal)'
-                    : catalogSource === 'supabase'
-                    ? 'Tersinkron Real-time Supabase'
-                    : supabaseConfigured
-                    ? 'Sinkronisasi Lokal & Supabase Siap'
+                    : internalRealtimeActive
+                    ? 'Tersinkron Real-time Server Internal'
                     : 'Mode Katalog Lokal'}
                   {lastSyncedAt ? ` · ${lastSyncedAt}` : ''}
                 </span>
@@ -3173,7 +3079,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                 type="button"
                 onClick={() => {
                   if (demoActive) return;
-                  fetchMitraOrdersFromSupabase().then((res) => {
+                  fetchPortalOrdersFromServer().then((res) => {
                     if (res.data) {
                       setMyOrders((prev) => {
                         const map = new Map<string, MitraOrder>();

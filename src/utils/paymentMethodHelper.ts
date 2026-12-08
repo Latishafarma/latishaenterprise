@@ -117,78 +117,48 @@ export const calculateDueDateFromTermDays = (
   return `${yyyy}-${mm}-${dd}`;
 };
 
-export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
-  {
-    id: 'PM-TUNAI',
-    code: 'TUNAI',
-    name: 'Tunai',
-    category: 'TUNAI',
-    subLabel: 'Tunai (Cash)',
-    paymentTerm: 'Cash / COD',
-    paymentTermDays: 0,
-    availableInPos: true,
-    availableInInvoice: true,
-    isActive: true,
-    sortOrder: 1,
-    notes: 'Pembayaran uang tunai langsung di laci kasir'
+// Daftar bawaan dikosongkan — seluruh metode pembayaran wajib berasal dari menu Setup -> Metode Pembayaran
+export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [];
+
+const LEGACY_BUILTIN_SIGNATURES: Record<string, { name: string; notes: string }> = {
+  'PM-TUNAI': {
+    name: 'tunai',
+    notes: 'pembayaran uang tunai langsung di laci kasir'
   },
-  {
-    id: 'PM-TRANSFER',
-    code: 'TRF',
-    name: 'Transfer Bank',
-    category: 'TRANSFER',
-    subLabel: 'Transfer Bank Resmi',
-    paymentTerm: 'Cash / COD',
-    paymentTermDays: 0,
-    availableInPos: true,
-    availableInInvoice: true,
-    isActive: true,
-    sortOrder: 2,
-    notes: 'Pembayaran via transfer rekening bank resmi apotek'
+  'PM-TRANSFER': {
+    name: 'transfer bank',
+    notes: 'pembayaran via transfer rekening bank resmi apotek'
   },
-  {
-    id: 'PM-KARTU',
-    code: 'EDC',
-    name: 'Kredit / Debit',
-    category: 'KARTU',
-    subLabel: 'Kartu Kredit / Debit (EDC)',
-    paymentTerm: 'Cash / COD',
-    paymentTermDays: 0,
-    availableInPos: true,
-    availableInInvoice: false,
-    isActive: true,
-    sortOrder: 3,
-    notes: 'Pembayaran kartu debit atau kredit via mesin EDC'
+  'PM-KARTU': {
+    name: 'kredit / debit',
+    notes: 'pembayaran kartu debit atau kredit via mesin edc'
   },
-  {
-    id: 'PM-QRIS',
-    code: 'QRIS',
-    name: 'Digital QRIS',
-    category: 'QRIS',
-    subLabel: 'QRIS Statis / Dinamis',
-    paymentTerm: 'Cash / COD',
-    paymentTermDays: 0,
-    availableInPos: true,
-    availableInInvoice: true,
-    isActive: true,
-    sortOrder: 4,
-    notes: 'Scan QRIS seluruh aplikasi mobile banking & e-wallet'
+  'PM-QRIS': {
+    name: 'digital qris',
+    notes: 'scan qris seluruh aplikasi mobile banking & e-wallet'
   },
-  {
-    id: 'PM-TEMPO',
-    code: 'TEMPO',
-    name: 'Tempo / Piutang',
-    category: 'TEMPO',
-    subLabel: 'Tempo / Piutang Pasien',
-    paymentTerm: 'Tempo 30 Hari',
-    paymentTermDays: 30,
-    availableInPos: true,
-    availableInInvoice: true,
-    isActive: true,
-    sortOrder: 5,
-    notes: 'Pembayaran kredit / jatuh tempo tercatat di daftar piutang'
+  'PM-TEMPO': {
+    name: 'tempo / piutang',
+    notes: 'pembayaran kredit / jatuh tempo tercatat di daftar piutang'
   }
-];
+};
+
+export const isLegacyBuiltinPaymentMethod = (
+  method?: Partial<PaymentMethodConfig> | null
+): boolean => {
+  if (!method?.id) return false;
+  const sig = LEGACY_BUILTIN_SIGNATURES[String(method.id).trim()];
+  if (!sig) return false;
+  const hasCustomBank = Boolean(
+    String(method.bankName || '').trim() ||
+      String(method.accountNumber || '').trim() ||
+      String(method.accountHolder || '').trim()
+  );
+  if (hasCustomBank) return false;
+  const normName = String(method.name || '').trim().toLowerCase();
+  const normNotes = String(method.notes || '').trim().toLowerCase();
+  return normName === sig.name && (!normNotes || normNotes === sig.notes);
+};
 
 const VALID_CATEGORIES = new Set<PaymentMethodCategory>([
   'TUNAI',
@@ -260,28 +230,78 @@ export const getSavedPaymentMethods = (
       .filter((item): item is PaymentMethodConfig => Boolean(item))
       .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
   }
-  return DEFAULT_PAYMENT_METHODS.map((item) => ({ ...item }));
+  return [];
+};
+
+export const getActivePaymentMethods = (
+  profile?: Partial<PharmacyProfile> | null
+): PaymentMethodConfig[] => {
+  return getSavedPaymentMethods(profile).filter((m) => m.isActive);
 };
 
 export const getPosPaymentMethods = (
   profile?: Partial<PharmacyProfile> | null
 ): PaymentMethodConfig[] => {
-  const all = getSavedPaymentMethods(profile);
-  const filtered = all.filter((m) => m.isActive && m.availableInPos);
-  if (filtered.length > 0) return filtered;
-  // Fallback if user disabled everything temporarily
-  const activeAny = all.filter((m) => m.isActive);
-  return activeAny.length > 0 ? activeAny : [DEFAULT_PAYMENT_METHODS[0]];
+  return getSavedPaymentMethods(profile).filter((m) => m.isActive && m.availableInPos);
 };
 
 export const getInvoicePaymentMethods = (
   profile?: Partial<PharmacyProfile> | null
 ): PaymentMethodConfig[] => {
-  const all = getSavedPaymentMethods(profile);
-  const filtered = all.filter((m) => m.isActive && m.availableInInvoice);
-  if (filtered.length > 0) return filtered;
-  const activeAny = all.filter((m) => m.isActive);
-  return activeAny.length > 0 ? activeAny : [DEFAULT_PAYMENT_METHODS[1]];
+  return getSavedPaymentMethods(profile).filter((m) => m.isActive && m.availableInInvoice);
+};
+
+export const getSalesOrderPaymentMethods = (
+  profile?: Partial<PharmacyProfile> | null
+): PaymentMethodConfig[] => {
+  const active = getActivePaymentMethods(profile);
+  const forInvoice = active.filter((m) => m.availableInInvoice);
+  return forInvoice.length > 0 ? forInvoice : active;
+};
+
+export const getReceivablePaymentMethods = (
+  profile?: Partial<PharmacyProfile> | null
+): PaymentMethodConfig[] => {
+  const active = getActivePaymentMethods(profile);
+  const nonTempo = active.filter((m) => m.category !== 'TEMPO');
+  return nonTempo.length > 0 ? nonTempo : active;
+};
+
+export interface RegisteredPaymentMethodOption {
+  method: PaymentMethodConfig;
+  value: string;
+  optionLabel: string;
+}
+
+export const buildRegisteredPaymentMethodOptions = (
+  methods: PaymentMethodConfig[],
+  options?: { includeTermSuffix?: boolean }
+): RegisteredPaymentMethodOption[] => {
+  const seen = new Set<string>();
+  const result: RegisteredPaymentMethodOption[] = [];
+  for (const m of methods) {
+    const value = formatInvoicePaymentLabel(m);
+    if (!value) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const subSuffix =
+      m.subLabel && m.subLabel.toLowerCase() !== value.toLowerCase()
+        ? ` (${m.subLabel})`
+        : '';
+    const accSuffix =
+      m.accountNumber && !value.includes(m.accountNumber) && !subSuffix.includes(m.accountNumber)
+        ? ` · ${m.accountNumber}`
+        : '';
+    const termInfo = options?.includeTermSuffix ? resolvePaymentMethodTerm(m, value) : null;
+    const termSuffix = termInfo && termInfo.days > 0 ? ` · ${termInfo.termLabel}` : '';
+    result.push({
+      method: m,
+      value,
+      optionLabel: `${value}${subSuffix}${accSuffix}${termSuffix}`
+    });
+  }
+  return result;
 };
 
 export const resolvePaymentMethodTerm = (
@@ -320,9 +340,10 @@ export const isTempoPaymentMethodConfig = (
 
 export const formatTransactionPaymentLabel = (
   method?: Partial<PaymentMethodConfig> | null,
-  fallbackName = 'Tunai'
+  fallbackName = ''
 ): string => {
-  const baseName = (method?.name || fallbackName || 'Tunai').trim();
+  const baseName = (method?.name || fallbackName || '').trim();
+  if (!baseName) return '';
   const sub = (method?.subLabel || '').trim();
   if (method?.category === 'TEMPO' || isTempoPaymentMethodConfig(method, baseName)) {
     return sub && sub.toLowerCase() !== baseName.toLowerCase()
@@ -348,12 +369,12 @@ export const formatTransactionPaymentLabel = (
 export const formatInvoicePaymentLabel = (
   method?: Partial<PaymentMethodConfig> | null
 ): string => {
-  if (!method) return 'Transfer Bank';
+  if (!method) return '';
   const base = (method.name || '').trim();
   if (method.category === 'TRANSFER' && method.bankName && !base.toLowerCase().includes(method.bankName.toLowerCase())) {
     return `${base} - ${method.bankName}`;
   }
-  return base || 'Transfer Bank';
+  return base;
 };
 
 export const persistPaymentMethodsToSystem = async (

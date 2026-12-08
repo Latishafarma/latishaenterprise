@@ -30,6 +30,7 @@ interface OpnameVerificationModalProps {
   record: StockOpnameRecord;
   medicines: Medicine[];
   isOwnerAdmin: boolean;
+  canVerify?: boolean;
   onClose: () => void;
   onApprove: (
     recordId: string,
@@ -63,10 +64,12 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
   record,
   medicines,
   isOwnerAdmin,
+  canVerify,
   onClose,
   onApprove,
   onReject
 }) => {
+  const effectiveCanVerify = canVerify ?? isOwnerAdmin;
   const medById = useMemo(() => {
     const map = new Map<string, Medicine>();
     medicines.forEach((m) => map.set(m.id, m));
@@ -262,7 +265,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
   };
 
   const handleApproveClick = async () => {
-    if (!isOwnerAdmin) return;
+    if (!effectiveCanVerify) return;
     setErrorMsg(null);
     setIsSubmitting(true);
     try {
@@ -293,7 +296,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
   };
 
   const handleRejectClick = async () => {
-    if (!isOwnerAdmin) return;
+    if (!effectiveCanVerify) return;
     if (!rejectionReason.trim()) {
       setErrorMsg('Harap isi alasan penolakan / catatan perbaikan agar petugas mengetahui apa yang harus dicek.');
       return;
@@ -323,7 +326,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[11px] font-extrabold uppercase tracking-wider">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                Verifikasi APJ / Owner (Opsi B)
+                {isOwnerAdmin ? 'Verifikasi APJ / Owner' : 'Verifikasi Stok Opname'}
               </span>
               <span className="font-mono text-xs text-slate-300 bg-white/10 px-2.5 py-1 rounded-lg">
                 #{record.refNo}
@@ -359,7 +362,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
               <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5">
                 <button
                   type="button"
-                  disabled={!isOwnerAdmin}
+                  disabled={!effectiveCanVerify}
                   onClick={() => setSelectedKind('PENYESUAIAN_STOK')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                     selectedKind === 'PENYESUAIAN_STOK'
@@ -371,7 +374,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
                 </button>
                 <button
                   type="button"
-                  disabled={!isOwnerAdmin}
+                  disabled={!effectiveCanVerify}
                   onClick={() => setSelectedKind('STOK_AWAL')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                     selectedKind === 'STOK_AWAL'
@@ -386,7 +389,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
 
             {/* Quick HPP reset & net diff summary */}
             <div className="flex flex-wrap items-center gap-2">
-              {isOwnerAdmin && summary.hppChangeCount > 0 && (
+              {effectiveCanVerify && summary.hppChangeCount > 0 && (
                 <button
                   type="button"
                   onClick={handleResetAllHppToMaster}
@@ -614,7 +617,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
                                   <input
                                     type="number"
                                     min={0}
-                                    disabled={!isOwnerAdmin}
+                                    disabled={!effectiveCanVerify}
                                     value={b.physicalStock}
                                     onChange={(e) =>
                                       updateBatchPhysicalStock(origItem.medicineId, bIdx, e.target.value)
@@ -657,7 +660,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
                         <input
                           type="number"
                           min={0}
-                          disabled={!isOwnerAdmin}
+                          disabled={!effectiveCanVerify}
                           value={edit?.physicalStock ?? rec.verifiedPhysicalStock}
                           onChange={(e) => updateItemPhysicalStock(origItem.medicineId, e.target.value)}
                           className="w-28 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-mono font-bold text-right text-slate-900 focus:ring-2 focus:ring-indigo-500 outline-none"
@@ -673,7 +676,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
                         <span className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
                           Verifikasi HPP (Master vs Usulan Petugas)
                         </span>
-                        {isOwnerAdmin && rec.hppWillChangeMaster && (
+                        {effectiveCanVerify && rec.hppWillChangeMaster && (
                           <button
                             type="button"
                             onClick={() =>
@@ -724,7 +727,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
                             <input
                               type="number"
                               min={0}
-                              disabled={!isOwnerAdmin}
+                              disabled={!effectiveCanVerify}
                               value={edit?.hppBesar ?? rec.proposedHppBesar}
                               onChange={(e) => updateItemHppBesar(origItem.medicineId, e.target.value)}
                               className={`w-full pl-8 pr-2.5 py-1.5 rounded-xl border font-mono text-xs font-bold outline-none focus:ring-2 ${
@@ -749,7 +752,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
                             <input
                               type="number"
                               min={0}
-                              disabled={!isOwnerAdmin}
+                              disabled={!effectiveCanVerify}
                               value={edit?.hppKecil ?? rec.proposedHppKecil}
                               onChange={(e) => updateItemHppKecil(origItem.medicineId, e.target.value)}
                               className={`w-full pl-8 pr-2.5 py-1.5 rounded-xl border font-mono text-xs font-bold outline-none focus:ring-2 ${
@@ -810,7 +813,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
             </div>
           )}
 
-          {isOwnerAdmin && showRejectBox ? (
+          {effectiveCanVerify && showRejectBox ? (
             <div className="space-y-2.5 bg-rose-50 border border-rose-200 rounded-2xl p-3.5">
               <label className="block text-xs font-extrabold text-rose-900">
                 Alasan Penolakan / Catatan Perbaikan untuk Petugas ({record.petugas}):
@@ -847,17 +850,17 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
             </div>
           ) : (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              {isOwnerAdmin ? (
+              {effectiveCanVerify ? (
                 <input
                   type="text"
                   value={verificationNotes}
                   onChange={(e) => setVerificationNotes(e.target.value)}
-                  placeholder="Catatan verifikasi APJ/Owner (opsional)..."
+                  placeholder="Catatan verifikasi (opsional)..."
                   className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               ) : (
                 <p className="text-xs text-slate-600 font-medium">
-                  Menunggu pemeriksaan & persetujuan oleh akun <strong>APJ / Owner</strong>.
+                  Menunggu pemeriksaan & persetujuan oleh <strong>APJ / Owner atau Verifikator berwenang</strong>.
                 </p>
               )}
 
@@ -871,7 +874,7 @@ export const OpnameVerificationModal: React.FC<OpnameVerificationModalProps> = (
                   Tutup
                 </button>
 
-                {isOwnerAdmin && (
+                {effectiveCanVerify && (
                   <>
                     <button
                       type="button"

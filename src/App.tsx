@@ -100,6 +100,23 @@ import {
   isWithinNonApjOperationalHours
 } from './utils/operationalHoursGuard';
 import { useStaffPresenceMonitor } from './utils/staffPresenceClient';
+import {
+  fetchPortalOrdersFromServer,
+  savePortalOrderToServer,
+  pushBulkPortalOrdersToServer,
+  deletePortalOrderFromServer,
+  pushPortalCatalogToServer,
+  pushPortalMitraDirectoryToServer,
+  fetchOnlineRegistrationsFromServer,
+  saveOnlineRegistrationToServer,
+  pushBulkOnlineRegistrationsToServer,
+  fetchFacilityProfileFromServer,
+  saveFacilityProfileToServer,
+  fetchPortalPromosDiscountsFromServer,
+  pushPortalSchedulesToServer,
+  pushPortalPatientIndexToServer,
+  connectPortalSyncWebSocket
+} from './utils/portalServerBridge';
 import { StaffActivityMonitorModal } from './components/StaffActivityMonitorModal';
 
 import {
@@ -362,10 +379,6 @@ import {
   seedMitraToSupabase,
   deleteMitraFromSupabase,
   subscribeMitraRealtime,
-  fetchMitraOrdersFromSupabase,
-  syncMitraOrderToSupabase,
-  deleteMitraOrderFromSupabase,
-  subscribeMitraOrdersRealtime,
   fetchFacilityProfilesFromSupabase,
   syncFacilityProfilesToSupabase,
   subscribeFacilityProfileRealtime,
@@ -3316,21 +3329,13 @@ function LatishaMainApp() {
 
     let patientBatchTimer: number | null = null;
     let patientChannel: ReturnType<typeof subscribePatientsRealtime> = null;
-    let onlineRegChannel: ReturnType<typeof subscribeOnlineRegistrationsRealtime> = null;
-    let icdChannel: ReturnType<typeof subscribeICD10Realtime> = null;
-    let staffChannel: ReturnType<typeof subscribeStaffRealtime> = null;
     let rmeChannel: ReturnType<typeof subscribeRmeRealtime> = null;
-    let morbidityChannel: ReturnType<typeof subscribeMorbidityReportsRealtime> = null;
     let transactionChannel: ReturnType<typeof subscribeTransactionsRealtime> = null;
     let stockCardChannel: ReturnType<typeof subscribeStockMutationsRealtime> = null;
     let labChannel: ReturnType<typeof subscribeLabRecordsRealtime> = null;
     let opnameChannel: ReturnType<typeof subscribeOpnameRecordsRealtime> = null;
-    let scheduleChannel: ReturnType<typeof subscribeSchedulesRealtime> = null;
     let medicineChannel: ReturnType<typeof subscribeMedicinesRealtime> = null;
-    let mitraChannel: ReturnType<typeof subscribeMitraRealtime> = null;
-    let mitraOrderChannel: ReturnType<typeof subscribeMitraOrdersRealtime> = null;
-    let supplierChannel: any = null;
-    let branchChannel: ReturnType<typeof subscribeBranchesRealtime> = null;
+    let disconnectPortalOrdersWs: (() => void) | null = null;
     let branchTransferChannel: ReturnType<typeof subscribeBranchTransfersRealtime> = null;
     let cashierShiftChannel: ReturnType<typeof subscribeCashierShiftsRealtime> = null;
     let purchaseInvoiceChannel: ReturnType<typeof subscribePurchaseInvoicesRealtime> = null;
@@ -3338,10 +3343,7 @@ function LatishaMainApp() {
     let disposalChannel: ReturnType<typeof subscribeDisposalHistoryRealtime> = null;
     let purchaseReturnChannel: ReturnType<typeof subscribePurchaseReturnsRealtime> = null;
     let marketingChannel: ReturnType<typeof subscribeMarketingCampaignsRealtime> = null;
-    let facilityProfileChannel: ReturnType<typeof subscribeFacilityProfileRealtime> = null;
     let prescriptionChannel: ReturnType<typeof subscribePrescriptionsRealtime> = null;
-    let promoDiscountChannel: ReturnType<typeof subscribeDiscountsPromosRealtime> = null;
-    let feeConfigChannel: ReturnType<typeof subscribeFeeConfigRealtime> = null;
     let feeLedgerChannel: ReturnType<typeof subscribeFeeLedgerRealtime> = null;
 
     // Helper sinkronisasi state aplikasi (Cabang, Dokter, APJ/DPJ Staff, UserName) dari profil terbaru
@@ -3462,10 +3464,24 @@ function LatishaMainApp() {
       getSavedPharmacyProfile();
     } catch {}
 
-    // 0. Initial Inbound Sync & Realtime: Profil Apotek, APJ, DPJ & Standar Hak Akses Peran
+    // 0. Zero-Supabase First: Profil Apotek, APJ, DPJ & Standar Hak Akses Peran via Server Internal (0% Kuota Supabase)
     const startFacilityProfileSync = () => {
       if (effectDisposed || isDemoMode()) return;
-      fetchFacilityProfilesFromSupabase().then((res) => {
+      (async () => {
+        const srvProfile = await fetchFacilityProfileFromServer();
+        if (effectDisposed || isDemoMode()) return;
+        if (srvProfile && (srvProfile.pharmacy || srvProfile.apj || srvProfile.dpj)) {
+          const applied = applyRemoteFacilityProfiles(srvProfile as any);
+          if (applied.rolePermissions) {
+            setRolePermissions(applied.rolePermissions);
+          }
+          if (applied.changed) {
+            syncAppStatesFromProfiles();
+          }
+          return;
+        }
+        // One-time fallback if internal server profile file has never been initialized yet
+        const res = await fetchFacilityProfilesFromSupabase();
         if (effectDisposed || isDemoMode()) return;
         if (res.data) {
           const applied = applyRemoteFacilityProfiles(res.data);
@@ -3475,25 +3491,22 @@ function LatishaMainApp() {
           if (applied.changed) {
             syncAppStatesFromProfiles();
           }
+          void saveFacilityProfileToServer({
+            pharmacy: res.data.pharmacy,
+            apj: res.data.apj,
+            dpj: res.data.dpj,
+            rolePermissions: res.data.rolePermissions
+          });
         } else if (res.isEmpty) {
-          syncFacilityProfilesToSupabase({
+          const localBundle = {
             pharmacy: getSavedPharmacyProfile(),
             apj: getSavedAPJProfile(),
             dpj: getSavedDPJProfile(),
             rolePermissions: getSavedRolePermissions()
-          });
+          };
+          void saveFacilityProfileToServer(localBundle);
         }
-      });
-
-      facilityProfileChannel = subscribeFacilityProfileRealtime((bundle) => {
-        const applied = applyRemoteFacilityProfiles(bundle);
-        if (applied.rolePermissions) {
-          setRolePermissions(applied.rolePermissions);
-        }
-        if (applied.changed) {
-          syncAppStatesFromProfiles();
-        }
-      });
+      })();
     };
 
     // 1. Initial Inbound Sync: Pull bounded recent patients from Supabase (tombstone-safe + replay pending deletes)
@@ -3616,10 +3629,10 @@ function LatishaMainApp() {
       );
     };
 
-    // 2. Initial Inbound Sync & Realtime: Online Registrations
+    // 2. Zero-Supabase Internal Server Sync: Online Registrations (0% Kuota Supabase, live via /ws/portal-sync)
     const startOnlineRegSync = () => {
       if (effectDisposed || isDemoMode()) return;
-      fetchOnlineRegistrationsFromSupabase().then((res) => {
+      fetchOnlineRegistrationsFromServer().then((res) => {
         if (effectDisposed) return;
         if (res.data && res.data.length > 0) {
           setOnlineRegistrations((prev) => {
@@ -3628,35 +3641,18 @@ function LatishaMainApp() {
             res.data!.forEach((r) => map.set(r.id, r));
             return Array.from(map.values());
           });
+        } else if (res.data && res.data.length === 0) {
+          try {
+            const localSaved = JSON.parse(demoGetItem('latisha_online_registrations') || '[]');
+            if (Array.isArray(localSaved) && localSaved.length > 0) {
+              void pushBulkOnlineRegistrationsToServer(localSaved);
+            }
+          } catch {}
         }
       });
-
-      onlineRegChannel = subscribeOnlineRegistrationsRealtime(
-        (newReg) => {
-          setOnlineRegistrations((prev) => {
-            const exists = prev.some((r) => r.id === newReg.id || r.bookingCode === newReg.bookingCode);
-            if (exists) {
-              return prev.map((r) => (r.id === newReg.id || r.bookingCode === newReg.bookingCode ? newReg : r));
-            }
-            return [newReg, ...prev];
-          });
-        },
-        (updatedReg) => {
-          setOnlineRegistrations((prev) => {
-            const exists = prev.some((r) => r.id === updatedReg.id || r.bookingCode === updatedReg.bookingCode);
-            if (exists) {
-              return prev.map((r) => (r.id === updatedReg.id || r.bookingCode === updatedReg.bookingCode ? updatedReg : r));
-            }
-            return [updatedReg, ...prev];
-          });
-        },
-        (deletedId) => {
-          setOnlineRegistrations((prev) => prev.filter((r) => r.id !== deletedId));
-        }
-      );
     };
 
-    // 3. Initial Inbound Sync & Realtime: ICD-10
+    // 3. Initial Inbound Sync: ICD-10 (static reference table, 7-day cache, NO Realtime WebSocket needed)
     const startIcdSync = () => {
       if (effectDisposed || isDemoMode()) return;
       fetchICD10FromSupabase().then((res) => {
@@ -3665,33 +3661,9 @@ function LatishaMainApp() {
           setIcd10List(res.data);
         }
       });
-
-      icdChannel = subscribeICD10Realtime(
-        (newIcd) => {
-          setIcd10List((prev) => {
-            const exists = prev.some((i) => i.code === newIcd.code);
-            if (exists) {
-              return prev.map((i) => (i.code === newIcd.code ? newIcd : i));
-            }
-            return [...prev, newIcd];
-          });
-        },
-        (updatedIcd) => {
-          setIcd10List((prev) => {
-            const exists = prev.some((i) => i.code === updatedIcd.code);
-            if (exists) {
-              return prev.map((i) => (i.code === updatedIcd.code ? updatedIcd : i));
-            }
-            return [...prev, updatedIcd];
-          });
-        },
-        (deletedCode) => {
-          setIcd10List((prev) => prev.filter((i) => i.code !== deletedCode));
-        }
-      );
     };
 
-    // 4. Initial Inbound Sync & Realtime: Staff (safe against reused STF-XXX IDs)
+    // 4. Initial Inbound Sync: Staff (15-min TTL cache, NO persistent Realtime WebSocket needed)
     const startStaffSync = () => {
       if (effectDisposed || isDemoMode()) return;
       const skipInitialStaffFetch =
@@ -3706,48 +3678,6 @@ function LatishaMainApp() {
           await refreshStaffFromCloud({ silent: true });
         })();
       }
-
-      staffChannel = subscribeStaffRealtime(
-        (newStaff) => {
-          const cleanId = String(newStaff?.id || '').trim();
-          if (!cleanId) return;
-          if (getPendingDeleteIds('staff').includes(cleanId)) return;
-          markIdsPendingSync('staff', [cleanId]);
-          confirmCloudSync('staff', [cleanId]);
-          const safeStaff = ensurePrimaryOwnerStaffRole(newStaff).staff;
-          setStaffList((prev) => {
-            const exists = prev.some((s) => s.id === safeStaff.id);
-            const nextList = exists
-              ? prev.map((s) => (s.id === safeStaff.id ? safeStaff : s))
-              : [...prev, safeStaff];
-            saveStaffListLocally(nextList, { broadcast: false });
-            return nextList;
-          });
-        },
-        (updatedStaff) => {
-          const cleanId = String(updatedStaff?.id || '').trim();
-          if (!cleanId || getPendingDeleteIds('staff').includes(cleanId)) return;
-          const safeStaff = ensurePrimaryOwnerStaffRole(updatedStaff).staff;
-          setStaffList((prev) => {
-            const exists = prev.some((s) => s.id === safeStaff.id);
-            const nextList = exists
-              ? prev.map((s) => (s.id === safeStaff.id ? safeStaff : s))
-              : [...prev, safeStaff];
-            saveStaffListLocally(nextList, { broadcast: false });
-            return nextList;
-          });
-        },
-        (deletedId) => {
-          const cleanId = String(deletedId || '').trim();
-          if (!cleanId) return;
-          recordRemoteDeletedId('staff', cleanId);
-          setStaffList((prev) => {
-            const nextList = prev.filter((s) => s.id !== cleanId);
-            saveStaffListLocally(nextList, { broadcast: false });
-            return nextList;
-          });
-        }
-      );
     };
 
     // 5. Initial Inbound Sync & Safe Realtime: Pull latest RME records from Supabase (tombstone-safe + replay pending deletes)
@@ -4547,46 +4477,10 @@ function LatishaMainApp() {
         persistMorbidityReportsNow(authoritative);
         markInitialCloudSyncCompleted('morbidity_reports');
       }
-
-      if (!res.needsTableSetup && !cancelledMorbidityEffect) {
-        morbidityChannel = subscribeMorbidityReportsRealtime(
-          (newRep) => {
-            const cleanId = String(newRep?.id || '').trim();
-            if (!cleanId || getDeletedIdsSet('morbidity_reports').has(cleanId)) return;
-            setMorbidityReports((prev) => {
-              const next = (prev.some((r) => String(r.id).trim() === cleanId)
-                ? prev.map((r) => (String(r.id).trim() === cleanId ? newRep : r))
-                : [newRep, ...prev]
-              ).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-              persistMorbidityReportsNow(next);
-              return next;
-            });
-          },
-          (updatedRep) => {
-            const cleanId = String(updatedRep?.id || '').trim();
-            if (!cleanId || getDeletedIdsSet('morbidity_reports').has(cleanId)) return;
-            setMorbidityReports((prev) => {
-              const next = prev.map((r) => (String(r.id).trim() === cleanId ? updatedRep : r));
-              persistMorbidityReportsNow(next);
-              return next;
-            });
-          },
-          (delId) => {
-            const cleanId = String(delId || '').trim();
-            if (!cleanId) return;
-            recordRemoteDeletedId('morbidity_reports', cleanId);
-            setMorbidityReports((prev) => {
-              const next = prev.filter((r) => String(r.id).trim() !== cleanId);
-              persistMorbidityReportsNow(next);
-              return next;
-            });
-          }
-        );
-      }
     })();
     };
 
-    // 6. Initial Inbound/Outbound Two-Way Sync: Flush pending offline ops & pull authoritative schedules from Supabase
+    // 6. Initial Inbound/Outbound Two-Way Sync: Jadwal Tugas (on-demand + internal server WS, NO Supabase Realtime)
     const startSchedulesSync = () => {
       if (effectDisposed || isDemoMode()) return;
       const pendingOps = readPendingScheduleOps();
@@ -4596,57 +4490,13 @@ function LatishaMainApp() {
         pendingOps.deletes.length === 0 &&
         pendingOps.upserts.length === 0;
 
-      const attachScheduleRealtime = () => {
-        if (cancelledScheduleEffect || isDemoMode() || isMobileMode) return;
-        scheduleChannel = subscribeSchedulesRealtime(
-          (newSch) => {
-            const currentPendingOps = readPendingScheduleOps();
-            if (currentPendingOps.deletes.includes(newSch.id)) return;
-            setSchedules((prev) => {
-              const next = prev.some((s) => s.id === newSch.id)
-                ? prev.map((s) => (s.id === newSch.id ? newSch : s))
-                : [newSch, ...prev];
-              try {
-                demoSetItem('latisha_schedules', JSON.stringify(next));
-              } catch {}
-              return next;
-            });
-          },
-          (updatedSch) => {
-            const currentPendingOps = readPendingScheduleOps();
-            if (currentPendingOps.deletes.includes(updatedSch.id)) return;
-            setSchedules((prev) => {
-              const next = prev.map((s) => (s.id === updatedSch.id ? updatedSch : s));
-              try {
-                demoSetItem('latisha_schedules', JSON.stringify(next));
-              } catch {}
-              return next;
-            });
-          },
-          (delId) => {
-            dequeueScheduleDelete(delId);
-            setSchedules((prev) => {
-              const next = prev.filter((s) => s.id !== delId);
-              try {
-                demoSetItem('latisha_schedules', JSON.stringify(next));
-              } catch {}
-              return next;
-            });
-          }
-        );
-      };
-
       if (skipInitialScheduleFetch) {
-        attachScheduleRealtime();
         return;
       }
 
       handleSyncSchedulesSupabase().then((syncRes) => {
         if (cancelledScheduleEffect || isDemoMode()) return;
         setSchedulesNeedsTableSetup(Boolean(syncRes.needsTableSetup));
-        if (!syncRes.needsTableSetup) {
-          attachScheduleRealtime();
-        }
       });
     };
 
@@ -4705,98 +4555,120 @@ function LatishaMainApp() {
       }
     };
 
-    // 8. Initial Inbound Sync & Realtime: Mitra Orders from Supabase (tombstone-safe + replay pending deletes)
+    // 8. Zero-Supabase Internal Server Sync & Real-time WS: Orderan Mandiri (Reguler & Mitra) — 0% Kuota Supabase
     const startMitraOrdersSync = () => {
       if (effectDisposed || isDemoMode()) return;
       (async () => {
-      const pendingDeleteOrdIds = getPendingDeleteIds('mitra_orders');
-      if (pendingDeleteOrdIds.length > 0 && !isDemoMode()) {
-        for (const delId of pendingDeleteOrdIds) {
-          const delRes = await deleteMitraOrderFromSupabase(delId).catch(() => ({ success: false }));
-          if (cancelledMitraOrderEffect) return;
-          if (delRes.success) confirmCloudDeletes('mitra_orders', [delId]);
+        const pendingDeleteOrdIds = getPendingDeleteIds('mitra_orders');
+        if (pendingDeleteOrdIds.length > 0 && !isDemoMode()) {
+          for (const delId of pendingDeleteOrdIds) {
+            const delRes = await deletePortalOrderFromServer(delId).catch(() => ({ success: false }));
+            if (cancelledMitraOrderEffect) return;
+            if (delRes.success) confirmCloudDeletes('mitra_orders', [delId]);
+          }
         }
-      }
-      const res = await fetchMitraOrdersFromSupabase();
-      if (cancelledMitraOrderEffect) return;
-      if (res.data) {
-        const deletedSet = getDeletedIdsSet('mitra_orders');
-        const pendingSyncSet = getPendingSyncIdsSet('mitra_orders');
-        const stubbornIds = res.data
-          .filter((o) => o.id && deletedSet.has(String(o.id).trim()))
-          .map((o) => String(o.id).trim());
-        if (stubbornIds.length > 0 && !isDemoMode()) {
-          Promise.all(
-            stubbornIds.map((sid) =>
-              deleteMitraOrderFromSupabase(sid)
-                .then((dRes) => {
-                  if (dRes.success) confirmCloudDeletes('mitra_orders', [sid]);
-                })
-                .catch(() => {})
-            )
+        const res = await fetchPortalOrdersFromServer();
+        if (cancelledMitraOrderEffect) return;
+        if (res.data) {
+          const deletedSet = getDeletedIdsSet('mitra_orders');
+          const pendingSyncSet = getPendingSyncIdsSet('mitra_orders');
+          const stubbornIds = res.data
+            .filter((o) => o.id && deletedSet.has(String(o.id).trim()))
+            .map((o) => String(o.id).trim());
+          if (stubbornIds.length > 0 && !isDemoMode()) {
+            Promise.all(
+              stubbornIds.map((sid) =>
+                deletePortalOrderFromServer(sid)
+                  .then((dRes) => {
+                    if (dRes.success) confirmCloudDeletes('mitra_orders', [sid]);
+                  })
+                  .catch(() => {})
+              )
+            );
+          }
+          const remoteClean = res.data.filter((o) => o.id && !deletedSet.has(String(o.id).trim()));
+          const localClean = mitraOrdersRef.current.filter(
+            (o) => o.id && !deletedSet.has(String(o.id).trim())
           );
-        }
-        const remoteClean = res.data.filter((o) => o.id && !deletedSet.has(String(o.id).trim()));
-        const localPending = mitraOrdersRef.current.filter(
-          (o) => o.id && !deletedSet.has(String(o.id).trim()) && pendingSyncSet.has(String(o.id).trim())
-        );
-        if (localPending.length > 0 && !isDemoMode()) {
-          Promise.all(
-            localPending.map((ord) =>
-              syncMitraOrderToSupabase(ord)
-                .then((sRes) => {
-                  if (sRes.success) confirmCloudSync('mitra_orders', [ord.id]);
-                })
-                .catch(() => {})
-            )
-          );
-        }
-        const map = new Map<string, MitraOrder>();
-        remoteClean.forEach((o) => map.set(o.id, o));
-        localPending.forEach((o) => map.set(o.id, o));
-        const authoritative = Array.from(map.values()).sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        );
-        setMitraOrders(authoritative);
-        persistMitraOrdersNow(authoritative);
-        markInitialCloudSyncCompleted('mitra_orders');
-      }
-    })();
 
-      mitraOrderChannel = subscribeMitraOrdersRealtime(
-        (newOrd) => {
-          if (!newOrd?.id || getDeletedIdsSet('mitra_orders').has(newOrd.id)) return;
+          // One-time seamless bootstrap: if internal server store is empty but ERP has existing local orders, seed them once
+          if (remoteClean.length === 0 && localClean.length > 0 && !isDemoMode()) {
+            void pushBulkPortalOrdersToServer(localClean);
+          }
+
+          const localPending = localClean.filter((o) => pendingSyncSet.has(String(o.id).trim()));
+          if (localPending.length > 0 && !isDemoMode()) {
+            Promise.all(
+              localPending.map((ord) =>
+                savePortalOrderToServer(ord)
+                  .then((sRes) => {
+                    if (sRes.success) confirmCloudSync('mitra_orders', [ord.id]);
+                  })
+                  .catch(() => {})
+              )
+            );
+          }
+
+          const map = new Map<string, MitraOrder>();
+          localClean.forEach((o) => map.set(o.id, o));
+          remoteClean.forEach((o) => {
+            const prev = map.get(o.id);
+            if (!prev) {
+              map.set(o.id, o);
+            } else {
+              const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime();
+              const remTs = new Date(o.updatedAt || o.createdAt || 0).getTime();
+              if (remTs >= prevTs) map.set(o.id, o);
+            }
+          });
+          localPending.forEach((o) => map.set(o.id, o));
+          const authoritative = Array.from(map.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          setMitraOrders(authoritative);
+          persistMitraOrdersNow(authoritative);
+          markInitialCloudSyncCompleted('mitra_orders');
+        }
+      })();
+
+      if (disconnectPortalOrdersWs) {
+        disconnectPortalOrdersWs();
+      }
+      disconnectPortalOrdersWs = connectPortalSyncWebSocket({
+        onOrderUpdated: (incomingOrd) => {
+          if (!incomingOrd?.id || getDeletedIdsSet('mitra_orders').has(incomingOrd.id)) return;
           setMitraOrders((prev) => {
-            const exists = prev.find((o) => o.id === newOrd.id);
-            if (exists && getPendingSyncIdsSet('mitra_orders').has(newOrd.id)) {
+            const exists = prev.find((o) => o.id === incomingOrd.id);
+            if (exists && getPendingSyncIdsSet('mitra_orders').has(incomingOrd.id)) {
               const localTs = new Date(exists.updatedAt || exists.createdAt || 0).getTime();
-              const remoteTs = new Date(newOrd.updatedAt || newOrd.createdAt || 0).getTime();
+              const remoteTs = new Date(incomingOrd.updatedAt || incomingOrd.createdAt || 0).getTime();
               if (localTs >= remoteTs) return prev;
             }
             const next = exists
-              ? prev.map((o) => (o.id === newOrd.id ? newOrd : o))
-              : [newOrd, ...prev];
+              ? prev.map((o) => (o.id === incomingOrd.id ? incomingOrd : o))
+              : [incomingOrd, ...prev];
             persistMitraOrdersNow(next);
             return next;
           });
         },
-        (updatedOrd) => {
-          if (!updatedOrd?.id || getDeletedIdsSet('mitra_orders').has(updatedOrd.id)) return;
-          setMitraOrders((prev) => {
-            const exists = prev.find((o) => o.id === updatedOrd.id);
-            if (exists && getPendingSyncIdsSet('mitra_orders').has(updatedOrd.id)) {
-              const localTs = new Date(exists.updatedAt || exists.createdAt || 0).getTime();
-              const remoteTs = new Date(updatedOrd.updatedAt || updatedOrd.createdAt || 0).getTime();
-              if (localTs >= remoteTs) return prev;
-            }
-            const next = exists
-              ? prev.map((o) => (o.id === updatedOrd.id ? updatedOrd : o))
-              : [updatedOrd, ...prev];
-            persistMitraOrdersNow(next);
-            return next;
+        onOrdersSynced: () => {
+          fetchPortalOrdersFromServer().then((res) => {
+            if (!res.data || cancelledMitraOrderEffect) return;
+            const deletedSet = getDeletedIdsSet('mitra_orders');
+            const remoteClean = res.data.filter((o) => o.id && !deletedSet.has(String(o.id).trim()));
+            setMitraOrders((prev) => {
+              const map = new Map<string, MitraOrder>();
+              prev.forEach((o) => map.set(o.id, o));
+              remoteClean.forEach((o) => map.set(o.id, o));
+              const next = Array.from(map.values()).sort(
+                (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+              );
+              persistMitraOrdersNow(next);
+              return next;
+            });
           });
         },
-        (delId) => {
+        onOrderDeleted: (delId) => {
           const cleanId = String(delId || '').trim();
           if (!cleanId) return;
           recordRemoteDeletedId('mitra_orders', cleanId);
@@ -4805,8 +4677,65 @@ function LatishaMainApp() {
             persistMitraOrdersNow(next);
             return next;
           });
+        },
+        onMitraUpdated: (incomingMitra) => {
+          if (!incomingMitra?.id || getDeletedIdsSet('mitra').has(incomingMitra.id)) return;
+          setMitraList((prev) => {
+            const exists = prev.find((m) => m.id === incomingMitra.id);
+            const next = exists
+              ? prev.map((m) => (m.id === incomingMitra.id ? { ...m, ...incomingMitra } : m))
+              : [incomingMitra, ...prev];
+            persistMitraListNow(next);
+            return next;
+          });
+        },
+        onOnlineRegUpdated: (incomingReg) => {
+          if (!incomingReg?.id) return;
+          setOnlineRegistrations((prev) => {
+            const exists = prev.some(
+              (r) => r.id === incomingReg.id || r.bookingCode === incomingReg.bookingCode
+            );
+            return exists
+              ? prev.map((r) =>
+                  r.id === incomingReg.id || r.bookingCode === incomingReg.bookingCode
+                    ? incomingReg
+                    : r
+                )
+              : [incomingReg, ...prev];
+          });
+        },
+        onOnlineRegDeleted: (delId) => {
+          setOnlineRegistrations((prev) => prev.filter((r) => r.id !== delId));
+        },
+        onPatientRegistered: (incomingPatient) => {
+          if (!incomingPatient?.id) return;
+          setPatients((prev) => mergePatientLists([incomingPatient], prev));
+        },
+        onFacilityUpdated: () => {
+          fetchFacilityProfileFromServer().then((srvProfile) => {
+            if (!srvProfile || effectDisposed || isDemoMode()) return;
+            const applied = applyRemoteFacilityProfiles(srvProfile as any);
+            if (applied.rolePermissions) setRolePermissions(applied.rolePermissions);
+            if (applied.changed) syncAppStatesFromProfiles();
+          });
+        },
+        onPromoUpdated: () => {
+          fetchPortalPromosDiscountsFromServer().then((bridge) => {
+            if (!bridge || effectDisposed || isDemoMode()) return;
+            if (bridge.discounts.length > 0) setSalesDiscounts(bridge.discounts);
+            if (bridge.promos.length > 0) setPromoAds(bridge.promos);
+          });
+        },
+        onAttendanceUpdated: (incomingAtt) => {
+          if (!incomingAtt?.id) return;
+          setGlobalAttendanceRecords((prev) => {
+            const exists = prev.some((r) => r.id === incomingAtt.id);
+            return exists
+              ? prev.map((r) => (r.id === incomingAtt.id ? incomingAtt : r))
+              : [incomingAtt, ...prev];
+          });
         }
-      );
+      });
     };
 
     // 9. Initial Inbound Sync & Realtime: Pull Riwayat Skrining Resep & Antrean E-Resep dari Supabase
@@ -4930,142 +4859,40 @@ function LatishaMainApp() {
       );
     };
 
-    // 10b. Initial Inbound Sync & Realtime: Diskon & Promo Portal Mitra (tombstone-safe + replay pending deletes)
+    // 10b. Zero-Supabase First: Diskon & Promo Portal via Server Internal (live via /ws/portal-sync, 0% Realtime Supabase)
     const startPromoDiscountSync = () => {
       if (effectDisposed || isDemoMode()) return;
-      const skipInitialPromoFetch =
-        isBootDomainFresh('discounts_promos', 900_000) &&
-        hasCompletedInitialCloudSync('discounts_promos') &&
-        (salesDiscountsRef.current.length > 0 || promoAdsRef.current.length > 0) &&
-        getPendingDeleteIds('discounts_promos').length === 0 &&
-        getPendingSyncIdsSet('discounts_promos').size === 0;
-      if (!skipInitialPromoFetch) {
-        (async () => {
-      const pendingDelPromoIds = getPendingDeleteIds('discounts_promos');
-      if (pendingDelPromoIds.length > 0 && !isDemoMode()) {
-        for (const delId of pendingDelPromoIds) {
-          const delRes = await deletePromoOrDiscountFromSupabase(delId).catch(() => ({ success: false }));
-          if (cancelledPromoDiscountEffect || isDemoMode()) return;
-          if (delRes.success) confirmCloudDeletes('discounts_promos', [delId]);
-        }
-      }
-      const res = await fetchDiscountsPromosFromSupabase();
-      if (cancelledPromoDiscountEffect || isDemoMode()) return;
-      setPromoDiscountNeedsTableSetup(Boolean(res.needsTableSetup));
-      if (!res.error) {
+      (async () => {
         const deletedSet = getDeletedIdsSet('discounts_promos');
-        const pendingSyncSet = getPendingSyncIdsSet('discounts_promos');
-        const syncedOnceBefore = hasCompletedInitialCloudSync('discounts_promos');
-
-        const stubbornIds = [
-          ...res.discounts.filter((d) => d.id && deletedSet.has(d.id)).map((d) => d.id),
-          ...res.promos.filter((p) => p.id && deletedSet.has(p.id)).map((p) => p.id)
-        ];
-        if (stubbornIds.length > 0) {
-          Promise.all(
-            stubbornIds.map((sid) =>
-              deletePromoOrDiscountFromSupabase(sid)
-                .then((dRes) => {
-                  if (dRes.success) confirmCloudDeletes('discounts_promos', [sid]);
-                })
-                .catch(() => {})
-            )
-          );
+        const bridge = await fetchPortalPromosDiscountsFromServer();
+        if (cancelledPromoDiscountEffect || isDemoMode()) return;
+        if (bridge && (bridge.discounts.length > 0 || bridge.promos.length > 0)) {
+          setSalesDiscounts(bridge.discounts.filter((d) => d.id && !deletedSet.has(d.id)));
+          setPromoAds(bridge.promos.filter((p) => p.id && !deletedSet.has(p.id)));
+          markBootDomainSynced('discounts_promos');
+          return;
         }
-
-        const remoteDiscounts = res.discounts.filter((d) => d.id && !deletedSet.has(d.id));
-        const remotePromos = res.promos.filter((p) => p.id && !deletedSet.has(p.id));
-        const remoteDiscIds = new Set(remoteDiscounts.map((d) => d.id));
-        const remotePromoIds = new Set(remotePromos.map((p) => p.id));
-
-        const localDiscountsToUpload = salesDiscountsRef.current.filter(
-          (d) =>
-            d.id &&
-            !deletedSet.has(d.id) &&
-            (pendingSyncSet.has(d.id) || (!syncedOnceBefore && !remoteDiscIds.has(d.id)))
-        );
-        const localPromosToUpload = promoAdsRef.current.filter(
-          (p) =>
-            p.id &&
-            !deletedSet.has(p.id) &&
-            (pendingSyncSet.has(p.id) || (!syncedOnceBefore && !remotePromoIds.has(p.id)))
-        );
-
-        if (localDiscountsToUpload.length > 0 || localPromosToUpload.length > 0) {
-          seedDiscountsPromosToSupabase(localDiscountsToUpload, localPromosToUpload)
-            .then((seedRes) => {
-              if (seedRes.success) {
-                confirmCloudSync('discounts_promos', [
-                  ...localDiscountsToUpload.map((d) => d.id),
-                  ...localPromosToUpload.map((p) => p.id)
-                ]);
-              }
-            })
-            .catch(() => {});
+        // One-time fallback to Supabase only if server internal store is empty
+        const skipInitialPromoFetch =
+          isBootDomainFresh('discounts_promos', 900_000) &&
+          hasCompletedInitialCloudSync('discounts_promos') &&
+          (salesDiscountsRef.current.length > 0 || promoAdsRef.current.length > 0);
+        if (skipInitialPromoFetch) return;
+        const res = await fetchDiscountsPromosFromSupabase();
+        if (cancelledPromoDiscountEffect || isDemoMode()) return;
+        setPromoDiscountNeedsTableSetup(Boolean(res.needsTableSetup));
+        if (!res.error) {
+          const remoteDiscounts = res.discounts.filter((d) => d.id && !deletedSet.has(d.id));
+          const remotePromos = res.promos.filter((p) => p.id && !deletedSet.has(p.id));
+          if (remoteDiscounts.length > 0) setSalesDiscounts(remoteDiscounts);
+          if (remotePromos.length > 0) setPromoAds(remotePromos);
+          markInitialCloudSyncCompleted('discounts_promos');
+          markBootDomainSynced('discounts_promos');
         }
-
-        const discMap = new Map<string, SalesDiscount>();
-        remoteDiscounts.forEach((d) => discMap.set(d.id, d));
-        localDiscountsToUpload.forEach((d) => {
-          if (!discMap.has(d.id) || pendingSyncSet.has(d.id)) discMap.set(d.id, d);
-        });
-        const promoMap = new Map<string, PromoAd>();
-        remotePromos.forEach((p) => promoMap.set(p.id, p));
-        localPromosToUpload.forEach((p) => {
-          if (!promoMap.has(p.id) || pendingSyncSet.has(p.id)) promoMap.set(p.id, p);
-        });
-        setSalesDiscounts(Array.from(discMap.values()));
-        setPromoAds(Array.from(promoMap.values()));
-        markInitialCloudSyncCompleted('discounts_promos');
-        markBootDomainSynced('discounts_promos');
-      } else {
-        // Fallback ke bridge server lokal jika tabel Supabase belum dibuat
-        const deletedSet = getDeletedIdsSet('discounts_promos');
-        fetchDiscountsPromosFromServerBridge().then((bridge) => {
-          if (!bridge || cancelledPromoDiscountEffect || isDemoMode()) return;
-          if (bridge.discounts.length > 0 && salesDiscountsRef.current.length === 0) {
-            setSalesDiscounts(bridge.discounts.filter((d) => !deletedSet.has(d.id)));
-          }
-          if (bridge.promos.length > 0 && promoAdsRef.current.length === 0) {
-            setPromoAds(bridge.promos.filter((p) => !deletedSet.has(p.id)));
-          }
-        });
-      }
-        })();
-      }
-
-      promoDiscountChannel = subscribeDiscountsPromosRealtime(
-        (item) => {
-          const deletedSet = getDeletedIdsSet('discounts_promos');
-          if (item.kind === 'DISCOUNT' && item.discount) {
-            if (!item.discount.id || deletedSet.has(item.discount.id)) return;
-            setSalesDiscounts((prev) => {
-              const exists = prev.some((d) => d.id === item.discount!.id);
-              return exists
-                ? prev.map((d) => (d.id === item.discount!.id ? item.discount! : d))
-                : [item.discount!, ...prev];
-            });
-          } else if (item.kind === 'PROMO' && item.promo) {
-            if (!item.promo.id || deletedSet.has(item.promo.id)) return;
-            setPromoAds((prev) => {
-              const exists = prev.some((p) => p.id === item.promo!.id);
-              return exists
-                ? prev.map((p) => (p.id === item.promo!.id ? item.promo! : p))
-                : [item.promo!, ...prev];
-            });
-          }
-        },
-        (deletedId) => {
-          const cleanId = String(deletedId || '').trim();
-          if (!cleanId) return;
-          recordRemoteDeletedId('discounts_promos', cleanId);
-          setSalesDiscounts((prev) => prev.filter((d) => d.id !== cleanId));
-          setPromoAds((prev) => prev.filter((p) => p.id !== cleanId));
-        }
-      );
+      })();
     };
 
-    // 10c-fee. Initial Inbound Sync & Realtime: Pengaturan Tarif & Jasa Medis (pengaturan_tarif_jasa)
+    // 10c-fee. Initial Inbound Sync: Pengaturan Tarif & Jasa Medis (low-churn config, NO Supabase Realtime)
     const startFeeConfigSync = () => {
       if (effectDisposed || isDemoMode()) return;
       fetchFeeConfigFromSupabase().then((res) => {
@@ -5086,16 +4913,6 @@ function LatishaMainApp() {
               }
             })
             .catch(() => {});
-        }
-      });
-
-      feeConfigChannel = subscribeFeeConfigRealtime((remoteFeeConfig) => {
-        if (isDemoMode()) return;
-        setFeeConfig(remoteFeeConfig);
-        if (remoteFeeConfig.payrollConfig) {
-          try {
-            demoSetItem('latisha_payroll_overtime_config', JSON.stringify(remoteFeeConfig.payrollConfig));
-          } catch {}
         }
       });
     };
@@ -5433,90 +5250,9 @@ function LatishaMainApp() {
       }
         })();
       }
-
-      mitraChannel = subscribeMitraRealtime(
-        (newMitra) => {
-          if (!newMitra?.id || ['MTR-001', 'MTR-002', 'MTR-003'].includes(newMitra.id)) return;
-          if (getDeletedIdsSet('mitra').has(newMitra.id)) return;
-          if (newMitra.licenseFileUrl) {
-            cacheMitraLicenseFile(newMitra.id, {
-              dataUrl: newMitra.licenseFileUrl,
-              fileName: newMitra.licenseFileName || 'izin-fasilitas',
-              fileType: newMitra.licenseFileType || '',
-              uploadedAt: newMitra.licenseUploadedAt || new Date().toISOString()
-            });
-          }
-          setMitraList((prev) => {
-            const existing = prev.find((m) => m.id === newMitra.id);
-            const cached = getCachedMitraLicenseFile(newMitra.id);
-            const mergedMitra: Mitra = {
-              ...existing,
-              ...newMitra,
-              licenseFileUrl: newMitra.licenseFileUrl || existing?.licenseFileUrl || cached?.dataUrl,
-              licenseFileName: newMitra.licenseFileName || existing?.licenseFileName || cached?.fileName,
-              licenseFileType: newMitra.licenseFileType || existing?.licenseFileType || cached?.fileType,
-              licenseUploadedAt: newMitra.licenseUploadedAt || existing?.licenseUploadedAt || cached?.uploadedAt,
-              validationStatus: newMitra.validationStatus || existing?.validationStatus,
-              registrationSource: newMitra.registrationSource || existing?.registrationSource,
-              validatedAt: newMitra.validatedAt || existing?.validatedAt,
-              validatedBy: newMitra.validatedBy || existing?.validatedBy,
-              rejectionReason: newMitra.rejectionReason ?? existing?.rejectionReason
-            };
-            const next = existing
-              ? prev.map((m) => (m.id === newMitra.id ? mergedMitra : m))
-              : [mergedMitra, ...prev];
-            persistMitraListNow(next);
-            return next;
-          });
-        },
-        (updatedMitra) => {
-          if (!updatedMitra?.id || ['MTR-001', 'MTR-002', 'MTR-003'].includes(updatedMitra.id)) return;
-          if (getDeletedIdsSet('mitra').has(updatedMitra.id)) return;
-          if (updatedMitra.licenseFileUrl) {
-            cacheMitraLicenseFile(updatedMitra.id, {
-              dataUrl: updatedMitra.licenseFileUrl,
-              fileName: updatedMitra.licenseFileName || 'izin-fasilitas',
-              fileType: updatedMitra.licenseFileType || '',
-              uploadedAt: updatedMitra.licenseUploadedAt || new Date().toISOString()
-            });
-          }
-          setMitraList((prev) => {
-            const existing = prev.find((m) => m.id === updatedMitra.id);
-            const cached = getCachedMitraLicenseFile(updatedMitra.id);
-            const mergedMitra: Mitra = {
-              ...existing,
-              ...updatedMitra,
-              licenseFileUrl: updatedMitra.licenseFileUrl || existing?.licenseFileUrl || cached?.dataUrl,
-              licenseFileName: updatedMitra.licenseFileName || existing?.licenseFileName || cached?.fileName,
-              licenseFileType: updatedMitra.licenseFileType || existing?.licenseFileType || cached?.fileType,
-              licenseUploadedAt: updatedMitra.licenseUploadedAt || existing?.licenseUploadedAt || cached?.uploadedAt,
-              validationStatus: updatedMitra.validationStatus || existing?.validationStatus,
-              registrationSource: updatedMitra.registrationSource || existing?.registrationSource,
-              validatedAt: updatedMitra.validatedAt || existing?.validatedAt,
-              validatedBy: updatedMitra.validatedBy || existing?.validatedBy,
-              rejectionReason: updatedMitra.rejectionReason ?? existing?.rejectionReason
-            };
-            const next = existing
-              ? prev.map((m) => (m.id === updatedMitra.id ? mergedMitra : m))
-              : [mergedMitra, ...prev];
-            persistMitraListNow(next);
-            return next;
-          });
-        },
-        (deletedId) => {
-          const cleanId = String(deletedId || '').trim();
-          if (!cleanId) return;
-          recordRemoteDeletedId('mitra', cleanId);
-          setMitraList((prev) => {
-            const next = prev.filter((m) => m.id !== cleanId);
-            persistMitraListNow(next);
-            return next;
-          });
-        }
-      );
     };
 
-    // 7d. Sync Master Data Supplier & PBF (tombstone-safe + replay pending deletes)
+    // 7d. Sync Master Data Supplier & PBF (on-demand, NO persistent Supabase Realtime)
     const startSuppliersSync = () => {
       if (effectDisposed || isDemoMode()) return;
       (async () => {
@@ -5591,75 +5327,13 @@ function LatishaMainApp() {
         persistSuppliersNow(authoritative);
         markInitialCloudSyncCompleted('suppliers');
       }
-
-      if (!res.needsTableSetup && !cancelledSupplierEffect) {
-        supplierChannel = subscribeSuppliersRealtime(
-          (newSup) => {
-            if (isDemoMode() || isDemoSupplierId(newSup.id)) return;
-            if (getDeletedIdsSet('suppliers').has(newSup.id)) return;
-            setSuppliers((prev) => {
-              const next = prev.some((s) => s.id === newSup.id)
-                ? prev.map((s) => (s.id === newSup.id ? newSup : s))
-                : [newSup, ...prev];
-              persistSuppliersNow(next);
-              return next;
-            });
-          },
-          (updatedSup) => {
-            if (isDemoMode() || isDemoSupplierId(updatedSup.id)) return;
-            if (getDeletedIdsSet('suppliers').has(updatedSup.id)) return;
-            setSuppliers((prev) => {
-              const next = prev.map((s) => (s.id === updatedSup.id ? updatedSup : s));
-              persistSuppliersNow(next);
-              return next;
-            });
-          },
-          (delId) => {
-            if (isDemoMode()) return;
-            recordRemoteDeletedId('suppliers', delId);
-            setSuppliers((prev) => {
-              const next = prev.filter((s) => s.id !== delId);
-              persistSuppliersNow(next);
-              return next;
-            });
-          }
-        );
-      }
     })();
     };
 
-    // 10c. Initial Inbound Sync & Safe Realtime: Pull Multi-Cabang (cabang & transfer_stok_cabang, tombstone-safe)
+    // 10c. Initial Inbound Sync: Pull Multi-Cabang (15-min TTL cache, NO persistent Supabase Realtime)
     const startBranchesSync = () => {
       if (effectDisposed || isDemoMode()) return;
-      const attachBranchRealtime = () => {
-        if (cancelledBranchEffect || isDemoMode()) return;
-        branchChannel = subscribeBranchesRealtime(
-          (newBr) => {
-            if (isDemoMode() || isDemoBranchId(newBr.id)) return;
-            if (getDeletedIdsSet('branches').has(newBr.id)) return;
-            setBranches((prev) => {
-              const next = prev.some((b) => b.id === newBr.id)
-                ? prev.map((b) => (b.id === newBr.id ? newBr : b))
-                : [...prev, newBr];
-              return next;
-            });
-          },
-          (updatedBr) => {
-            if (isDemoMode() || isDemoBranchId(updatedBr.id)) return;
-            if (getDeletedIdsSet('branches').has(updatedBr.id)) return;
-            setBranches((prev) => prev.map((b) => (b.id === updatedBr.id ? updatedBr : b)));
-            setCurrentBranch((curr) => (curr.id === updatedBr.id ? updatedBr : curr));
-          },
-          (delId) => {
-            if (isDemoMode()) return;
-            recordRemoteDeletedId('branches', delId);
-            setBranches((prev) => {
-              const remaining = prev.filter((b) => b.id !== delId);
-              return remaining.length > 0 ? remaining : prev;
-            });
-          }
-        );
-      };
+      const attachBranchRealtime = () => {};
 
       const skipInitialBranchFetch =
         isBootDomainFresh('branches', 900_000) &&
@@ -5669,7 +5343,6 @@ function LatishaMainApp() {
         getPendingSyncIdsSet('branches').size === 0;
 
       if (skipInitialBranchFetch) {
-        attachBranchRealtime();
         return;
       }
 
@@ -6805,19 +6478,11 @@ function LatishaMainApp() {
       startStaffSync();
       startBranchesSync();
     } else if (isPortalView) {
-      // Mode Portal Pelanggan / Mitra: hanya muat profil fasilitas, cabang & jadwal (katalog/mitra/order/promo sudah dikelola mandiri oleh PublicMitraPortalView, dan cek pasien lama memakai lookup 1 baris by NIK agar tidak mengunduh ribuan baris pasien)
-      startFacilityProfileSync();
-      startBranchesSync();
-      startSchedulesSync();
-      if (showPublicPortal) {
-        scheduleWave(250, () => {
-          startOnlineRegSync();
-        });
-      }
+      // Mode Portal Publik (Orderan Mandiri Reguler/Mitra DAN Pendaftaran Pasien Online):
+      // 100% menggunakan server internal (/api/portal-store/* & /ws/portal-sync) — 0% Kuota Supabase!
     } else if (isFullAppView && isMobileMode) {
       // Mode Mobile Lapangan (Jalur Super Hemat Supabase khusus HP / PWA Mobile):
-      // Hanya unduh data ringan yang benar-benar dipakai di HP (profil/antrean, pegawai, cabang, obat via probe timestamp, jadwal, opname, absensi).
-      // Melewati unduhan tabel berat desktop (transaksi ribuan baris, pasien, RME, lab, pendaftaran_online, e-resep, pesanan_mitra, mitra, promo, icd10, faktur, akuntansi).
+      // Profil, absensi & jadwal via server internal (0% Supabase); hanya tarik obat, pegawai, cabang & opname sesuai kebutuhan.
       startFacilityProfileSync();
       startStaffSync();
       startBranchesSync();
@@ -6833,32 +6498,23 @@ function LatishaMainApp() {
           .catch(() => {});
       });
     } else if (isFullAppView) {
-      // Mode ERP Terautentikasi Desktop (Fase 3 Egress-Optimized Boot):
-      // Hanya unduh tabel inti operasional & dashboard pada saat boot/F5.
-      // 15 tabel historis/setup per-tab (kartu_stok, medical_records, cek_lab, laporan_morbiditas,
-      // faktur_pembelian, surat_pesanan, pemusnahan_obat, retur_pembelian, strategi_marketing,
-      // transfer_stok_cabang, log_fee_petugas, supplier, pengaturan_tarif_jasa, konsinyasi, akuntansi)
-      // akan dimuat otomatis on-demand saat petugas pertama kali membuka menu terkait via getDomainsForActiveTab().
+      // Mode ERP Terautentikasi Desktop (Fase 4 Ultra-Hemat Kuota Supabase):
+      // - Profil fasilitas, pendaftaran online, pesanan portal/mitra, promo/diskon & absensi = 100% Server Internal (0% Supabase)
+      // - Hanya tarik tabel operasional inti saat boot (obat via probe timestamp, pasien delta, resep aktif, pegawai TTL, cabang TTL, transaksi delta/45 hari)
+      // - Tabel berat (RME, Cek Lab, Stok Opname, Shift Kasir, Mitra, Jadwal, ICD-10, Kartu Stok, Faktur, Akuntansi, dll.)
+      //   dimuat otomatis on-demand saat petugas benar-benar membuka menu terkait via getDomainsForActiveTab().
       startFacilityProfileSync();
+      startOnlineRegSync();
+      startMitraOrdersSync();
       startStaffSync();
       startBranchesSync();
       startMedicinesSync();
-      startSchedulesSync();
       startPatientsSync();
-      startOnlineRegSync();
       startPrescriptionsSync();
-      startMitraOrdersSync();
 
       scheduleWave(400, () => {
-        startTransactionsSync();
-        startRmeSync();
-        startLabSync();
-        startCashierShiftsSync();
         startPromoDiscountSync();
-        startMitraSync();
-        startOpnameSync();
-        // icd10 dilindungi static TTL cache 7 hari (0 query jika sudah tersimpan lokal)
-        startIcdSync();
+        startTransactionsSync();
         void syncAllAttendanceWithSupabase()
           .then((attRes) => {
             if (attRes.records) setGlobalAttendanceRecords(attRes.records);
@@ -6899,14 +6555,15 @@ function LatishaMainApp() {
       cancelledMarketingEffect = true;
       cancelledPrescriptionEffect = true;
 
+      if (disconnectPortalOrdersWs) {
+        disconnectPortalOrdersWs();
+        disconnectPortalOrdersWs = null;
+      }
+
       const activeClient = getSupabaseClient();
       if (activeClient) {
         if (patientChannel) activeClient.removeChannel(patientChannel);
-        if (onlineRegChannel) activeClient.removeChannel(onlineRegChannel);
-        if (icdChannel) activeClient.removeChannel(icdChannel);
-        if (staffChannel) activeClient.removeChannel(staffChannel);
         if (rmeChannel) activeClient.removeChannel(rmeChannel);
-        if (morbidityChannel) activeClient.removeChannel(morbidityChannel);
         if (transactionChannel) activeClient.removeChannel(transactionChannel);
         if (stockCardChannel) activeClient.removeChannel(stockCardChannel);
         if (labChannel) activeClient.removeChannel(labChannel);
@@ -6915,16 +6572,11 @@ function LatishaMainApp() {
           activeClient.removeChannel(opnameChannelRef.current);
         }
         opnameChannelRef.current = null;
-        if (scheduleChannel) activeClient.removeChannel(scheduleChannel);
         if (medicineChannel) activeClient.removeChannel(medicineChannel);
         if (medicineChannelRef.current && medicineChannelRef.current !== medicineChannel) {
           activeClient.removeChannel(medicineChannelRef.current);
         }
         medicineChannelRef.current = null;
-        if (mitraChannel) activeClient.removeChannel(mitraChannel);
-        if (mitraOrderChannel) activeClient.removeChannel(mitraOrderChannel);
-        if (supplierChannel) activeClient.removeChannel(supplierChannel);
-        if (branchChannel) activeClient.removeChannel(branchChannel);
         if (branchTransferChannel) activeClient.removeChannel(branchTransferChannel);
         if (cashierShiftChannel) activeClient.removeChannel(cashierShiftChannel);
         if (purchaseInvoiceChannel) activeClient.removeChannel(purchaseInvoiceChannel);
@@ -6957,10 +6609,7 @@ function LatishaMainApp() {
           activeClient.removeChannel(marketingChannelRef.current);
         }
         marketingChannelRef.current = null;
-        if (facilityProfileChannel) activeClient.removeChannel(facilityProfileChannel);
         if (prescriptionChannel) activeClient.removeChannel(prescriptionChannel);
-        if (promoDiscountChannel) activeClient.removeChannel(promoDiscountChannel);
-        if (feeConfigChannel) activeClient.removeChannel(feeConfigChannel);
         if (feeLedgerChannel) activeClient.removeChannel(feeLedgerChannel);
       }
     };
@@ -7104,6 +6753,10 @@ function LatishaMainApp() {
   const allowedPermissions: string[] = useMemo(
     () => resolveStaffEffectivePermissions(currentStaff, activeRole, rolePermissions),
     [currentStaff, activeRole, rolePermissions]
+  );
+  const canVerifyStockOpname = useMemo(
+    () => isOwnerAdminRole(activeRole) || allowedPermissions.includes('inv-stok-opname-verifikasi'),
+    [activeRole, allowedPermissions]
   );
 
   // Sync activeRole, userName, and activeTab whenever staffList or rolePermissions are updated
@@ -7530,7 +7183,7 @@ function LatishaMainApp() {
     try {
       const [patRes, regRes, rxRes] = await Promise.all([
         fetchPatientsFromSupabase(),
-        fetchOnlineRegistrationsFromSupabase(),
+        fetchOnlineRegistrationsFromServer(),
         fetchPrescriptionsFromSupabase()
       ]);
       if (patRes.data) {
@@ -10815,11 +10468,11 @@ function LatishaMainApp() {
     if (!isDemoActive && !isDemoMode() && updatedIds.length > 0) {
       markIdsPendingSync('mitra_orders', updatedIds);
       updatedOrders.forEach((ord) => {
-        syncMitraOrderToSupabase(ord)
+        savePortalOrderToServer(ord)
           .then((res) => {
             if (res.success) confirmCloudSync('mitra_orders', [ord.id]);
           })
-          .catch((err) => console.warn('Supabase pending PO price sync error:', err));
+          .catch((err) => console.warn('Portal server pending PO price sync error:', err));
       });
     }
 
@@ -10868,21 +10521,19 @@ function LatishaMainApp() {
       return { success: true, syncedToCloud: true };
     }
 
-    const syncRes = await syncMitraOrderToSupabase(cleanOrder);
+    const syncRes = await savePortalOrderToServer(cleanOrder);
     if (syncRes.success) {
       confirmCloudSync('mitra_orders', [cleanOrder.id]);
       return {
         success: true,
-        syncedToCloud: true,
-        needsMigration: syncRes.needsMigration,
-        error: syncRes.needsMigration ? syncRes.error : undefined
+        syncedToCloud: true
       };
     }
 
     return {
       success: true,
       syncedToCloud: false,
-      error: syncRes.error || 'Tersimpan lokal & akan otomatis disinkronkan ke Supabase saat koneksi pulih.'
+      error: syncRes.error || 'Tersimpan lokal & akan otomatis disinkronkan ke server internal saat koneksi pulih.'
     };
   };
 
@@ -10911,11 +10562,11 @@ function LatishaMainApp() {
     });
 
     if (!isDemoActive && !isDemoMode()) {
-      syncMitraOrderToSupabase(updatedOrder)
+      savePortalOrderToServer(updatedOrder)
         .then((res) => {
           if (res.success) confirmCloudSync('mitra_orders', [orderId]);
         })
-        .catch((err) => console.warn('Supabase mitra order status sync error:', err));
+        .catch((err) => console.warn('Portal server mitra order status sync error:', err));
     }
     broadcastMitraOrderEvent({ type: 'ORDER_UPSERT', order: updatedOrder });
     addAuditLog(
@@ -10968,11 +10619,11 @@ function LatishaMainApp() {
     });
 
     if (!isDemoActive && !isDemoMode()) {
-      syncMitraOrderToSupabase(updatedOrder)
+      savePortalOrderToServer(updatedOrder)
         .then((res) => {
           if (res.success) confirmCloudSync('mitra_orders', [orderId]);
         })
-        .catch((err) => console.warn('Supabase mitra payment validation sync error:', err));
+        .catch((err) => console.warn('Portal server mitra payment validation sync error:', err));
     }
     broadcastMitraOrderEvent({ type: 'ORDER_UPSERT', order: updatedOrder });
     addAuditLog(
@@ -10994,11 +10645,11 @@ function LatishaMainApp() {
       return next;
     });
     if (!isDemoActive && !isDemoMode()) {
-      deleteMitraOrderFromSupabase(cleanId)
+      deletePortalOrderFromServer(cleanId)
         .then((res) => {
           if (res.success) confirmCloudDeletes('mitra_orders', [cleanId]);
         })
-        .catch((err) => console.warn('Supabase mitra order delete error:', err));
+        .catch((err) => console.warn('Portal server mitra order delete error:', err));
     } else {
       confirmCloudDeletes('mitra_orders', [cleanId]);
     }
@@ -11188,11 +10839,11 @@ function LatishaMainApp() {
       return next;
     });
     if (!isDemoActive && !isDemoMode()) {
-      syncMitraOrderToSupabase(completedOrder)
+      savePortalOrderToServer(completedOrder)
         .then((res) => {
           if (res.success) confirmCloudSync('mitra_orders', [order.id]);
         })
-        .catch((err) => console.warn('Supabase mitra order complete sync error:', err));
+        .catch((err) => console.warn('Portal server mitra order complete sync error:', err));
     }
     broadcastMitraOrderEvent({ type: 'ORDER_UPSERT', order: completedOrder });
 
@@ -13337,7 +12988,7 @@ function LatishaMainApp() {
     setOnlineRegistrations((prev) =>
       prev.map((r) => (r.id === reg.id ? updatedReg : r))
     );
-    syncOnlineRegistrationToSupabase(updatedReg).catch((err) => console.warn('Supabase reg status update error:', err));
+    saveOnlineRegistrationToServer(updatedReg).catch((err) => console.warn('Internal server reg status update error:', err));
 
     addAuditLog('Online Registration', `Verifikasi booking #${reg.bookingCode} untuk pasien ${reg.name} (RM: ${patient.id}) ke antrean ${nextNum}`);
     alert(`${regResult.message}\nNomor Antrean Poli Hari Ini: ${nextNum}`);
@@ -14596,16 +14247,16 @@ function LatishaMainApp() {
     const opnameItems: StockOpnameItemRecord[] = [];
     const baseMedicines = medicinesRef.current.length > 0 ? medicinesRef.current : medicines;
 
-    const isApjOwner = isOwnerAdminRole(activeRole);
     const nowIso = now.toISOString();
     const verifiedAtLabel = `${today} ${time} WIB`;
 
     // =========================================================================
-    // TAHAP 1 (MAKER-CHECKER): Jika diinput oleh petugas NON-APJ/Owner,
+    // TAHAP 1 (MAKER-CHECKER): Jika diinput oleh petugas yang BELUM memiliki
+    // hak akses Verifikasi Stok Opname (APJ/Owner atau pegawai dengan izin ON),
     // simpan sebagai ajuan 'PENDING_VERIFICATION' (TIDAK mengubah stok/HPP/laporan
-    // sampai diverifikasi & disetujui oleh APJ/Owner).
+    // sampai diverifikasi & disetujui).
     // =========================================================================
-    if (!isApjOwner) {
+    if (!canVerifyStockOpname) {
       // Guard anti-duplikat: abaikan item obat yang SUDAH memiliki ajuan PENDING_VERIFICATION aktif
       // agar tidak muncul pengajuan ganda untuk obat yang sama di antrean verifikasi APJ.
       const activePendingMedMap = buildPendingOpnameMedicineMap(opnameRecordsRef.current, {
@@ -15238,12 +14889,13 @@ function LatishaMainApp() {
     appliedCount?: number;
     error?: string;
   }> => {
-    if (!isOwnerAdminRole(activeRole)) {
+    if (!canVerifyStockOpname) {
       return {
         success: false,
-        error: 'Hanya akun APJ / Owner yang berwenang memverifikasi dan menyetujui stok opname.'
+        error: 'Akun Anda belum memiliki hak akses Verifikasi Stok Opname. Minta APJ / Owner mengaktifkan izin tersebut.'
       };
     }
+    const verifierRoleLabel = isOwnerAdminRole(activeRole) ? 'APJ/Owner' : 'Verifikator';
 
     const cleanId = String(recordId || '').trim();
     const targetRec = opnameRecordsRef.current.find((r) => String(r.id).trim() === cleanId);
@@ -15358,7 +15010,7 @@ function LatishaMainApp() {
                 : ''
             })`
           : '';
-      const reasonFinal = `${editedItem.reason || 'Terverifikasi APJ/Owner'}${syncTag} · Diverifikasi oleh ${userName}`;
+      const reasonFinal = `${editedItem.reason || `Terverifikasi ${verifierRoleLabel}`}${syncTag} · Diverifikasi oleh ${userName}`;
 
       finalApprovedItems.push({
         medicineId: editedItem.medicineId,
@@ -15527,7 +15179,7 @@ function LatishaMainApp() {
               inQty,
               outQty,
               balance: finalStockValue,
-              ket: `Stok Awal (Stok Opname Terverifikasi APJ/Owner) · ${reasonFinal} · ${batchSummaryNote}`,
+              ket: `Stok Awal (Stok Opname Terverifikasi ${verifierRoleLabel}) · ${reasonFinal} · ${batchSummaryNote}`,
               petugas: `${targetRec.petugas} (Verif: ${userName})`,
               branchId: targetRec.branchId || currentBranch.id,
               hpp: finalHpp,
@@ -15549,7 +15201,7 @@ function LatishaMainApp() {
             inQty: pureDiff > 0 ? pureDiff : 0,
             outQty: pureDiff < 0 ? Math.abs(pureDiff) : 0,
             balance: finalStockValue,
-            ket: `Penyesuaian Stok (Terverifikasi APJ/Owner) · ${reasonFinal} · ${batchSummaryNote} (Nominal Selisih HPP: ${nominalDiffHpp >= 0 ? '+' : '-'}Rp ${Math.abs(nominalDiffHpp).toLocaleString('id-ID')})`,
+            ket: `Penyesuaian Stok (Terverifikasi ${verifierRoleLabel}) · ${reasonFinal} · ${batchSummaryNote} (Nominal Selisih HPP: ${nominalDiffHpp >= 0 ? '+' : '-'}Rp ${Math.abs(nominalDiffHpp).toLocaleString('id-ID')})`,
             petugas: `${targetRec.petugas} (Verif: ${userName})`,
             branchId: targetRec.branchId || currentBranch.id,
             hpp: finalHpp,
@@ -15577,7 +15229,7 @@ function LatishaMainApp() {
         syncPendingMitraOrdersRef.current?.(
           changedPriceMeds,
           new Set(changedPriceMeds.map((m) => m.id)),
-          'Verifikasi Stok Opname APJ/Owner'
+          `Verifikasi Stok Opname ${verifierRoleLabel}`
         );
       }
 
@@ -15614,8 +15266,8 @@ function LatishaMainApp() {
     const netNominalDiff = totalSurplusNominal - totalDeficitNominal;
 
     const baseCleanNotes = options?.verificationNotes?.trim()
-      ? `${targetRec.notes || ''} · Catatan APJ/Owner: ${options.verificationNotes.trim()}`.trim()
-      : targetRec.notes || `Terverifikasi APJ/Owner (${opnameKindLabel})`;
+      ? `${targetRec.notes || ''} · Catatan ${verifierRoleLabel}: ${options.verificationNotes.trim()}`.trim()
+      : targetRec.notes || `Terverifikasi ${verifierRoleLabel} (${opnameKindLabel})`;
     const normalizedNotes = baseCleanNotes.replace(/\[Jenis:\s*[^\]]+\]/i, `[Jenis: ${opnameKindLabel}]`);
 
     const approvedRecord: StockOpnameRecord = {
@@ -15660,7 +15312,7 @@ function LatishaMainApp() {
     const hppUpdatedCount = finalApprovedItems.filter((i) => i.hppUpdated).length;
     addAuditLog(
       'Verifikasi Stok Opname',
-      `APJ/Owner (${userName}) menyetujui & menerapkan Stok Opname #${refNo} dari ${targetRec.petugas} [${opnameKindLabel}] (${finalApprovedItems.length} item${
+      `${verifierRoleLabel} (${userName}) menyetujui & menerapkan Stok Opname #${refNo} dari ${targetRec.petugas} [${opnameKindLabel}] (${finalApprovedItems.length} item${
         hppUpdatedCount > 0 ? `, ${hppUpdatedCount} HPP diperbarui` : ''
       }, Selisih Bersih: ${netNominalDiff >= 0 ? '+' : '-'}Rp ${Math.abs(netNominalDiff).toLocaleString('id-ID')})`
     );
@@ -15676,12 +15328,13 @@ function LatishaMainApp() {
     recordId: string,
     rejectionReason: string
   ): Promise<{ success: boolean; error?: string }> => {
-    if (!isOwnerAdminRole(activeRole)) {
+    if (!canVerifyStockOpname) {
       return {
         success: false,
-        error: 'Hanya akun APJ / Owner yang berwenang menolak ajuan stok opname.'
+        error: 'Akun Anda belum memiliki hak akses Verifikasi Stok Opname. Minta APJ / Owner mengaktifkan izin tersebut.'
       };
     }
+    const verifierRoleLabel = isOwnerAdminRole(activeRole) ? 'APJ/Owner' : 'Verifikator';
 
     const cleanId = String(recordId || '').trim();
     const cleanReason = String(rejectionReason || '').trim() || 'Perlu penghitungan ulang / pengecekan HPP oleh petugas';
@@ -15727,10 +15380,56 @@ function LatishaMainApp() {
 
     addAuditLog(
       'Verifikasi Stok Opname',
-      `APJ/Owner (${userName}) menolak ajuan Stok Opname #${targetRec.refNo} dari ${targetRec.petugas}. Alasan: ${cleanReason}`
+      `${verifierRoleLabel} (${userName}) menolak ajuan Stok Opname #${targetRec.refNo} dari ${targetRec.petugas}. Alasan: ${cleanReason}`
     );
 
     return { success: true };
+  };
+
+  const handleToggleStaffVerifyOpnamePermission = (staffId: string, enabled: boolean) => {
+    if (!isOwnerAdminRole(activeRole)) return;
+    const targetStaff = staffList.find((s) => s.id === staffId);
+    if (!targetStaff) return;
+    const targetRoles = getStaffActiveRoles(targetStaff, targetStaff.role);
+    if (targetRoles.some((r) => isOwnerAdminRole(r))) return;
+
+    const currentEffectivePerms = resolveStaffEffectivePermissions(
+      targetStaff,
+      targetStaff.role,
+      rolePermissions
+    );
+    const nextPermsSet = new Set(currentEffectivePerms);
+    if (enabled) {
+      nextPermsSet.add('inv-stok-opname-verifikasi');
+      nextPermsSet.add('inv-stok-opname');
+    } else {
+      nextPermsSet.delete('inv-stok-opname-verifikasi');
+    }
+
+    const updatedStaff: Staff = {
+      ...targetStaff,
+      permissions: Array.from(nextPermsSet)
+    };
+
+    setStaffList((prev) => {
+      const next = prev.map((s) => (s.id === staffId ? updatedStaff : s));
+      saveStaffListLocally(next, { broadcast: true });
+      return next;
+    });
+
+    if (!isDemoActive && !isDemoMode()) {
+      markIdsPendingSync('staff', [updatedStaff.id]);
+      syncStaffToSupabase(updatedStaff)
+        .then((res) => {
+          if (res.success) confirmCloudSync('staff', [updatedStaff.id]);
+        })
+        .catch((err) => console.warn('Supabase staff opname verification permission sync error:', err));
+    }
+
+    addAuditLog(
+      'Hak Akses Verifikasi Stok Opname',
+      `APJ/Owner (${userName}) mengatur hak akses Verifikasi Stok Opname untuk ${updatedStaff.name} (${updatedStaff.role}) menjadi ${enabled ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}.`
+    );
   };
 
   const handleDeleteOpnameRecord = async (
@@ -19092,6 +18791,143 @@ function LatishaMainApp() {
     shouldBlockNonApjNetworkSync
   ]);
 
+  // Zero-Supabase Portal Mirror: Sinkronkan katalog obat & daftar mitra ERP ke server internal agar Portal Order Mandiri 0% kuota Supabase
+  const lastPortalCatalogSigRef = useRef<string>('');
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      isDemoActive ||
+      showPublicPortal ||
+      showMitraPortal ||
+      showStaffRegistration ||
+      medicines.length === 0
+    ) {
+      return;
+    }
+    const sig = medicines
+      .map(
+        (m) =>
+          `${m.id}:${m.name}:${m.stock}:${m.sellPrice}:${m.sellPriceMitra}:${m.hpp}:${m.hnaBesar}:${m.rasioKonversi}:${m.category}:${m.statusResep || ''}`
+      )
+      .join('|');
+    if (sig === lastPortalCatalogSigRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastPortalCatalogSigRef.current = sig;
+      void pushPortalCatalogToServer(medicines);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isLoggedIn, isDemoActive, showPublicPortal, showMitraPortal, showStaffRegistration, medicines]);
+
+  const lastPortalMitraSigRef = useRef<string>('');
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      isDemoActive ||
+      showPublicPortal ||
+      showMitraPortal ||
+      showStaffRegistration
+    ) {
+      return;
+    }
+    const sig = mitraList
+      .map(
+        (m) =>
+          `${m.id}:${m.name}:${m.phone}:${m.licenseNo}:${m.validationStatus || ''}:${m.rejectionReason || ''}`
+      )
+      .join('|');
+    if (sig === lastPortalMitraSigRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastPortalMitraSigRef.current = sig;
+      void pushPortalMitraDirectoryToServer(mitraList);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [isLoggedIn, isDemoActive, showPublicPortal, showMitraPortal, showStaffRegistration, mitraList]);
+
+  // Zero-Supabase Portal Mirror: Sinkronkan jadwal praktik & indeks NIK pasien ke server internal agar Portal Pasien Online 0% Supabase
+  const lastPortalSchedulesSigRef = useRef<string>('');
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      isDemoActive ||
+      showPublicPortal ||
+      showMitraPortal ||
+      showStaffRegistration ||
+      schedules.length === 0
+    ) {
+      return;
+    }
+    const sig = schedules
+      .map((s) => `${s.id}:${s.day}:${s.scheduleDate || ''}:${s.staffName}:${s.startTime}-${s.endTime}:${s.status}`)
+      .join('|');
+    if (sig === lastPortalSchedulesSigRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastPortalSchedulesSigRef.current = sig;
+      void pushPortalSchedulesToServer(schedules);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isLoggedIn, isDemoActive, showPublicPortal, showMitraPortal, showStaffRegistration, schedules]);
+
+  const lastPortalPatientIndexSigRef = useRef<string>('');
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      isDemoActive ||
+      showPublicPortal ||
+      showMitraPortal ||
+      showStaffRegistration ||
+      patients.length === 0
+    ) {
+      return;
+    }
+    const sig = `${patients.length}:${patients[0]?.id || ''}:${patients[patients.length - 1]?.id || ''}`;
+    if (sig === lastPortalPatientIndexSigRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastPortalPatientIndexSigRef.current = sig;
+      void pushPortalPatientIndexToServer(patients);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [isLoggedIn, isDemoActive, showPublicPortal, showMitraPortal, showStaffRegistration, patients]);
+
+  // Idle Tab Auto-Pause untuk Supabase Realtime: putus koneksi WebSocket Supabase jika tab tidak aktif > 90 detik, sambungkan kembali otomatis saat dibuka
+  useEffect(() => {
+    if (typeof document === 'undefined' || !isLoggedIn || isDemoActive) return;
+    let pauseTimer: number | null = null;
+    let pausedByIdle = false;
+
+    const handleVisibility = () => {
+      const client = getSupabaseClient();
+      if (!client) return;
+      if (document.visibilityState === 'hidden') {
+        if (pauseTimer !== null) window.clearTimeout(pauseTimer);
+        pauseTimer = window.setTimeout(() => {
+          if (document.visibilityState === 'hidden') {
+            pausedByIdle = true;
+            try {
+              void client.realtime.disconnect();
+            } catch {}
+          }
+        }, 90_000);
+      } else {
+        if (pauseTimer !== null) {
+          window.clearTimeout(pauseTimer);
+          pauseTimer = null;
+        }
+        if (pausedByIdle) {
+          pausedByIdle = false;
+          try {
+            client.realtime.connect();
+          } catch {}
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (pauseTimer !== null) window.clearTimeout(pauseTimer);
+    };
+  }, [isLoggedIn, isDemoActive]);
+
   const attendanceGate = useMemo(
     () =>
       evaluateAttendanceAccessGate({
@@ -19530,16 +19366,10 @@ function LatishaMainApp() {
             'facilityProfiles',
             'staff',
             'medicines',
-            'schedules',
             'patientsFrontOffice',
             'transactions',
-            'rme',
-            'labRecords',
             'prescriptions',
-            'suppliersAndShifts',
             'promoDiscount',
-            'mitra',
-            'opnameRecords',
             'attendance'
           ];
       bootSeededDomains.forEach((d) => {
@@ -19551,11 +19381,11 @@ function LatishaMainApp() {
     const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
     runSilentDomainSync(domains, 300000);
     if (!isMobileMode && (activeTab === 'pos-kasir' || activeTab === 'rme-cek-lab' || activeTab === 'rme-dokter')) {
-      runSilentDomainSync(['labRecords', 'prescriptions', 'facilityProfiles', 'rme'], 60000);
+      runSilentDomainSync(['labRecords', 'prescriptions', 'rme'], 120000);
     }
   }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
 
-  // Egress-safe fallback sync for active operational tabs (3 menit; update instan sudah ditangani Supabase Realtime + delta-sync)
+  // Egress-safe fallback sync for active operational tabs (10 menit; profil fasilitas sudah real-time via server internal WS)
   useEffect(() => {
     if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isOperationalHoursLocked || isMobileMode) return;
     if (activeTab !== 'rme-dokter' && activeTab !== 'fo-antrean' && activeTab !== 'pos-resep' && activeTab !== 'pos-kasir') {
@@ -19565,11 +19395,11 @@ function LatishaMainApp() {
       if (document.visibilityState === 'hidden') return;
       if (shouldBlockNonApjNetworkSync()) return;
       if (activeTab === 'rme-dokter' || activeTab === 'fo-antrean') {
-        runSilentDomainSync(['facilityProfiles', 'labRecords'], 180000);
+        runSilentDomainSync(['labRecords'], 600000);
       } else if (activeTab === 'pos-kasir' || activeTab === 'pos-resep') {
-        runSilentDomainSync(['labRecords', 'prescriptions'], 180000);
+        runSilentDomainSync(['labRecords', 'prescriptions'], 600000);
       }
-    }, 180000);
+    }, 600000);
     return () => window.clearInterval(intervalId);
   }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, runSilentDomainSync, shouldBlockNonApjNetworkSync]);
 
@@ -21687,22 +21517,22 @@ function LatishaMainApp() {
                   onAddRegistration={(reg) => {
                     setOnlineRegistrations((prev) => [reg, ...prev]);
                     addAuditLog('Online Booking', `Pendaftaran online baru ${reg.name} (${reg.bookingCode})`);
-                    syncOnlineRegistrationToSupabase(reg).catch((err) => console.warn('Supabase reg add error:', err));
+                    saveOnlineRegistrationToServer(reg).catch((err) => console.warn('Internal server reg add error:', err));
                   }}
                   onUpdateStatus={(id, status) => {
                     setOnlineRegistrations((prev) => {
                       const updated = prev.map((r) => (r.id === id ? { ...r, status } : r));
                       const target = updated.find((r) => r.id === id);
                       if (target) {
-                        syncOnlineRegistrationToSupabase(target).catch((err) => console.warn('Supabase reg status update error:', err));
+                        saveOnlineRegistrationToServer(target).catch((err) => console.warn('Internal server reg status update error:', err));
                       }
                       return updated;
                     });
                     addAuditLog('Online Booking', `Status pendaftaran #${id} diperbarui menjadi ${status}`);
                   }}
                   onReloadFromSupabase={async () => {
-                    const res = await fetchOnlineRegistrationsFromSupabase();
-                    if (res.data && res.data.length > 0) {
+                    const res = await fetchOnlineRegistrationsFromServer();
+                    if (res.data) {
                       setOnlineRegistrations((prev) => {
                         const map = new Map<string, OnlineRegistration>();
                         prev.forEach((r) => map.set(r.id, r));
@@ -21711,7 +21541,7 @@ function LatishaMainApp() {
                       });
                       return { success: true, count: res.data.length };
                     }
-                    return { success: false, error: res.error || 'Tidak ada data pendaftaran online di Supabase' };
+                    return { success: false, error: res.error || 'Gagal memuat pendaftaran online dari server internal' };
                   }}
                   onAcceptToQueue={handleAcceptOnlineRegistrationToQueue}
                   doctors={effectiveDoctors}
@@ -21970,7 +21800,7 @@ function LatishaMainApp() {
                         if (!isDemoActive && !isDemoMode()) {
                           const pendingDeletes = getPendingDeleteIds('mitra_orders');
                           for (const delId of pendingDeletes) {
-                            const dRes = await deleteMitraOrderFromSupabase(delId).catch(() => ({
+                            const dRes = await deletePortalOrderFromServer(delId).catch(() => ({
                               success: false
                             }));
                             if (dRes.success) confirmCloudDeletes('mitra_orders', [delId]);
@@ -21982,7 +21812,7 @@ function LatishaMainApp() {
                           if (pendingLocalOrders.length > 0) {
                             await Promise.all(
                               pendingLocalOrders.map((ord) =>
-                                syncMitraOrderToSupabase(ord)
+                                savePortalOrderToServer(ord)
                                   .then((sRes) => {
                                     if (sRes.success) confirmCloudSync('mitra_orders', [ord.id]);
                                   })
@@ -21991,7 +21821,7 @@ function LatishaMainApp() {
                             );
                           }
                         }
-                        const res = await fetchMitraOrdersFromSupabase();
+                        const res = await fetchPortalOrdersFromServer();
                         if (res.data) {
                           const deletedSet = getDeletedIdsSet('mitra_orders');
                           const pendingSyncSet = getPendingSyncIdsSet('mitra_orders');
@@ -22001,7 +21831,7 @@ function LatishaMainApp() {
                           if (stubbornIds.length > 0 && !isDemoActive && !isDemoMode()) {
                             await Promise.all(
                               stubbornIds.map((sid) =>
-                                deleteMitraOrderFromSupabase(sid)
+                                deletePortalOrderFromServer(sid)
                                   .then((dRes) => {
                                     if (dRes.success) confirmCloudDeletes('mitra_orders', [sid]);
                                   })
@@ -22024,7 +21854,7 @@ function LatishaMainApp() {
                         }
                         return {
                           success: false,
-                          error: res.error || 'Gagal memuat pesanan mitra dari Supabase'
+                          error: res.error || 'Gagal memuat pesanan dari server internal'
                         };
                       }}
                     />
@@ -22246,6 +22076,9 @@ function LatishaMainApp() {
                   currentBranch={currentBranch}
                   userName={userName}
                   staffList={effectiveStaffList}
+                  canVerifyOpname={canVerifyStockOpname}
+                  rolePermissions={rolePermissions}
+                  onToggleStaffVerifyOpnamePermission={handleToggleStaffVerifyOpnamePermission}
                   onApplyStockOpname={handleApplyStockOpname}
                   onApprovePendingOpname={handleApprovePendingOpname}
                   onRejectPendingOpname={handleRejectPendingOpname}

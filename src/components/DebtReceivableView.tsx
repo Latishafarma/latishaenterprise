@@ -52,6 +52,10 @@ import {
 } from '../types';
 import { ConsignmentSettlementPayload } from './ConsignmentView';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
+import {
+  buildRegisteredPaymentMethodOptions,
+  getReceivablePaymentMethods
+} from '../utils/paymentMethodHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
 import { demoGetItem, demoSetItem, getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
@@ -145,16 +149,32 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 }) => {
   const { pharmacyProfile } = useFacilityProfiles();
   const pharmacyFullAddress = formatPharmacyAddress(pharmacyProfile);
+  const receivablePaymentOptions = useMemo(
+    () => buildRegisteredPaymentMethodOptions(getReceivablePaymentMethods(pharmacyProfile)),
+    [pharmacyProfile]
+  );
   // Navigation sub-tab
   const [activeTab, setActiveTab] = useState<'hutang' | 'piutang' | 'konsinyasi' | 'riwayat'>('hutang');
   const [consignmentSelectedIds, setConsignmentSelectedIds] = useState<string[]>([]);
   const [consignmentPayModalOpen, setConsignmentPayModalOpen] = useState(false);
   const [consignmentPayAmount, setConsignmentPayAmount] = useState(0);
-  const [consignmentPayMethod, setConsignmentPayMethod] = useState('Transfer Bank');
+  const [consignmentPayMethod, setConsignmentPayMethod] = useState<string>(
+    () => buildRegisteredPaymentMethodOptions(getReceivablePaymentMethods(pharmacyProfile))[0]?.value || ''
+  );
   const [consignmentPayRef, setConsignmentPayRef] = useState('');
   const [consignmentPayNotes, setConsignmentPayNotes] = useState('');
   const [consignmentPayDate, setConsignmentPayDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [consignmentFeedback, setConsignmentFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (receivablePaymentOptions.length === 0) {
+      if (consignmentPayMethod) setConsignmentPayMethod('');
+      return;
+    }
+    if (!receivablePaymentOptions.some((o) => o.value === consignmentPayMethod)) {
+      setConsignmentPayMethod(receivablePaymentOptions[0].value);
+    }
+  }, [receivablePaymentOptions, consignmentPayMethod]);
 
   const activeConsignmentLedger = useMemo(
     () => (consignmentSalesLedger || []).filter((l) => l.transactionStatus !== 'DIBATALKAN'),
@@ -871,7 +891,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [isBulkPayDebtModalOpen, setIsBulkPayDebtModalOpen] = useState(false);
   const [bulkDebtAmounts, setBulkDebtAmounts] = useState<Record<string, number>>({});
   const [bulkDebtForm, setBulkDebtForm] = useState({
-    paymentMethod: 'Transfer Bank (BCA 827-092-1122)',
+    paymentMethod: '',
     paymentDate: new Date().toISOString().split('T')[0],
     referenceNo: '',
     notes: ''
@@ -883,7 +903,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [isBulkPayReceivableModalOpen, setIsBulkPayReceivableModalOpen] = useState(false);
   const [bulkReceivableAmounts, setBulkReceivableAmounts] = useState<Record<string, number>>({});
   const [bulkReceivableForm, setBulkReceivableForm] = useState({
-    paymentMethod: 'Kas Apotek (Tunai)',
+    paymentMethod: '',
     paymentDate: new Date().toISOString().split('T')[0],
     referenceNo: '',
     notes: ''
@@ -1077,16 +1097,14 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     return Array.from(map.values());
   }, [DEFAULT_DEBT_TERMS, customDebtTerms, openingDebtForm.term]);
 
-  // Custom Metode Pembayaran Options for PBF Debt Payment (persisted locally)
+  // Metode Pembayaran Hutang PBF mengikuti daftar terdaftar di Menu Metode Pembayaran (tanpa daftar bawaan statis)
   const DEFAULT_DEBT_PAYMENT_METHODS = useMemo(
-    () => [
-      { value: 'Transfer Bank (BCA 827-092-1122)', label: 'Transfer BCA (827-092-1122)' },
-      { value: 'Transfer Bank (Mandiri)', label: 'Transfer Mandiri' },
-      { value: 'Transfer Bank (BRI)', label: 'Transfer BRI' },
-      { value: 'Kas Apotek (Tunai)', label: 'Kas Apotek (Tunai)' },
-      { value: 'Giro / Cek Tempo', label: 'Giro / Cek Tempo' }
-    ],
-    []
+    () =>
+      receivablePaymentOptions.map((opt) => ({
+        value: opt.value,
+        label: opt.optionLabel
+      })),
+    [receivablePaymentOptions]
   );
   const [customDebtPaymentMethods, setCustomDebtPaymentMethods] = useState<string[]>(() => {
     try {
@@ -1163,11 +1181,29 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   // Form State for Payment
   const [paymentForm, setPaymentForm] = useState({
     amount: 0,
-    paymentMethod: 'Kas Apotek (Tunai)',
+    paymentMethod: '',
     paymentDate: new Date().toISOString().split('T')[0],
     referenceNo: '',
     notes: ''
   });
+
+  useEffect(() => {
+    if (receivablePaymentOptions.length === 0) {
+      if (bulkReceivableForm.paymentMethod) {
+        setBulkReceivableForm((prev) => ({ ...prev, paymentMethod: '' }));
+      }
+      return;
+    }
+    if (
+      bulkReceivableForm.paymentMethod &&
+      !receivablePaymentOptions.some((o) => o.value === bulkReceivableForm.paymentMethod)
+    ) {
+      setBulkReceivableForm((prev) => ({
+        ...prev,
+        paymentMethod: receivablePaymentOptions[0].value
+      }));
+    }
+  }, [receivablePaymentOptions, bulkReceivableForm.paymentMethod]);
 
   const allDebtPaymentMethodOptions = useMemo(() => {
     const hiddenSet = new Set(hiddenDefaultDebtPaymentMethods.map((m) => m.trim().toLowerCase()));
@@ -1796,9 +1832,9 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     setIsAddingCustomPaymentMethod(false);
     setIsPaymentMethodDropdownOpen(false);
     const defaultChoice =
-      allDebtPaymentMethodOptions.find((m) => m.value === 'Transfer Bank (BCA 827-092-1122)')?.value ||
       allDebtPaymentMethodOptions[0]?.value ||
-      'Transfer Bank (BCA 827-092-1122)';
+      receivablePaymentOptions[0]?.value ||
+      '';
     setSelectedInvoiceForPay(inv);
     setPaymentForm({
       amount: inv.calculatedRemaining,
@@ -1879,7 +1915,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     setSelectedTrxForPay(trx);
     setPaymentForm({
       amount: trx.calculatedRemaining,
-      paymentMethod: 'Kas Apotek (Tunai)',
+      paymentMethod: receivablePaymentOptions[0]?.value || '',
       paymentDate: new Date().toISOString().split('T')[0],
       referenceNo: `KWT-${Date.now().toString().slice(-6)}`,
       notes: `Penerimaan pelunasan piutang transaksi #${trx.id} a/n ${trx.customerName}`
@@ -2040,6 +2076,16 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const handleProcessReceivablePayment = () => {
     if (!selectedTrxForPay) return;
     setPaymentError(null);
+
+    if (
+      !paymentForm.paymentMethod ||
+      !receivablePaymentOptions.some((o) => o.value === paymentForm.paymentMethod)
+    ) {
+      setPaymentError(
+        'Belum ada metode penerimaan aktif yang dipilih. Silakan daftarkan di menu Setup & Pengaturan -> Metode Pembayaran.'
+      );
+      return;
+    }
 
     const payAmount = Number(paymentForm.amount);
     if (payAmount <= 0) {
@@ -2489,9 +2535,9 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     });
     setBulkDebtAmounts(initialAmounts);
     const defaultChoice =
-      allDebtPaymentMethodOptions.find((m) => m.value === 'Transfer Bank (BCA 827-092-1122)')?.value ||
       allDebtPaymentMethodOptions[0]?.value ||
-      'Transfer Bank (BCA 827-092-1122)';
+      receivablePaymentOptions[0]?.value ||
+      '';
     const distinctPbfs = Array.from(new Set(selectedDebtItems.map((i) => i.pbfName)));
     setBulkDebtForm({
       paymentMethod: defaultChoice,
@@ -2705,7 +2751,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     setBulkReceivableAmounts(initialAmounts);
     const distinctParties = Array.from(new Set(selectedReceivableItems.map((t) => t.customerName)));
     setBulkReceivableForm({
-      paymentMethod: 'Kas Apotek (Tunai)',
+      paymentMethod: receivablePaymentOptions[0]?.value || '',
       paymentDate: new Date().toISOString().split('T')[0],
       referenceNo: `KWT-BULK-${Date.now().toString().slice(-6)}`,
       notes: `Pelunasan gabungan ${selectedReceivableItems.length} tagihan piutang (${
@@ -2721,6 +2767,16 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       return;
     }
     setBulkReceivableError(null);
+
+    if (
+      !bulkReceivableForm.paymentMethod ||
+      !receivablePaymentOptions.some((o) => o.value === bulkReceivableForm.paymentMethod)
+    ) {
+      setBulkReceivableError(
+        'Belum ada metode penerimaan aktif yang dipilih. Silakan daftarkan di menu Setup & Pengaturan -> Metode Pembayaran.'
+      );
+      return;
+    }
 
     const plan: Array<{
       trx: (typeof selectedReceivableItems)[number];
@@ -4850,10 +4906,15 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                         onChange={(e) => setConsignmentPayMethod(e.target.value)}
                         className="w-full p-2 border border-slate-200 rounded-xl font-bold bg-white"
                       >
-                        <option value="Transfer Bank">Transfer Bank</option>
-                        <option value="Tunai Kas Apotek">Tunai Kas Apotek</option>
-                        <option value="QRIS / E-Wallet">QRIS / E-Wallet</option>
-                        <option value="Giro / Cek">Giro / Cek</option>
+                        {receivablePaymentOptions.length === 0 ? (
+                          <option value="">-- Belum ada metode di Menu Metode Pembayaran --</option>
+                        ) : (
+                          receivablePaymentOptions.map((opt) => (
+                            <option key={opt.method.id} value={opt.value}>
+                              {opt.optionLabel}
+                            </option>
+                          ))
+                        )}
                       </select>
                     </div>
                   </div>
@@ -5390,11 +5451,21 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                     onChange={(e) => setPaymentForm({ ...paymentForm, paymentMethod: e.target.value })}
                     className="w-full p-2.5 border border-slate-300 rounded-xl font-semibold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
                   >
-                    <option value="Kas Apotek (Tunai)">Kas Apotek (Tunai)</option>
-                    <option value="Transfer Bank (BCA)">Transfer BCA</option>
-                    <option value="Transfer Bank (Mandiri)">Transfer Mandiri</option>
-                    <option value="QRIS / Digital">QRIS / Digital</option>
+                    {receivablePaymentOptions.length === 0 ? (
+                      <option value="">-- Belum ada metode di Menu Metode Pembayaran --</option>
+                    ) : (
+                      receivablePaymentOptions.map((opt) => (
+                        <option key={opt.method.id} value={opt.value}>
+                          {opt.optionLabel}
+                        </option>
+                      ))
+                    )}
                   </select>
+                  {receivablePaymentOptions.length === 0 && (
+                    <p className="text-[10px] font-semibold text-amber-700 mt-1">
+                      Daftarkan metode pembayaran terlebih dahulu di menu Setup &rarr; Metode Pembayaran.
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -6734,12 +6805,21 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                     }
                     className="w-full p-2.5 border border-slate-300 rounded-xl font-semibold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
                   >
-                    <option value="Kas Apotek (Tunai)">Kas Apotek (Tunai)</option>
-                    <option value="Transfer Bank (BCA)">Transfer BCA</option>
-                    <option value="Transfer Bank (Mandiri)">Transfer Mandiri</option>
-                    <option value="Transfer Bank (BRI)">Transfer BRI</option>
-                    <option value="QRIS / Digital">QRIS / Digital</option>
+                    {receivablePaymentOptions.length === 0 ? (
+                      <option value="">-- Belum ada metode di Menu Metode Pembayaran --</option>
+                    ) : (
+                      receivablePaymentOptions.map((opt) => (
+                        <option key={opt.method.id} value={opt.value}>
+                          {opt.optionLabel}
+                        </option>
+                      ))
+                    )}
                   </select>
+                  {receivablePaymentOptions.length === 0 && (
+                    <p className="text-[10px] font-semibold text-amber-700 mt-1">
+                      Daftarkan metode pembayaran terlebih dahulu di menu Setup &rarr; Metode Pembayaran.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Tanggal Penerimaan *</label>

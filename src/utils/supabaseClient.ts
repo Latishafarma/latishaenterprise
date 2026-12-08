@@ -3814,6 +3814,8 @@ export async function deleteRmeFromSupabase(
 export async function fetchRmeFromSupabase(options?: {
   forceRefresh?: boolean;
   forceFull?: boolean;
+  fetchAllHistory?: boolean;
+  sinceDays?: number;
   limit?: number;
 }): Promise<{
   data: RMERecord[] | null;
@@ -3972,13 +3974,23 @@ export async function fetchRmeFromSupabase(options?: {
   const records: RMERecord[] = [];
   const rawRows: Record<string, any>[] = [];
   const seenIds = new Set<string>();
+  const rmeColdWindowDays =
+    options?.forceFull || options?.fetchAllHistory
+      ? 0
+      : Math.max(0, Number(options?.sinceDays ?? 60));
+  const rmeCutoffIso =
+    rmeColdWindowDays > 0
+      ? new Date(Date.now() - rmeColdWindowDays * 24 * 60 * 60 * 1000).toISOString()
+      : null;
 
   try {
     while (records.length < maxLimit) {
       const fetchCount = Math.min(chunkSize, maxLimit - records.length);
-      const { data, error } = await client
-        .from(tableName)
-        .select('*')
+      let rmeQuery = client.from(tableName).select('*');
+      if (rmeCutoffIso) {
+        rmeQuery = rmeQuery.gte('created_at', rmeCutoffIso);
+      }
+      const { data, error } = await rmeQuery
         .order('created_at', { ascending: false })
         .range(offset, offset + fetchCount - 1);
 
@@ -10514,6 +10526,8 @@ export function supabaseRowToTransaction(row: Record<string, any>): Transaction 
 export async function fetchTransactionsFromSupabase(options?: {
   forceRefresh?: boolean;
   forceFull?: boolean;
+  fetchAllHistory?: boolean;
+  sinceDays?: number;
   timeoutMs?: number;
 }): Promise<{
   data: Transaction[] | null;
@@ -10596,6 +10610,14 @@ export async function fetchTransactionsFromSupabase(options?: {
   const allRows: Record<string, any>[] = [];
   let from = 0;
   let hasMore = true;
+  const txColdWindowDays =
+    options?.forceFull || options?.fetchAllHistory
+      ? 0
+      : Math.max(0, Number(options?.sinceDays ?? 45));
+  const txCutoffIso =
+    txColdWindowDays > 0
+      ? new Date(Date.now() - txColdWindowDays * 24 * 60 * 60 * 1000).toISOString()
+      : null;
 
   try {
     while (hasMore) {
@@ -10610,9 +10632,11 @@ export async function fetchTransactionsFromSupabase(options?: {
         }, timeoutMs);
       });
 
-      const queryPromise = client
-        .from(tableName)
-        .select('*')
+      let txQuery = client.from(tableName).select('*');
+      if (txCutoffIso) {
+        txQuery = txQuery.gte('created_at', txCutoffIso);
+      }
+      const queryPromise = txQuery
         .order('created_at', { ascending: false })
         .range(from, to);
 
@@ -11171,6 +11195,8 @@ export function supabaseRowToStockMutation(row: Record<string, any>): StockMutat
 export async function fetchStockMutationsFromSupabase(options?: {
   forceRefresh?: boolean;
   forceFull?: boolean;
+  fetchAllHistory?: boolean;
+  sinceDays?: number;
   timeoutMs?: number;
 }): Promise<{
   data: StockMutation[] | null;
@@ -11252,6 +11278,14 @@ export async function fetchStockMutationsFromSupabase(options?: {
   const allRows: Record<string, any>[] = [];
   let from = 0;
   let hasMore = true;
+  const stockColdWindowDays =
+    options?.forceFull || options?.fetchAllHistory
+      ? 0
+      : Math.max(0, Number(options?.sinceDays ?? 60));
+  const stockCutoffIso =
+    stockColdWindowDays > 0
+      ? new Date(Date.now() - stockColdWindowDays * 24 * 60 * 60 * 1000).toISOString()
+      : null;
 
   try {
     while (hasMore) {
@@ -11266,9 +11300,11 @@ export async function fetchStockMutationsFromSupabase(options?: {
         }, timeoutMs);
       });
 
-      const queryPromise = client
-        .from(tableName)
-        .select('*')
+      let stockQuery = client.from(tableName).select('*');
+      if (stockCutoffIso) {
+        stockQuery = stockQuery.gte('created_at', stockCutoffIso);
+      }
+      const queryPromise = stockQuery
         .order('created_at', { ascending: false })
         .range(from, to);
 

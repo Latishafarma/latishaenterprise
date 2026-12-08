@@ -227,7 +227,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       invoicePaymentOptions[0]
     );
   }, [invoicePaymentOptions]);
-  const preferredInvoicePaymentValue = preferredInvoiceOption?.value || 'Transfer Bank';
+  const preferredInvoicePaymentValue = preferredInvoiceOption?.value || '';
   const preferredInvoiceTerm = useMemo(
     () => resolvePaymentMethodTerm(preferredInvoiceOption?.method, preferredInvoicePaymentValue),
     [preferredInvoiceOption, preferredInvoicePaymentValue]
@@ -706,7 +706,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   });
 
   useEffect(() => {
-    if (invoicePaymentOptions.length === 0) return;
+    if (invoicePaymentOptions.length === 0) {
+      if (invoiceForm.paymentMethod) {
+        setInvoiceForm((prev) => ({ ...prev, paymentMethod: '' }));
+      }
+      return;
+    }
     const exists = invoicePaymentOptions.some((o) => o.value === invoiceForm.paymentMethod);
     if (!exists) {
       setInvoiceForm((prev) => ({
@@ -1433,6 +1438,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     const matchedInvoicePaymentOpt = invoicePaymentOptions.find(
       (o) => o.value === resolvedPaymentMethod
     );
+    if (!resolvedPaymentMethod || !matchedInvoicePaymentOpt) {
+      setInvoiceErrorMsg(
+        'Belum ada metode pembayaran aktif untuk Faktur Penjualan. Daftarkan terlebih dahulu di menu Setup & Pengaturan -> Metode Pembayaran.'
+      );
+      return;
+    }
     const isTempoInvoice =
       parsePaymentTermDays(invoiceForm.term) > 0 ||
       isTempoPaymentMethodConfig(matchedInvoicePaymentOpt?.method, resolvedPaymentMethod);
@@ -2714,20 +2725,29 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     }}
                     className="w-full p-2 border rounded-lg font-bold bg-white focus:ring-1 focus:ring-indigo-500"
                   >
-                    {invoicePaymentOptions.map((opt) => {
-                      const optTerm = resolvePaymentMethodTerm(opt.method, opt.value);
-                      return (
-                        <option key={opt.method.id} value={opt.value}>
-                          {opt.value}
-                          {opt.method.subLabel &&
-                          opt.method.subLabel.toLowerCase() !== opt.value.toLowerCase()
-                            ? ` (${opt.method.subLabel})`
-                            : ''}
-                          {optTerm.days > 0 ? ` · ${optTerm.termLabel}` : ''}
-                        </option>
-                      );
-                    })}
+                    {invoicePaymentOptions.length === 0 ? (
+                      <option value="">-- Belum ada metode di Menu Metode Pembayaran --</option>
+                    ) : (
+                      invoicePaymentOptions.map((opt) => {
+                        const optTerm = resolvePaymentMethodTerm(opt.method, opt.value);
+                        return (
+                          <option key={opt.method.id} value={opt.value}>
+                            {opt.value}
+                            {opt.method.subLabel &&
+                            opt.method.subLabel.toLowerCase() !== opt.value.toLowerCase()
+                              ? ` (${opt.method.subLabel})`
+                              : ''}
+                            {optTerm.days > 0 ? ` · ${optTerm.termLabel}` : ''}
+                          </option>
+                        );
+                      })
+                    )}
                   </select>
+                  {invoicePaymentOptions.length === 0 && (
+                    <p className="text-[10px] font-semibold text-amber-700 mt-1">
+                      Tambahkan/aktifkan metode pembayaran Faktur Penjualan di menu Setup &rarr; Metode Pembayaran.
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center pt-5">

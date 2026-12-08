@@ -28,11 +28,11 @@ import {
 } from '../utils/facilityProfileHelper';
 import { fetchFacilityProfilesFromSupabase } from '../utils/supabaseClient';
 import {
-  DEFAULT_PAYMENT_METHODS,
   PAYMENT_METHOD_CATEGORY_META,
   PAYMENT_TERM_PRESETS,
   formatPaymentTermLabel,
   getSavedPaymentMethods,
+  isLegacyBuiltinPaymentMethod,
   persistPaymentMethodsToSystem,
   resolvePaymentMethodTerm
 } from '../utils/paymentMethodHelper';
@@ -88,7 +88,12 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingMethod, setEditingMethod] = useState<PaymentMethodConfig | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PaymentMethodConfig | null>(null);
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [showCleanBuiltinConfirm, setShowCleanBuiltinConfirm] = useState(false);
+
+  const legacyBuiltinMethods = useMemo(
+    () => paymentMethods.filter((m) => isLegacyBuiltinPaymentMethod(m)),
+    [paymentMethods]
+  );
 
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -280,7 +285,7 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
         'success',
         `Metode pembayaran "${nextItem.name}" berhasil ${
           editingMethod ? 'diperbarui' : 'ditambahkan'
-        } dan langsung aktif di POS Kasir & Faktur Penjualan.${
+        } dan langsung aktif di POS Kasir, Faktur Penjualan, Pesanan Penjualan & Penerimaan Piutang.${
           res.syncedCloud ? ' Tersinkronisasi ke Cloud.' : ''
         }`
       );
@@ -292,14 +297,6 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
   const handleConfirmDelete = async () => {
     if (!deleteTarget || isSaving) return;
     const remaining = paymentMethods.filter((m) => m.id !== deleteTarget.id);
-    if (remaining.filter((m) => m.isActive).length === 0) {
-      showToast(
-        'error',
-        'Tidak dapat menghapus semua metode aktif. Minimal harus ada 1 metode pembayaran aktif untuk transaksi POS Kasir / Faktur.'
-      );
-      setDeleteTarget(null);
-      return;
-    }
 
     setIsSaving(true);
     try {
@@ -329,20 +326,7 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
       [field]: !method[field]
     };
 
-    if (field === 'availableInPos' && !updated.availableInPos && !updated.availableInInvoice) {
-      showToast('error', 'Minimal aktifkan POS Kasir atau Faktur Penjualan pada metode ini.');
-      return;
-    }
-
     const nextList = paymentMethods.map((m) => (m.id === method.id ? updated : m));
-    if (nextList.filter((m) => m.isActive && m.availableInPos).length === 0) {
-      showToast('error', 'Minimal harus ada 1 metode pembayaran aktif untuk POS Kasir.');
-      return;
-    }
-    if (nextList.filter((m) => m.isActive && m.availableInInvoice).length === 0) {
-      showToast('error', 'Minimal harus ada 1 metode pembayaran aktif untuk Faktur Penjualan.');
-      return;
-    }
 
     await persistPaymentMethodsToSystem(nextList, { isDemoSandbox });
     onAuditLog?.(
@@ -360,19 +344,20 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
     await persistPaymentMethodsToSystem(copy, { isDemoSandbox });
   };
 
-  const handleResetDefaults = async () => {
+  const handleCleanLegacyBuiltins = async () => {
     setIsSaving(true);
     try {
-      const defaultsCopy = DEFAULT_PAYMENT_METHODS.map((d) => ({ ...d }));
-      const res = await persistPaymentMethodsToSystem(defaultsCopy, { isDemoSandbox });
-      setShowResetConfirm(false);
+      const cleaned = paymentMethods.filter((m) => !isLegacyBuiltinPaymentMethod(m));
+      const removedCount = paymentMethods.length - cleaned.length;
+      const res = await persistPaymentMethodsToSystem(cleaned, { isDemoSandbox });
+      setShowCleanBuiltinConfirm(false);
       onAuditLog?.(
         'Setup Metode Pembayaran',
-        'Reset daftar metode pembayaran ke konfigurasi default apotek'
+        `Membersihkan ${removedCount} metode pembayaran bawaan sistem`
       );
       showToast(
         'success',
-        `Daftar metode pembayaran berhasil dikembalikan ke pengaturan default.${
+        `${removedCount} metode pembayaran bawaan berhasil dibersihkan.${
           res.syncedCloud ? ' Tersinkronisasi ke Cloud.' : ''
         }`
       );
@@ -413,8 +398,9 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
               Setup Metode Pembayaran
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Kelola metode pembayaran yang otomatis terintegrasi ke form <strong>POS Kasir</strong> dan{' '}
-              <strong>Faktur Penjualan</strong> tanpa perlu muat ulang browser.
+              Hanya metode pembayaran terdaftar di sini yang akan muncul pada <strong>POS Kasir</strong>,{' '}
+              <strong>Faktur Penjualan</strong>, <strong>Pesanan Penjualan</strong>, dan{' '}
+              <strong>Penerimaan Piutang</strong>.
             </p>
           </div>
         </div>
@@ -429,14 +415,16 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setShowResetConfirm(true)}
-            className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Default</span>
-          </button>
+          {legacyBuiltinMethods.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowCleanBuiltinConfirm(true)}
+              className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Bersihkan Bawaan ({legacyBuiltinMethods.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleOpenAdd}
@@ -573,9 +561,13 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
                 <tr>
                   <td colSpan={9} className="p-10 text-center text-slate-400">
                     <Wallet className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    <p className="font-bold text-slate-600">Tidak ada metode pembayaran yang sesuai filter.</p>
+                    <p className="font-bold text-slate-600">
+                      {paymentMethods.length === 0
+                        ? 'Belum ada metode pembayaran yang terdaftar.'
+                        : 'Tidak ada metode pembayaran yang sesuai filter.'}
+                    </p>
                     <p className="text-[11px] mt-0.5">
-                      Klik &ldquo;Tambah Metode&rdquo; untuk menambahkan metode pembayaran baru.
+                      Klik &ldquo;Tambah Metode&rdquo; untuk mendaftarkan metode pembayaran yang digunakan pada POS Kasir, Faktur Penjualan, Pesanan Penjualan &amp; Penerimaan Piutang.
                     </p>
                   </td>
                 </tr>
@@ -1106,26 +1098,25 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
         </div>
       )}
 
-      {/* Reset Default Confirmation Modal */}
-      {showResetConfirm && (
+      {/* Clean Legacy Built-in Methods Confirmation Modal */}
+      {showCleanBuiltinConfirm && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 p-5 space-y-4">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                <RotateCcw className="w-5 h-5" />
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
               </div>
               <div>
-                <h4 className="text-sm font-black text-slate-900">Reset ke Metode Default?</h4>
+                <h4 className="text-sm font-black text-slate-900">Bersihkan Metode Bawaan?</h4>
                 <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Daftar metode pembayaran akan dikembalikan ke 5 metode bawaan (Tunai, Transfer Bank,
-                  Kredit / Debit, Digital QRIS, dan Tempo / Piutang). Metode tambahan kustom akan digantikan.
+                  Sebanyak <strong>{legacyBuiltinMethods.length} metode bawaan sistem</strong> akan dihapus dari daftar (metode kustom yang Anda buat tetap aman). Riwayat transaksi lama tidak akan terpengaruh.
                 </p>
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setShowResetConfirm(false)}
+                onClick={() => setShowCleanBuiltinConfirm(false)}
                 className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
               >
                 Batal
@@ -1133,10 +1124,10 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
               <button
                 type="button"
                 disabled={isSaving}
-                onClick={handleResetDefaults}
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-black cursor-pointer"
+                onClick={handleCleanLegacyBuiltins}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-black cursor-pointer"
               >
-                {isSaving ? 'Mereset...' : 'Ya, Reset Default'}
+                {isSaving ? 'Membersihkan...' : 'Ya, Bersihkan Bawaan'}
               </button>
             </div>
           </div>

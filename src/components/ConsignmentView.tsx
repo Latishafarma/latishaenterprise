@@ -44,6 +44,11 @@ import {
   isConsignmentMedicine
 } from '../types';
 import { getNormalizedBatches } from '../utils/batchHelper';
+import { useFacilityProfiles } from '../utils/facilityProfileHelper';
+import {
+  buildRegisteredPaymentMethodOptions,
+  getReceivablePaymentMethods
+} from '../utils/paymentMethodHelper';
 import {
   CONSIGNMENT_SUPABASE_SQL,
   computeConsignmentReconciliation,
@@ -564,13 +569,31 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
   const [ledgerFilterStatus, setLedgerFilterStatus] = useState<'UNPAID' | 'ALL' | 'LUNAS'>('UNPAID');
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [selectedLedgerIds, setSelectedLedgerIds] = useState<string[]>([]);
+  const { pharmacyProfile } = useFacilityProfiles();
+  const settlementPaymentOptions = useMemo(
+    () => buildRegisteredPaymentMethodOptions(getReceivablePaymentMethods(pharmacyProfile)),
+    [pharmacyProfile]
+  );
+
   const [isSettleModalOpen, setIsSettleModalOpen] = useState(false);
   const [settleAmount, setSettleAmount] = useState(0);
   const [settleDate, setSettleDate] = useState(() => getTodayIso());
-  const [settleMethod, setSettleMethod] = useState('Transfer Bank');
+  const [settleMethod, setSettleMethod] = useState<string>(
+    () => buildRegisteredPaymentMethodOptions(getReceivablePaymentMethods(pharmacyProfile))[0]?.value || ''
+  );
   const [settleRefNo, setSettleRefNo] = useState('');
   const [settleNotes, setSettleNotes] = useState('');
   const [isSubmittingSettle, setIsSubmittingSettle] = useState(false);
+
+  useEffect(() => {
+    if (settlementPaymentOptions.length === 0) {
+      if (settleMethod) setSettleMethod('');
+      return;
+    }
+    if (!settlementPaymentOptions.some((o) => o.value === settleMethod)) {
+      setSettleMethod(settlementPaymentOptions[0].value);
+    }
+  }, [settlementPaymentOptions, settleMethod]);
 
   const uniqueLedgerParties = useMemo(() => {
     const set = new Set<string>();
@@ -641,7 +664,7 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
     }
     setSettleAmount(selectedLedgerRemainingSum);
     setSettleDate(getTodayIso());
-    setSettleMethod('Transfer Bank');
+    setSettleMethod(settlementPaymentOptions[0]?.value || '');
     setSettleRefNo('');
     setSettleNotes('');
     setIsSettleModalOpen(true);
@@ -650,6 +673,13 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
   const handleConfirmSettlement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingSettle || selectedLedgerEntries.length === 0) return;
+    if (!settleMethod || !settlementPaymentOptions.some((o) => o.value === settleMethod)) {
+      showBanner(
+        'error',
+        'Belum ada metode pembayaran aktif yang dipilih. Silakan daftarkan di menu Setup & Pengaturan -> Metode Pembayaran.'
+      );
+      return;
+    }
     const payVal = Math.max(0, Math.round(Number(settleAmount) || 0));
     if (payVal <= 0) {
       showBanner('error', 'Nominal pelunasan harus lebih dari Rp 0.');
@@ -3179,10 +3209,15 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
                     onChange={(e) => setSettleMethod(e.target.value)}
                     className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
                   >
-                    <option value="Transfer Bank">Transfer Bank</option>
-                    <option value="Tunai Kas Apotek">Tunai Kas Apotek</option>
-                    <option value="QRIS / E-Wallet">QRIS / E-Wallet</option>
-                    <option value="Giro / Cek">Giro / Cek</option>
+                    {settlementPaymentOptions.length === 0 ? (
+                      <option value="">-- Belum ada metode di Menu Metode Pembayaran --</option>
+                    ) : (
+                      settlementPaymentOptions.map((opt) => (
+                        <option key={opt.method.id} value={opt.value}>
+                          {opt.optionLabel}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
               </div>

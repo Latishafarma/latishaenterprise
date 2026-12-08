@@ -882,13 +882,16 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [selectedPaymentMethodId, setSelectedPaymentMethodId] = useState<string>(
-    () => getPosPaymentMethods(pharmacyProfile)[0]?.id || 'PM-TUNAI'
+    () => getPosPaymentMethods(pharmacyProfile)[0]?.id || ''
   );
   const [paymentMethod, setPaymentMethod] = useState(
-    () => getPosPaymentMethods(pharmacyProfile)[0]?.name || 'Tunai'
+    () => getPosPaymentMethods(pharmacyProfile)[0]?.name || ''
   );
   const [subMethod, setSubMethod] = useState(
-    () => getPosPaymentMethods(pharmacyProfile)[0]?.subLabel || 'Tunai (Cash)'
+    () => {
+      const first = getPosPaymentMethods(pharmacyProfile)[0];
+      return first ? first.subLabel || first.name : '';
+    }
   );
   const [payAmount, setPayAmount] = useState(0);
   const [posTermDays, setPosTermDays] = useState<number>(() =>
@@ -914,7 +917,12 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   }, [posPaymentMethods, selectedPaymentMethodId, paymentMethod]);
 
   useEffect(() => {
-    if (posPaymentMethods.length === 0) return;
+    if (posPaymentMethods.length === 0) {
+      if (selectedPaymentMethodId) setSelectedPaymentMethodId('');
+      if (paymentMethod) setPaymentMethod('');
+      if (subMethod) setSubMethod('');
+      return;
+    }
     const matched = posPaymentMethods.find((m) => m.id === selectedPaymentMethodId);
     if (!matched) {
       const first = posPaymentMethods[0];
@@ -2438,6 +2446,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         `Transaksi POS diblokir! Produk dengan stok 0/minus atau tidak mencukupi: ${detail}. Aktifkan izin di Pengaturan Sistem & Profil Fasilitas jika diperlukan.`
       );
       setShowPaymentModal(false);
+      return;
+    }
+
+    if (posPaymentMethods.length === 0 || !selectedPaymentMethodConfig) {
+      setCheckoutValidationError(
+        'Belum ada metode pembayaran aktif untuk POS Kasir. Silakan daftarkan di menu Setup & Pengaturan -> Metode Pembayaran.'
+      );
       return;
     }
 
@@ -4458,6 +4473,11 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             <div className="p-6 space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1.5">Metode Pembayaran</label>
+                {posPaymentMethods.length === 0 ? (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                    Belum ada metode pembayaran yang aktif untuk POS Kasir. Silakan tambahkan atau aktifkan terlebih dahulu di menu <strong>Setup &amp; Pengaturan &rarr; Metode Pembayaran</strong>.
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
                   {posPaymentMethods.map((m) => {
                     const isSelected = selectedPaymentMethodConfig?.id === m.id;
@@ -4536,6 +4556,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                     );
                   })}
                 </div>
+                )}
 
                 {selectedPaymentMethodConfig &&
                   (selectedPaymentMethodConfig.bankName ||
@@ -4733,8 +4754,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={!selectedPaymentMethodConfig}
                   onClick={handleSaveTransaction}
-                  className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black shadow-lg uppercase tracking-wider"
+                  className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl font-black shadow-lg uppercase tracking-wider"
                 >
                   Selesaikan & Cetak Struk
                 </button>

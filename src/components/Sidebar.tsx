@@ -82,6 +82,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     if (isAdmin) return true;
     if (!allowedPermissions) return true;
     if (allowedPermissions.includes(permId)) return true;
+    if (permId === 'inv-stok-opname') {
+      return allowedPermissions.includes('inv-stok-opname-verifikasi');
+    }
     if (permId === 'keuangan-pencatatan') {
       return (
         allowedPermissions.includes('keuangan-pencatatan-biaya') ||

@@ -30,6 +30,11 @@ import {
   getMitraBoxPrice,
   getOrderItemUnitPriceFromMaster
 } from '../utils/batchHelper';
+import { useFacilityProfiles } from '../utils/facilityProfileHelper';
+import {
+  buildRegisteredPaymentMethodOptions,
+  getSalesOrderPaymentMethods
+} from '../utils/paymentMethodHelper';
 
 interface ManualCustomerPOModalProps {
   isOpen: boolean;
@@ -90,9 +95,21 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
   const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
   const deferredCustomerQuery = useDeferredValue(customerName);
 
+  const { pharmacyProfile } = useFacilityProfiles();
+  const salesOrderPaymentOptions = useMemo(
+    () =>
+      buildRegisteredPaymentMethodOptions(getSalesOrderPaymentMethods(pharmacyProfile), {
+        includeTermSuffix: true
+      }),
+    [pharmacyProfile]
+  );
+
   // Order metadata
   const [status, setStatus] = useState<MitraOrderStatus>('Dikonfirmasi');
-  const [paymentMethod, setPaymentMethod] = useState('Transfer Bank');
+  const [paymentMethod, setPaymentMethod] = useState<string>(
+    () =>
+      buildRegisteredPaymentMethodOptions(getSalesOrderPaymentMethods(pharmacyProfile))[0]?.value || ''
+  );
   const [paymentStatus, setPaymentStatus] = useState<MitraPaymentStatus>('Menunggu Pembayaran');
   const [discountType, setDiscountType] = useState<'RP' | 'PERCENT'>('RP');
   const [discountAmount, setDiscountAmount] = useState<number>(0);
@@ -161,7 +178,14 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
       setCustomerAddress(editingOrder.mitraAddress || '');
       setPicName(editingOrder.picName || '');
       setStatus(editingOrder.status || 'Dikonfirmasi');
-      setPaymentMethod(editingOrder.paymentMethod || 'Transfer Bank');
+      const rawOrderPm = (editingOrder.paymentMethod || '').trim().toLowerCase();
+      const matchedOpt =
+        salesOrderPaymentOptions.find(
+          (o) =>
+            o.value.toLowerCase() === rawOrderPm ||
+            o.method.name.toLowerCase() === rawOrderPm
+        ) || salesOrderPaymentOptions[0];
+      setPaymentMethod(matchedOpt?.value || '');
       setPaymentStatus(editingOrder.paymentStatus || 'Menunggu Pembayaran');
       const existingDiscAmount = Number(editingOrder.discountAmount) || 0;
       const existingItems = Array.isArray(editingOrder.items)
@@ -206,7 +230,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
       setCustomerAddress('');
       setPicName('');
       setStatus('Dikonfirmasi');
-      setPaymentMethod('Transfer Bank');
+      setPaymentMethod(salesOrderPaymentOptions[0]?.value || '');
       setPaymentStatus('Menunggu Pembayaran');
       setDiscountType('RP');
       setDiscountAmount(0);
@@ -216,7 +240,17 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
       setItems([]);
       setPickedUnitMode('BESAR');
     }
-  }, [isOpen, editingOrder, todayStr]);
+  }, [isOpen, editingOrder, todayStr, salesOrderPaymentOptions]);
+
+  useEffect(() => {
+    if (salesOrderPaymentOptions.length === 0) {
+      if (paymentMethod) setPaymentMethod('');
+      return;
+    }
+    if (!salesOrderPaymentOptions.some((o) => o.value === paymentMethod)) {
+      setPaymentMethod(salesOrderPaymentOptions[0].value);
+    }
+  }, [salesOrderPaymentOptions, paymentMethod]);
 
   // Outside click handlers for lightweight dropdowns
   useEffect(() => {
@@ -531,6 +565,13 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
 
     const isPaid = paymentStatus === 'Lunas';
 
+    if (!paymentMethod || !salesOrderPaymentOptions.some((o) => o.value === paymentMethod)) {
+      setFormError(
+        'Belum ada metode pembayaran aktif yang dipilih. Silakan daftarkan di menu Setup & Pengaturan -> Metode Pembayaran.'
+      );
+      return;
+    }
+
     const orderRecord: MitraOrder = {
       ...(editingOrder || {}),
       id: recordId,
@@ -557,7 +598,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
           : undefined,
       totalAmount: grandTotalAmount,
       status,
-      paymentMethod: paymentMethod.trim() || 'Transfer Bank',
+      paymentMethod: paymentMethod.trim(),
       paymentStatus,
       paymentVerifiedAt: isPaid ? editingOrder?.paymentVerifiedAt || nowIso : undefined,
       paymentVerifiedBy: isPaid ? editingOrder?.paymentVerifiedBy || userName : undefined,
@@ -1119,11 +1160,21 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
                 onChange={(e) => setPaymentMethod(e.target.value)}
                 className="w-full p-2.5 border border-slate-300 rounded-xl font-semibold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
-                <option value="Transfer Bank">Transfer Bank</option>
-                <option value="Cash / COD">Cash / COD</option>
-                <option value="QRIS">QRIS</option>
-                <option value="Tempo / Piutang Mitra">Tempo / Piutang Mitra</option>
+                {salesOrderPaymentOptions.length === 0 ? (
+                  <option value="">-- Belum ada metode di Menu Metode Pembayaran --</option>
+                ) : (
+                  salesOrderPaymentOptions.map((opt) => (
+                    <option key={opt.method.id} value={opt.value}>
+                      {opt.optionLabel}
+                    </option>
+                  ))
+                )}
               </select>
+              {salesOrderPaymentOptions.length === 0 && (
+                <p className="text-[10px] font-semibold text-amber-700 mt-1">
+                  Daftarkan metode pembayaran terlebih dahulu di menu Setup &rarr; Metode Pembayaran.
+                </p>
+              )}
             </div>
 
             <div>

@@ -26,15 +26,17 @@ import {
 import { OnlineRegistration, DutySchedule, ScheduleDay, Medicine, Patient, isOwnerAdminRole } from '../types';
 import { INITIAL_DUTY_SCHEDULES, INITIAL_MEDICINES } from '../data/initialData';
 import {
-  checkOrRegisterPatientSupabase,
   generateUuidV4,
-  getSupabaseConfig,
-  getSupabaseClient,
-  lookupPatientByNikFromMaster,
-  normalizeDateForHtmlInput,
-  onlineRegToSupabaseRow,
-  supabaseRowToOnlineReg
+  normalizeDateForHtmlInput
 } from '../utils/supabaseClient';
+import {
+  checkOrRegisterPatientOnServer,
+  connectPortalSyncWebSocket,
+  fetchPortalSchedulesFromServer,
+  lookupOnlineRegistrationFromServer,
+  lookupPatientByNikFromServer,
+  saveOnlineRegistrationToServer
+} from '../utils/portalServerBridge';
 import { demoGetItem, demoSetItem, getDemoBroadcastChannelName, isDemoMode } from '../utils/demoSandbox';
 import { buildPortalUrl } from '../utils/portalUrlHelper';
 import { PortalPatientLiveChat } from './PortalPatientLiveChat';
@@ -71,10 +73,30 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
   });
 
   useEffect(() => {
-    if (schedules !== undefined) {
+    if (schedules !== undefined && schedules.length > 0) {
       setActiveSchedules(schedules);
     }
   }, [schedules]);
+
+  useEffect(() => {
+    if (isDemoMode()) return;
+    let active = true;
+    const pullSchedules = () => {
+      fetchPortalSchedulesFromServer().then((res) => {
+        if (active && res.data.length > 0) {
+          setActiveSchedules(res.data);
+        }
+      });
+    };
+    pullSchedules();
+    const disconnectWs = connectPortalSyncWebSocket({
+      onSchedulesUpdated: pullSchedules
+    });
+    return () => {
+      active = false;
+      disconnectWs();
+    };
+  }, []);
 
   const localMedicines = useMemo<Medicine[]>(() => {
     try {
@@ -141,7 +163,7 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
       const reqId = ++lookupReqIdRef.current;
       setNikLookupStatus('searching');
 
-      const result = await lookupPatientByNikFromMaster(cleanNik, patients);
+      const result = await lookupPatientByNikFromServer(cleanNik, patients);
       if (reqId !== lookupReqIdRef.current) return;
 
       if (result.found && result.patient) {
@@ -348,13 +370,13 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
 
     setIsSubmitting(true);
 
-    // 1. Pengecekan Otomatis (Duplicate Check) & Auto-Insert ke Supabase tabel_pasien
+    // 1. Pengecekan Otomatis (Duplicate Check) & Auto-Register di Server Internal (0% Kuota Supabase)
     let patientRecord: any = null;
     let isNewPatient = true;
     let syncNotice = '';
 
     try {
-      const regResult = await checkOrRegisterPatientSupabase({
+      const regResult = await checkOrRegisterPatientOnServer({
         nik: form.nik,
         name: form.name,
         birthDate: form.birthDate,
@@ -374,7 +396,7 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
       });
       setTimeout(() => setToastNotice(null), 6000);
     } catch (e: any) {
-      console.warn('Gagal duplicate check Supabase:', e);
+      console.warn('Gagal duplicate check server internal:', e);
       syncNotice = 'Pendaftaran offline tersimpan lokal';
     }
 
@@ -409,22 +431,11 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
       branchId: 'BR-01'
     };
 
-    // 2. Simpan juga ke antrean registrasi online Supabase jika tabel pendaftaran_online tersedia (skip saat Mode Demo)
-    const supabaseClient = isDemoMode() ? null : getSupabaseClient();
-    const { onlineRegTable } = getSupabaseConfig();
-
-    if (supabaseClient) {
-      try {
-        const rowData = onlineRegToSupabaseRow(newRegData);
-        const { error: insErr } = await supabaseClient.from(onlineRegTable).insert([rowData]);
-        if (insErr) {
-          console.warn('[Supabase Public Reg Insert Error]:', insErr.message);
-          syncNotice = `${syncNotice} (Antrean cloud pending: ${insErr.message})`;
-        } else {
-          console.info('[Supabase Public Reg Insert Success]:', bookingCode);
-        }
-      } catch (err) {
-        console.warn('[Supabase Client Exception]:', err);
+    // 2. Simpan ke Server Internal + Broadcast Real-time WebSocket (0% Kuota Supabase)
+    if (!isDemoMode()) {
+      const srvRes = await saveOnlineRegistrationToServer(newRegData);
+      if (!srvRes.success) {
+        syncNotice = `${syncNotice} (Antrean server pending: ${srvRes.error || 'offline'})`;
       }
     }
 
@@ -506,22 +517,16 @@ export const PublicPatientRegistration: React.FC<PublicPatientRegistrationProps>
       });
     } catch {}
 
-    const supabaseClient = isDemoMode() ? null : getSupabaseClient();
-    const { onlineRegTable } = getSupabaseConfig();
-    if (supabaseClient) {
+    if (!isDemoMode()) {
       try {
-        const qBuilder = isNikSearch
-          ? supabaseClient.from(onlineRegTable).select('*').eq('nik', digitsOnly).limit(10)
-          : supabaseClient.from(onlineRegTable).select('*').ilike('booking_code', normalized).limit(10);
-        const { data, error } = await qBuilder;
-        if (!error && Array.isArray(data)) {
-          data.forEach((row: any) => {
-            const mapped = supabaseRowToOnlineReg(row);
-            resultMap.set(mapped.bookingCode, mapped);
-          });
-        }
+        const serverHits = await lookupOnlineRegistrationFromServer(raw);
+        serverHits.forEach((item) => {
+          if (item?.bookingCode) {
+            resultMap.set(item.bookingCode, item);
+          }
+        });
       } catch (err) {
-        console.warn('Supabase status lookup fallback to local:', err);
+        console.warn('Internal server status lookup fallback to local:', err);
       }
     }
 

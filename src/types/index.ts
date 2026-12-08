@@ -493,6 +493,7 @@ export const SYSTEM_PERMISSIONS: PermissionItem[] = [
   { id: 'inv-kelola-produk', label: 'Kelola Produk (ED & Mendekati ED)', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-kartu-stok', label: 'Mutasi & Kartu Stok Digital', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-stok-opname', label: 'Stok Opname (Live)', category: '4. Inventaris & Logistik Pusat' },
+  { id: 'inv-stok-opname-verifikasi', label: 'Verifikasi & Persetujuan Stok Opname', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-pembelian', label: 'Pembelian & Faktur PBF', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-retur-riwayat', label: 'Retur Pembelian', category: '4. Inventaris & Logistik Pusat' },
   { id: 'inv-konsinyasi', label: 'Produk Konsinyasi (Barang Titipan)', category: '4. Inventaris & Logistik Pusat' },
@@ -735,6 +736,9 @@ export const resolveStaffEffectivePermissions = (
 
 export const hasTabPermission = (perms: string[], tabId: string): boolean => {
   if (perms.includes(tabId)) return true;
+  if (tabId === 'inv-stok-opname') {
+    return perms.includes('inv-stok-opname-verifikasi');
+  }
   if (tabId === 'keuangan-pencatatan') {
     return (
       perms.includes('keuangan-pencatatan-biaya') ||
@@ -747,6 +751,9 @@ export const hasTabPermission = (perms: string[], tabId: string): boolean => {
 export const resolveFirstAccessibleTab = (perms: string[]): string => {
   const first = perms[0];
   if (!first) return 'dashboard';
+  if (first === 'inv-stok-opname-verifikasi') {
+    return 'inv-stok-opname';
+  }
   if (first === 'keuangan-pencatatan-biaya' || first === 'keuangan-pencatatan-nonmodal') {
     return 'keuangan-pencatatan';
   }

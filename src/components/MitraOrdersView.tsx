@@ -51,6 +51,12 @@ import { buildPortalUrl } from '../utils/portalUrlHelper';
 import { PortalQRGeneratorModal } from './PortalQRGeneratorModal';
 import { PaginationControls } from './PaginationControls';
 import { ManualCustomerPOModal } from './ManualCustomerPOModal';
+import { useFacilityProfiles } from '../utils/facilityProfileHelper';
+import {
+  buildRegisteredPaymentMethodOptions,
+  getSalesOrderPaymentMethods,
+  resolvePaymentMethodTerm
+} from '../utils/paymentMethodHelper';
 
 export interface ConvertMitraOrderOptions {
   paymentMethod: string;
@@ -171,12 +177,35 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
   const [validationError, setValidationError] = useState('');
   const [zoomProofImage, setZoomProofImage] = useState(false);
 
+  const { pharmacyProfile } = useFacilityProfiles();
+  const salesOrderPaymentOptions = useMemo(
+    () =>
+      buildRegisteredPaymentMethodOptions(getSalesOrderPaymentMethods(pharmacyProfile), {
+        includeTermSuffix: true
+      }),
+    [pharmacyProfile]
+  );
+
   const [convertOrder, setConvertOrder] = useState<MitraOrder | null>(null);
-  const [convertPaymentMethod, setConvertPaymentMethod] = useState('Transfer Bank');
+  const [convertPaymentMethod, setConvertPaymentMethod] = useState<string>(
+    () =>
+      buildRegisteredPaymentMethodOptions(getSalesOrderPaymentMethods(pharmacyProfile))[0]?.value || ''
+  );
   const [convertTerm, setConvertTerm] = useState<'Cash / COD' | '14 Hari' | '30 Hari'>('Cash / COD');
   const [convertUsePpn, setConvertUsePpn] = useState(false);
   const [convertNotes, setConvertNotes] = useState('');
   const [convertError, setConvertError] = useState('');
+
+  useEffect(() => {
+    if (salesOrderPaymentOptions.length === 0) {
+      if (convertPaymentMethod) setConvertPaymentMethod('');
+      return;
+    }
+    const exists = salesOrderPaymentOptions.some((o) => o.value === convertPaymentMethod);
+    if (!exists) {
+      setConvertPaymentMethod(salesOrderPaymentOptions[0].value);
+    }
+  }, [salesOrderPaymentOptions, convertPaymentMethod]);
 
   const isOwnerAdmin = useIsOwnerAdmin();
   const [showSchemaModal, setShowSchemaModal] = useState(false);
@@ -231,9 +260,20 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
       return;
     }
     const ordRoom = resolveOrderRoom(order);
+    const rawOrderPm = (order.paymentMethod || '').trim().toLowerCase();
+    const matchedOpt =
+      salesOrderPaymentOptions.find(
+        (o) =>
+          o.value.toLowerCase() === rawOrderPm ||
+          o.method.name.toLowerCase() === rawOrderPm
+      ) || salesOrderPaymentOptions[0];
+    const resolvedPmVal = matchedOpt?.value || '';
+    const resolvedTerm = resolvePaymentMethodTerm(matchedOpt?.method, resolvedPmVal);
     setConvertOrder(order);
-    setConvertPaymentMethod(order.paymentMethod || 'Transfer Bank');
-    setConvertTerm('Cash / COD');
+    setConvertPaymentMethod(resolvedPmVal);
+    setConvertTerm(
+      resolvedTerm.days >= 30 ? '30 Hari' : resolvedTerm.days >= 14 ? '14 Hari' : 'Cash / COD'
+    );
     setConvertUsePpn(false);
     setConvertNotes(
       `Konversi Pesanan ${ordRoom === 'REGULER' ? 'Reguler' : 'Mitra'} ${order.orderCode} - ${order.mitraName}`
@@ -254,7 +294,7 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
     const res = await onRefreshSupabase();
     setIsRefreshing(false);
     if (res.success) {
-      showNotice(`Sinkronisasi dua arah Supabase selesai (${res.count ?? orders.length} pesanan/PO).`);
+      showNotice(`Sinkronisasi server internal selesai (${res.count ?? orders.length} pesanan/PO).`);
     } else if (res.error) {
       showNotice(res.error, 'warning');
     }
@@ -378,6 +418,16 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
     if (getEffectivePaymentStatus(convertOrder) !== 'Lunas') {
       setConvertError(
         'Pesanan hanya dapat dikonversi ke Faktur Penjualan (POS) setelah bukti pembayaran divalidasi dan disetujui (Lunas) oleh Admin.'
+      );
+      return;
+    }
+
+    if (
+      !convertPaymentMethod ||
+      !salesOrderPaymentOptions.some((o) => o.value === convertPaymentMethod)
+    ) {
+      setConvertError(
+        'Belum ada metode pembayaran aktif yang dipilih. Silakan daftarkan di menu Setup & Pengaturan -> Metode Pembayaran.'
       );
       return;
     }
@@ -531,7 +581,7 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
             className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-600' : ''}`} />
-            <span>Sync Supabase</span>
+            <span>Sync Server</span>
           </button>
 
           {isOwnerAdmin && (
@@ -1661,14 +1711,34 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
                   <label className="block font-bold text-slate-700 mb-1">Metode Pembayaran</label>
                   <select
                     value={convertPaymentMethod}
-                    onChange={(e) => setConvertPaymentMethod(e.target.value)}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setConvertPaymentMethod(nextVal);
+                      const matched = salesOrderPaymentOptions.find((o) => o.value === nextVal);
+                      if (matched) {
+                        const t = resolvePaymentMethodTerm(matched.method, matched.value);
+                        setConvertTerm(
+                          t.days >= 30 ? '30 Hari' : t.days >= 14 ? '14 Hari' : 'Cash / COD'
+                        );
+                      }
+                    }}
                     className="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800 outline-none"
                   >
-                    <option value="Transfer Bank">Transfer Bank</option>
-                    <option value="Cash / COD">Cash / COD</option>
-                    <option value="QRIS">QRIS</option>
-                    <option value="Tempo / Piutang Mitra">Tempo / Piutang Mitra</option>
+                    {salesOrderPaymentOptions.length === 0 ? (
+                      <option value="">-- Belum ada metode di Menu Metode Pembayaran --</option>
+                    ) : (
+                      salesOrderPaymentOptions.map((opt) => (
+                        <option key={opt.method.id} value={opt.value}>
+                          {opt.optionLabel}
+                        </option>
+                      ))
+                    )}
                   </select>
+                  {salesOrderPaymentOptions.length === 0 && (
+                    <p className="text-[10px] font-semibold text-amber-700 mt-1">
+                      Daftarkan metode pembayaran terlebih dahulu di menu Setup &rarr; Metode Pembayaran.
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -1834,12 +1904,12 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
               if (res.syncedToCloud === false || res.needsMigration) {
                 showNotice(
                   res.error ||
-                    `PO ${order.orderCode} tersimpan lokal dan menunggu sinkronisasi ke Supabase.`,
+                    `PO ${order.orderCode} tersimpan lokal dan menunggu sinkronisasi ke server internal.`,
                   'warning'
                 );
               } else {
                 showNotice(
-                  `PO Pelanggan ${order.orderCode} (${order.mitraName}) berhasil ${isEdit ? 'diperbarui' : 'dicatat'} dan disinkronkan ke Supabase.`
+                  `PO Pelanggan ${order.orderCode} (${order.mitraName}) berhasil ${isEdit ? 'diperbarui' : 'dicatat'} dan disinkronkan secara real-time.`
                 );
               }
             }

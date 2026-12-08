@@ -17,6 +17,13 @@ const PATIENT_LIVE_CHAT_FILE = path.resolve(__dirname, 'patient-live-chat.json')
 const PUBLIC_CHAT_CONTEXT_FILE = path.resolve(__dirname, 'public-chat-context.json');
 const MITRA_REGISTRATIONS_FILE = path.resolve(__dirname, 'mitra-registrations.json');
 const STAFF_ALERT_FILE = path.resolve(__dirname, 'apj-staff-alert.json');
+const PORTAL_CATALOG_FILE = path.resolve(__dirname, 'portal-catalog-cache.json');
+const PORTAL_MITRA_DIR_FILE = path.resolve(__dirname, 'portal-mitra-directory.json');
+const PORTAL_ORDERS_FILE = path.resolve(__dirname, 'portal-orders-store.json');
+const PORTAL_ONLINE_REGS_FILE = path.resolve(__dirname, 'portal-online-regs.json');
+const PORTAL_SCHEDULES_FILE = path.resolve(__dirname, 'portal-schedules.json');
+const PORTAL_PATIENT_INDEX_FILE = path.resolve(__dirname, 'portal-patient-index.json');
+const STAFF_ATTENDANCE_FILE = path.resolve(__dirname, 'staff-attendance-store.json');
 
 // Latisha Farma - Single-Tenant Server Configuration
 
@@ -281,6 +288,7 @@ interface StoredFacilityData {
   pharmacy?: Record<string, any>;
   apj?: Record<string, any>;
   dpj?: Record<string, any>;
+  rolePermissions?: Record<string, string[]>;
   updatedAt?: number;
 }
 
@@ -376,16 +384,114 @@ function writeStoredMitraRegistrations(data: { items: any[]; updatedAt?: number 
   }
 }
 
+function readStoredPortalJson(filePath: string, label: string): { items: any[]; updatedAt: number } {
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      return {
+        items: Array.isArray(parsed?.items) ? parsed.items : [],
+        updatedAt: Number(parsed?.updatedAt) || 0
+      };
+    }
+  } catch (err) {
+    console.warn(`Failed to read ${label}:`, err);
+  }
+  return { items: [], updatedAt: 0 };
+}
+
+function writeStoredPortalJson(filePath: string, label: string, data: { items: any[]; updatedAt: number }) {
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(data), 'utf-8');
+  } catch (err) {
+    console.warn(`Failed to write ${label}:`, err);
+  }
+}
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   let memoryFacilityData: StoredFacilityData = readStoredFacilityData();
   let memoryPromoDiscountData: StoredPromoDiscountData = readStoredPromoDiscountData();
   let memoryPublicChatContext: StoredPublicChatContext = readStoredPublicChatContext();
   let memoryMitraRegistrations: { items: any[]; updatedAt?: number } = readStoredMitraRegistrations();
+  let memoryPortalCatalog: { items: any[]; updatedAt: number } = readStoredPortalJson(
+    PORTAL_CATALOG_FILE,
+    'portal-catalog-cache.json'
+  );
+  let memoryPortalMitraDirectory: { items: any[]; updatedAt: number } = readStoredPortalJson(
+    PORTAL_MITRA_DIR_FILE,
+    'portal-mitra-directory.json'
+  );
+  let memoryPortalOrders: { items: any[]; updatedAt: number } = readStoredPortalJson(
+    PORTAL_ORDERS_FILE,
+    'portal-orders-store.json'
+  );
+  let memoryPortalOnlineRegs: { items: any[]; updatedAt: number } = readStoredPortalJson(
+    PORTAL_ONLINE_REGS_FILE,
+    'portal-online-regs.json'
+  );
+  let memoryPortalSchedules: { items: any[]; updatedAt: number } = readStoredPortalJson(
+    PORTAL_SCHEDULES_FILE,
+    'portal-schedules.json'
+  );
+  let memoryPortalPatientIndex: { items: any[]; updatedAt: number } = readStoredPortalJson(
+    PORTAL_PATIENT_INDEX_FILE,
+    'portal-patient-index.json'
+  );
+  let memoryStaffAttendance: { items: any[]; updatedAt: number } = readStoredPortalJson(
+    STAFF_ATTENDANCE_FILE,
+    'staff-attendance-store.json'
+  );
+  const portalWsClients = new Set<WebSocket>();
+  const broadcastPortalEvent = (event: Record<string, any>) => {
+    const serialized = JSON.stringify(event);
+    for (const clientWs of portalWsClients) {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.send(serialized);
+        } catch {
+          // ignore broken socket
+        }
+      }
+    }
+  };
+  const buildMergedPortalMitraList = (): any[] => {
+    const map = new Map<string, any>();
+    for (const m of memoryPortalMitraDirectory.items || []) {
+      const id = String(m?.id || '').trim();
+      if (!id) continue;
+      map.set(id, m);
+    }
+    for (const reg of memoryMitraRegistrations.items || []) {
+      const id = String(reg?.id || '').trim();
+      if (!id) continue;
+      const existing = map.get(id);
+      const safeFileUrl =
+        typeof reg?.licenseFileUrl === 'string' && reg.licenseFileUrl.startsWith('data:')
+          ? `/api/mitra-registrations/${encodeURIComponent(id)}/file`
+          : reg?.licenseFileUrl;
+      if (!existing) {
+        map.set(id, {
+          ...reg,
+          ...(safeFileUrl ? { licenseFileUrl: safeFileUrl } : {})
+        });
+      } else {
+        // Keep ERP validation status (Tervalidasi/Ditolak) while preserving uploaded file link if missing
+        map.set(id, {
+          ...reg,
+          ...existing,
+          licenseFileUrl: existing.licenseFileUrl || safeFileUrl,
+          licenseFileName: existing.licenseFileName || reg.licenseFileName,
+          licenseFileType: existing.licenseFileType || reg.licenseFileType
+        });
+      }
+    }
+    return Array.from(map.values());
+  };
   const getFacilityProfile = (): StoredFacilityData => memoryFacilityData;
   const getPromoData = (): StoredPromoDiscountData => memoryPromoDiscountData;
   const getPublicContext = (): StoredPublicChatContext => memoryPublicChatContext;
@@ -503,15 +609,18 @@ async function startServer() {
 
   app.post('/api/facility-profile', (req, res) => {
     try {
-      const { pharmacy, apj, dpj } = req.body || {};
+      const { pharmacy, apj, dpj, rolePermissions } = req.body || {};
       const nextFacility: StoredFacilityData = sanitizeLegacyTenantFacilityData({
         pharmacy: pharmacy !== undefined ? pharmacy : memoryFacilityData.pharmacy,
         apj: apj !== undefined ? apj : memoryFacilityData.apj,
         dpj: dpj !== undefined ? dpj : memoryFacilityData.dpj,
+        rolePermissions:
+          rolePermissions !== undefined ? rolePermissions : memoryFacilityData.rolePermissions,
         updatedAt: Date.now()
       });
       memoryFacilityData = nextFacility;
       writeStoredFacilityData(memoryFacilityData);
+      broadcastPortalEvent({ type: 'portal:facility_updated', updatedAt: nextFacility.updatedAt });
       res.json({ ok: true, updatedAt: nextFacility.updatedAt });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to save facility profile' });
@@ -571,6 +680,7 @@ async function startServer() {
       };
       memoryPromoDiscountData = nextPromo;
       writeStoredPromoDiscountData(memoryPromoDiscountData);
+      broadcastPortalEvent({ type: 'portal:promo_updated', updatedAt: nextPromo.updatedAt });
       res.json({ ok: true, updatedAt: nextPromo.updatedAt });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to save promo & discount data' });
@@ -642,6 +752,11 @@ async function startServer() {
       writeStoredMitraRegistrations(memoryMitraRegistrations);
 
       const fileUrl = rawFileUrl ? `/api/mitra-registrations/${encodeURIComponent(cleanId)}/file` : undefined;
+      broadcastPortalEvent({
+        type: 'portal:mitra_updated',
+        mitra: { ...sanitizedRecord, ...(fileUrl ? { licenseFileUrl: fileUrl } : {}) },
+        updatedAt: memoryMitraRegistrations.updatedAt
+      });
       res.json({ ok: true, id: cleanId, fileUrl, updatedAt: memoryMitraRegistrations.updatedAt });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err?.message || 'Failed to save mitra registration' });
@@ -682,9 +797,580 @@ async function startServer() {
       const nextItems = existingItems.filter((item: any) => String(item?.id || '').trim() !== targetId);
       memoryMitraRegistrations = { items: nextItems, updatedAt: Date.now() };
       writeStoredMitraRegistrations(memoryMitraRegistrations);
+      broadcastPortalEvent({
+        type: 'portal:mitra_deleted',
+        id: targetId,
+        updatedAt: memoryMitraRegistrations.updatedAt
+      });
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err?.message || 'Failed to delete mitra registration' });
+    }
+  });
+
+  // =========================================================================
+  // ZERO-SUPABASE PORTAL ORDER MANDIRI (REGULER & MITRA) STORE + REALTIME WS
+  // =========================================================================
+  app.use('/api/portal-store', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
+
+  // 1. Katalog Obat & Stok Real-time untuk Portal Order Mandiri (0% Kuota Supabase)
+  app.get('/api/portal-store/catalog', (_req, res) => {
+    res.json({
+      items: Array.isArray(memoryPortalCatalog.items) ? memoryPortalCatalog.items : [],
+      updatedAt: memoryPortalCatalog.updatedAt || 0,
+      count: Array.isArray(memoryPortalCatalog.items) ? memoryPortalCatalog.items.length : 0
+    });
+  });
+
+  app.post('/api/portal-store/catalog', (req, res) => {
+    try {
+      const incoming = req.body?.items;
+      if (!Array.isArray(incoming)) {
+        return res.status(400).json({ ok: false, error: 'Payload items katalog harus berupa array.' });
+      }
+      const cleaned = incoming
+        .filter((m: any) => m && typeof m === 'object' && String(m.id || '').trim())
+        .slice(0, 25000);
+      const now = Date.now();
+      memoryPortalCatalog = { items: cleaned, updatedAt: now };
+      writeStoredPortalJson(PORTAL_CATALOG_FILE, 'portal-catalog-cache.json', memoryPortalCatalog);
+      broadcastPortalEvent({
+        type: 'portal:catalog_updated',
+        updatedAt: now,
+        count: cleaned.length
+      });
+      res.json({ ok: true, count: cleaned.length, updatedAt: now });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menyimpan katalog portal.' });
+    }
+  });
+
+  // 2. Direktori Mitra & Verifikasi Login Mitra (0% Kuota Supabase)
+  app.get('/api/portal-store/mitra-directory', (_req, res) => {
+    const merged = buildMergedPortalMitraList();
+    res.json({
+      items: merged,
+      updatedAt: Math.max(memoryPortalMitraDirectory.updatedAt || 0, memoryMitraRegistrations.updatedAt || 0),
+      count: merged.length
+    });
+  });
+
+  app.post('/api/portal-store/mitra-directory', (req, res) => {
+    try {
+      const incoming = req.body?.items;
+      if (!Array.isArray(incoming)) {
+        return res.status(400).json({ ok: false, error: 'Payload items mitra harus berupa array.' });
+      }
+      const cleaned = incoming
+        .filter((m: any) => m && typeof m === 'object' && String(m.id || '').trim())
+        .slice(0, 5000);
+      const now = Date.now();
+      memoryPortalMitraDirectory = { items: cleaned, updatedAt: now };
+      writeStoredPortalJson(PORTAL_MITRA_DIR_FILE, 'portal-mitra-directory.json', memoryPortalMitraDirectory);
+      broadcastPortalEvent({
+        type: 'portal:mitra_directory_updated',
+        updatedAt: now,
+        count: cleaned.length
+      });
+      res.json({ ok: true, count: cleaned.length, updatedAt: now });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menyimpan direktori mitra.' });
+    }
+  });
+
+  app.post('/api/portal-store/mitra-verify', (req, res) => {
+    try {
+      const cleanName = String(req.body?.mitraName || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+      const cleanId = String(req.body?.mitraId || '')
+        .trim()
+        .toUpperCase();
+      if (!cleanName || !cleanId) {
+        return res.json({ ok: true, mitra: null });
+      }
+      const merged = buildMergedPortalMitraList();
+      const matched =
+        merged.find(
+          (m: any) =>
+            String(m?.id || '').trim().toUpperCase() === cleanId &&
+            String(m?.name || '')
+              .trim()
+              .toLowerCase()
+              .replace(/\s+/g, ' ') === cleanName
+        ) || null;
+      res.json({ ok: true, mitra: matched });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, mitra: null, error: err?.message || 'Gagal verifikasi mitra.' });
+    }
+  });
+
+  // 3. Pesanan Orderan Mandiri (Reguler & Mitra) + Bukti Bayar (0% Kuota Supabase)
+  app.get('/api/portal-store/orders', (_req, res) => {
+    const sorted = [...(Array.isArray(memoryPortalOrders.items) ? memoryPortalOrders.items : [])].sort(
+      (a: any, b: any) =>
+        new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime()
+    );
+    res.json({
+      items: sorted,
+      updatedAt: memoryPortalOrders.updatedAt || 0,
+      count: sorted.length
+    });
+  });
+
+  app.post('/api/portal-store/orders', (req, res) => {
+    try {
+      const singleOrder = req.body?.order;
+      const bulkOrders = req.body?.orders;
+      const now = Date.now();
+
+      if (singleOrder && typeof singleOrder === 'object') {
+        const cleanId = String(singleOrder.id || '').trim();
+        const cleanCode = String(singleOrder.orderCode || '').trim();
+        const cleanMitraName = String(singleOrder.mitraName || '').trim();
+        if (!cleanId || !cleanCode || !cleanMitraName) {
+          return res.status(400).json({ ok: false, error: 'Data pesanan wajib (id, orderCode, mitraName) belum lengkap.' });
+        }
+        const proofStr = typeof singleOrder.paymentProofUrl === 'string' ? singleOrder.paymentProofUrl : '';
+        if (proofStr.length > 8_000_000) {
+          return res.status(413).json({ ok: false, error: 'Ukuran lampiran bukti pembayaran terlalu besar.' });
+        }
+        const rxStr = typeof singleOrder.rxFileUrl === 'string' ? singleOrder.rxFileUrl : '';
+        if (rxStr.length > 8_000_000) {
+          return res.status(413).json({ ok: false, error: 'Ukuran lampiran resep dokter terlalu besar.' });
+        }
+
+        const savedOrder = {
+          ...singleOrder,
+          id: cleanId,
+          orderCode: cleanCode,
+          mitraName: cleanMitraName,
+          updatedAt: singleOrder.updatedAt || new Date(now).toISOString()
+        };
+
+        const existing = Array.isArray(memoryPortalOrders.items) ? memoryPortalOrders.items : [];
+        const nextItems = [
+          savedOrder,
+          ...existing.filter((o: any) => String(o?.id || '').trim() !== cleanId)
+        ]
+          .sort((a: any, b: any) => new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime())
+          .slice(0, 3000);
+
+        memoryPortalOrders = { items: nextItems, updatedAt: now };
+        writeStoredPortalJson(PORTAL_ORDERS_FILE, 'portal-orders-store.json', memoryPortalOrders);
+        broadcastPortalEvent({
+          type: 'portal:order_updated',
+          order: savedOrder,
+          updatedAt: now
+        });
+        return res.json({ ok: true, order: savedOrder, updatedAt: now });
+      }
+
+      if (Array.isArray(bulkOrders)) {
+        const map = new Map<string, any>();
+        for (const oldOrd of memoryPortalOrders.items || []) {
+          const oid = String(oldOrd?.id || '').trim();
+          if (oid) map.set(oid, oldOrd);
+        }
+        for (const ord of bulkOrders.slice(0, 3000)) {
+          const oid = String(ord?.id || '').trim();
+          if (!oid) continue;
+          const prev = map.get(oid);
+          if (!prev) {
+            map.set(oid, ord);
+          } else {
+            const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime();
+            const incTs = new Date(ord.updatedAt || ord.createdAt || 0).getTime();
+            if (incTs >= prevTs) map.set(oid, ord);
+          }
+        }
+        const merged = Array.from(map.values())
+          .sort((a: any, b: any) => new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime())
+          .slice(0, 3000);
+
+        memoryPortalOrders = { items: merged, updatedAt: now };
+        writeStoredPortalJson(PORTAL_ORDERS_FILE, 'portal-orders-store.json', memoryPortalOrders);
+        broadcastPortalEvent({
+          type: 'portal:orders_synced',
+          updatedAt: now,
+          count: merged.length
+        });
+        return res.json({ ok: true, count: merged.length, updatedAt: now });
+      }
+
+      return res.status(400).json({ ok: false, error: 'Payload pesanan tidak valid.' });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menyimpan pesanan portal.' });
+    }
+  });
+
+  app.delete('/api/portal-store/orders/:id', (req, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      if (!targetId) {
+        return res.status(400).json({ ok: false, error: 'ID pesanan tidak valid.' });
+      }
+      const existing = Array.isArray(memoryPortalOrders.items) ? memoryPortalOrders.items : [];
+      const nextItems = existing.filter((o: any) => String(o?.id || '').trim() !== targetId);
+      const now = Date.now();
+      memoryPortalOrders = { items: nextItems, updatedAt: now };
+      writeStoredPortalJson(PORTAL_ORDERS_FILE, 'portal-orders-store.json', memoryPortalOrders);
+      broadcastPortalEvent({
+        type: 'portal:order_deleted',
+        id: targetId,
+        updatedAt: now
+      });
+      res.json({ ok: true, id: targetId, updatedAt: now });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menghapus pesanan portal.' });
+    }
+  });
+
+  // 4. Pendaftaran Pasien Online (Portal Publik & ERP — 0% Kuota Supabase)
+  app.get('/api/portal-store/online-registrations', (_req, res) => {
+    const items = Array.isArray(memoryPortalOnlineRegs.items) ? memoryPortalOnlineRegs.items : [];
+    res.json({
+      items,
+      updatedAt: memoryPortalOnlineRegs.updatedAt || 0,
+      count: items.length
+    });
+  });
+
+  app.get('/api/portal-store/online-registrations/lookup', (req, res) => {
+    const raw = String(req.query?.q || '').trim();
+    const digitsOnly = raw.replace(/\D/g, '');
+    const normalized = raw.toUpperCase();
+    const isNikSearch = digitsOnly.length === 16;
+    if (!isNikSearch && normalized.length < 6) {
+      return res.json({ items: [] });
+    }
+    const items = (memoryPortalOnlineRegs.items || [])
+      .filter((r: any) => {
+        const matchCode = String(r?.bookingCode || '').trim().toUpperCase() === normalized;
+        const matchNik = isNikSearch && String(r?.nik || '').replace(/\D/g, '') === digitsOnly;
+        return matchCode || matchNik;
+      })
+      .slice(0, 15);
+    res.json({ items });
+  });
+
+  app.post('/api/portal-store/online-registrations', (req, res) => {
+    try {
+      const single = req.body?.registration;
+      const bulk = req.body?.registrations;
+      const now = Date.now();
+
+      if (single && typeof single === 'object') {
+        const cleanId = String(single.id || '').trim();
+        const cleanCode = String(single.bookingCode || '').trim();
+        const cleanName = String(single.name || '').trim();
+        if (!cleanId || !cleanCode || !cleanName) {
+          return res.status(400).json({ ok: false, error: 'Data pendaftaran online tidak lengkap.' });
+        }
+        const saved = {
+          ...single,
+          id: cleanId,
+          bookingCode: cleanCode,
+          name: cleanName.slice(0, 200),
+          updatedAt: single.updatedAt || new Date(now).toISOString()
+        };
+        const existing = Array.isArray(memoryPortalOnlineRegs.items) ? memoryPortalOnlineRegs.items : [];
+        const nextItems = [
+          saved,
+          ...existing.filter(
+            (r: any) =>
+              String(r?.id || '').trim() !== cleanId &&
+              String(r?.bookingCode || '').trim() !== cleanCode
+          )
+        ].slice(0, 3000);
+        memoryPortalOnlineRegs = { items: nextItems, updatedAt: now };
+        writeStoredPortalJson(PORTAL_ONLINE_REGS_FILE, 'portal-online-regs.json', memoryPortalOnlineRegs);
+        broadcastPortalEvent({
+          type: 'portal:online_reg_updated',
+          registration: saved,
+          updatedAt: now
+        });
+        return res.json({ ok: true, registration: saved, updatedAt: now });
+      }
+
+      if (Array.isArray(bulk)) {
+        const map = new Map<string, any>();
+        for (const r of memoryPortalOnlineRegs.items || []) {
+          const rid = String(r?.id || '').trim();
+          if (rid) map.set(rid, r);
+        }
+        for (const r of bulk.slice(0, 3000)) {
+          const rid = String(r?.id || '').trim();
+          if (!rid) continue;
+          const prev = map.get(rid);
+          if (!prev) {
+            map.set(rid, r);
+          } else {
+            const prevTs = new Date(prev.updatedAt || prev.appointmentDate || 0).getTime();
+            const incTs = new Date(r.updatedAt || r.appointmentDate || 0).getTime();
+            if (incTs >= prevTs) map.set(rid, r);
+          }
+        }
+        const merged = Array.from(map.values()).slice(0, 3000);
+        memoryPortalOnlineRegs = { items: merged, updatedAt: now };
+        writeStoredPortalJson(PORTAL_ONLINE_REGS_FILE, 'portal-online-regs.json', memoryPortalOnlineRegs);
+        broadcastPortalEvent({
+          type: 'portal:online_regs_synced',
+          updatedAt: now,
+          count: merged.length
+        });
+        return res.json({ ok: true, count: merged.length, updatedAt: now });
+      }
+
+      return res.status(400).json({ ok: false, error: 'Payload pendaftaran online tidak valid.' });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menyimpan pendaftaran online.' });
+    }
+  });
+
+  app.delete('/api/portal-store/online-registrations/:id', (req, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const now = Date.now();
+      const nextItems = (memoryPortalOnlineRegs.items || []).filter(
+        (r: any) => String(r?.id || '').trim() !== targetId
+      );
+      memoryPortalOnlineRegs = { items: nextItems, updatedAt: now };
+      writeStoredPortalJson(PORTAL_ONLINE_REGS_FILE, 'portal-online-regs.json', memoryPortalOnlineRegs);
+      broadcastPortalEvent({ type: 'portal:online_reg_deleted', id: targetId, updatedAt: now });
+      res.json({ ok: true, id: targetId, updatedAt: now });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menghapus pendaftaran online.' });
+    }
+  });
+
+  // 5. Jadwal Praktik & Dinas (0% Kuota Supabase untuk Portal Pasien & Sinkronisasi Ringan)
+  app.get('/api/portal-store/schedules', (_req, res) => {
+    const items = Array.isArray(memoryPortalSchedules.items) ? memoryPortalSchedules.items : [];
+    res.json({
+      items,
+      updatedAt: memoryPortalSchedules.updatedAt || 0,
+      count: items.length
+    });
+  });
+
+  app.post('/api/portal-store/schedules', (req, res) => {
+    try {
+      const incoming = req.body?.items;
+      if (!Array.isArray(incoming)) {
+        return res.status(400).json({ ok: false, error: 'Payload jadwal harus berupa array.' });
+      }
+      const cleaned = incoming
+        .filter((s: any) => s && typeof s === 'object' && String(s.id || '').trim())
+        .slice(0, 2000);
+      const now = Date.now();
+      memoryPortalSchedules = { items: cleaned, updatedAt: now };
+      writeStoredPortalJson(PORTAL_SCHEDULES_FILE, 'portal-schedules.json', memoryPortalSchedules);
+      broadcastPortalEvent({ type: 'portal:schedules_updated', updatedAt: now, count: cleaned.length });
+      res.json({ ok: true, count: cleaned.length, updatedAt: now });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menyimpan jadwal portal.' });
+    }
+  });
+
+  // 6. Indeks Pencarian NIK Pasien Lama (Privacy-safe exact-NIK lookup — 0% Kuota Supabase di Portal Pasien)
+  app.post('/api/portal-store/patient-index', (req, res) => {
+    try {
+      const incoming = req.body?.items;
+      if (!Array.isArray(incoming)) {
+        return res.status(400).json({ ok: false, error: 'Payload indeks pasien harus berupa array.' });
+      }
+      const cleaned = incoming
+        .filter((p: any) => p && typeof p === 'object' && String(p.nik || '').replace(/\D/g, '').length === 16)
+        .slice(0, 50000)
+        .map((p: any) => ({
+          id: String(p.id || p.noRm || '').trim().slice(0, 60),
+          noRm: String(p.noRm || p.id || '').trim().slice(0, 60),
+          nik: String(p.nik || '').replace(/\D/g, '').slice(0, 16),
+          name: String(p.name || '').trim().slice(0, 200),
+          birthDate: String(p.birthDate || '').trim().slice(0, 30),
+          gender: p.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki',
+          phone: String(p.phone || '').trim().slice(0, 40),
+          address: String(p.address || '').trim().slice(0, 400),
+          allergy: String(p.allergy || 'Tidak Ada').trim().slice(0, 200),
+          category: String(p.category || 'Pasien Praktik').trim().slice(0, 80)
+        }));
+      const now = Date.now();
+      memoryPortalPatientIndex = { items: cleaned, updatedAt: now };
+      writeStoredPortalJson(
+        PORTAL_PATIENT_INDEX_FILE,
+        'portal-patient-index.json',
+        memoryPortalPatientIndex
+      );
+      res.json({ ok: true, count: cleaned.length, updatedAt: now });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal memperbarui indeks NIK pasien.' });
+    }
+  });
+
+  app.post('/api/portal-store/patient-lookup', (req, res) => {
+    const cleanNik = String(req.body?.nik || '').replace(/\D/g, '');
+    if (cleanNik.length !== 16) {
+      return res.json({ found: false, patient: null });
+    }
+    const matched =
+      (memoryPortalPatientIndex.items || []).find(
+        (p: any) => String(p?.nik || '').replace(/\D/g, '') === cleanNik
+      ) || null;
+    res.json({ found: Boolean(matched), patient: matched });
+  });
+
+  app.post('/api/portal-store/patient-register', (req, res) => {
+    try {
+      const payload = req.body || {};
+      const cleanNik = String(payload.nik || '').replace(/\D/g, '');
+      const cleanName = String(payload.name || '').trim();
+      if (cleanNik.length !== 16 || !cleanName) {
+        return res.status(400).json({ ok: false, error: 'NIK 16 digit dan nama pasien wajib diisi.' });
+      }
+      const existing = (memoryPortalPatientIndex.items || []).find(
+        (p: any) => String(p?.nik || '').replace(/\D/g, '') === cleanNik
+      );
+      if (existing) {
+        return res.json({
+          ok: true,
+          isNew: false,
+          patient: existing,
+          message: `Pasien lama dikenali (${existing.noRm || existing.id}) — data terhubung otomatis tanpa duplikasi.`
+        });
+      }
+      const now = Date.now();
+      const rmNum = `RM-${String(now).slice(-6)}`;
+      const newPatient = {
+        id: rmNum,
+        noRm: rmNum,
+        nik: cleanNik,
+        name: cleanName.slice(0, 200),
+        birthDate: String(payload.birthDate || '').trim().slice(0, 30),
+        gender: payload.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki',
+        phone: String(payload.phone || '').trim().slice(0, 40),
+        address: String(payload.address || '').trim().slice(0, 400),
+        allergy: String(payload.allergy || 'Tidak Ada').trim().slice(0, 200),
+        category: String(payload.category || 'Pasien Praktik').trim().slice(0, 80),
+        createdAt: new Date(now).toISOString().split('T')[0]
+      };
+      const nextIndex = [newPatient, ...(memoryPortalPatientIndex.items || [])].slice(0, 50000);
+      memoryPortalPatientIndex = { items: nextIndex, updatedAt: now };
+      writeStoredPortalJson(
+        PORTAL_PATIENT_INDEX_FILE,
+        'portal-patient-index.json',
+        memoryPortalPatientIndex
+      );
+      broadcastPortalEvent({
+        type: 'portal:patient_registered',
+        patient: newPatient,
+        updatedAt: now
+      });
+      res.json({
+        ok: true,
+        isNew: true,
+        patient: newPatient,
+        message: `Pasien baru terdaftar otomatis (${rmNum}) & tersinkron ke sistem klinik.`
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal mendaftarkan pasien baru.' });
+    }
+  });
+
+  // 7. Kehadiran / Absensi Pegawai (100% Server Internal + Real-time WS — 0% Kuota Supabase)
+  app.get('/api/portal-store/attendance', (_req, res) => {
+    const items = Array.isArray(memoryStaffAttendance.items) ? memoryStaffAttendance.items : [];
+    res.json({
+      items,
+      updatedAt: memoryStaffAttendance.updatedAt || 0,
+      count: items.length
+    });
+  });
+
+  app.post('/api/portal-store/attendance', (req, res) => {
+    try {
+      const single = req.body?.record;
+      const bulk = req.body?.records;
+      const now = Date.now();
+
+      if (single && typeof single === 'object') {
+        const cleanId = String(single.id || '').trim();
+        if (!cleanId) {
+          return res.status(400).json({ ok: false, error: 'ID absensi tidak valid.' });
+        }
+        const saved = {
+          ...single,
+          id: cleanId,
+          updatedAt: single.updatedAt || new Date(now).toISOString()
+        };
+        const existing = Array.isArray(memoryStaffAttendance.items) ? memoryStaffAttendance.items : [];
+        const nextItems = [
+          saved,
+          ...existing.filter((r: any) => String(r?.id || '').trim() !== cleanId)
+        ].slice(0, 5000);
+        memoryStaffAttendance = { items: nextItems, updatedAt: now };
+        writeStoredPortalJson(STAFF_ATTENDANCE_FILE, 'staff-attendance-store.json', memoryStaffAttendance);
+        broadcastPortalEvent({
+          type: 'portal:attendance_updated',
+          record: saved,
+          updatedAt: now
+        });
+        return res.json({ ok: true, record: saved, updatedAt: now });
+      }
+
+      if (Array.isArray(bulk)) {
+        const map = new Map<string, any>();
+        for (const r of memoryStaffAttendance.items || []) {
+          const rid = String(r?.id || '').trim();
+          if (rid) map.set(rid, r);
+        }
+        for (const r of bulk.slice(0, 5000)) {
+          const rid = String(r?.id || '').trim();
+          if (!rid) continue;
+          const prev = map.get(rid);
+          if (!prev) {
+            map.set(rid, r);
+          } else {
+            const prevTs = new Date(prev.updatedAt || 0).getTime();
+            const incTs = new Date(r.updatedAt || 0).getTime();
+            if (incTs >= prevTs) map.set(rid, r);
+          }
+        }
+        const merged = Array.from(map.values()).slice(0, 5000);
+        memoryStaffAttendance = { items: merged, updatedAt: now };
+        writeStoredPortalJson(STAFF_ATTENDANCE_FILE, 'staff-attendance-store.json', memoryStaffAttendance);
+        broadcastPortalEvent({
+          type: 'portal:attendance_synced',
+          updatedAt: now,
+          count: merged.length
+        });
+        return res.json({ ok: true, count: merged.length, updatedAt: now });
+      }
+
+      return res.status(400).json({ ok: false, error: 'Payload absensi tidak valid.' });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menyimpan data absensi.' });
+    }
+  });
+
+  app.delete('/api/portal-store/attendance/:id', (req, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const now = Date.now();
+      const nextItems = (memoryStaffAttendance.items || []).filter(
+        (r: any) => String(r?.id || '').trim() !== targetId
+      );
+      memoryStaffAttendance = { items: nextItems, updatedAt: now };
+      writeStoredPortalJson(STAFF_ATTENDANCE_FILE, 'staff-attendance-store.json', memoryStaffAttendance);
+      broadcastPortalEvent({ type: 'portal:attendance_deleted', id: targetId, updatedAt: now });
+      res.json({ ok: true, id: targetId, updatedAt: now });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Gagal menghapus data absensi.' });
     }
   });
 
@@ -2290,6 +2976,7 @@ ${contextLines.join('\n')}`;
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   const presenceWss = new WebSocketServer({ noServer: true });
+  const portalWss = new WebSocketServer({ noServer: true });
 
   httpServer.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url || '/', 'http://localhost').pathname;
@@ -2301,9 +2988,54 @@ ${contextLines.join('\n')}`;
       presenceWss.handleUpgrade(request, socket, head, (ws) => {
         presenceWss.emit('connection', ws, request);
       });
+    } else if (pathname === '/ws/portal-sync') {
+      portalWss.handleUpgrade(request, socket, head, (ws) => {
+        portalWss.emit('connection', ws, request);
+      });
     } else {
       socket.destroy();
     }
+  });
+
+  portalWss.on('connection', (ws) => {
+    portalWsClients.add(ws);
+    try {
+      ws.send(
+        JSON.stringify({
+          type: 'portal:hello',
+          serverTime: Date.now(),
+          catalogUpdatedAt: memoryPortalCatalog.updatedAt || 0,
+          ordersUpdatedAt: memoryPortalOrders.updatedAt || 0,
+          mitraUpdatedAt: Math.max(
+            memoryPortalMitraDirectory.updatedAt || 0,
+            memoryMitraRegistrations.updatedAt || 0
+          ),
+          promoUpdatedAt: memoryPromoDiscountData.updatedAt || 0,
+          facilityUpdatedAt: memoryFacilityData.updatedAt || 0
+        })
+      );
+    } catch {
+      // ignore
+    }
+
+    ws.on('message', (rawData) => {
+      try {
+        const msg = JSON.parse(String(rawData || '{}'));
+        if (msg?.type === 'portal:ping' && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'portal:pong', serverTime: Date.now() }));
+        }
+      } catch {
+        // ignore malformed message
+      }
+    });
+
+    ws.on('close', () => {
+      portalWsClients.delete(ws);
+    });
+
+    ws.on('error', () => {
+      portalWsClients.delete(ws);
+    });
   });
 
   presenceWss.on('connection', (ws) => {
