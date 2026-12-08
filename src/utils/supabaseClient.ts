@@ -5540,6 +5540,156 @@ export async function updateMedicineInSupabase(
   }
 }
 
+export interface LiveMedicineStockSnapshot {
+  id: string;
+  stock: number;
+  batchNo: string;
+  expDate: string;
+  batches?: Medicine['batches'];
+}
+
+/**
+ * Mengambil snapshot stok & batch terkini langsung dari Supabase khusus untuk daftar ID obat tertentu
+ * (sangat hemat kuota karena hanya memuat kolom stok/batch dari item keranjang aktif).
+ */
+export async function fetchLiveMedicineStockSnapshotsFromSupabase(
+  medicineIds: string[]
+): Promise<{ snapshots: Map<string, LiveMedicineStockSnapshot> | null; error?: string }> {
+  if (isDemoMode()) return { snapshots: null, error: 'Mode Demo aktif (isolasi sandbox)' };
+  const client = getSupabaseClient();
+  if (!client) return { snapshots: null, error: 'Klien Supabase belum dikonfigurasi' };
+
+  const uniqueIds = Array.from(
+    new Set(medicineIds.map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (uniqueIds.length === 0) {
+    return { snapshots: new Map<string, LiveMedicineStockSnapshot>() };
+  }
+
+  const { medicineTable } = getSupabaseConfig();
+  const tableName = medicineTable || DEFAULT_MEDICINE_TABLE;
+  const snapshots = new Map<string, LiveMedicineStockSnapshot>();
+
+  try {
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const { data, error } = await client
+        .from(tableName)
+        .select('id,stock,batch_no,exp_date,batches')
+        .in('id', chunk);
+
+      if (error) {
+        if (isMedicineTableMissingError(error)) {
+          return { snapshots: null, error: `Tabel ${tableName} belum dibuat di Supabase.` };
+        }
+        return { snapshots: null, error: error.message };
+      }
+
+      for (const row of data || []) {
+        const medId = String(row.id || '').trim();
+        if (!medId) continue;
+        let parsedBatches: Medicine['batches'] | undefined = Array.isArray(row.batches)
+          ? row.batches
+          : undefined;
+        if (!parsedBatches && typeof row.batches === 'string') {
+          try {
+            const json = JSON.parse(row.batches);
+            if (Array.isArray(json)) parsedBatches = json;
+          } catch {}
+        }
+        snapshots.set(medId, {
+          id: medId,
+          stock: Number(row.stock ?? 0),
+          batchNo: String(row.batch_no ?? '').trim() || '-',
+          expDate: String(row.exp_date ?? '').trim(),
+          batches: parsedBatches
+        });
+      }
+    }
+    return { snapshots };
+  } catch (err: any) {
+    return { snapshots: null, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Memperbarui hanya kolom stok & batch untuk obat tertentu di Supabase tanpa menimpa metadata lain.
+ */
+export async function updateMedicineStockAndBatchesInSupabase(
+  medicine: Medicine
+): Promise<{ success: boolean; needsTableSetup?: boolean; error?: string }> {
+  if (isDemoMode()) return { success: false, error: 'Mode Demo aktif (isolasi sandbox)' };
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
+
+  const { medicineTable } = getSupabaseConfig();
+  const tableName = medicineTable || DEFAULT_MEDICINE_TABLE;
+  const targetId = String(medicine.id || '').trim();
+  if (!targetId) return { success: false, error: 'ID obat kosong' };
+
+  const cleanBatches = (medicine.batches || []).map((b, idx) => ({
+    id: b.id || `${targetId}-B${idx + 1}`,
+    batchNo: b.batchNo || '-',
+    expDate: b.expDate || '',
+    stock: Math.round(Number(b.stock) || 0),
+    ...(b.initialStock !== undefined
+      ? { initialStock: Math.max(0, Math.round(Number(b.initialStock) || 0)) }
+      : {})
+  }));
+
+  let activePayload: Record<string, any> = adaptMedicineRowToKnownSchema(tableName, {
+    stock: Math.round(Number(medicine.stock) || 0),
+    batch_no: (medicine.batchNo || '').trim() || '-',
+    exp_date: (medicine.expDate || '').trim(),
+    batches: cleanBatches,
+    updated_at: new Date().toISOString()
+  });
+
+  try {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const { data, error } = await client
+        .from(tableName)
+        .update(activePayload)
+        .eq('id', targetId)
+        .select('id');
+
+      if (!error) {
+        if (data && data.length > 0) {
+          upsertCachedTableItem(tableName, targetId, medicine);
+          const cfg = getSupabaseConfig();
+          void invalidateSharedServerCache('medicines', buildSharedCacheNamespace(cfg.url, tableName));
+          return { success: true };
+        }
+        return await syncMedicineToSupabase(medicine);
+      }
+
+      if (isMedicineTableMissingError(error)) {
+        return {
+          success: false,
+          needsTableSetup: true,
+          error: `Tabel ${tableName} belum dibuat di Supabase.`
+        };
+      }
+
+      const { nextPayload, strippedCol } = applyMissingColumnFallbackToRow(
+        tableName,
+        activePayload,
+        error
+      );
+      if (strippedCol) {
+        activePayload = nextPayload;
+        continue;
+      }
+
+      return { success: false, error: error.message };
+    }
+    return { success: false, error: 'Gagal memperbarui stok obat di Supabase.' };
+  } catch (err: any) {
+    return { success: false, error: err?.message || String(err) };
+  }
+}
+
 export async function deleteMedicineFromSupabase(
   id: string
 ): Promise<{ success: boolean; needsTableSetup?: boolean; error?: string }> {

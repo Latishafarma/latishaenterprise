@@ -372,6 +372,8 @@ import {
   fetchMedicinesFromSupabase,
   syncMedicineToSupabase,
   updateMedicineInSupabase,
+  fetchLiveMedicineStockSnapshotsFromSupabase,
+  updateMedicineStockAndBatchesInSupabase,
   seedMedicinesToSupabase,
   deleteMedicineFromSupabase,
   clearMedicinesFromSupabase,
@@ -2196,6 +2198,18 @@ function LatishaMainApp() {
       });
     } catch {}
   }, []);
+
+  const persistMedicinesNow = useCallback((nextList: Medicine[]) => {
+    medicinesRef.current = nextList;
+    prevPersistedRefs.current['latisha_medicines'] = nextList;
+    pendingPersistMapRef.current.delete('latisha_medicines');
+    try {
+      demoSetItem('latisha_medicines', JSON.stringify(nextList));
+      notifyCrossTabStateSync('latisha_medicines');
+    } catch (err) {
+      console.warn('Immediate persist failed for latisha_medicines:', err);
+    }
+  }, [notifyCrossTabStateSync]);
 
   const persistTransactionsNow = useCallback((nextList: Transaction[]) => {
     transactionsRef.current = nextList;
@@ -8675,77 +8689,100 @@ function LatishaMainApp() {
       })
     };
 
-    setTransactions((prev) => [enrichedTrx, ...prev]);
-    setStockMutations((prev) => [...enrichedMutations, ...prev]);
+    setTransactions((prev) => {
+      const next = [enrichedTrx, ...prev];
+      persistTransactionsNow(next);
+      return next;
+    });
+    setStockMutations((prev) => {
+      const next = [...enrichedMutations, ...prev];
+      persistStockMutationsNow(next);
+      return next;
+    });
 
-    // Deduct stock from medicines (FEFO multi-batch aware: penjualan langsung + pemakaian produk Cek Lab) & sync to Supabase
-    setMedicines((prev) =>
-      prev.map((m) => {
-        const directOut = enrichedTrx.items
-          .filter((i) => i.id === m.id)
+    // Deduct stock from medicines (FEFO multi-batch aware: penjualan langsung + pemakaian produk Cek Lab)
+    const deductionPlans: Array<{
+      medId: string;
+      preLocalMed: Medicine;
+      totalOut: number;
+      prefBatchNo?: string;
+      prefExpDate?: string;
+      localNextMed: Medicine;
+    }> = [];
+
+    const nextMedicinesAfterSale = medicinesRef.current.map((m) => {
+      const directOut = enrichedTrx.items
+        .filter((i) => i.id === m.id)
+        .reduce(
+          (sum, i) => sum + (Number(i.qty) || 0) * resolveMedicineUnitFactor(m, i.unit),
+          0
+        );
+      const labOut = enrichedTrx.items.reduce((sum, i) => {
+        if (!i.labConsumedProducts || i.labConsumedProducts.length === 0) return sum;
+        const matchedLabQty = i.labConsumedProducts
+          .filter((lp) => lp.medicineId === m.id)
           .reduce(
-            (sum, i) => sum + (Number(i.qty) || 0) * resolveMedicineUnitFactor(m, i.unit),
+            (s, lp) =>
+              s +
+              (Number(lp.qty) || 0) *
+                (Number(i.qty) || 1) *
+                resolveMedicineUnitFactor(m, lp.unit),
             0
           );
-        const labOut = enrichedTrx.items.reduce((sum, i) => {
-          if (!i.labConsumedProducts || i.labConsumedProducts.length === 0) return sum;
-          const matchedLabQty = i.labConsumedProducts
-            .filter((lp) => lp.medicineId === m.id)
-            .reduce(
-              (s, lp) =>
-                s +
-                (Number(lp.qty) || 0) *
-                  (Number(i.qty) || 1) *
-                  resolveMedicineUnitFactor(m, lp.unit),
-              0
-            );
-          return sum + matchedLabQty;
-        }, 0);
-        const racikanOut = enrichedTrx.items.reduce((sum, i) => {
-          if (!i.racikanConsumedProducts || i.racikanConsumedProducts.length === 0) return sum;
-          const matchedRacikQty = i.racikanConsumedProducts
-            .filter((rc) => rc.medicineId === m.id)
-            .reduce(
-              (s, rc) =>
-                s +
-                (Number(rc.qty) || 0) *
-                  (Number(i.qty) || 1) *
-                  resolveMedicineUnitFactor(m, rc.unit),
-              0
-            );
-          return sum + matchedRacikQty;
-        }, 0);
-        const eresepOut = enrichedTrx.items.reduce((sum, i) => {
-          if (!i.prescriptionConsumedProducts || i.prescriptionConsumedProducts.length === 0) return sum;
-          const matchedEresepQty = i.prescriptionConsumedProducts
-            .filter((pc) => pc.medicineId === m.id)
-            .reduce((s, pc) => {
-              const mult = resolveMedicineUnitFactor(m, pc.unit);
-              return s + (Number(pc.qty) || 0) * (Number(i.qty) || 1) * mult;
-            }, 0);
-          return sum + matchedEresepQty;
-        }, 0);
-        const totalOut = directOut + labOut + racikanOut + eresepOut;
-        if (totalOut > 0) {
-          const pref = preferredByMedId.get(m.id);
-          const updated = pref?.batchNo
-            ? allocateBatchesFEFO(m, totalOut, pref.batchNo, pref.expDate, allowNegativePosStock)
-            : deductBatchesFEFO(m, totalOut, allowNegativePosStock);
-          const nextMed: Medicine = {
-            ...m,
-            stock: updated.stock,
-            batchNo: updated.batchNo,
-            expDate: updated.expDate,
-            batches: updated.batches
-          };
-          syncMedicineWithTracking(nextMed).catch((err) =>
-            console.warn('Supabase medicine stock deduct sync error:', err)
+        return sum + matchedLabQty;
+      }, 0);
+      const racikanOut = enrichedTrx.items.reduce((sum, i) => {
+        if (!i.racikanConsumedProducts || i.racikanConsumedProducts.length === 0) return sum;
+        const matchedRacikQty = i.racikanConsumedProducts
+          .filter((rc) => rc.medicineId === m.id)
+          .reduce(
+            (s, rc) =>
+              s +
+              (Number(rc.qty) || 0) *
+                (Number(i.qty) || 1) *
+                resolveMedicineUnitFactor(m, rc.unit),
+            0
           );
-          return nextMed;
-        }
-        return m;
-      })
-    );
+        return sum + matchedRacikQty;
+      }, 0);
+      const eresepOut = enrichedTrx.items.reduce((sum, i) => {
+        if (!i.prescriptionConsumedProducts || i.prescriptionConsumedProducts.length === 0) return sum;
+        const matchedEresepQty = i.prescriptionConsumedProducts
+          .filter((pc) => pc.medicineId === m.id)
+          .reduce((s, pc) => {
+            const mult = resolveMedicineUnitFactor(m, pc.unit);
+            return s + (Number(pc.qty) || 0) * (Number(i.qty) || 1) * mult;
+          }, 0);
+        return sum + matchedEresepQty;
+      }, 0);
+      const totalOut = directOut + labOut + racikanOut + eresepOut;
+      if (totalOut > 0) {
+        const pref = preferredByMedId.get(m.id);
+        const updated = pref?.batchNo
+          ? allocateBatchesFEFO(m, totalOut, pref.batchNo, pref.expDate, allowNegativePosStock)
+          : deductBatchesFEFO(m, totalOut, allowNegativePosStock);
+        const localNextMed: Medicine = {
+          ...m,
+          stock: updated.stock,
+          batchNo: updated.batchNo,
+          expDate: updated.expDate,
+          batches: updated.batches
+        };
+        deductionPlans.push({
+          medId: m.id,
+          preLocalMed: m,
+          totalOut,
+          prefBatchNo: pref?.batchNo,
+          prefExpDate: pref?.expDate,
+          localNextMed
+        });
+        return localNextMed;
+      }
+      return m;
+    });
+
+    persistMedicinesNow(nextMedicinesAfterSale);
+    setMedicines(nextMedicinesAfterSale);
 
     // Jika transaksi berasal dari E-Resep aktif (dari Antrian E-Resep POS), perbarui status resep ke 'Selesai di POS' dan sinkronkan ke Supabase
     if (activePrescriptionForPOS) {
@@ -8794,38 +8831,209 @@ function LatishaMainApp() {
     }
 
     if (!isDemoActive && !isDemoMode()) {
-      markIdsPendingSync('transactions', [enrichedTrx.id]);
-      syncTransactionToSupabase(enrichedTrx)
-        .then((res) => {
-          if (res.needsTableSetup) setTransactionsNeedsTableSetup(true);
-          if (res.success) {
-            confirmCloudSync('transactions', [enrichedTrx.id]);
-          }
-          if (res.success && !res.needsTableSetup) {
-            const matchedPat = patients.find(
-              (p) =>
-                p.name.toLowerCase() === (enrichedTrx.customerName || '').toLowerCase() ||
-                p.noRm === enrichedTrx.customerName ||
-                p.id === enrichedTrx.customerName
-            );
-            enqueueDispenseSatuSehatBackground({
-              transaction: enrichedTrx,
-              patient: matchedPat
-            });
-          }
-        })
-        .catch((err) => console.warn('Supabase sales transaction sync error:', err));
+      void (async () => {
+        let finalTrxForCloud = enrichedTrx;
+        let finalMutationsForCloud = enrichedMutations;
+        let finalMedsForCloud = deductionPlans.map((p) => p.localNextMed);
 
-      if (enrichedMutations.length > 0) {
-        const mutIds = enrichedMutations.map((m) => m.id).filter(Boolean);
-        markIdsPendingSync('stock_mutations', mutIds);
-        seedStockMutationsToSupabase(enrichedMutations)
+        // Pengamanan Anti-Stale Overwrite: ambil snapshot stok & batch terkini khusus item terjual dari Supabase
+        // agar checkout POS dari tab/perangkat lain tidak menimpa stok masuk/konsinyasi terbaru.
+        if (deductionPlans.length > 0) {
+          const soldMedIds = deductionPlans.map((p) => p.medId);
+          const liveSnapRes = await fetchLiveMedicineStockSnapshotsFromSupabase(soldMedIds).catch(
+            () => ({ snapshots: null })
+          );
+
+          if (liveSnapRes.snapshots && liveSnapRes.snapshots.size > 0) {
+            const reconciledByMedId = new Map<string, Medicine>();
+            const cloudBaseByMedId = new Map<string, Medicine>();
+            let anyReconciledFromCloud = false;
+
+            for (const plan of deductionPlans) {
+              const cloudSnap = liveSnapRes.snapshots.get(plan.medId);
+              if (!cloudSnap) continue;
+              const localStockRounded = Math.round(Number(plan.preLocalMed.stock) || 0);
+              const cloudStockRounded = Math.round(Number(cloudSnap.stock) || 0);
+              const localBatchesSig = JSON.stringify(
+                (plan.preLocalMed.batches || []).map((b) => ({
+                  b: (b.batchNo || '').trim(),
+                  e: (b.expDate || '').trim(),
+                  s: Math.round(Number(b.stock) || 0)
+                }))
+              );
+              const cloudBatchesSig = JSON.stringify(
+                (cloudSnap.batches || []).map((b) => ({
+                  b: (b.batchNo || '').trim(),
+                  e: (b.expDate || '').trim(),
+                  s: Math.round(Number(b.stock) || 0)
+                }))
+              );
+
+              if (cloudStockRounded !== localStockRounded || cloudBatchesSig !== localBatchesSig) {
+                anyReconciledFromCloud = true;
+                const cloudBaseMed: Medicine = {
+                  ...plan.preLocalMed,
+                  stock: cloudSnap.stock,
+                  batchNo: cloudSnap.batchNo || plan.preLocalMed.batchNo,
+                  expDate: cloudSnap.expDate || plan.preLocalMed.expDate,
+                  batches: cloudSnap.batches ?? plan.preLocalMed.batches
+                };
+                cloudBaseByMedId.set(plan.medId, cloudBaseMed);
+
+                const updated = plan.prefBatchNo
+                  ? allocateBatchesFEFO(
+                      cloudBaseMed,
+                      plan.totalOut,
+                      plan.prefBatchNo,
+                      plan.prefExpDate,
+                      allowNegativePosStock
+                    )
+                  : deductBatchesFEFO(cloudBaseMed, plan.totalOut, allowNegativePosStock);
+
+                reconciledByMedId.set(plan.medId, {
+                  ...cloudBaseMed,
+                  stock: updated.stock,
+                  batchNo: updated.batchNo,
+                  expDate: updated.expDate,
+                  batches: updated.batches
+                });
+              }
+            }
+
+            if (anyReconciledFromCloud) {
+              finalMedsForCloud = deductionPlans.map(
+                (p) => reconciledByMedId.get(p.medId) || p.localNextMed
+              );
+
+              const cloudWorking = new Map<string, Medicine>(cloudBaseByMedId);
+              finalMutationsForCloud = enrichedMutations.map((mut) => {
+                const baseMed = cloudWorking.get(mut.medicineId);
+                if (!baseMed) return mut;
+                const qtyOut = Math.max(0, Number(mut.outQty) || 0);
+                if (qtyOut <= 0) return mut;
+                const pref = preferredByMedId.get(mut.medicineId);
+                const allocResult = allocateBatchesFEFO(
+                  baseMed,
+                  qtyOut,
+                  pref?.batchNo || mut.batchNo,
+                  pref?.expDate || mut.expDate,
+                  allowNegativePosStock
+                );
+                cloudWorking.set(mut.medicineId, {
+                  ...baseMed,
+                  stock: allocResult.stock,
+                  batchNo: allocResult.batchNo,
+                  expDate: allocResult.expDate,
+                  batches: allocResult.batches
+                });
+                const resolvedBatchNo =
+                  allocResult.allocations.length > 0
+                    ? allocResult.allocations.map((a) => a.batchNo || '-').join(', ')
+                    : mut.batchNo || baseMed.batchNo || '-';
+                const resolvedExpDate =
+                  allocResult.allocations.length > 0
+                    ? Array.from(
+                        new Set(allocResult.allocations.map((a) => a.expDate).filter(Boolean))
+                      ).join(', ') ||
+                      mut.expDate ||
+                      baseMed.expDate ||
+                      ''
+                    : mut.expDate || baseMed.expDate || '';
+                return {
+                  ...mut,
+                  balance: allocResult.stock,
+                  batchNo: resolvedBatchNo,
+                  expDate: resolvedExpDate,
+                  batchDetails:
+                    allocResult.allocations.length > 0
+                      ? allocResult.allocations
+                      : [{ batchNo: resolvedBatchNo, expDate: resolvedExpDate, qty: qtyOut }]
+                };
+              });
+
+              finalTrxForCloud = {
+                ...enrichedTrx,
+                items: enrichedTrx.items.map((it) => {
+                  if (!reconciledByMedId.has(it.id)) return it;
+                  const matchedMut = finalMutationsForCloud.find((m) => m.medicineId === it.id);
+                  if (!matchedMut) return it;
+                  return {
+                    ...it,
+                    batchNo: matchedMut.batchNo || it.batchNo || '-',
+                    expDate: matchedMut.expDate || it.expDate || ''
+                  };
+                })
+              };
+
+              setMedicines((prev) => {
+                const next = prev.map((m) => reconciledByMedId.get(m.id) || m);
+                persistMedicinesNow(next);
+                return next;
+              });
+              if (finalMutationsForCloud.length > 0) {
+                const reconciledMutMap = new Map(finalMutationsForCloud.map((m) => [m.id, m]));
+                setStockMutations((prev) => {
+                  const next = prev.map((m) => reconciledMutMap.get(m.id) || m);
+                  persistStockMutationsNow(next);
+                  return next;
+                });
+              }
+              setTransactions((prev) => {
+                const next = prev.map((t) => (t.id === finalTrxForCloud.id ? finalTrxForCloud : t));
+                persistTransactionsNow(next);
+                return next;
+              });
+            }
+          }
+        }
+
+        for (const medToSync of finalMedsForCloud) {
+          enqueueMedicineUpsert(medToSync.id);
+          updateMedicineStockAndBatchesInSupabase(medToSync)
+            .then((res) => {
+              if (res.success) {
+                dequeueMedicineUpsert(medToSync.id);
+                setMedicinesNeedsTableSetup(false);
+              } else if (res.needsTableSetup) {
+                setMedicinesNeedsTableSetup(true);
+              }
+            })
+            .catch((err) => console.warn('Supabase medicine stock deduct sync error:', err));
+        }
+
+        markIdsPendingSync('transactions', [finalTrxForCloud.id]);
+        syncTransactionToSupabase(finalTrxForCloud)
           .then((res) => {
-            if (res.needsTableSetup) setStockMutationsNeedsTableSetup(true);
-            if (res.success) confirmCloudSync('stock_mutations', mutIds);
+            if (res.needsTableSetup) setTransactionsNeedsTableSetup(true);
+            if (res.success) {
+              confirmCloudSync('transactions', [finalTrxForCloud.id]);
+            }
+            if (res.success && !res.needsTableSetup) {
+              const matchedPat = patients.find(
+                (p) =>
+                  p.name.toLowerCase() === (finalTrxForCloud.customerName || '').toLowerCase() ||
+                  p.noRm === finalTrxForCloud.customerName ||
+                  p.id === finalTrxForCloud.customerName
+              );
+              enqueueDispenseSatuSehatBackground({
+                transaction: finalTrxForCloud,
+                patient: matchedPat
+              });
+            }
           })
-          .catch((err) => console.warn('Supabase sales stock mutation sync error:', err));
-      }
+          .catch((err) => console.warn('Supabase sales transaction sync error:', err));
+
+        if (finalMutationsForCloud.length > 0) {
+          const mutIds = finalMutationsForCloud.map((m) => m.id).filter(Boolean);
+          markIdsPendingSync('stock_mutations', mutIds);
+          seedStockMutationsToSupabase(finalMutationsForCloud)
+            .then((res) => {
+              if (res.needsTableSetup) setStockMutationsNeedsTableSetup(true);
+              if (res.success) confirmCloudSync('stock_mutations', mutIds);
+            })
+            .catch((err) => console.warn('Supabase sales stock mutation sync error:', err));
+        }
+      })();
     }
 
     // Auto-record Ledger Fee Petugas POS (log_fee_petugas)
@@ -9679,10 +9887,17 @@ function LatishaMainApp() {
     const medIndexById = new Map<string, number>();
     workingMeds.forEach((m, idx) => medIndexById.set(m.id, idx));
 
+    const preLocalConsignmentMeds = new Map<string, Medicine>();
     receipt.items.forEach((item, idx) => {
       const mIdx = medIndexById.get(item.medicineId);
       if (mIdx === undefined) return;
       const med = workingMeds[mIdx];
+      if (!preLocalConsignmentMeds.has(med.id)) {
+        preLocalConsignmentMeds.set(med.id, {
+          ...med,
+          batches: med.batches ? med.batches.map((b) => ({ ...b })) : undefined
+        });
+      }
       const added = addBatchStock(med, item.batchNo, item.expDate, item.qtyKecil);
       const nextMed: Medicine = {
         ...med,
@@ -9735,7 +9950,7 @@ function LatishaMainApp() {
       });
     });
 
-    medicinesRef.current = workingMeds;
+    persistMedicinesNow(workingMeds);
     setMedicines(workingMeds);
 
     if (newMutations.length > 0) {
@@ -9751,25 +9966,102 @@ function LatishaMainApp() {
     saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.RECEIPTS, nextReceipts);
 
     if (!isDemoActive && !isDemoMode()) {
-      if (updatedMedsToSync.length > 0) {
-        seedMedicinesToSupabase(updatedMedsToSync).catch((err) =>
-          console.warn('Supabase consignment med stock update error:', err)
-        );
-      }
-      if (newMutations.length > 0) {
-        const mutIds = newMutations.map((m) => m.id);
-        markIdsPendingSync('stock_mutations', mutIds);
-        seedStockMutationsToSupabase(newMutations)
+      void (async () => {
+        let finalMedsToSync = updatedMedsToSync;
+        let finalMutationsToSync = newMutations;
+
+        const targetMedIds = Array.from(preLocalConsignmentMeds.keys());
+        if (targetMedIds.length > 0) {
+          const liveSnapRes = await fetchLiveMedicineStockSnapshotsFromSupabase(targetMedIds).catch(
+            () => ({ snapshots: null })
+          );
+          if (liveSnapRes.snapshots && liveSnapRes.snapshots.size > 0) {
+            const cloudWorking = new Map<string, Medicine>();
+            let anyDiff = false;
+            for (const [medId, preMed] of preLocalConsignmentMeds.entries()) {
+              const cloudSnap = liveSnapRes.snapshots.get(medId);
+              if (!cloudSnap) continue;
+              const localStock = Math.round(Number(preMed.stock) || 0);
+              const cloudStock = Math.round(Number(cloudSnap.stock) || 0);
+              const localSig = JSON.stringify(preMed.batches || []);
+              const cloudSig = JSON.stringify(cloudSnap.batches || []);
+              if (cloudStock !== localStock || cloudSig !== localSig) {
+                anyDiff = true;
+                cloudWorking.set(medId, {
+                  ...preMed,
+                  stock: cloudSnap.stock,
+                  batchNo: cloudSnap.batchNo || preMed.batchNo,
+                  expDate: cloudSnap.expDate || preMed.expDate,
+                  batches: cloudSnap.batches ?? preMed.batches
+                });
+              }
+            }
+
+            if (anyDiff) {
+              const reconciledMedsMap = new Map<string, Medicine>();
+              finalMutationsToSync = newMutations.map((mut, idx) => {
+                const item = receipt.items[idx];
+                const baseCloud = cloudWorking.get(mut.medicineId);
+                if (!baseCloud || !item) return mut;
+                const addedCloud = addBatchStock(baseCloud, item.batchNo, item.expDate, item.qtyKecil);
+                const template = updatedMedsToSync.find((m) => m.id === mut.medicineId) || baseCloud;
+                const nextCloudMed: Medicine = {
+                  ...template,
+                  stock: addedCloud.stock,
+                  batchNo: addedCloud.batchNo,
+                  expDate: addedCloud.expDate,
+                  batches: addedCloud.batches
+                };
+                cloudWorking.set(mut.medicineId, nextCloudMed);
+                reconciledMedsMap.set(mut.medicineId, nextCloudMed);
+                return { ...mut, balance: addedCloud.stock };
+              });
+
+              if (reconciledMedsMap.size > 0) {
+                finalMedsToSync = updatedMedsToSync.map(
+                  (m) => reconciledMedsMap.get(m.id) || m
+                );
+                setMedicines((prev) => {
+                  const next = prev.map((m) => reconciledMedsMap.get(m.id) || m);
+                  persistMedicinesNow(next);
+                  return next;
+                });
+                const mutById = new Map(finalMutationsToSync.map((m) => [m.id, m]));
+                setStockMutations((prev) => {
+                  const next = prev.map((m) => mutById.get(m.id) || m);
+                  persistStockMutationsNow(next);
+                  return next;
+                });
+              }
+            }
+          }
+        }
+
+        if (finalMedsToSync.length > 0) {
+          finalMedsToSync.forEach((m) => enqueueMedicineUpsert(m.id));
+          seedMedicinesToSupabase(finalMedsToSync)
+            .then((res) => {
+              if (res.success) {
+                finalMedsToSync.forEach((m) => dequeueMedicineUpsert(m.id));
+              }
+            })
+            .catch((err) => console.warn('Supabase consignment med stock update error:', err));
+        }
+        if (finalMutationsToSync.length > 0) {
+          const mutIds = finalMutationsToSync.map((m) => m.id);
+          markIdsPendingSync('stock_mutations', mutIds);
+          seedStockMutationsToSupabase(finalMutationsToSync)
+            .then((res) => {
+              if (res.success) confirmCloudSync('stock_mutations', mutIds);
+            })
+            .catch((err) => console.warn('Supabase consignment stock mutation sync error:', err));
+        }
+        syncConsignmentReceiptToSupabase(receipt)
           .then((res) => {
-            if (res.success) confirmCloudSync('stock_mutations', mutIds);
+            if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
           })
-          .catch((err) => console.warn('Supabase consignment stock mutation sync error:', err));
-      }
-      syncConsignmentReceiptToSupabase(receipt)
-        .then((res) => {
-          if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
-        })
-        .catch((err) => console.warn('Supabase consignment receipt sync error:', err));
+          .catch((err) => console.warn('Supabase consignment receipt sync error:', err));
+      })();
     }
 
     addAuditLog(
@@ -9942,7 +10234,7 @@ function LatishaMainApp() {
       });
     });
 
-    medicinesRef.current = workingMeds;
+    persistMedicinesNow(workingMeds);
     setMedicines(workingMeds);
 
     if (newMutations.length > 0) {
@@ -9959,9 +10251,14 @@ function LatishaMainApp() {
 
     if (!isDemoActive && !isDemoMode()) {
       if (updatedMedsToSync.length > 0) {
-        seedMedicinesToSupabase(updatedMedsToSync).catch((err) =>
-          console.warn('Supabase consignment return med sync error:', err)
-        );
+        updatedMedsToSync.forEach((m) => enqueueMedicineUpsert(m.id));
+        seedMedicinesToSupabase(updatedMedsToSync)
+          .then((res) => {
+            if (res.success) {
+              updatedMedsToSync.forEach((m) => dequeueMedicineUpsert(m.id));
+            }
+          })
+          .catch((err) => console.warn('Supabase consignment return med sync error:', err));
       }
       if (newMutations.length > 0) {
         const mutIds = newMutations.map((m) => m.id);
