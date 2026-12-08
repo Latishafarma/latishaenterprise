@@ -79,6 +79,7 @@ import {
   isBootDomainFresh,
   markBootDomainSynced
 } from './utils/supabaseSyncCache';
+import { clearAllSharedServerCaches } from './utils/sharedServerCache';
 import {
   buildPendingOpnameMedicineMap,
   getMedicineMasterHppBesar,
@@ -7318,6 +7319,7 @@ function LatishaMainApp() {
     try {
       // Tombol Sinkronkan manual selalu melakukan rekonsiliasi penuh (reset delta cursor cache & cooldown tab)
       clearAllTableDeltaCaches();
+      await clearAllSharedServerCaches();
       lastDomainSyncAtRef.current = {};
 
       const [brRes, trfRes] = await Promise.all([

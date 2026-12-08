@@ -31,7 +31,8 @@ export const ACCOUNTING_ENTRIES_TABLE = 'pencatatan_keuangan';
 
 const ACCOUNTING_ENTRY_COLUMNS =
   'id,entry_type,date,category,description,amount,payment_method,reference_no,notes,petugas,branch_id,created_at,updated_at';
-const ACCOUNTING_SYNC_COOLDOWN_MS = 60_000;
+const ACCOUNTING_SYNC_COOLDOWN_MS = 15_000;
+const PROCUREMENT_SYNC_COOLDOWN_MS = 5_000;
 
 registerPersistentDeltaSource<AccountingEntry>(
   'accounting_entries',
@@ -351,7 +352,14 @@ const entryToSupabaseRow = (e: AccountingEntry) => ({
 });
 
 let lastAccountingSyncAt = 0;
+let lastProcurementSyncAt = 0;
 let inFlightAccountingSync: Promise<{
+  success: boolean;
+  entries: AccountingEntry[];
+  needsTableSetup?: boolean;
+  message: string;
+}> | null = null;
+let inFlightProcurementSync: Promise<{
   success: boolean;
   entries: AccountingEntry[];
   needsTableSetup?: boolean;
@@ -389,10 +397,12 @@ export const fetchAccountingEntriesFromSupabase = async (options?: {
     const deltaState = getDeltaSyncState<AccountingEntry>('accounting_entries', { forceFull });
 
     if (deltaState.canUseDelta && deltaState.sinceIso) {
+      // Keep historical BIAYA_LAIN & PENDAPATAN_NON_MODAL strictly delta-synced for low egress,
+      // while always including PENGAJUAN_PENGADAAN rows so cross-device approvals are never missed by clock skew or stale cache.
       const { data: deltaRows, error: deltaErr } = await client
         .from(ACCOUNTING_ENTRIES_TABLE)
         .select(ACCOUNTING_ENTRY_COLUMNS)
-        .gte(deltaState.cursorColumn, deltaState.sinceIso)
+        .or(`${deltaState.cursorColumn}.gte.${deltaState.sinceIso},entry_type.eq.PENGAJUAN_PENGADAAN`)
         .order('date', { ascending: false })
         .order('created_at', { ascending: false });
 
@@ -555,10 +565,11 @@ export const syncAllAccountingEntriesWithSupabase = async (
 
   const runSync = async () => {
     const fetched = await fetchAccountingEntriesFromSupabase({ forceFull: forceRecheckTable });
+    const latestLocal = loadLocalAccountingEntries();
     if (!fetched.success) {
       return {
         success: false,
-        entries: local,
+        entries: latestLocal,
         needsTableSetup: fetched.needsTableSetup,
         message: fetched.needsTableSetup
           ? 'Tabel pencatatan_keuangan belum tersedia di Supabase. Jalankan SQL Setup terlebih dahulu.'
@@ -577,7 +588,7 @@ export const syncAllAccountingEntriesWithSupabase = async (
     const toUpload: AccountingEntry[] = [];
     const mergedMap = new Map<string, AccountingEntry>(remoteMap);
 
-    local.forEach((loc) => {
+    latestLocal.forEach((loc) => {
       if (deletedIds.has(loc.id)) return;
       const rem = remoteMap.get(loc.id);
       if (!rem) {
@@ -608,10 +619,12 @@ export const syncAllAccountingEntriesWithSupabase = async (
     const merged = Array.from(mergedMap.values()).sort(
       (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
     );
-    lastAccountingSyncAt = Date.now();
+    const nowTs = Date.now();
+    lastAccountingSyncAt = nowTs;
+    lastProcurementSyncAt = nowTs;
 
     // Only write to localStorage & emit re-render event if entries actually changed
-    if (buildAccountingEntriesFingerprint(merged) !== buildAccountingEntriesFingerprint(local)) {
+    if (buildAccountingEntriesFingerprint(merged) !== buildAccountingEntriesFingerprint(latestLocal)) {
       saveLocalAccountingEntries(merged);
     }
 
@@ -628,6 +641,177 @@ export const syncAllAccountingEntriesWithSupabase = async (
     }
   });
   inFlightAccountingSync = promise;
+  return promise;
+};
+
+/**
+ * Sinkronisasi ringan khusus baris PENGAJUAN_PENGADAAN (hanya menarik baris pengajuan saja,
+ * tidak mengunduh ulang seluruh riwayat Biaya Lain-Lain / Pendapatan Non Modal) agar subtab
+ * Pengajuan Pengadaan / Pembelian selalu menampilkan data terbaru secara otomatis tanpa
+ * perlu menekan tombol Sinkron Supabase dan tetap sangat hemat kuota.
+ */
+export const syncProcurementRequestsFromSupabase = async (
+  force = false
+): Promise<{
+  success: boolean;
+  entries: AccountingEntry[];
+  needsTableSetup?: boolean;
+  message: string;
+}> => {
+  const local = loadLocalAccountingEntries();
+  if (isDemoMode()) {
+    return {
+      success: true,
+      entries: local,
+      message: 'Mode Demo aktif.'
+    };
+  }
+  const client = getSupabaseClient();
+  if (!client) {
+    return {
+      success: false,
+      entries: local,
+      message: 'Supabase belum terkonfigurasi.'
+    };
+  }
+  if (missingAccountingTableInSession) {
+    return {
+      success: false,
+      entries: local,
+      needsTableSetup: true,
+      message: 'Tabel pencatatan_keuangan belum dibuat di Supabase.'
+    };
+  }
+
+  if (!force && inFlightAccountingSync) {
+    return inFlightAccountingSync;
+  }
+  if (!force && inFlightProcurementSync) {
+    return inFlightProcurementSync;
+  }
+  if (
+    !force &&
+    lastProcurementSyncAt > 0 &&
+    Date.now() - lastProcurementSyncAt < PROCUREMENT_SYNC_COOLDOWN_MS
+  ) {
+    return {
+      success: true,
+      entries: local,
+      message: 'Data pengajuan masih segar.'
+    };
+  }
+
+  const runProcurementSync = async () => {
+    try {
+      const { data, error } = await client
+        .from(ACCOUNTING_ENTRIES_TABLE)
+        .select(ACCOUNTING_ENTRY_COLUMNS)
+        .eq('entry_type', 'PENGAJUAN_PENGADAAN')
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false });
+
+      const latestLocal = loadLocalAccountingEntries();
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          missingAccountingTableInSession = true;
+          return {
+            success: false,
+            entries: latestLocal,
+            needsTableSetup: true,
+            message: 'Tabel pencatatan_keuangan belum tersedia di Supabase.'
+          };
+        }
+        return {
+          success: false,
+          entries: latestLocal,
+          message: error.message
+        };
+      }
+
+      const deletedIds = getDeletedIdsSet('accounting_entries');
+      const remoteProcList = (data || [])
+        .map(normalizeEntry)
+        .filter((e): e is AccountingEntry => Boolean(e) && !deletedIds.has(e!.id));
+
+      const remoteProcMap = new Map<string, AccountingEntry>();
+      remoteProcList.forEach((r) => remoteProcMap.set(r.id, r));
+
+      const mergedMap = new Map<string, AccountingEntry>();
+      const toUpload: AccountingEntry[] = [];
+
+      // Keep all non-procurement entries intact and merge procurement entries safely
+      latestLocal.forEach((loc) => {
+        if (deletedIds.has(loc.id)) return;
+        if (loc.entryType !== 'PENGAJUAN_PENGADAAN') {
+          mergedMap.set(loc.id, loc);
+          return;
+        }
+        const rem = remoteProcMap.get(loc.id);
+        if (!rem) {
+          mergedMap.set(loc.id, loc);
+          toUpload.push(loc);
+        } else {
+          const locTs = loc.updatedAt || loc.createdAt || '';
+          const remTs = rem.updatedAt || rem.createdAt || '';
+          if (locTs > remTs) {
+            mergedMap.set(loc.id, loc);
+            toUpload.push(loc);
+          } else {
+            mergedMap.set(rem.id, rem);
+          }
+        }
+      });
+
+      // Add all remote procurement entries that were not yet in localStorage
+      remoteProcMap.forEach((rem) => {
+        if (!mergedMap.has(rem.id)) {
+          mergedMap.set(rem.id, rem);
+        }
+        upsertCachedTableItem('accounting_entries', rem.id, rem);
+      });
+
+      if (toUpload.length > 0) {
+        try {
+          for (let i = 0; i < toUpload.length; i += 50) {
+            const chunk = toUpload.slice(i, i + 50).map(entryToSupabaseRow);
+            await client.from(ACCOUNTING_ENTRIES_TABLE).upsert(chunk, { onConflict: 'id' });
+          }
+          toUpload.forEach((item) => upsertCachedTableItem('accounting_entries', item.id, item));
+        } catch (err) {
+          console.warn('[AccountingEntryService] Partial procurement upload warning:', err);
+        }
+      }
+
+      const merged = Array.from(mergedMap.values()).sort(
+        (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+      );
+      lastProcurementSyncAt = Date.now();
+
+      if (buildAccountingEntriesFingerprint(merged) !== buildAccountingEntriesFingerprint(latestLocal)) {
+        saveLocalAccountingEntries(merged);
+      }
+
+      return {
+        success: true,
+        entries: merged,
+        message: `Pengajuan tersinkron (${remoteProcList.length} pengajuan).`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        entries: loadLocalAccountingEntries(),
+        message: err?.message || 'Gagal memuat data pengajuan dari Supabase.'
+      };
+    }
+  };
+
+  const promise = runProcurementSync().finally(() => {
+    if (inFlightProcurementSync === promise) {
+      inFlightProcurementSync = null;
+    }
+  });
+  inFlightProcurementSync = promise;
   return promise;
 };
 

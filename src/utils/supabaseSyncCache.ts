@@ -34,7 +34,7 @@ interface PersistentDeltaSource {
 const tableCaches = new Map<string, TableDeltaCacheEntry<any>>();
 const persistentSources = new Map<string, PersistentDeltaSource>();
 
-const FULL_RECONCILE_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours (manual sync still supports forceFull)
+const FULL_RECONCILE_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (manual sync still supports forceFull)
 const CURSOR_OVERLAP_MS = 2 * 60 * 1000; // 2-minute safety window for clock skew
 
 const getScopedPrefix = (): string => `${isDemoMode() ? 'demo_' : 'prod_'}latisha_`;
@@ -215,7 +215,8 @@ export function commitFullTableSnapshot<T>(
   items: T[],
   getId: (item: T) => string,
   rawRows: Record<string, any>[],
-  cursorColumn: 'updated_at' | 'created_at' = 'updated_at'
+  cursorColumn: 'updated_at' | 'created_at' = 'updated_at',
+  overrideMaxCursorIso?: string | null
 ): void {
   const rowsById = new Map<string, T>();
   for (const item of items) {
@@ -232,7 +233,13 @@ export function commitFullTableSnapshot<T>(
     }
   }
 
-  const maxCursorIso = maxTsMs > 0 ? new Date(maxTsMs).toISOString() : new Date().toISOString();
+  const normalizedOverride =
+    overrideMaxCursorIso && !Number.isNaN(Date.parse(overrideMaxCursorIso))
+      ? new Date(Date.parse(overrideMaxCursorIso)).toISOString()
+      : null;
+
+  const maxCursorIso =
+    normalizedOverride || (maxTsMs > 0 ? new Date(maxTsMs).toISOString() : new Date().toISOString());
   const lastFullSyncAt = Date.now();
 
   tableCaches.set(tableKey, {

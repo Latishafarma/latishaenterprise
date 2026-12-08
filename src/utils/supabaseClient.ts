@@ -29,11 +29,20 @@ import {
   deleteCachedTableIds,
   invalidateTableDeltaCache,
   registerPersistentDeltaSource,
+  extractBestRowTimestamp,
   getCachedTimestampMeta,
   setCachedTimestampMeta,
   isStaticCacheFresh,
   markStaticCacheFresh
 } from './supabaseSyncCache';
+import {
+  buildSharedCacheNamespace,
+  getLocalSharedCacheVersion,
+  tryCheckSharedServerCacheMeta,
+  tryReadSharedServerCache,
+  publishSharedServerCache,
+  invalidateSharedServerCache
+} from './sharedServerCache';
 
 import { CashierShiftSession, CashDenominationItem, CASH_DENOMINATIONS_LIST } from '../types';
 
@@ -5383,7 +5392,12 @@ export async function syncMedicineToSupabase(
   try {
     for (let attempt = 0; attempt < 10; attempt++) {
       const { error } = await client.from(tableName).upsert(activeRow, { onConflict: 'id' });
-      if (!error) return { success: true };
+      if (!error) {
+        upsertCachedTableItem(tableName, String(medicine.id || '').trim(), medicine);
+        const cfg = getSupabaseConfig();
+        void invalidateSharedServerCache('medicines', buildSharedCacheNamespace(cfg.url, tableName));
+        return { success: true };
+      }
 
       if (isMedicineTableMissingError(error)) {
         return { success: false, needsTableSetup: true, error: `Tabel ${tableName} belum dibuat di Supabase.` };
@@ -5484,6 +5498,8 @@ export async function updateMedicineInSupabase(
 
     if (data && data.length > 0) {
       upsertCachedTableItem(tableName, targetId, medicine);
+      const cfg = getSupabaseConfig();
+      void invalidateSharedServerCache('medicines', buildSharedCacheNamespace(cfg.url, tableName));
       return { success: true };
     }
 
@@ -5507,6 +5523,8 @@ export async function updateMedicineInSupabase(
         return { success: false, error: retryUpdateErr.message };
       }
       upsertCachedTableItem(tableName, targetId, medicine);
+      const cfg = getSupabaseConfig();
+      void invalidateSharedServerCache('medicines', buildSharedCacheNamespace(cfg.url, tableName));
       return { success: true };
     }
 
@@ -5523,7 +5541,7 @@ export async function deleteMedicineFromSupabase(
   if (isDemoMode()) return { success: false, error: 'Mode Demo aktif (isolasi sandbox)' };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
-  const { medicineTable } = getSupabaseConfig();
+  const { medicineTable, url: supabaseUrl } = getSupabaseConfig();
   const tableName = medicineTable || DEFAULT_MEDICINE_TABLE;
   try {
     const { error } = await client.from(tableName).delete().eq('id', id);
@@ -5534,6 +5552,7 @@ export async function deleteMedicineFromSupabase(
       return { success: false, error: error.message };
     }
     deleteCachedTableIds(tableName, [id]);
+    void invalidateSharedServerCache('medicines', buildSharedCacheNamespace(supabaseUrl, tableName));
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -5548,7 +5567,7 @@ export async function clearMedicinesFromSupabase(): Promise<{
   if (isDemoMode()) return { success: false, error: 'Mode Demo aktif (isolasi sandbox)' };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
-  const { medicineTable } = getSupabaseConfig();
+  const { medicineTable, url: supabaseUrl } = getSupabaseConfig();
   const tableName = medicineTable || DEFAULT_MEDICINE_TABLE;
   try {
     const { error } = await client.from(tableName).delete().not('id', 'is', null);
@@ -5558,6 +5577,8 @@ export async function clearMedicinesFromSupabase(): Promise<{
       }
       return { success: false, error: error.message };
     }
+    invalidateTableDeltaCache(tableName);
+    void invalidateSharedServerCache('medicines', buildSharedCacheNamespace(supabaseUrl, tableName));
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -5657,6 +5678,8 @@ export async function seedMedicinesToSupabase(
         return { success: false, count: i, error: 'Gagal sinkronisasi batch master_obat ke Supabase.' };
       }
     }
+    const cfg = getSupabaseConfig();
+    void invalidateSharedServerCache('medicines', buildSharedCacheNamespace(cfg.url, tableName));
     return { success: true, count: rows.length };
   } catch (err: any) {
     return { success: false, count: 0, error: err?.message || String(err) };
@@ -5672,8 +5695,9 @@ export async function fetchMedicinesFromSupabase(options?: {
   if (isDemoMode()) return { data: null, error: 'Mode Demo aktif (isolasi sandbox)' };
   const client = getSupabaseClient();
   if (!client) return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
-  const { medicineTable } = getSupabaseConfig();
+  const { medicineTable, url: supabaseUrl } = getSupabaseConfig();
   const tableName = medicineTable || DEFAULT_MEDICINE_TABLE;
+  const cacheNs = buildSharedCacheNamespace(supabaseUrl, tableName);
   const PAGE_SIZE = 1000;
 
   registerPersistentDeltaSource<Medicine>(tableName, 'latisha_medicines', (m) =>
@@ -5681,7 +5705,24 @@ export async function fetchMedicinesFromSupabase(options?: {
   );
 
   const deltaState = getDeltaSyncState<Medicine>(tableName, { forceFull: options?.forceFull });
-  if (deltaState.canUseDelta && deltaState.sinceIso) {
+
+  // Opsi 2 Fast-Path: when local device already has a valid delta cache and Express server
+  // cache reports the exact same version within the last 3 minutes (zero writes occurred),
+  // skip hitting Supabase completely (0% Supabase egress).
+  if (deltaState.canUseDelta && deltaState.sinceIso && !options?.forceFull) {
+    const localVer = getLocalSharedCacheVersion('medicines', cacheNs);
+    const serverMeta = await tryCheckSharedServerCacheMeta('medicines', cacheNs);
+    if (
+      localVer &&
+      serverMeta?.hasData &&
+      serverMeta.fresh &&
+      serverMeta.version === localVer.version &&
+      serverMeta.ageMs < 3 * 60 * 1000 &&
+      deltaState.cachedItems.length > 0
+    ) {
+      return { data: deltaState.cachedItems };
+    }
+
     try {
       const deltaRawRows: Record<string, any>[] = [];
       let from = 0;
@@ -5723,10 +5764,38 @@ export async function fetchMedicinesFromSupabase(options?: {
           deltaRawRows,
           deltaState.cursorColumn
         );
+        // Warm shared server cache if it was cold so other devices can hydrate with 0% Supabase egress
+        if (merged.length > 0 && (!serverMeta || !serverMeta.hasData || !serverMeta.fresh)) {
+          let bestCursor: string | null = deltaState.sinceIso;
+          for (const raw of deltaRawRows) {
+            const ts = extractBestRowTimestamp(raw, deltaState.cursorColumn);
+            if (ts && (!bestCursor || Date.parse(ts) > Date.parse(bestCursor))) {
+              bestCursor = ts;
+            }
+          }
+          void publishSharedServerCache('medicines', cacheNs, merged, bestCursor);
+        }
         return { data: merged };
       }
     } catch {
-      // Fall back to full fetch below
+      // Fall back to shared cache / full fetch below
+    }
+  }
+
+  // Opsi 2 Cold-Device Hydration: if local browser has no delta cache yet (new device / cleared storage /
+  // 7-day reconcile), hydrate from shared Express server cache first (0% Supabase egress!).
+  if (!options?.forceFull) {
+    const sharedHit = await tryReadSharedServerCache<Medicine[]>('medicines', cacheNs);
+    if (sharedHit.hit && Array.isArray(sharedHit.data) && sharedHit.data.length > 0) {
+      commitFullTableSnapshot<Medicine>(
+        tableName,
+        sharedHit.data,
+        (m) => m.id,
+        sharedHit.data as unknown as Record<string, any>[],
+        'updated_at',
+        sharedHit.maxCursorIso
+      );
+      return { data: sharedHit.data };
     }
   }
 
@@ -5855,6 +5924,14 @@ export async function fetchMedicinesFromSupabase(options?: {
     if (mappedMedicines.length > 0) {
       const preferredCursor = data.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
       commitFullTableSnapshot<Medicine>(tableName, mappedMedicines, (m) => m.id, data, preferredCursor);
+      let maxCursorIso: string | null = null;
+      for (const raw of data) {
+        const ts = extractBestRowTimestamp(raw, preferredCursor);
+        if (ts && (!maxCursorIso || Date.parse(ts) > Date.parse(maxCursorIso))) {
+          maxCursorIso = ts;
+        }
+      }
+      void publishSharedServerCache('medicines', cacheNs, mappedMedicines, maxCursorIso);
     }
 
     return { data: mappedMedicines };
@@ -9259,7 +9336,10 @@ export function supabaseRowToMitra(row: Record<string, any>): Mitra {
 const MITRA_LIGHT_LIST_COLUMNS =
   'id, nama_faskes, no_telepon, no_izin, license_file_name, license_file_type, license_uploaded_at, alamat, kategori, pic_nama, validation_status, registration_source, validated_at, validated_by, rejection_reason, created_at, updated_at';
 
-export async function fetchMitraFromSupabase(timeoutMs = 8000): Promise<{
+export async function fetchMitraFromSupabase(
+  timeoutMs = 8000,
+  options?: { forceFull?: boolean }
+): Promise<{
   data: Mitra[] | null;
   isEmpty?: boolean;
   needsTableSetup?: boolean;
@@ -9275,8 +9355,77 @@ export async function fetchMitraFromSupabase(timeoutMs = 8000): Promise<{
     return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
   }
 
-  const { mitraTable } = getSupabaseConfig();
+  const { mitraTable, url: supabaseUrl } = getSupabaseConfig();
   const tableName = mitraTable || DEFAULT_MITRA_TABLE;
+  const cacheNs = buildSharedCacheNamespace(supabaseUrl, tableName);
+
+  registerPersistentDeltaSource<Mitra>(tableName, 'latisha_mitra', (m) =>
+    String(m?.id || '').trim()
+  );
+
+  // Opsi 2: serve light Mitra directory from shared Express server cache (0% Supabase egress)
+  if (!options?.forceFull) {
+    const sharedHit = await tryReadSharedServerCache<Mitra[]>('mitra', cacheNs);
+    if (sharedHit.hit && Array.isArray(sharedHit.data)) {
+      if (sharedHit.data.length > 0) {
+        commitFullTableSnapshot<Mitra>(
+          tableName,
+          sharedHit.data,
+          (m) => m.id,
+          sharedHit.data as unknown as Record<string, any>[],
+          'updated_at',
+          sharedHit.maxCursorIso
+        );
+      }
+      return { data: sharedHit.data, isEmpty: sharedHit.data.length === 0 };
+    }
+  }
+
+  // Opsi 1: persistent delta-sync when local device already holds Mitra snapshot
+  const deltaState = getDeltaSyncState<Mitra>(tableName, { forceFull: options?.forceFull });
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      let deltaRes = await client
+        .from(tableName)
+        .select(MITRA_LIGHT_LIST_COLUMNS)
+        .gte(deltaState.cursorColumn, deltaState.sinceIso)
+        .order(deltaState.cursorColumn, { ascending: false });
+      if (
+        deltaRes.error &&
+        (deltaRes.error.code === '42703' ||
+          deltaRes.error.code === 'PGRST204' ||
+          String(deltaRes.error.message || '').toLowerCase().includes('column'))
+      ) {
+        deltaRes = await client
+          .from(tableName)
+          .select('*')
+          .gte(deltaState.cursorColumn, deltaState.sinceIso)
+          .order(deltaState.cursorColumn, { ascending: false });
+      }
+      if (!deltaRes.error) {
+        const deltaRows = deltaRes.data || [];
+        const deltaMapped = deltaRows
+          .map(supabaseRowToMitra)
+          .filter((m) => m.id && !DEMO_MITRA_IDS.has(m.id));
+        const merged = mergeDeltaTableRows<Mitra>(
+          tableName,
+          deltaMapped,
+          (m) => m.id,
+          deltaRows,
+          deltaState.cursorColumn
+        );
+        let bestCursor: string | null = deltaState.sinceIso;
+        for (const raw of deltaRows) {
+          const ts = extractBestRowTimestamp(raw, deltaState.cursorColumn);
+          if (ts && (!bestCursor || Date.parse(ts) > Date.parse(bestCursor))) bestCursor = ts;
+        }
+        void publishSharedServerCache('mitra', cacheNs, merged, bestCursor);
+        return { data: merged, isEmpty: merged.length === 0 };
+      }
+    } catch {
+      // Fall back to full fetch below
+    }
+  }
 
   try {
     const runSelectWithTimeout = async (columns: string) => {
@@ -9322,12 +9471,24 @@ export async function fetchMitraFromSupabase(timeoutMs = 8000): Promise<{
 
     const rows = data || [];
     if (rows.length === 0) {
+      void publishSharedServerCache('mitra', cacheNs, [], null);
       return { data: [], isEmpty: true };
     }
 
     const mapped = rows
       .map(supabaseRowToMitra)
       .filter((m) => m.id && !DEMO_MITRA_IDS.has(m.id));
+
+    const preferredCursor = rows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+    if (mapped.length > 0) {
+      commitFullTableSnapshot<Mitra>(tableName, mapped, (m) => m.id, rows, preferredCursor);
+    }
+    let maxCursorIso: string | null = null;
+    for (const raw of rows) {
+      const ts = extractBestRowTimestamp(raw, preferredCursor);
+      if (ts && (!maxCursorIso || Date.parse(ts) > Date.parse(maxCursorIso))) maxCursorIso = ts;
+    }
+    void publishSharedServerCache('mitra', cacheNs, mapped, maxCursorIso);
 
     return { data: mapped };
   } catch (err: any) {
@@ -9707,9 +9868,20 @@ export async function syncMitraToSupabase(
     let lastError: { message: string; code?: string } | null = null;
 
     // Tier 1: Full columns (skip directly to Tier 2 if we already know this Supabase table uses legacy columns)
+    const mitraCacheNs = buildSharedCacheNamespace(getSupabaseConfig().url, tableName);
+    const finalizeMitraSyncCache = () => {
+      const lightMitra: Mitra =
+        typeof mitra.licenseFileUrl === 'string' && mitra.licenseFileUrl.startsWith('data:')
+          ? { ...mitra, licenseFileUrl: resolvedLicenseFileUrl && !resolvedLicenseFileUrl.startsWith('data:') ? resolvedLicenseFileUrl : undefined }
+          : { ...mitra, ...(resolvedLicenseFileUrl ? { licenseFileUrl: resolvedLicenseFileUrl } : {}) };
+      upsertCachedTableItem(tableName, String(mitra.id || '').trim(), lightMitra);
+      void invalidateSharedServerCache('mitra', mitraCacheNs);
+    };
+
     if (!mitraTableUsesLegacySchema) {
       const res1 = await runUpsertWithTimeout(fullRow, timeoutMs);
       if (!res1.error) {
+        finalizeMitraSyncCache();
         return { success: true, usedStorageBucket, resolvedLicenseFileUrl };
       }
       lastError = res1.error;
@@ -9722,6 +9894,7 @@ export async function syncMitraToSupabase(
     const legacyRow = stripMitraLicenseFileColumns(fullRow, { fallbackFileUrl });
     const res2 = await runUpsertWithTimeout(legacyRow, timeoutMs);
     if (!res2.error) {
+      finalizeMitraSyncCache();
       return { success: true, usedLegacyFallback: true, usedStorageBucket, resolvedLicenseFileUrl };
     }
     lastError = res2.error;
@@ -9733,6 +9906,7 @@ export async function syncMitraToSupabase(
     });
     const res3 = await runUpsertWithTimeout(compactRow, 15000);
     if (!res3.error) {
+      finalizeMitraSyncCache();
       return {
         success: true,
         usedLegacyFallback: true,
@@ -9816,9 +9990,16 @@ export async function seedMitraToSupabase(
   try {
     let lastError: { message: string; code?: string } | null = null;
 
+    const mitraSeedCacheNs = buildSharedCacheNamespace(getSupabaseConfig().url, tableName);
+    const finalizeMitraSeedCache = () => {
+      invalidateTableDeltaCache(tableName);
+      void invalidateSharedServerCache('mitra', mitraSeedCacheNs);
+    };
+
     if (!mitraTableUsesLegacySchema) {
       const res1 = await runBatchWithTimeout(fullRows);
       if (!res1.error) {
+        finalizeMitraSeedCache();
         return { success: true, count: fullRows.length };
       }
       lastError = res1.error;
@@ -9836,6 +10017,7 @@ export async function seedMitraToSupabase(
     );
     const res2 = await runBatchWithTimeout(legacyRows);
     if (!res2.error) {
+      finalizeMitraSeedCache();
       return { success: true, count: legacyRows.length };
     }
     lastError = res2.error;
@@ -9851,6 +10033,7 @@ export async function seedMitraToSupabase(
     );
     const res3 = await runBatchWithTimeout(compactRows);
     if (!res3.error) {
+      finalizeMitraSeedCache();
       return { success: true, count: compactRows.length };
     }
     lastError = res3.error;
@@ -9911,6 +10094,8 @@ export async function deleteMitraFromSupabase(
     if (storageUrlToCleanup) {
       void deleteMitraLicenseFromSupabaseStorage(storageUrlToCleanup);
     }
+    deleteCachedTableIds(tableName, [id]);
+    void invalidateSharedServerCache('mitra', buildSharedCacheNamespace(getSupabaseConfig().url, tableName));
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -12418,6 +12603,7 @@ export function supabaseRowToOpnameRecord(row: Record<string, any>): StockOpname
 
 export async function fetchOpnameRecordsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
   limit?: number;
 }): Promise<{
@@ -12435,42 +12621,29 @@ export async function fetchOpnameRecordsFromSupabase(options?: {
 
   const { opnameTable } = getSupabaseConfig();
   const tableName = opnameTable || DEFAULT_OPNAME_TABLE;
-  const available = await isSupabaseTableAvailable(tableName, Boolean(options?.forceRefresh));
-  if (available === false) {
+  const res = await fetchMappedRowsWithPersistentDelta<StockOpnameRecord>({
+    tableName,
+    storageBaseKey: 'latisha_stock_opname_records',
+    orderColumn: 'created_at',
+    mapRow: supabaseRowToOpnameRecord,
+    getId: (r) => String(r?.id || '').trim(),
+    filterItem: (r) => Boolean(r.id) && !isDemoOpnameRecordId(r.id),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull),
+    timeoutMs: options?.timeoutMs ?? 12000
+  });
+
+  if (res.error || !res.items) {
+    console.warn(`[Supabase Riwayat Opname] Fetch error (${tableName}):`, res.error);
     return {
       data: null,
-      needsTableSetup: true,
-      error: `Tabel "${tableName}" belum dibuat di Supabase.`
+      needsTableSetup: res.needsTableSetup,
+      error: res.error
     };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 12000;
-  const maxLimit = options?.limit && options.limit > 0 ? Math.min(10000, options.limit) : 5000;
-  try {
-    const fetchResult = await fetchAllRowsWithRangeLoop(
-      tableName,
-      'created_at',
-      Boolean(options?.forceRefresh)
-    );
-
-    if (fetchResult.error) {
-      console.warn(`[Supabase Riwayat Opname] Fetch error (${tableName}):`, fetchResult.error);
-      return {
-        data: null,
-        needsTableSetup: fetchResult.needsTableSetup,
-        error: fetchResult.error
-      };
-    }
-
-    const mapped = (fetchResult.rows || [])
-      .map(supabaseRowToOpnameRecord)
-      .filter((r: StockOpnameRecord) => !isDemoOpnameRecordId(r.id));
-
-    if (mapped.length === 0) return { data: [], isEmpty: true };
-    return { data: mapped };
-  } catch (err: any) {
-    return { data: null, error: err?.message || String(err) };
-  }
+  if (res.items.length === 0) return { data: [], isEmpty: true };
+  return { data: res.items };
 }
 
 // Inbound (Server-Side Pagination & Search): Fetch paginated `riwayat_opname` rows with .range(), .count('exact'), & .ilike()
@@ -12661,6 +12834,7 @@ export async function syncOpnameRecordToSupabase(
 
       const { error } = result as { error: { message: string; code?: string } | null };
       if (!error) {
+        upsertCachedTableItem(tableName, cleanId, rec);
         return { success: true };
       }
 
@@ -12840,6 +13014,7 @@ export async function deleteOpnameRecordsFromSupabase(
         return { success: false, needsTableSetup, error: error.message };
       }
     }
+    deleteCachedTableIds(tableName, cleanIds);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -15676,9 +15851,182 @@ async function fetchAllRowsWithRangeLoop(
   }
 }
 
+// Persistent delta-sync fetcher for mapped domain models (rehydrates from localStorage across F5/reload
+// and only downloads rows created/updated since last cursor for up to 7 days — >90% less Supabase Egress).
+async function fetchMappedRowsWithPersistentDelta<T>(params: {
+  tableName: string;
+  storageBaseKey: string;
+  orderColumn: string;
+  mapRow: (row: Record<string, any>) => T;
+  getId: (item: T) => string;
+  filterItem?: (item: T) => boolean;
+  sortItems?: (a: T, b: T) => number;
+  forceRefresh?: boolean;
+  forceFull?: boolean;
+  pageSize?: number;
+  timeoutMs?: number;
+}): Promise<{
+  items: T[] | null;
+  needsTableSetup?: boolean;
+  error?: string;
+}> {
+  if (isDemoMode()) return { items: null };
+  const client = getSupabaseClient();
+  if (!client) return { items: null, error: 'Klien Supabase belum dikonfigurasi' };
+
+  const { tableName, storageBaseKey, mapRow, getId } = params;
+  const shouldRefresh = Boolean(params.forceRefresh) || missingTablesInSession.has(tableName);
+  const available = await isSupabaseTableAvailable(tableName, shouldRefresh);
+  if (available === false) {
+    return {
+      items: null,
+      needsTableSetup: true,
+      error: `Tabel "${tableName}" belum tersedia di Supabase.`
+    };
+  }
+
+  registerPersistentDeltaSource<T>(tableName, storageBaseKey, getId);
+
+  const PAGE_SIZE = params.pageSize ?? 1000;
+  const timeoutMs = params.timeoutMs ?? 12000;
+  const deltaState = getDeltaSyncState<T>(tableName, { forceFull: params.forceFull });
+
+  const runBatchQuery = async (queryPromise: PromiseLike<any>) => {
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+      timeoutHandle = setTimeout(() => {
+        resolve({
+          data: null,
+          error: { message: `Timeout mengambil data dari tabel ${tableName}` }
+        });
+      }, timeoutMs);
+    });
+    const res = await Promise.race([queryPromise, timeoutPromise]);
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+    return res as { data: Record<string, any>[] | null; error: { message: string; code?: string } | null };
+  };
+
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      const deltaRawRows: Record<string, any>[] = [];
+      let from = 0;
+      let hasMore = true;
+      let deltaFailed = false;
+
+      while (hasMore) {
+        const to = from + PAGE_SIZE - 1;
+        const { data: batch, error } = await runBatchQuery(
+          client
+            .from(tableName)
+            .select('*')
+            .gte(deltaState.cursorColumn, deltaState.sinceIso)
+            .order(deltaState.cursorColumn, { ascending: false })
+            .range(from, to)
+        );
+        if (error) {
+          deltaFailed = true;
+          break;
+        }
+        if (batch && batch.length > 0) {
+          deltaRawRows.push(...batch);
+          if (batch.length < PAGE_SIZE) hasMore = false;
+          else from += PAGE_SIZE;
+        } else {
+          hasMore = false;
+        }
+      }
+
+      if (!deltaFailed) {
+        missingTablesInSession.delete(tableName);
+        const deltaMapped = deltaRawRows
+          .map(mapRow)
+          .filter((item) => Boolean(getId(item)) && (!params.filterItem || params.filterItem(item)));
+        let merged = mergeDeltaTableRows<T>(
+          tableName,
+          deltaMapped,
+          getId,
+          deltaRawRows,
+          deltaState.cursorColumn
+        );
+        if (params.filterItem) {
+          merged = merged.filter(params.filterItem);
+        }
+        if (params.sortItems) {
+          merged = [...merged].sort(params.sortItems);
+        }
+        return { items: merged };
+      }
+    } catch {
+      // Fall back to full fetch below
+    }
+  }
+
+  const allRows: Record<string, any>[] = [];
+  let from = 0;
+  let hasMore = true;
+  let useOrderColumn = true;
+
+  try {
+    while (hasMore) {
+      const to = from + PAGE_SIZE - 1;
+      const baseQuery = client.from(tableName).select('*');
+      const orderedQuery = useOrderColumn
+        ? baseQuery.order(params.orderColumn, { ascending: false })
+        : baseQuery;
+      const { data: batch, error } = await runBatchQuery(orderedQuery.range(from, to));
+
+      if (error) {
+        if (
+          useOrderColumn &&
+          (isMissingColumnSchemaError(error.message, error.code) ||
+            String(error.message || '').toLowerCase().includes(params.orderColumn.toLowerCase()))
+        ) {
+          useOrderColumn = false;
+          continue;
+        }
+        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+        if (needsTableSetup) missingTablesInSession.add(tableName);
+        return { items: null, needsTableSetup, error: error.message };
+      }
+
+      if (batch && batch.length > 0) {
+        allRows.push(...batch);
+        if (batch.length < PAGE_SIZE) hasMore = false;
+        else from += PAGE_SIZE;
+      } else {
+        hasMore = false;
+      }
+    }
+
+    missingTablesInSession.delete(tableName);
+    const uniqueMap = new Map<string, T>();
+    for (const rawRow of allRows) {
+      const mapped = mapRow(rawRow);
+      const id = String(getId(mapped) || '').trim();
+      if (id && (!params.filterItem || params.filterItem(mapped))) {
+        uniqueMap.set(id, mapped);
+      }
+    }
+    let items = Array.from(uniqueMap.values());
+    if (params.sortItems) {
+      items = items.sort(params.sortItems);
+    }
+
+    if (items.length > 0) {
+      const preferredCursor = allRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+      commitFullTableSnapshot<T>(tableName, items, getId, allRows, preferredCursor);
+    }
+
+    return { items };
+  } catch (err: any) {
+    return { items: null, error: err?.message || String(err) };
+  }
+}
+
 // --- CRUD & Realtime: PurchaseInvoice (faktur_pembelian) ---
 export async function fetchPurchaseInvoicesFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
 }): Promise<{
   data: PurchaseInvoice[] | null;
   isEmpty?: boolean;
@@ -15690,8 +16038,17 @@ export async function fetchPurchaseInvoicesFromSupabase(options?: {
   const { purchaseInvoiceTable } = getSupabaseConfig();
   const tableName = purchaseInvoiceTable || DEFAULT_PURCHASE_INVOICE_TABLE;
 
-  const res = await fetchAllRowsWithRangeLoop(tableName, 'date', Boolean(options?.forceRefresh));
-  if (res.error || !res.rows) {
+  const res = await fetchMappedRowsWithPersistentDelta<PurchaseInvoice>({
+    tableName,
+    storageBaseKey: 'latisha_purchase_invoices',
+    orderColumn: 'date',
+    mapRow: supabaseRowToPurchaseInvoice,
+    getId: (inv) => String(inv?.id || '').trim(),
+    filterItem: (inv) => Boolean(inv.id) && !isDemoPurchaseInvoiceId(inv.id),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull)
+  });
+  if (res.error || !res.items) {
     return {
       data: null,
       needsTableSetup: res.needsTableSetup,
@@ -15699,12 +16056,8 @@ export async function fetchPurchaseInvoicesFromSupabase(options?: {
     };
   }
 
-  const mapped = res.rows
-    .map(supabaseRowToPurchaseInvoice)
-    .filter((inv) => !isDemoPurchaseInvoiceId(inv.id));
-
-  if (mapped.length === 0) return { data: [], isEmpty: true };
-  return { data: mapped };
+  if (res.items.length === 0) return { data: [], isEmpty: true };
+  return { data: res.items };
 }
 
 export async function syncPurchaseInvoiceToSupabase(
@@ -15749,7 +16102,7 @@ export async function syncPurchaseInvoiceToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
-    upsertCachedTableItem(`raw_${tableName}`, String(row.id || inv.id), row);
+    upsertCachedTableItem(tableName, String(inv.id || '').trim(), inv);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -15842,7 +16195,7 @@ export async function deletePurchaseInvoiceFromSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
-    deleteCachedTableIds(`raw_${tableName}`, [id]);
+    deleteCachedTableIds(tableName, [id]);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -15891,6 +16244,7 @@ export function subscribePurchaseInvoicesRealtime(
 // --- CRUD & Realtime: DebtPaymentRecord (pembayaran_hutang) ---
 export async function fetchDebtPaymentsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
 }): Promise<{
   data: DebtPaymentRecord[] | null;
   isEmpty?: boolean;
@@ -15902,8 +16256,17 @@ export async function fetchDebtPaymentsFromSupabase(options?: {
   const { debtPaymentTable } = getSupabaseConfig();
   const tableName = debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
 
-  const res = await fetchAllRowsWithRangeLoop(tableName, 'created_at', Boolean(options?.forceRefresh));
-  if (res.error || !res.rows) {
+  const res = await fetchMappedRowsWithPersistentDelta<DebtPaymentRecord>({
+    tableName,
+    storageBaseKey: 'latisha_debt_payments',
+    orderColumn: 'created_at',
+    mapRow: supabaseRowToDebtPayment,
+    getId: (rec) => String(rec?.id || '').trim(),
+    filterItem: (rec) => Boolean(rec.id) && !isDemoDebtPaymentId(rec.id),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull)
+  });
+  if (res.error || !res.items) {
     return {
       data: null,
       needsTableSetup: res.needsTableSetup,
@@ -15911,12 +16274,8 @@ export async function fetchDebtPaymentsFromSupabase(options?: {
     };
   }
 
-  const mapped = res.rows
-    .map(supabaseRowToDebtPayment)
-    .filter((rec) => !isDemoDebtPaymentId(rec.id));
-
-  if (mapped.length === 0) return { data: [], isEmpty: true };
-  return { data: mapped };
+  if (res.items.length === 0) return { data: [], isEmpty: true };
+  return { data: res.items };
 }
 
 export async function syncDebtPaymentToSupabase(
@@ -15954,7 +16313,7 @@ export async function syncDebtPaymentToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
-    upsertCachedTableItem(`raw_${tableName}`, String(row.id || rec.id), row);
+    upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -16049,6 +16408,7 @@ export function subscribeDebtPaymentsRealtime(
 // --- CRUD & Realtime: ReceivablePaymentRecord (pelunasan_piutang) ---
 export async function fetchReceivablePaymentsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
 }): Promise<{
   data: ReceivablePaymentRecord[] | null;
   isEmpty?: boolean;
@@ -16060,8 +16420,17 @@ export async function fetchReceivablePaymentsFromSupabase(options?: {
   const { receivablePaymentTable } = getSupabaseConfig();
   const tableName = receivablePaymentTable || DEFAULT_RECEIVABLE_PAYMENT_TABLE;
 
-  const res = await fetchAllRowsWithRangeLoop(tableName, 'created_at', Boolean(options?.forceRefresh));
-  if (res.error || !res.rows) {
+  const res = await fetchMappedRowsWithPersistentDelta<ReceivablePaymentRecord>({
+    tableName,
+    storageBaseKey: 'latisha_receivable_payments',
+    orderColumn: 'created_at',
+    mapRow: supabaseRowToReceivablePayment,
+    getId: (rec) => String(rec?.id || '').trim(),
+    filterItem: (rec) => Boolean(rec.id) && !isDemoReceivablePaymentId(rec.id),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull)
+  });
+  if (res.error || !res.items) {
     return {
       data: null,
       needsTableSetup: res.needsTableSetup,
@@ -16069,12 +16438,8 @@ export async function fetchReceivablePaymentsFromSupabase(options?: {
     };
   }
 
-  const mapped = res.rows
-    .map(supabaseRowToReceivablePayment)
-    .filter((rec) => !isDemoReceivablePaymentId(rec.id));
-
-  if (mapped.length === 0) return { data: [], isEmpty: true };
-  return { data: mapped };
+  if (res.items.length === 0) return { data: [], isEmpty: true };
+  return { data: res.items };
 }
 
 export async function syncReceivablePaymentToSupabase(
@@ -16112,7 +16477,7 @@ export async function syncReceivablePaymentToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
-    upsertCachedTableItem(`raw_${tableName}`, String(row.id || rec.id), row);
+    upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -16207,6 +16572,7 @@ export function subscribeReceivablePaymentsRealtime(
 // --- CRUD & Realtime: CashFlowRecord (buku_kas_mutasi) ---
 export async function fetchCashFlowsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
 }): Promise<{
   data: CashFlowRecord[] | null;
   isEmpty?: boolean;
@@ -16218,8 +16584,17 @@ export async function fetchCashFlowsFromSupabase(options?: {
   const { cashFlowTable } = getSupabaseConfig();
   const tableName = cashFlowTable || DEFAULT_CASH_FLOW_TABLE;
 
-  const res = await fetchAllRowsWithRangeLoop(tableName, 'created_at', Boolean(options?.forceRefresh));
-  if (res.error || !res.rows) {
+  const res = await fetchMappedRowsWithPersistentDelta<CashFlowRecord>({
+    tableName,
+    storageBaseKey: 'latisha_cash_flows',
+    orderColumn: 'created_at',
+    mapRow: supabaseRowToCashFlow,
+    getId: (rec) => String(rec?.id || '').trim(),
+    filterItem: (rec) => Boolean(rec.id) && !isDemoCashFlowId(rec.id),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull)
+  });
+  if (res.error || !res.items) {
     return {
       data: null,
       needsTableSetup: res.needsTableSetup,
@@ -16227,12 +16602,8 @@ export async function fetchCashFlowsFromSupabase(options?: {
     };
   }
 
-  const mapped = res.rows
-    .map(supabaseRowToCashFlow)
-    .filter((rec) => !isDemoCashFlowId(rec.id));
-
-  if (mapped.length === 0) return { data: [], isEmpty: true };
-  return { data: mapped };
+  if (res.items.length === 0) return { data: [], isEmpty: true };
+  return { data: res.items };
 }
 
 export async function syncCashFlowToSupabase(
@@ -16270,7 +16641,7 @@ export async function syncCashFlowToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
-    upsertCachedTableItem(`raw_${tableName}`, String(row.id || rec.id), row);
+    upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -16618,7 +16989,10 @@ export function supabaseRowToPromoOrDiscount(row: Record<string, any>): {
   return null;
 }
 
-export async function fetchDiscountsPromosFromSupabase(timeoutMs = 8000): Promise<{
+export async function fetchDiscountsPromosFromSupabase(
+  timeoutMs = 8000,
+  options?: { forceFull?: boolean }
+): Promise<{
   discounts: SalesDiscount[];
   promos: PromoAd[];
   needsTableSetup?: boolean;
@@ -16634,8 +17008,65 @@ export async function fetchDiscountsPromosFromSupabase(timeoutMs = 8000): Promis
     return { discounts: [], promos: [], error: 'Klien Supabase belum dikonfigurasi' };
   }
 
-  const { promoDiscountTable } = getSupabaseConfig();
+  const { promoDiscountTable, url: supabaseUrl } = getSupabaseConfig();
   const tableName = promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
+  const cacheNs = buildSharedCacheNamespace(supabaseUrl, tableName);
+
+  // Opsi 2: serve discounts & promos directly from shared Express server cache (0% Supabase egress)
+  if (!options?.forceFull) {
+    const sharedHit = await tryReadSharedServerCache<{ discounts: SalesDiscount[]; promos: PromoAd[] }>(
+      'discounts_promos',
+      cacheNs
+    );
+    if (sharedHit.hit && sharedHit.data && typeof sharedHit.data === 'object') {
+      return {
+        discounts: Array.isArray(sharedHit.data.discounts) ? sharedHit.data.discounts : [],
+        promos: Array.isArray(sharedHit.data.promos) ? sharedHit.data.promos : []
+      };
+    }
+  }
+
+  // Opsi 1: in-memory delta-sync on `updated_at` when server cache is unavailable (e.g. static host)
+  const deltaCacheKey = `promo_discount_${tableName}`;
+  const deltaState = getDeltaSyncState<{ id: string; kind: 'DISCOUNT' | 'PROMO'; discount?: SalesDiscount; promo?: PromoAd }>(
+    deltaCacheKey,
+    { forceFull: options?.forceFull }
+  );
+
+  if (deltaState.canUseDelta && deltaState.sinceIso) {
+    try {
+      const { data: deltaRows, error: deltaErr } = await client
+        .from(tableName)
+        .select('*')
+        .gte(deltaState.cursorColumn, deltaState.sinceIso)
+        .order(deltaState.cursorColumn, { ascending: false });
+
+      if (!deltaErr) {
+        const deltaMapped: Array<{ id: string; kind: 'DISCOUNT' | 'PROMO'; discount?: SalesDiscount; promo?: PromoAd }> = [];
+        for (const row of deltaRows || []) {
+          const parsed = supabaseRowToPromoOrDiscount(row);
+          if (parsed?.kind === 'DISCOUNT' && parsed.discount) {
+            deltaMapped.push({ id: parsed.discount.id, kind: 'DISCOUNT', discount: parsed.discount });
+          } else if (parsed?.kind === 'PROMO' && parsed.promo) {
+            deltaMapped.push({ id: parsed.promo.id, kind: 'PROMO', promo: parsed.promo });
+          }
+        }
+        const merged = mergeDeltaTableRows(
+          deltaCacheKey,
+          deltaMapped,
+          (it) => it.id,
+          deltaRows || [],
+          deltaState.cursorColumn
+        );
+        const discounts = merged.filter((m) => m.kind === 'DISCOUNT' && m.discount).map((m) => m.discount as SalesDiscount);
+        const promos = merged.filter((m) => m.kind === 'PROMO' && m.promo).map((m) => m.promo as PromoAd);
+        void publishSharedServerCache('discounts_promos', cacheNs, { discounts, promos }, deltaState.sinceIso);
+        return { discounts, promos };
+      }
+    } catch {
+      // Fall back to full fetch below
+    }
+  }
 
   try {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -16658,11 +17089,29 @@ export async function fetchDiscountsPromosFromSupabase(timeoutMs = 8000): Promis
 
     const discounts: SalesDiscount[] = [];
     const promos: PromoAd[] = [];
+    const combinedEntries: Array<{ id: string; kind: 'DISCOUNT' | 'PROMO'; discount?: SalesDiscount; promo?: PromoAd }> = [];
     for (const row of data || []) {
       const parsed = supabaseRowToPromoOrDiscount(row);
-      if (parsed?.kind === 'DISCOUNT' && parsed.discount) discounts.push(parsed.discount);
-      else if (parsed?.kind === 'PROMO' && parsed.promo) promos.push(parsed.promo);
+      if (parsed?.kind === 'DISCOUNT' && parsed.discount) {
+        discounts.push(parsed.discount);
+        combinedEntries.push({ id: parsed.discount.id, kind: 'DISCOUNT', discount: parsed.discount });
+      } else if (parsed?.kind === 'PROMO' && parsed.promo) {
+        promos.push(parsed.promo);
+        combinedEntries.push({ id: parsed.promo.id, kind: 'PROMO', promo: parsed.promo });
+      }
     }
+
+    const rawRows = data || [];
+    const preferredCursor = rawRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
+    if (combinedEntries.length > 0) {
+      commitFullTableSnapshot(deltaCacheKey, combinedEntries, (it) => it.id, rawRows, preferredCursor);
+    }
+    let maxCursorIso: string | null = null;
+    for (const raw of rawRows) {
+      const ts = extractBestRowTimestamp(raw, preferredCursor);
+      if (ts && (!maxCursorIso || Date.parse(ts) > Date.parse(maxCursorIso))) maxCursorIso = ts;
+    }
+    void publishSharedServerCache('discounts_promos', cacheNs, { discounts, promos }, maxCursorIso);
 
     return { discounts, promos };
   } catch (err: any) {
@@ -16679,12 +17128,15 @@ export async function syncDiscountToSupabase(d: SalesDiscount): Promise<{
   if (isDemoMode()) return { success: false, isDemo: true };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
-  const tableName = getSupabaseConfig().promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
+  const { promoDiscountTable, url: supabaseUrl } = getSupabaseConfig();
+  const tableName = promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
   try {
     const { error } = await client.from(tableName).upsert(discountToSupabaseRow(d), { onConflict: 'id' });
     if (error) {
       return { success: false, needsTableSetup: isMissingTableOrRlsError(error.message, error.code), error: error.message };
     }
+    upsertCachedTableItem(`promo_discount_${tableName}`, d.id, { id: d.id, kind: 'DISCOUNT', discount: d });
+    void invalidateSharedServerCache('discounts_promos', buildSharedCacheNamespace(supabaseUrl, tableName));
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -16700,12 +17152,15 @@ export async function syncPromoToSupabase(p: PromoAd): Promise<{
   if (isDemoMode()) return { success: false, isDemo: true };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
-  const tableName = getSupabaseConfig().promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
+  const { promoDiscountTable, url: supabaseUrl } = getSupabaseConfig();
+  const tableName = promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
   try {
     const { error } = await client.from(tableName).upsert(promoToSupabaseRow(p), { onConflict: 'id' });
     if (error) {
       return { success: false, needsTableSetup: isMissingTableOrRlsError(error.message, error.code), error: error.message };
     }
+    upsertCachedTableItem(`promo_discount_${tableName}`, p.id, { id: p.id, kind: 'PROMO', promo: p });
+    void invalidateSharedServerCache('discounts_promos', buildSharedCacheNamespace(supabaseUrl, tableName));
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -16720,12 +17175,15 @@ export async function deletePromoOrDiscountFromSupabase(id: string): Promise<{
   if (isDemoMode()) return { success: false };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
-  const tableName = getSupabaseConfig().promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
+  const { promoDiscountTable, url: supabaseUrl } = getSupabaseConfig();
+  const tableName = promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
   try {
     const { error } = await client.from(tableName).delete().eq('id', id);
     if (error) {
       return { success: false, needsTableSetup: isMissingTableOrRlsError(error.message, error.code), error: error.message };
     }
+    deleteCachedTableIds(`promo_discount_${tableName}`, [id]);
+    void invalidateSharedServerCache('discounts_promos', buildSharedCacheNamespace(supabaseUrl, tableName));
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -16739,7 +17197,8 @@ export async function seedDiscountsPromosToSupabase(
   if (isDemoMode()) return { success: false };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
-  const tableName = getSupabaseConfig().promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
+  const { promoDiscountTable, url: supabaseUrl } = getSupabaseConfig();
+  const tableName = promoDiscountTable || DEFAULT_PROMO_DISCOUNT_TABLE;
   const rows = [
     ...discounts.map(discountToSupabaseRow),
     ...promos.map(promoToSupabaseRow)
@@ -16750,6 +17209,8 @@ export async function seedDiscountsPromosToSupabase(
     if (error) {
       return { success: false, needsTableSetup: isMissingTableOrRlsError(error.message, error.code), error: error.message };
     }
+    invalidateTableDeltaCache(`promo_discount_${tableName}`);
+    void invalidateSharedServerCache('discounts_promos', buildSharedCacheNamespace(supabaseUrl, tableName));
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -17944,6 +18405,7 @@ export function supabaseRowToPurchaseOrder(row: Record<string, any>): PurchaseOr
 
 export async function fetchPurchaseOrdersFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
 }): Promise<{
   data: PurchaseOrder[] | null;
@@ -17960,92 +18422,28 @@ export async function fetchPurchaseOrdersFromSupabase(options?: {
 
   const { purchaseOrderTable } = getSupabaseConfig();
   const tableName = purchaseOrderTable || DEFAULT_PURCHASE_ORDER_TABLE;
-  const available = await isSupabaseTableAvailable(tableName, Boolean(options?.forceRefresh));
-  if (available === false) {
-    return {
-      data: null,
-      needsTableSetup: true,
-      error: `Tabel "${tableName}" belum dibuat di Supabase.`
-    };
+
+  const res = await fetchMappedRowsWithPersistentDelta<PurchaseOrder>({
+    tableName,
+    storageBaseKey: 'latisha_purchase_orders',
+    orderColumn: 'created_at',
+    mapRow: supabaseRowToPurchaseOrder,
+    getId: (po) => String(po?.id || '').trim(),
+    filterItem: (po) => Boolean(po.id) && !isDemoPurchaseOrderId(po.id),
+    sortItems: (a, b) =>
+      `${b.date || ''} ${b.createdAt || ''}`.localeCompare(`${a.date || ''} ${a.createdAt || ''}`),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull),
+    timeoutMs: options?.timeoutMs ?? 12000
+  });
+
+  if (res.error || !res.items) {
+    console.warn(`[Supabase Surat Pesanan] Fetch error (${tableName}):`, res.error);
+    return { data: null, needsTableSetup: res.needsTableSetup, error: res.error };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 12000;
-  const PAGE_SIZE = 1000;
-  const allRows: Record<string, any>[] = [];
-  let from = 0;
-  let hasMore = true;
-  let useCreatedOrder = true;
-
-  try {
-    while (hasMore) {
-      const to = from + PAGE_SIZE - 1;
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-        timeoutHandle = setTimeout(() => {
-          resolve({
-            data: null,
-            error: { message: `Timeout mengambil data dari tabel ${tableName}` }
-          });
-        }, timeoutMs);
-      });
-
-      const baseQuery = client.from(tableName).select('*');
-      const orderedQuery = useCreatedOrder
-        ? baseQuery.order('created_at', { ascending: false })
-        : baseQuery;
-      const queryPromise = orderedQuery.range(from, to);
-
-      const result = await Promise.race([queryPromise, timeoutPromise]);
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-
-      const { data, error } = result as {
-        data: any[] | null;
-        error: { message: string; code?: string } | null;
-      };
-
-      if (error) {
-        if (
-          useCreatedOrder &&
-          (isMissingColumnSchemaError(error.message, error.code) ||
-            String(error.message || '').toLowerCase().includes('created_at'))
-        ) {
-          useCreatedOrder = false;
-          continue;
-        }
-        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-        if (needsTableSetup) missingTablesInSession.add(tableName);
-        console.warn(`[Supabase Surat Pesanan] Fetch error (${tableName} range ${from}-${to}):`, error.message);
-        return { data: null, needsTableSetup, error: error.message };
-      }
-
-      if (data && data.length > 0) {
-        allRows.push(...data);
-        if (data.length < PAGE_SIZE) {
-          hasMore = false;
-        } else {
-          from += PAGE_SIZE;
-        }
-      } else {
-        hasMore = false;
-      }
-    }
-
-    missingTablesInSession.delete(tableName);
-    const uniqueMap = new Map<string, PurchaseOrder>();
-    for (const rawRow of allRows) {
-      const mapped = supabaseRowToPurchaseOrder(rawRow);
-      if (mapped.id && !isDemoPurchaseOrderId(mapped.id)) {
-        uniqueMap.set(mapped.id, mapped);
-      }
-    }
-    const mapped = Array.from(uniqueMap.values()).sort((a, b) =>
-      `${b.date || ''} ${b.createdAt || ''}`.localeCompare(`${a.date || ''} ${a.createdAt || ''}`)
-    );
-    if (mapped.length === 0) return { data: [], isEmpty: true };
-    return { data: mapped };
-  } catch (err: any) {
-    return { data: null, error: err?.message || String(err) };
-  }
+  if (res.items.length === 0) return { data: [], isEmpty: true };
+  return { data: res.items };
 }
 
 const OPTIONAL_PURCHASE_ORDER_COLS = [
@@ -18149,6 +18547,7 @@ export async function syncPurchaseOrderToSupabase(
       const { error } = result as { error: { message: string; code?: string } | null };
       if (!error) {
         missingTablesInSession.delete(tableName);
+        upsertCachedTableItem(tableName, String(po.id || '').trim(), po);
         return { success: true };
       }
 
@@ -18299,6 +18698,7 @@ export async function deletePurchaseOrdersFromSupabase(
       }
     }
     missingTablesInSession.delete(tableName);
+    deleteCachedTableIds(tableName, validIds);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -18500,6 +18900,7 @@ export function supabaseRowToMarketingCampaign(row: Record<string, any>): Market
 
 export async function fetchMarketingCampaignsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
 }): Promise<{
   data: MarketingCampaign[] | null;
@@ -18514,40 +18915,29 @@ export async function fetchMarketingCampaignsFromSupabase(options?: {
 
   const { marketingTable } = getSupabaseConfig();
   const tableName = marketingTable || DEFAULT_MARKETING_TABLE;
-  const available = await isSupabaseTableAvailable(tableName, Boolean(options?.forceRefresh));
-  if (available === false) {
+
+  const res = await fetchMappedRowsWithPersistentDelta<MarketingCampaign>({
+    tableName,
+    storageBaseKey: 'latisha_marketing_campaigns',
+    orderColumn: 'created_at',
+    mapRow: supabaseRowToMarketingCampaign,
+    getId: (c) => String(c?.id || '').trim(),
+    filterItem: (c) => Boolean(c.id) && !isDemoMarketingCampaignId(c.id),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull),
+    timeoutMs: options?.timeoutMs ?? 12000
+  });
+
+  if (res.error || !res.items) {
     return {
       data: null,
-      needsTableSetup: true,
-      error: `Tabel "${tableName}" belum dibuat di Supabase.`
+      needsTableSetup: res.needsTableSetup,
+      error: res.error
     };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 12000;
-  try {
-    const fetchResult = await fetchAllRowsWithRangeLoop(
-      tableName,
-      'created_at',
-      Boolean(options?.forceRefresh)
-    );
-
-    if (fetchResult.error) {
-      return {
-        data: null,
-        needsTableSetup: fetchResult.needsTableSetup,
-        error: fetchResult.error
-      };
-    }
-
-    const mapped = (fetchResult.rows || [])
-      .map(supabaseRowToMarketingCampaign)
-      .filter((c: MarketingCampaign) => Boolean(c.id) && !isDemoMarketingCampaignId(c.id));
-
-    if (mapped.length === 0) return { data: [], isEmpty: true };
-    return { data: mapped };
-  } catch (err: any) {
-    return { data: null, error: err?.message || String(err) };
-  }
+  if (res.items.length === 0) return { data: [], isEmpty: true };
+  return { data: res.items };
 }
 
 export async function syncMarketingCampaignToSupabase(
@@ -18597,6 +18987,7 @@ export async function syncMarketingCampaignToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    upsertCachedTableItem(tableName, String(campaign.id || '').trim(), campaign);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -18694,6 +19085,7 @@ export async function deleteMarketingCampaignsFromSupabase(
         return { success: false, needsTableSetup, error: error.message };
       }
     }
+    deleteCachedTableIds(tableName, validIds);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -19351,6 +19743,7 @@ export function supabaseRowToDisposalRecord(row: Record<string, any>): ProductDi
 
 export async function fetchDisposalHistoryFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
 }): Promise<{
   data: ProductDisposalRecord[] | null;
@@ -19365,81 +19758,26 @@ export async function fetchDisposalHistoryFromSupabase(options?: {
 
   const { disposalHistoryTable } = getSupabaseConfig();
   const tableName = disposalHistoryTable || DEFAULT_DISPOSAL_HISTORY_TABLE;
-  const shouldRefresh = Boolean(options?.forceRefresh) || missingTablesInSession.has(tableName);
-  const available = await isSupabaseTableAvailable(tableName, shouldRefresh);
-  if (available === false) {
-    return {
-      data: null,
-      needsTableSetup: true,
-      error: `Tabel "${tableName}" belum tersedia di Supabase.`
-    };
+
+  const res = await fetchMappedRowsWithPersistentDelta<ProductDisposalRecord>({
+    tableName,
+    storageBaseKey: 'latisha_product_disposal_history',
+    orderColumn: 'created_at',
+    mapRow: supabaseRowToDisposalRecord,
+    getId: (rec) => String(rec?.id || '').trim(),
+    filterItem: (rec) => Boolean(rec.id) && !isDemoDisposalRecordId(rec.id),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull),
+    pageSize: 500,
+    timeoutMs: options?.timeoutMs ?? 12000
+  });
+
+  if (res.error || !res.items) {
+    console.warn(`[Supabase Pemusnahan Obat] Fetch error (${tableName}):`, res.error);
+    return { data: null, needsTableSetup: res.needsTableSetup, error: res.error };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 12000;
-  const PAGE_SIZE = 500;
-  const allRows: Record<string, any>[] = [];
-  let from = 0;
-  let hasMore = true;
-
-  try {
-    while (hasMore) {
-      const to = from + PAGE_SIZE - 1;
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-        timeoutHandle = setTimeout(() => {
-          resolve({
-            data: null,
-            error: { message: `Timeout mengambil data dari tabel ${tableName}` }
-          });
-        }, timeoutMs);
-      });
-
-      const queryPromise = client
-        .from(tableName)
-        .select('*')
-        .order('created_at', { ascending: false })
-        .range(from, to);
-
-      const result = await Promise.race([queryPromise, timeoutPromise]);
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-
-      const { data, error } = result as {
-        data: any[] | null;
-        error: { message: string; code?: string } | null;
-      };
-
-      if (error) {
-        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-        if (needsTableSetup) missingTablesInSession.add(tableName);
-        console.warn(`[Supabase Pemusnahan Obat] Fetch error (${tableName}):`, error.message);
-        return { data: null, needsTableSetup, error: error.message };
-      }
-
-      if (data && data.length > 0) {
-        allRows.push(...data);
-        if (data.length < PAGE_SIZE) {
-          hasMore = false;
-        } else {
-          from += PAGE_SIZE;
-        }
-      } else {
-        hasMore = false;
-      }
-    }
-
-    missingTablesInSession.delete(tableName);
-    const uniqueMap = new Map<string, ProductDisposalRecord>();
-    for (const rawRow of allRows) {
-      const mapped = supabaseRowToDisposalRecord(rawRow);
-      if (mapped.id && !isDemoDisposalRecordId(mapped.id)) {
-        uniqueMap.set(mapped.id, mapped);
-      }
-    }
-    const records = Array.from(uniqueMap.values());
-    return { data: records, isEmpty: records.length === 0 };
-  } catch (err: any) {
-    return { data: null, error: err?.message || String(err) };
-  }
+  return { data: res.items, isEmpty: res.items.length === 0 };
 }
 
 export async function syncDisposalRecordToSupabase(
@@ -19491,6 +19829,7 @@ export async function syncDisposalRecordToSupabase(
     }
 
     missingTablesInSession.delete(tableName);
+    upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -19599,6 +19938,7 @@ export async function deleteDisposalHistoryFromSupabase(
       }
     }
     missingTablesInSession.delete(tableName);
+    deleteCachedTableIds(tableName, validIds);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -19733,6 +20073,7 @@ export function supabaseRowToPurchaseReturn(row: Record<string, any>): PurchaseR
 
 export async function fetchPurchaseReturnsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
 }): Promise<{
   data: PurchaseReturnRecord[] | null;
@@ -19747,81 +20088,26 @@ export async function fetchPurchaseReturnsFromSupabase(options?: {
 
   const { purchaseReturnTable } = getSupabaseConfig();
   const tableName = purchaseReturnTable || DEFAULT_PURCHASE_RETURN_TABLE;
-  const shouldRefresh = Boolean(options?.forceRefresh) || missingTablesInSession.has(tableName);
-  const available = await isSupabaseTableAvailable(tableName, shouldRefresh);
-  if (available === false) {
-    return {
-      data: null,
-      needsTableSetup: true,
-      error: `Tabel "${tableName}" belum tersedia di Supabase.`
-    };
+
+  const res = await fetchMappedRowsWithPersistentDelta<PurchaseReturnRecord>({
+    tableName,
+    storageBaseKey: 'latisha_purchase_returns',
+    orderColumn: 'created_at',
+    mapRow: supabaseRowToPurchaseReturn,
+    getId: (rec) => String(rec?.id || '').trim(),
+    filterItem: (rec) => Boolean(rec.id) && !isDemoPurchaseReturnId(rec.id),
+    forceRefresh: Boolean(options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull),
+    pageSize: 500,
+    timeoutMs: options?.timeoutMs ?? 12000
+  });
+
+  if (res.error || !res.items) {
+    console.warn(`[Supabase Retur Pembelian] Fetch error (${tableName}):`, res.error);
+    return { data: null, needsTableSetup: res.needsTableSetup, error: res.error };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 12000;
-  const PAGE_SIZE = 500;
-  const allRows: Record<string, any>[] = [];
-  let from = 0;
-  let hasMore = true;
-
-  try {
-    while (hasMore) {
-      const to = from + PAGE_SIZE - 1;
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-        timeoutHandle = setTimeout(() => {
-          resolve({
-            data: null,
-            error: { message: `Timeout mengambil data dari tabel ${tableName}` }
-          });
-        }, timeoutMs);
-      });
-
-      const queryPromise = client
-        .from(tableName)
-        .select('*')
-        .order('created_at', { ascending: false })
-        .range(from, to);
-
-      const result = await Promise.race([queryPromise, timeoutPromise]);
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-
-      const { data, error } = result as {
-        data: any[] | null;
-        error: { message: string; code?: string } | null;
-      };
-
-      if (error) {
-        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-        if (needsTableSetup) missingTablesInSession.add(tableName);
-        console.warn(`[Supabase Retur Pembelian] Fetch error (${tableName}):`, error.message);
-        return { data: null, needsTableSetup, error: error.message };
-      }
-
-      if (data && data.length > 0) {
-        allRows.push(...data);
-        if (data.length < PAGE_SIZE) {
-          hasMore = false;
-        } else {
-          from += PAGE_SIZE;
-        }
-      } else {
-        hasMore = false;
-      }
-    }
-
-    missingTablesInSession.delete(tableName);
-    const uniqueMap = new Map<string, PurchaseReturnRecord>();
-    for (const rawRow of allRows) {
-      const mapped = supabaseRowToPurchaseReturn(rawRow);
-      if (mapped.id && !isDemoPurchaseReturnId(mapped.id)) {
-        uniqueMap.set(mapped.id, mapped);
-      }
-    }
-    const records = Array.from(uniqueMap.values());
-    return { data: records, isEmpty: records.length === 0 };
-  } catch (err: any) {
-    return { data: null, error: err?.message || String(err) };
-  }
+  return { data: res.items, isEmpty: res.items.length === 0 };
 }
 
 export async function syncPurchaseReturnToSupabase(
@@ -19873,6 +20159,7 @@ export async function syncPurchaseReturnToSupabase(
     }
 
     missingTablesInSession.delete(tableName);
+    upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -19981,6 +20268,7 @@ export async function deletePurchaseReturnsFromSupabase(
       }
     }
     missingTablesInSession.delete(tableName);
+    deleteCachedTableIds(tableName, validIds);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };

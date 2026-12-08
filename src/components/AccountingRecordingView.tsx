@@ -49,6 +49,7 @@ import {
   saveCustomAccountingCategories,
   saveLocalAccountingEntries,
   syncAllAccountingEntriesWithSupabase,
+  syncProcurementRequestsFromSupabase,
   upsertAccountingEntryToSupabase
 } from '../utils/accountingEntryService';
 import { getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
@@ -217,6 +218,25 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       window.removeEventListener('storage', handleStorageSync);
     };
   }, []);
+
+  // Automatically fetch latest PENGAJUAN_PENGADAAN rows (lightweight targeted query, 5s cooldown)
+  // whenever opening the Pengajuan Pengadaan / Pembelian subtab so users never need to click Sinkron Supabase manually
+  useEffect(() => {
+    if (activeSubTab !== 'biaya-lain' || biayaSubView !== 'pengajuan') return;
+    setEntries(loadLocalAccountingEntries());
+    if (isDemoMode()) return;
+    let cancelled = false;
+    syncProcurementRequestsFromSupabase(false)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.entries) setEntries(res.entries);
+        if (res.needsTableSetup) setNeedsTableSetup(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSubTab, biayaSubView]);
 
   const handleSetDatePreset = (preset: 'today' | '7days' | 'month' | 'all') => {
     const now = new Date();

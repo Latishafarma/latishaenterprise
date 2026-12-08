@@ -809,6 +809,252 @@ async function startServer() {
   });
 
   // =========================================================================
+  // SHARED IN-MEMORY CATALOG CACHE (OPSI 2 — MULTI-DEVICE SUPABASE EGRESS SAVER)
+  // Strictly non-PII catalog/reference domains only (no patients, RME, credentials, or PDF blobs)
+  // =========================================================================
+  const ALLOWED_SHARED_CACHE_DOMAINS = new Set(['medicines', 'discounts_promos', 'mitra']);
+  const SHARED_CACHE_TTL_MS: Record<string, number> = {
+    medicines: 15 * 60 * 1000, // 15 minutes (invalidated immediately on any write/delete)
+    discounts_promos: 15 * 60 * 1000, // 15 minutes
+    mitra: 15 * 60 * 1000 // 15 minutes
+  };
+  const SHARED_CACHE_MAX_ITEMS: Record<string, number> = {
+    medicines: 15000,
+    discounts_promos: 500,
+    mitra: 2500
+  };
+  const SHARED_CACHE_MAX_BYTES = 12 * 1024 * 1024; // 12 MB ceiling per domain snapshot
+  const SHARED_CACHE_MAX_NAMESPACES = 12;
+
+  interface SharedCatalogCacheEntry {
+    data: any;
+    version: number;
+    updatedAt: number;
+    maxCursorIso: string | null;
+    rowCount: number;
+  }
+
+  let sharedCacheVersionSeq = 1;
+  const sharedCatalogCache = new Map<string, SharedCatalogCacheEntry>();
+
+  const sanitizeSharedCacheNamespace = (raw: unknown): string => {
+    const clean = String(raw || 'default')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '')
+      .slice(0, 80);
+    return clean || 'default';
+  };
+
+  const isAllowedSharedCacheMutation = (req: express.Request): boolean => {
+    const customHdr = String(req.headers['x-requested-with'] || '').trim();
+    if (customHdr === 'LatishaSharedCache') return true;
+    const origin = String(req.headers.origin || '').trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    if (!origin || !host) return false;
+    try {
+      return new URL(origin).host.toLowerCase() === host.toLowerCase();
+    } catch {
+      return false;
+    }
+  };
+
+  const sanitizeSharedCachePayload = (
+    domain: string,
+    rawData: any
+  ): { ok: true; data: any; rowCount: number } | { ok: false; error: string } => {
+    const maxItems = SHARED_CACHE_MAX_ITEMS[domain] || 1000;
+    if (domain === 'medicines') {
+      if (!Array.isArray(rawData)) {
+        return { ok: false, error: 'Payload medicines harus berupa array.' };
+      }
+      const cleaned = rawData
+        .filter((item) => item && typeof item === 'object' && String(item.id || '').trim())
+        .slice(0, maxItems);
+      return { ok: true, data: cleaned, rowCount: cleaned.length };
+    }
+
+    if (domain === 'mitra') {
+      if (!Array.isArray(rawData)) {
+        return { ok: false, error: 'Payload mitra harus berupa array.' };
+      }
+      // Never retain inline Base64 PDF/image license files in shared server RAM
+      const cleaned = rawData
+        .filter((item) => item && typeof item === 'object' && String(item.id || '').trim())
+        .slice(0, maxItems)
+        .map((item) => {
+          if (typeof item.licenseFileUrl === 'string' && item.licenseFileUrl.startsWith('data:')) {
+            const { licenseFileUrl: _omitBase64, ...rest } = item;
+            return rest;
+          }
+          return item;
+        });
+      return { ok: true, data: cleaned, rowCount: cleaned.length };
+    }
+
+    if (domain === 'discounts_promos') {
+      if (!rawData || typeof rawData !== 'object') {
+        return { ok: false, error: 'Payload discounts_promos tidak valid.' };
+      }
+      const discounts = Array.isArray(rawData.discounts)
+        ? rawData.discounts.filter((d: any) => d && typeof d === 'object' && String(d.id || '').trim()).slice(0, maxItems)
+        : [];
+      const promos = Array.isArray(rawData.promos)
+        ? rawData.promos.filter((p: any) => p && typeof p === 'object' && String(p.id || '').trim()).slice(0, maxItems)
+        : [];
+      return { ok: true, data: { discounts, promos }, rowCount: discounts.length + promos.length };
+    }
+
+    return { ok: false, error: 'Domain cache tidak diizinkan.' };
+  };
+
+  app.use('/api/shared-cache', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    next();
+  });
+
+  app.get('/api/shared-cache/:domain/meta', (req, res) => {
+    const domain = String(req.params.domain || '').trim();
+    if (!ALLOWED_SHARED_CACHE_DOMAINS.has(domain)) {
+      return res.status(400).json({ ok: false, error: 'Domain cache tidak valid.' });
+    }
+    const ns = sanitizeSharedCacheNamespace(req.query.ns);
+    const cacheKey = `${domain}::${ns}`;
+    const entry = sharedCatalogCache.get(cacheKey);
+    const ttlMs = SHARED_CACHE_TTL_MS[domain] || 15 * 60 * 1000;
+
+    if (!entry) {
+      return res.json({
+        hasData: false,
+        version: 0,
+        updatedAt: 0,
+        maxCursorIso: null,
+        rowCount: 0,
+        fresh: false,
+        ageMs: 0
+      });
+    }
+
+    const ageMs = Math.max(0, Date.now() - entry.updatedAt);
+    const fresh = ageMs < ttlMs;
+    if (!fresh) {
+      sharedCatalogCache.delete(cacheKey);
+      return res.json({
+        hasData: false,
+        version: 0,
+        updatedAt: 0,
+        maxCursorIso: null,
+        rowCount: 0,
+        fresh: false,
+        ageMs
+      });
+    }
+
+    res.json({
+      hasData: true,
+      version: entry.version,
+      updatedAt: entry.updatedAt,
+      maxCursorIso: entry.maxCursorIso,
+      rowCount: entry.rowCount,
+      fresh: true,
+      ageMs
+    });
+  });
+
+  app.get('/api/shared-cache/:domain', (req, res) => {
+    const domain = String(req.params.domain || '').trim();
+    if (!ALLOWED_SHARED_CACHE_DOMAINS.has(domain)) {
+      return res.status(400).json({ ok: false, error: 'Domain cache tidak valid.' });
+    }
+    const ns = sanitizeSharedCacheNamespace(req.query.ns);
+    const cacheKey = `${domain}::${ns}`;
+    const entry = sharedCatalogCache.get(cacheKey);
+    const ttlMs = SHARED_CACHE_TTL_MS[domain] || 15 * 60 * 1000;
+
+    if (!entry || Date.now() - entry.updatedAt >= ttlMs) {
+      if (entry) sharedCatalogCache.delete(cacheKey);
+      return res.json({ hit: false });
+    }
+
+    res.json({
+      hit: true,
+      data: entry.data,
+      version: entry.version,
+      updatedAt: entry.updatedAt,
+      maxCursorIso: entry.maxCursorIso,
+      rowCount: entry.rowCount
+    });
+  });
+
+  app.post('/api/shared-cache/:domain', (req, res) => {
+    if (!isAllowedSharedCacheMutation(req)) {
+      return res.status(403).json({ ok: false, error: 'Permintaan cache ditolak.' });
+    }
+    const domain = String(req.params.domain || '').trim();
+    if (!ALLOWED_SHARED_CACHE_DOMAINS.has(domain)) {
+      return res.status(400).json({ ok: false, error: 'Domain cache tidak valid.' });
+    }
+    try {
+      const ns = sanitizeSharedCacheNamespace(req.body?.ns);
+      const sanitized = sanitizeSharedCachePayload(domain, req.body?.data);
+      if (!sanitized.ok) {
+        return res.status(400).json({ ok: false, error: sanitized.error });
+      }
+      const approxBytes = Buffer.byteLength(JSON.stringify(sanitized.data), 'utf8');
+      if (approxBytes > SHARED_CACHE_MAX_BYTES) {
+        return res.status(413).json({ ok: false, error: 'Ukuran snapshot cache melebihi batas server.' });
+      }
+
+      const rawCursor = typeof req.body?.maxCursorIso === 'string' ? req.body.maxCursorIso.trim() : '';
+      const validCursor = rawCursor && !Number.isNaN(Date.parse(rawCursor))
+        ? new Date(Date.parse(rawCursor)).toISOString()
+        : null;
+
+      if (sharedCatalogCache.size >= SHARED_CACHE_MAX_NAMESPACES) {
+        const oldestKey = sharedCatalogCache.keys().next().value;
+        if (oldestKey) sharedCatalogCache.delete(oldestKey);
+      }
+
+      const version = ++sharedCacheVersionSeq;
+      const updatedAt = Date.now();
+      const cacheKey = `${domain}::${ns}`;
+      sharedCatalogCache.set(cacheKey, {
+        data: sanitized.data,
+        version,
+        updatedAt,
+        maxCursorIso: validCursor,
+        rowCount: sanitized.rowCount
+      });
+
+      res.json({ ok: true, version, updatedAt, rowCount: sanitized.rowCount });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Gagal menyimpan cache server.' });
+    }
+  });
+
+  app.post('/api/shared-cache/:domain/invalidate', (req, res) => {
+    if (!isAllowedSharedCacheMutation(req)) {
+      return res.status(403).json({ ok: false, error: 'Permintaan invalidasi ditolak.' });
+    }
+    const domain = String(req.params.domain || '').trim();
+    if (!ALLOWED_SHARED_CACHE_DOMAINS.has(domain)) {
+      return res.status(400).json({ ok: false, error: 'Domain cache tidak valid.' });
+    }
+    const rawNs = String(req.body?.ns || '').trim();
+    if (rawNs) {
+      const ns = sanitizeSharedCacheNamespace(rawNs);
+      sharedCatalogCache.delete(`${domain}::${ns}`);
+    } else {
+      for (const key of Array.from(sharedCatalogCache.keys())) {
+        if (key.startsWith(`${domain}::`)) {
+          sharedCatalogCache.delete(key);
+        }
+      }
+    }
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
   // ZERO-SUPABASE PORTAL ORDER MANDIRI (REGULER & MITRA) STORE + REALTIME WS
   // =========================================================================
   app.use('/api/portal-store', (req, res, next) => {
