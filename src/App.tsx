@@ -347,6 +347,7 @@ import {
   subscribeICD10Realtime,
   fetchStaffFromSupabase,
   syncStaffToSupabase,
+  renameStaffIdInSupabase,
   registerNewStaffToSupabase,
   deleteStaffFromSupabase,
   subscribeStaffRealtime,
@@ -595,8 +596,10 @@ import {
   reconcileStaffPermissionsWithRoleChange,
   resolveRoleDefaultPermissions,
   saveRolePermissionsLocally,
-  saveStaffListLocally
+  saveStaffListLocally,
+  validateCustomStaffId
 } from './utils/staffRegistrationHelper';
+import { loadLocalPayrollConfig, saveLocalPayrollConfig } from './utils/payrollService';
 import { buildPortalUrl } from './utils/portalUrlHelper';
 import {
   cacheMitraLicenseFile,
@@ -3378,12 +3381,17 @@ function LatishaMainApp() {
         if (parsedApj.name) {
           setStaffList((prev) =>
             prev.map((s) =>
-              s.id === 'STF-001' || s.id === 'STF-01'
+              s.id === 'STF-001' || s.id === 'STF-01' || isPrimaryOwnerStaffRecord(s)
                 ? { ...s, name: parsedApj.name, phone: parsedApj.phone || s.phone }
                 : s
             )
           );
-          if (activeStaffId === 'STF-001' || activeStaffId === 'STF-01') {
+          const currentActiveStaff = staffListRef.current.find((s) => s.id === activeStaffId);
+          if (
+            activeStaffId === 'STF-001' ||
+            activeStaffId === 'STF-01' ||
+            isPrimaryOwnerStaffRecord(currentActiveStaff)
+          ) {
             setUserName(parsedApj.name);
           }
         }
@@ -22225,6 +22233,8 @@ function LatishaMainApp() {
                   feeLedger={feeLedger}
                   activeStaffName={userName}
                   branchId={currentBranch.id}
+                  isOwnerAdmin={isOwnerAdminRole(activeRole)}
+                  onAddAuditLog={addAuditLog}
                   canAccessBiayaLain={
                     isOwnerAdminRole(activeRole) ||
                     allowedPermissions.includes('keuangan-pencatatan') ||
@@ -22637,32 +22647,142 @@ function LatishaMainApp() {
           }
           addAuditLog('Pegawai', `Registrasi staf baru ${s.name} (${s.role})`);
         }}
-        onUpdateStaff={(updated) => {
-          const prevRecord = staffList.find((s) => s.id === updated.id);
+        onUpdateStaff={(updated, previousId) => {
+          const canRenameStaffId =
+            isOwnerAdminRole(activeRole) ||
+            currentStaffRoles.some((r) => isOwnerAdminRole(r));
+          const cleanPrevId = String(previousId || '').trim();
+          const requestedNewId = String(updated.id || '').trim();
+          const isRenamingId =
+            Boolean(cleanPrevId) &&
+            Boolean(requestedNewId) &&
+            cleanPrevId !== requestedNewId &&
+            canRenameStaffId;
+
+          const lookupId = isRenamingId ? cleanPrevId : requestedNewId;
+          const prevRecord = staffList.find((s) => s.id === lookupId);
+
+          let finalUpdated: Staff = updated;
+          if (isRenamingId) {
+            const check = validateCustomStaffId(requestedNewId, staffList, cleanPrevId);
+            if (!check.valid) {
+              const errMsg = check.error || 'ID Pegawai tidak valid atau sudah digunakan.';
+              setStaffValidationToast(errMsg);
+              setTimeout(() => {
+                setStaffValidationToast((prev) => (prev === errMsg ? null : prev));
+              }, 5000);
+              return;
+            }
+            finalUpdated = { ...updated, id: check.normalizedId };
+          } else if (cleanPrevId && !canRenameStaffId) {
+            finalUpdated = { ...updated, id: cleanPrevId };
+          }
+
           const becameActive =
-            prevRecord?.status === 'Menunggu Validasi' && updated.status === 'Aktif';
+            prevRecord?.status === 'Menunggu Validasi' && finalUpdated.status === 'Aktif';
           const enriched: Staff = becameActive
             ? {
-                ...updated,
-                validatedAt: updated.validatedAt || new Date().toISOString(),
-                validatedBy: updated.validatedBy || userName || 'APJ / Owner'
+                ...finalUpdated,
+                validatedAt: finalUpdated.validatedAt || new Date().toISOString(),
+                validatedBy: finalUpdated.validatedBy || userName || 'APJ / Owner'
               }
-            : updated;
+            : finalUpdated;
+
           markIdsPendingSync('staff', [enriched.id]);
+          if (isRenamingId) {
+            markIdsDeleted('staff', [cleanPrevId]);
+          }
+
           setStaffList((prev) => {
-            const nextList = prev.map((s) => (s.id === enriched.id ? enriched : s));
+            const nextList = prev.map((s) => (s.id === lookupId ? enriched : s));
             saveStaffListLocally(nextList);
             return nextList;
           });
+
+          if (isRenamingId) {
+            // Keep active logged-in session in sync if APJ / Owner changed their own ID
+            if (activeStaffId === cleanPrevId) {
+              setActiveStaffId(enriched.id);
+              demoSetItem('latisha_active_staff_id', enriched.id);
+            }
+
+            // Re-link local duty schedules & payroll salary rows without triggering extra Supabase bulk writes
+            setSchedules((prev) => {
+              let changed = false;
+              const next = prev.map((sch) => {
+                if (sch.staffId === cleanPrevId) {
+                  changed = true;
+                  return { ...sch, staffId: enriched.id, staffName: enriched.name };
+                }
+                return sch;
+              });
+              return changed ? next : prev;
+            });
+
+            try {
+              const currentPayroll = loadLocalPayrollConfig(feeConfig);
+              if (currentPayroll.staffSalaries.some((row) => row.staffId === cleanPrevId)) {
+                const nextPayroll = saveLocalPayrollConfig({
+                  ...currentPayroll,
+                  staffSalaries: currentPayroll.staffSalaries.map((row) =>
+                    row.staffId === cleanPrevId
+                      ? { ...row, staffId: enriched.id, staffName: enriched.name }
+                      : row
+                  )
+                });
+                setFeeConfig((prevFee) => ({
+                  ...prevFee,
+                  payrollConfig: nextPayroll
+                }));
+              }
+            } catch {}
+          }
+
           if (!isDemoActive && !isDemoMode()) {
-            syncStaffToSupabase(enriched)
-              .then((res) => {
-                if (res.success) confirmCloudSync('staff', [enriched.id]);
-              })
-              .catch(() => {});
+            if (isRenamingId) {
+              renameStaffIdInSupabase(cleanPrevId, enriched)
+                .then((res) => {
+                  if (res.success) {
+                    confirmCloudSync('staff', [cleanPrevId, enriched.id]);
+                    confirmCloudDeletes('staff', [cleanPrevId]);
+                  } else if (res.duplicate) {
+                    // Revert local rename if another device already claimed that ID on Supabase
+                    confirmCloudSync('staff', [enriched.id]);
+                    confirmCloudDeletes('staff', [cleanPrevId]);
+                    if (prevRecord) {
+                      setStaffList((prev) => {
+                        const reverted = prev.map((s) => (s.id === enriched.id ? prevRecord : s));
+                        saveStaffListLocally(reverted);
+                        return reverted;
+                      });
+                      if (activeStaffId === enriched.id) {
+                        setActiveStaffId(cleanPrevId);
+                        demoSetItem('latisha_active_staff_id', cleanPrevId);
+                      }
+                    }
+                    const dupMsg = res.error || 'ID Pegawai sudah dipakai pegawai lain di Supabase.';
+                    setCloudStaffSyncError(dupMsg);
+                    setStaffValidationToast(dupMsg);
+                    setTimeout(() => {
+                      setStaffValidationToast((prev) => (prev === dupMsg ? null : prev));
+                    }, 5500);
+                  }
+                })
+                .catch(() => {});
+            } else {
+              syncStaffToSupabase(enriched)
+                .then((res) => {
+                  if (res.success) confirmCloudSync('staff', [enriched.id]);
+                })
+                .catch(() => {});
+            }
           } else {
             confirmCloudSync('staff', [enriched.id]);
+            if (isRenamingId) {
+              confirmCloudDeletes('staff', [cleanPrevId]);
+            }
           }
+
           if (
             becameActive &&
             getStaffActiveRoles(enriched, enriched.role).includes('Dokter') &&
@@ -22671,8 +22791,10 @@ function LatishaMainApp() {
             void syncDoctorStaffToDpjProfile(enriched, rolePermissions);
           }
           addAuditLog(
-            becameActive ? 'Validasi Pegawai' : 'Pegawai',
-            becameActive
+            isRenamingId ? 'Ubah ID Pegawai' : becameActive ? 'Validasi Pegawai' : 'Pegawai',
+            isRenamingId
+              ? `APJ / Owner mengubah ID Pegawai ${enriched.name} dari ${cleanPrevId} menjadi ${enriched.id}`
+              : becameActive
               ? `APJ / Owner memvalidasi & mengaktifkan akun pegawai ${enriched.name} (${enriched.id}, Role: ${enriched.role})`
               : `Update peran & hak akses staf ${enriched.name} (${enriched.role})`
           );
@@ -22740,9 +22862,17 @@ function LatishaMainApp() {
               const parsed = JSON.parse(savedApj);
               if (parsed.name) {
                 setStaffList((prev) =>
-                  prev.map((s) => (s.id === 'STF-001' ? { ...s, name: parsed.name, phone: parsed.phone || s.phone } : s))
+                  prev.map((s) =>
+                    s.id === 'STF-001' || s.id === 'STF-01' || isPrimaryOwnerStaffRecord(s)
+                      ? { ...s, name: parsed.name, phone: parsed.phone || s.phone }
+                      : s
+                  )
                 );
-                if (currentStaff?.id === 'STF-001') {
+                if (
+                  currentStaff?.id === 'STF-001' ||
+                  currentStaff?.id === 'STF-01' ||
+                  isPrimaryOwnerStaffRecord(currentStaff)
+                ) {
                   setUserName(parsed.name);
                 }
               }

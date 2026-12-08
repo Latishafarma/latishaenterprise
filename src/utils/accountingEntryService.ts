@@ -1,4 +1,11 @@
-import { AccountingEntry, AccountingEntryType, StaffFeeLedgerEntry, Transaction } from '../types';
+import {
+  AccountingEntry,
+  AccountingEntryType,
+  ProcurementRequestStatus,
+  ProcurementUrgency,
+  StaffFeeLedgerEntry,
+  Transaction
+} from '../types';
 import { demoGetItem, demoSetItem, isDemoMode } from './demoSandbox';
 import { getDeletedIdsSet, markIdsDeleted, confirmCloudDeletes } from './deletionRegistry';
 import {
@@ -6,12 +13,31 @@ import {
   getSupabaseClient,
   isOpeningReceivableTransaction
 } from './supabaseClient';
+import {
+  commitFullTableSnapshot,
+  deleteCachedTableIds,
+  getDeltaSyncState,
+  invalidateTableDeltaCache,
+  mergeDeltaTableRows,
+  registerPersistentDeltaSource,
+  upsertCachedTableItem
+} from './supabaseSyncCache';
 import { isJasaCartItem } from './transactionPrintHelper';
 import { normalizeTransactionDateToYMD } from './serviceFeeHelper';
 
 export const ACCOUNTING_ENTRIES_STORAGE_KEY = 'latisha_accounting_entries_v1';
 export const ACCOUNTING_ENTRIES_UPDATED_EVENT = 'latisha:accounting-entries-updated';
 export const ACCOUNTING_ENTRIES_TABLE = 'pencatatan_keuangan';
+
+const ACCOUNTING_ENTRY_COLUMNS =
+  'id,entry_type,date,category,description,amount,payment_method,reference_no,notes,petugas,branch_id,created_at,updated_at';
+const ACCOUNTING_SYNC_COOLDOWN_MS = 60_000;
+
+registerPersistentDeltaSource<AccountingEntry>(
+  'accounting_entries',
+  ACCOUNTING_ENTRIES_STORAGE_KEY,
+  (e) => e.id
+);
 
 export const EXPENSE_CATEGORIES = [
   'Listrik & Air',
@@ -88,7 +114,7 @@ export const saveCustomAccountingCategories = (map: CustomAccountingCategoriesMa
 };
 
 export const getMergedAccountingCategories = (
-  type: AccountingEntryType,
+  type: 'BIAYA_LAIN' | 'PENDAPATAN_NON_MODAL',
   customMap?: CustomAccountingCategoriesMap,
   existingEntries?: AccountingEntry[]
 ): string[] => {
@@ -98,7 +124,12 @@ export const getMergedAccountingCategories = (
   const basePresets = presets.slice(0, -1);
   const customList = customMap ? customMap[type] || [] : [];
   const entryCats = (existingEntries || [])
-    .filter((e) => e.entryType === type && e.category)
+    .filter(
+      (e) =>
+        (e.entryType === type ||
+          (type === 'BIAYA_LAIN' && e.entryType === 'PENGAJUAN_PENGADAAN')) &&
+        e.category
+    )
     .map((e) => e.category.trim())
     .filter(Boolean);
 
@@ -141,29 +172,138 @@ export const emitAccountingEntriesUpdated = () => {
   }
 };
 
+const PROC_META_PREFIX = '<!--PROC_META:';
+const PROC_META_SUFFIX = '-->';
+
+interface EncodedProcurementMeta {
+  st?: ProcurementRequestStatus;
+  ur?: ProcurementUrgency;
+  q?: number;
+  u?: string;
+  up?: number;
+  v?: string;
+  aa?: number;
+  rb?: string;
+  ra?: string;
+  rn?: string;
+  re?: string;
+}
+
+const stripAndDecodeProcurementMeta = (
+  rawNotes: string
+): { cleanNotes: string; meta: EncodedProcurementMeta | null } => {
+  const idx = rawNotes.indexOf(PROC_META_PREFIX);
+  if (idx === -1) {
+    return { cleanNotes: rawNotes.trim(), meta: null };
+  }
+  const endIdx = rawNotes.indexOf(PROC_META_SUFFIX, idx + PROC_META_PREFIX.length);
+  if (endIdx === -1) {
+    return { cleanNotes: rawNotes.trim(), meta: null };
+  }
+  const jsonStr = rawNotes.slice(idx + PROC_META_PREFIX.length, endIdx);
+  const cleanNotes = `${rawNotes.slice(0, idx)}${rawNotes.slice(endIdx + PROC_META_SUFFIX.length)}`.trim();
+  try {
+    const parsed = JSON.parse(jsonStr);
+    if (parsed && typeof parsed === 'object') {
+      return { cleanNotes, meta: parsed as EncodedProcurementMeta };
+    }
+  } catch {}
+  return { cleanNotes, meta: null };
+};
+
+const encodeProcurementNotes = (e: AccountingEntry): string => {
+  const baseNotes = String(e.notes || '').trim();
+  if (e.entryType !== 'PENGAJUAN_PENGADAAN') return baseNotes;
+  const meta: EncodedProcurementMeta = {
+    st: e.procurementStatus || 'PENDING',
+    ur: e.procurementUrgency || 'NORMAL',
+    ...(e.procurementQty !== undefined ? { q: Math.max(1, Number(e.procurementQty) || 1) } : {}),
+    ...(e.procurementUnit ? { u: e.procurementUnit } : {}),
+    ...(e.procurementUnitPrice !== undefined ? { up: Math.max(0, Math.round(Number(e.procurementUnitPrice) || 0)) } : {}),
+    ...(e.procurementVendor ? { v: e.procurementVendor } : {}),
+    ...(e.procurementApprovedAmount !== undefined
+      ? { aa: Math.max(0, Math.round(Number(e.procurementApprovedAmount) || 0)) }
+      : {}),
+    ...(e.procurementReviewedBy ? { rb: e.procurementReviewedBy } : {}),
+    ...(e.procurementReviewedAt ? { ra: e.procurementReviewedAt } : {}),
+    ...(e.procurementReviewNote ? { rn: e.procurementReviewNote } : {}),
+    ...(e.procurementRealizedExpenseId ? { re: e.procurementRealizedExpenseId } : {})
+  };
+  const encoded = `${PROC_META_PREFIX}${JSON.stringify(meta)}${PROC_META_SUFFIX}`;
+  return baseNotes ? `${baseNotes}\n${encoded}` : encoded;
+};
+
 const normalizeEntry = (raw: any): AccountingEntry | null => {
   if (!raw || typeof raw !== 'object') return null;
   const id = String(raw.id || '').trim();
   if (!id) return null;
   const rawType = String(raw.entryType || raw.entry_type || 'BIAYA_LAIN').trim().toUpperCase();
   const entryType: AccountingEntryType =
-    rawType === 'PENDAPATAN_NON_MODAL' ? 'PENDAPATAN_NON_MODAL' : 'BIAYA_LAIN';
+    rawType === 'PENDAPATAN_NON_MODAL'
+      ? 'PENDAPATAN_NON_MODAL'
+      : rawType === 'PENGAJUAN_PENGADAAN'
+      ? 'PENGAJUAN_PENGADAAN'
+      : 'BIAYA_LAIN';
   const date = normalizeTransactionDateToYMD(String(raw.date || '')) || new Date().toISOString().split('T')[0];
-  return {
+  const { cleanNotes, meta } = stripAndDecodeProcurementMeta(String(raw.notes || ''));
+
+  const baseEntry: AccountingEntry = {
     id,
     entryType,
     date,
-    category: String(raw.category || (entryType === 'BIAYA_LAIN' ? 'Lain-Lain' : 'Pendapatan Non Modal Lainnya')).trim(),
+    category: String(
+      raw.category ||
+        (entryType === 'PENDAPATAN_NON_MODAL'
+          ? 'Pendapatan Non Modal Lainnya'
+          : 'Lain-Lain')
+    ).trim(),
     description: String(raw.description || '').trim(),
     amount: Math.max(0, Math.round(Number(raw.amount) || 0)),
     paymentMethod: String(raw.paymentMethod || raw.payment_method || 'Kas Apotek (Tunai)').trim(),
     referenceNo: String(raw.referenceNo || raw.reference_no || '').trim() || undefined,
-    notes: String(raw.notes || '').trim() || undefined,
+    notes: cleanNotes || undefined,
     petugas: String(raw.petugas || 'Apoteker').trim(),
     branchId: String(raw.branchId || raw.branch_id || 'BR-01').trim(),
     createdAt: String(raw.createdAt || raw.created_at || new Date().toISOString()),
     updatedAt: raw.updatedAt || raw.updated_at ? String(raw.updatedAt || raw.updated_at) : undefined
   };
+
+  if (entryType === 'PENGAJUAN_PENGADAAN') {
+    const rawStatus = String(raw.procurementStatus || meta?.st || 'PENDING').toUpperCase();
+    const procurementStatus: ProcurementRequestStatus =
+      rawStatus === 'APPROVED' ? 'APPROVED' : rawStatus === 'REJECTED' ? 'REJECTED' : 'PENDING';
+    const rawUrgency = String(raw.procurementUrgency || meta?.ur || 'NORMAL').toUpperCase();
+    const procurementUrgency: ProcurementUrgency =
+      rawUrgency === 'MENDESAK' ? 'MENDESAK' : rawUrgency === 'PENTING' ? 'PENTING' : 'NORMAL';
+    baseEntry.procurementStatus = procurementStatus;
+    baseEntry.procurementUrgency = procurementUrgency;
+    baseEntry.procurementQty = Math.max(1, Number(raw.procurementQty ?? meta?.q ?? 1) || 1);
+    baseEntry.procurementUnit = String(raw.procurementUnit || meta?.u || 'Unit').trim() || 'Unit';
+    if (raw.procurementUnitPrice !== undefined || meta?.up !== undefined) {
+      baseEntry.procurementUnitPrice = Math.max(
+        0,
+        Math.round(Number(raw.procurementUnitPrice ?? meta?.up) || 0)
+      );
+    }
+    const vendor = String(raw.procurementVendor || meta?.v || '').trim();
+    if (vendor) baseEntry.procurementVendor = vendor;
+    if (raw.procurementApprovedAmount !== undefined || meta?.aa !== undefined) {
+      baseEntry.procurementApprovedAmount = Math.max(
+        0,
+        Math.round(Number(raw.procurementApprovedAmount ?? meta?.aa) || 0)
+      );
+    }
+    const reviewedBy = String(raw.procurementReviewedBy || meta?.rb || '').trim();
+    if (reviewedBy) baseEntry.procurementReviewedBy = reviewedBy;
+    const reviewedAt = String(raw.procurementReviewedAt || meta?.ra || '').trim();
+    if (reviewedAt) baseEntry.procurementReviewedAt = reviewedAt;
+    const reviewNote = String(raw.procurementReviewNote || meta?.rn || '').trim();
+    if (reviewNote) baseEntry.procurementReviewNote = reviewNote;
+    const realizedExpenseId = String(raw.procurementRealizedExpenseId || meta?.re || '').trim();
+    if (realizedExpenseId) baseEntry.procurementRealizedExpenseId = realizedExpenseId;
+  }
+
+  return baseEntry;
 };
 
 export const loadLocalAccountingEntries = (): AccountingEntry[] => {
@@ -203,14 +343,32 @@ const entryToSupabaseRow = (e: AccountingEntry) => ({
   amount: Math.max(0, Math.round(Number(e.amount) || 0)),
   payment_method: e.paymentMethod || 'Kas Apotek (Tunai)',
   reference_no: e.referenceNo || '',
-  notes: e.notes || '',
+  notes: encodeProcurementNotes(e),
   petugas: e.petugas || 'Apoteker',
   branch_id: e.branchId || 'BR-01',
   created_at: e.createdAt || new Date().toISOString(),
-  updated_at: new Date().toISOString()
+  updated_at: e.updatedAt || new Date().toISOString()
 });
 
-export const fetchAccountingEntriesFromSupabase = async (): Promise<{
+let lastAccountingSyncAt = 0;
+let inFlightAccountingSync: Promise<{
+  success: boolean;
+  entries: AccountingEntry[];
+  needsTableSetup?: boolean;
+  message: string;
+}> | null = null;
+
+const buildAccountingEntriesFingerprint = (list: AccountingEntry[]): string =>
+  list
+    .map(
+      (e) =>
+        `${e.id}|${e.entryType}|${e.date}|${e.amount}|${e.updatedAt || e.createdAt}|${e.procurementStatus || ''}|${e.procurementApprovedAmount ?? ''}|${e.procurementRealizedExpenseId || ''}`
+    )
+    .join(';');
+
+export const fetchAccountingEntriesFromSupabase = async (options?: {
+  forceFull?: boolean;
+}): Promise<{
   success: boolean;
   data?: AccountingEntry[];
   needsTableSetup?: boolean;
@@ -227,9 +385,42 @@ export const fetchAccountingEntriesFromSupabase = async (): Promise<{
     return { success: false, needsTableSetup: true, error: 'Tabel pencatatan_keuangan belum dibuat di Supabase.' };
   }
   try {
+    const forceFull = Boolean(options?.forceFull);
+    const deltaState = getDeltaSyncState<AccountingEntry>('accounting_entries', { forceFull });
+
+    if (deltaState.canUseDelta && deltaState.sinceIso) {
+      const { data: deltaRows, error: deltaErr } = await client
+        .from(ACCOUNTING_ENTRIES_TABLE)
+        .select(ACCOUNTING_ENTRY_COLUMNS)
+        .gte(deltaState.cursorColumn, deltaState.sinceIso)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false });
+
+      if (!deltaErr) {
+        const deletedIds = getDeletedIdsSet('accounting_entries');
+        const deltaMapped = (deltaRows || [])
+          .map(normalizeEntry)
+          .filter((e): e is AccountingEntry => Boolean(e) && !deletedIds.has(e!.id));
+        const merged = mergeDeltaTableRows(
+          'accounting_entries',
+          deltaMapped,
+          (e) => e.id,
+          (deltaRows || []) as Record<string, any>[],
+          deltaState.cursorColumn
+        ).filter((e) => !deletedIds.has(e.id));
+        return { success: true, data: merged };
+      }
+
+      if (isMissingTableError(deltaErr)) {
+        missingAccountingTableInSession = true;
+        return { success: false, needsTableSetup: true, error: deltaErr.message };
+      }
+      // Fall through to full fetch if cursor column failed unexpectedly
+    }
+
     const { data, error } = await client
       .from(ACCOUNTING_ENTRIES_TABLE)
-      .select('*')
+      .select(ACCOUNTING_ENTRY_COLUMNS)
       .order('date', { ascending: false })
       .order('created_at', { ascending: false });
     if (error) {
@@ -243,6 +434,13 @@ export const fetchAccountingEntriesFromSupabase = async (): Promise<{
     const mapped = (data || [])
       .map(normalizeEntry)
       .filter((e): e is AccountingEntry => Boolean(e) && !deletedIds.has(e!.id));
+    commitFullTableSnapshot(
+      'accounting_entries',
+      mapped,
+      (e) => e.id,
+      (data || []) as Record<string, any>[],
+      'updated_at'
+    );
     return { success: true, data: mapped };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Gagal mengambil data pencatatan dari Supabase.' };
@@ -252,6 +450,10 @@ export const fetchAccountingEntriesFromSupabase = async (): Promise<{
 export const upsertAccountingEntryToSupabase = async (
   entry: AccountingEntry
 ): Promise<{ success: boolean; needsTableSetup?: boolean; error?: string }> => {
+  const stampedEntry: AccountingEntry = {
+    ...entry,
+    updatedAt: entry.updatedAt || new Date().toISOString()
+  };
   if (isDemoMode()) return { success: true };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Supabase belum terhubung.' };
@@ -261,7 +463,7 @@ export const upsertAccountingEntryToSupabase = async (
   try {
     const { error } = await client
       .from(ACCOUNTING_ENTRIES_TABLE)
-      .upsert(entryToSupabaseRow(entry), { onConflict: 'id' });
+      .upsert(entryToSupabaseRow(stampedEntry), { onConflict: 'id' });
     if (error) {
       if (isMissingTableError(error)) {
         missingAccountingTableInSession = true;
@@ -269,6 +471,7 @@ export const upsertAccountingEntryToSupabase = async (
       }
       return { success: false, error: error.message };
     }
+    upsertCachedTableItem('accounting_entries', stampedEntry.id, stampedEntry);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Gagal menyimpan ke Supabase.' };
@@ -279,6 +482,7 @@ export const deleteAccountingEntryFromSupabase = async (
   id: string
 ): Promise<{ success: boolean; needsTableSetup?: boolean; error?: string }> => {
   markIdsDeleted('accounting_entries', [id]);
+  deleteCachedTableIds('accounting_entries', [id]);
   if (isDemoMode()) return { success: true };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Supabase belum terhubung.' };
@@ -325,69 +529,106 @@ export const syncAllAccountingEntriesWithSupabase = async (
       message: 'Supabase belum terkonfigurasi. Data tersimpan di perangkat lokal.'
     };
   }
-  if (forceRecheckTable) {
-    missingAccountingTableInSession = false;
+
+  // Deduplicate simultaneous sync triggers (e.g. App tab sync + view mount effect)
+  if (!forceRecheckTable && inFlightAccountingSync) {
+    return inFlightAccountingSync;
   }
 
-  const fetched = await fetchAccountingEntriesFromSupabase();
-  if (!fetched.success) {
+  // Respect 60s TTL cooldown on non-forced background syncs to save Supabase quota
+  if (
+    !forceRecheckTable &&
+    lastAccountingSyncAt > 0 &&
+    Date.now() - lastAccountingSyncAt < ACCOUNTING_SYNC_COOLDOWN_MS
+  ) {
     return {
-      success: false,
+      success: true,
       entries: local,
-      needsTableSetup: fetched.needsTableSetup,
-      message: fetched.needsTableSetup
-        ? 'Tabel pencatatan_keuangan belum tersedia di Supabase. Jalankan SQL Setup terlebih dahulu.'
-        : fetched.error || 'Gagal menyinkronkan data dengan Supabase.'
+      message: `Data pencatatan masih segar (${local.length} catatan).`
     };
   }
 
-  const remote = fetched.data || [];
-  const deletedIds = getDeletedIdsSet('accounting_entries');
-  const remoteMap = new Map<string, AccountingEntry>();
-  remote.forEach((r) => {
-    if (!deletedIds.has(r.id)) remoteMap.set(r.id, r);
-  });
-
-  // Merge: local entries missing remotely get pushed; newest updatedAt wins
-  const toUpload: AccountingEntry[] = [];
-  const mergedMap = new Map<string, AccountingEntry>(remoteMap);
-
-  local.forEach((loc) => {
-    if (deletedIds.has(loc.id)) return;
-    const rem = remoteMap.get(loc.id);
-    if (!rem) {
-      mergedMap.set(loc.id, loc);
-      toUpload.push(loc);
-    } else {
-      const locTs = loc.updatedAt || loc.createdAt || '';
-      const remTs = rem.updatedAt || rem.createdAt || '';
-      if (locTs > remTs) {
-        mergedMap.set(loc.id, loc);
-        toUpload.push(loc);
-      }
-    }
-  });
-
-  if (toUpload.length > 0) {
-    try {
-      for (let i = 0; i < toUpload.length; i += 50) {
-        const chunk = toUpload.slice(i, i + 50).map(entryToSupabaseRow);
-        await client.from(ACCOUNTING_ENTRIES_TABLE).upsert(chunk, { onConflict: 'id' });
-      }
-    } catch (err) {
-      console.warn('[AccountingEntryService] Partial upload warning:', err);
-    }
+  if (forceRecheckTable) {
+    missingAccountingTableInSession = false;
+    invalidateTableDeltaCache('accounting_entries');
   }
 
-  const merged = Array.from(mergedMap.values()).sort(
-    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
-  );
-  saveLocalAccountingEntries(merged);
-  return {
-    success: true,
-    entries: merged,
-    message: `Sinkronisasi Supabase berhasil (${merged.length} catatan tersinkron).`
+  const runSync = async () => {
+    const fetched = await fetchAccountingEntriesFromSupabase({ forceFull: forceRecheckTable });
+    if (!fetched.success) {
+      return {
+        success: false,
+        entries: local,
+        needsTableSetup: fetched.needsTableSetup,
+        message: fetched.needsTableSetup
+          ? 'Tabel pencatatan_keuangan belum tersedia di Supabase. Jalankan SQL Setup terlebih dahulu.'
+          : fetched.error || 'Gagal menyinkronkan data dengan Supabase.'
+      };
+    }
+
+    const remote = fetched.data || [];
+    const deletedIds = getDeletedIdsSet('accounting_entries');
+    const remoteMap = new Map<string, AccountingEntry>();
+    remote.forEach((r) => {
+      if (!deletedIds.has(r.id)) remoteMap.set(r.id, r);
+    });
+
+    // Merge: local entries missing remotely get pushed; newest updatedAt wins
+    const toUpload: AccountingEntry[] = [];
+    const mergedMap = new Map<string, AccountingEntry>(remoteMap);
+
+    local.forEach((loc) => {
+      if (deletedIds.has(loc.id)) return;
+      const rem = remoteMap.get(loc.id);
+      if (!rem) {
+        mergedMap.set(loc.id, loc);
+        toUpload.push(loc);
+      } else {
+        const locTs = loc.updatedAt || loc.createdAt || '';
+        const remTs = rem.updatedAt || rem.createdAt || '';
+        if (locTs > remTs) {
+          mergedMap.set(loc.id, loc);
+          toUpload.push(loc);
+        }
+      }
+    });
+
+    if (toUpload.length > 0) {
+      try {
+        for (let i = 0; i < toUpload.length; i += 50) {
+          const chunk = toUpload.slice(i, i + 50).map(entryToSupabaseRow);
+          await client.from(ACCOUNTING_ENTRIES_TABLE).upsert(chunk, { onConflict: 'id' });
+        }
+        toUpload.forEach((item) => upsertCachedTableItem('accounting_entries', item.id, item));
+      } catch (err) {
+        console.warn('[AccountingEntryService] Partial upload warning:', err);
+      }
+    }
+
+    const merged = Array.from(mergedMap.values()).sort(
+      (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+    );
+    lastAccountingSyncAt = Date.now();
+
+    // Only write to localStorage & emit re-render event if entries actually changed
+    if (buildAccountingEntriesFingerprint(merged) !== buildAccountingEntriesFingerprint(local)) {
+      saveLocalAccountingEntries(merged);
+    }
+
+    return {
+      success: true,
+      entries: merged,
+      message: `Sinkronisasi Supabase berhasil (${merged.length} catatan tersinkron).`
+    };
   };
+
+  const promise = runSync().finally(() => {
+    if (inFlightAccountingSync === promise) {
+      inFlightAccountingSync = null;
+    }
+  });
+  inFlightAccountingSync = promise;
+  return promise;
 };
 
 // ============================================================================
@@ -595,7 +836,7 @@ export const SUPABASE_ACCOUNTING_ENTRIES_SQL_SCHEMA = `-- SKEMA TABEL PENCATATAN
 
 CREATE TABLE IF NOT EXISTS pencatatan_keuangan (
   id VARCHAR(100) PRIMARY KEY,
-  entry_type VARCHAR(40) NOT NULL DEFAULT 'BIAYA_LAIN', -- BIAYA_LAIN | PENDAPATAN_NON_MODAL
+  entry_type VARCHAR(40) NOT NULL DEFAULT 'BIAYA_LAIN', -- BIAYA_LAIN | PENDAPATAN_NON_MODAL | PENGAJUAN_PENGADAAN
   date VARCHAR(20) NOT NULL,
   category VARCHAR(120) NOT NULL DEFAULT 'Lain-Lain',
   description TEXT NOT NULL DEFAULT '',

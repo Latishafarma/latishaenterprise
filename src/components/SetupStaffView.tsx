@@ -29,7 +29,7 @@ import {
   isPrimaryOwnerStaffRecord
 } from '../types';
 import { PTKP_OPTIONS } from '../utils/taxService';
-import { generateNextStaffId } from '../utils/staffRegistrationHelper';
+import { generateNextStaffId, validateCustomStaffId } from '../utils/staffRegistrationHelper';
 
 const AVAILABLE_ROLES: StaffRole[] = [
   'APJ / Owner',
@@ -45,10 +45,11 @@ interface SetupStaffViewProps {
   staffList: Staff[];
   branches: Branch[];
   onAddStaff: (staff: Staff) => void;
-  onUpdateStaff?: (staff: Staff) => void;
+  onUpdateStaff?: (staff: Staff, previousId?: string) => void;
   onDeleteStaff: (id: string) => void;
   rolePermissions?: Record<string, string[]>;
   onUpdateRolePermissions?: (updated: Record<string, string[]>) => void;
+  isOwnerAdmin?: boolean;
 }
 
 export const SetupStaffView: React.FC<SetupStaffViewProps> = ({
@@ -57,7 +58,8 @@ export const SetupStaffView: React.FC<SetupStaffViewProps> = ({
   onAddStaff,
   onUpdateStaff,
   onDeleteStaff,
-  rolePermissions = DEFAULT_ROLE_PERMISSIONS
+  rolePermissions = DEFAULT_ROLE_PERMISSIONS,
+  isOwnerAdmin = true
 }) => {
   const [form, setForm] = useState({
     name: '',
@@ -72,6 +74,8 @@ export const SetupStaffView: React.FC<SetupStaffViewProps> = ({
 
   const [searchTerm, setSearchTerm] = useState('');
   const [editingStaff, setEditingStaff] = useState<Staff | null>(null);
+  const [editingOriginalId, setEditingOriginalId] = useState<string | null>(null);
+  const [editIdError, setEditIdError] = useState<string>('');
   const [expandedStaffId, setExpandedStaffId] = useState<string | null>(null);
 
   const getStaffRoles = (st: Staff): StaffRole[] => {
@@ -195,6 +199,8 @@ export const SetupStaffView: React.FC<SetupStaffViewProps> = ({
 
   const handleOpenEdit = (staff: Staff) => {
     const role = normalizeStaffRole(staff.role, 'Apoteker');
+    setEditingOriginalId(staff.id);
+    setEditIdError('');
     setEditingStaff({
       ...staff,
       role,
@@ -209,10 +215,26 @@ export const SetupStaffView: React.FC<SetupStaffViewProps> = ({
     e.preventDefault();
     if (!editingStaff) return;
 
+    const origId = editingOriginalId || editingStaff.id;
+    let resolvedId = origId;
+    if (isOwnerAdmin && editingStaff.id.trim() !== origId) {
+      const check = validateCustomStaffId(editingStaff.id, staffList, origId);
+      if (!check.valid) {
+        setEditIdError(check.error || 'ID Pegawai tidak valid.');
+        return;
+      }
+      resolvedId = check.normalizedId;
+    }
+    setEditIdError('');
+
     if (onUpdateStaff) {
-      onUpdateStaff(editingStaff);
+      onUpdateStaff(
+        { ...editingStaff, id: resolvedId },
+        resolvedId !== origId ? origId : undefined
+      );
     }
     setEditingStaff(null);
+    setEditingOriginalId(null);
   };
 
   const handleDelete = (id: string, name: string) => {
@@ -584,17 +606,44 @@ export const SetupStaffView: React.FC<SetupStaffViewProps> = ({
 
             {/* Modal Form */}
             <form onSubmit={handleSaveEdit} className="p-6 space-y-4 text-xs">
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                  Nama Lengkap & Gelar *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingStaff.name}
-                  onChange={(e) => setEditingStaff({ ...editingStaff, name: e.target.value })}
-                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold bg-white outline-none focus:ring-2 focus:ring-sky-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {isOwnerAdmin && (
+                  <div>
+                    <label className="block text-[10px] font-bold text-sky-900 uppercase mb-1">
+                      ID Pegawai (Login) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={50}
+                      value={editingStaff.id}
+                      onChange={(e) => {
+                        setEditingStaff({ ...editingStaff, id: e.target.value });
+                        if (editIdError) setEditIdError('');
+                      }}
+                      className={`w-full p-2.5 border rounded-xl font-mono font-black bg-white outline-none focus:ring-2 ${
+                        editIdError
+                          ? 'border-rose-400 text-rose-700 focus:ring-rose-500'
+                          : 'border-sky-300 text-sky-900 focus:ring-sky-500'
+                      }`}
+                    />
+                    {editIdError && (
+                      <p className="text-[10px] text-rose-600 font-bold mt-1">{editIdError}</p>
+                    )}
+                  </div>
+                )}
+                <div className={isOwnerAdmin ? 'sm:col-span-2' : 'sm:col-span-3'}>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                    Nama Lengkap & Gelar *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingStaff.name}
+                    onChange={(e) => setEditingStaff({ ...editingStaff, name: e.target.value })}
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-bold bg-white outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

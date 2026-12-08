@@ -4,6 +4,8 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ClipboardList,
+  Clock,
   Copy,
   Database,
   Edit2,
@@ -11,16 +13,27 @@ import {
   Receipt,
   RefreshCw,
   Search,
+  ShieldCheck,
+  ShoppingBag,
   Sparkles,
   Trash2,
   TrendingDown,
   TrendingUp,
   Wallet,
   X,
+  XCircle,
   AlertCircle,
-  Info
+  Info,
+  ArrowRight
 } from 'lucide-react';
-import { AccountingEntry, AccountingEntryType, StaffFeeLedgerEntry, Transaction } from '../types';
+import {
+  AccountingEntry,
+  AccountingEntryType,
+  ProcurementRequestStatus,
+  ProcurementUrgency,
+  StaffFeeLedgerEntry,
+  Transaction
+} from '../types';
 import {
   ACCOUNTING_ENTRIES_STORAGE_KEY,
   ACCOUNTING_ENTRIES_UPDATED_EVENT,
@@ -46,6 +59,8 @@ interface AccountingRecordingViewProps {
   feeLedger?: StaffFeeLedgerEntry[];
   activeStaffName: string;
   branchId: string;
+  isOwnerAdmin?: boolean;
+  onAddAuditLog?: (action: string, details: string) => void;
   canAccessBiayaLain?: boolean;
   canAccessPendapatanNonModal?: boolean;
   onNavigateToLabaRugi?: () => void;
@@ -65,6 +80,8 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   feeLedger = [],
   activeStaffName,
   branchId,
+  isOwnerAdmin = false,
+  onAddAuditLog,
   canAccessBiayaLain = true,
   canAccessPendapatanNonModal = true,
   onNavigateToLabaRugi
@@ -72,6 +89,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   const [activeSubTab, setActiveSubTab] = useState<'biaya-lain' | 'pendapatan-non-modal'>(() =>
     canAccessBiayaLain ? 'biaya-lain' : 'pendapatan-non-modal'
   );
+  const [biayaSubView, setBiayaSubView] = useState<'catatan' | 'pengajuan'>('catatan');
 
   useEffect(() => {
     if (activeSubTab === 'biaya-lain' && !canAccessBiayaLain && canAccessPendapatanNonModal) {
@@ -111,13 +129,14 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('SEMUA');
   const [nonModalSearch, setNonModalSearch] = useState('');
   const [nonModalSourceFilter, setNonModalSourceFilter] = useState<'ALL' | 'AUTO' | 'MANUAL'>('ALL');
+  const [procurementSearch, setProcurementSearch] = useState('');
+  const [procurementStatusFilter, setProcurementStatusFilter] = useState<'ALL' | ProcurementRequestStatus>('ALL');
 
-  // Input / Edit Modal
+  // Input / Edit Modal (Khusus Pendapatan Non Modal Manual)
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
-  const [formEntryType, setFormEntryType] = useState<AccountingEntryType>('BIAYA_LAIN');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [formDate, setFormDate] = useState(() => toLocalYMD(new Date()));
-  const [formCategory, setFormCategory] = useState<string>(EXPENSE_CATEGORIES[0]);
+  const [formCategory, setFormCategory] = useState<string>('');
   const [formCustomCategory, setFormCustomCategory] = useState('');
   const [customCategories, setCustomCategories] = useState<CustomAccountingCategoriesMap>(() =>
     loadCustomAccountingCategories()
@@ -132,6 +151,36 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   const [formNotes, setFormNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSavingForm, setIsSavingForm] = useState(false);
+
+  // Procurement Request Modal (Pengajuan Pengadaan / Pembelian — menggantikan Input Biaya Lain-Lain)
+  const [isProcurementModalOpen, setIsProcurementModalOpen] = useState(false);
+  const [editingProcurementId, setEditingProcurementId] = useState<string | null>(null);
+  const [procDate, setProcDate] = useState(() => toLocalYMD(new Date()));
+  const [procCategory, setProcCategory] = useState<string>(EXPENSE_CATEGORIES[2] || EXPENSE_CATEGORIES[0]);
+  const [procCustomCategory, setProcCustomCategory] = useState('');
+  const [isAddingProcCategory, setIsAddingProcCategory] = useState(false);
+  const [newProcCategoryDraft, setNewProcCategoryDraft] = useState('');
+  const [newProcCategoryError, setNewProcCategoryError] = useState<string | null>(null);
+  const [procDescription, setProcDescription] = useState('');
+  const [procQty, setProcQty] = useState<string>('1');
+  const [procUnit, setProcUnit] = useState<string>('Unit');
+  const [procUnitPrice, setProcUnitPrice] = useState<string>('');
+  const [procTotalAmount, setProcTotalAmount] = useState<string>('');
+  const [procVendor, setProcVendor] = useState('');
+  const [procUrgency, setProcUrgency] = useState<ProcurementUrgency>('NORMAL');
+  const [procPaymentMethod, setProcPaymentMethod] = useState<string>(ACCOUNTING_PAYMENT_METHODS[0]);
+  const [procNotes, setProcNotes] = useState('');
+  const [procError, setProcError] = useState<string | null>(null);
+  const [isSavingProc, setIsSavingProc] = useState(false);
+
+  // APJ / Owner Approval / Rejection Review Modal
+  const [reviewingProcurement, setReviewingProcurement] = useState<AccountingEntry | null>(null);
+  const [reviewActionMode, setReviewActionMode] = useState<'APPROVE' | 'REJECT'>('APPROVE');
+  const [reviewApprovedAmount, setReviewApprovedAmount] = useState<string>('');
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewAutoRecordExpense, setReviewAutoRecordExpense] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
 
   // Delete confirmation modal
   const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<AccountingEntry | null>(null);
@@ -249,6 +298,72 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
         (!endDate || e.date <= endDate)
     );
   }, [entries, startDate, endDate]);
+
+  // Procurement requests (Pengajuan Pengadaan / Pembelian)
+  // Pending requests are always shown regardless of date range so APJ/Owner never misses older pending approvals
+  const allProcurementRequests = useMemo(() => {
+    return entries.filter((e) => e.entryType === 'PENGAJUAN_PENGADAAN');
+  }, [entries]);
+
+  const pendingProcurementRequests = useMemo(
+    () => allProcurementRequests.filter((e) => (e.procurementStatus || 'PENDING') === 'PENDING'),
+    [allProcurementRequests]
+  );
+
+  const visibleProcurementRequests = useMemo(() => {
+    return allProcurementRequests.filter((e) => {
+      const status = e.procurementStatus || 'PENDING';
+      if (status === 'PENDING') return true;
+      return (!startDate || e.date >= startDate) && (!endDate || e.date <= endDate);
+    });
+  }, [allProcurementRequests, startDate, endDate]);
+
+  const procurementStats = useMemo(() => {
+    const pending = visibleProcurementRequests.filter((e) => (e.procurementStatus || 'PENDING') === 'PENDING');
+    const approved = visibleProcurementRequests.filter((e) => e.procurementStatus === 'APPROVED');
+    const rejected = visibleProcurementRequests.filter((e) => e.procurementStatus === 'REJECTED');
+    const realized = approved.filter((e) => Boolean(e.procurementRealizedExpenseId));
+    return {
+      pendingCount: pending.length,
+      pendingTotal: pending.reduce((sum, e) => sum + e.amount, 0),
+      approvedCount: approved.length,
+      approvedTotal: approved.reduce(
+        (sum, e) => sum + (e.procurementApprovedAmount ?? e.amount),
+        0
+      ),
+      realizedCount: realized.length,
+      realizedTotal: realized.reduce(
+        (sum, e) => sum + (e.procurementApprovedAmount ?? e.amount),
+        0
+      ),
+      rejectedCount: rejected.length
+    };
+  }, [visibleProcurementRequests]);
+
+  const filteredProcurementRequests = useMemo(() => {
+    const q = procurementSearch.trim().toLowerCase();
+    return visibleProcurementRequests
+      .filter((e) => {
+        const status = e.procurementStatus || 'PENDING';
+        if (procurementStatusFilter !== 'ALL' && status !== procurementStatusFilter) return false;
+        if (!q) return true;
+        return (
+          e.description.toLowerCase().includes(q) ||
+          e.category.toLowerCase().includes(q) ||
+          (e.procurementVendor || '').toLowerCase().includes(q) ||
+          (e.referenceNo || '').toLowerCase().includes(q) ||
+          (e.notes || '').toLowerCase().includes(q) ||
+          (e.procurementReviewNote || '').toLowerCase().includes(q) ||
+          e.petugas.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const rank = (s?: ProcurementRequestStatus) => (s === 'PENDING' || !s ? 0 : s === 'APPROVED' ? 1 : 2);
+        const rDiff = rank(a.procurementStatus) - rank(b.procurementStatus);
+        if (rDiff !== 0) return rDiff;
+        return b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt);
+      });
+  }, [visibleProcurementRequests, procurementStatusFilter, procurementSearch]);
 
   const totalPeriodExpenses = useMemo(
     () => periodExpenses.reduce((acc, e) => acc + e.amount, 0),
@@ -398,9 +513,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       setNewCategoryError('Nama kategori baru tidak boleh kosong.');
       return;
     }
-    const existingList =
-      formEntryType === 'BIAYA_LAIN' ? expenseCategoryOptions : nonModalCategoryOptions;
-    const duplicate = existingList.find((c) => c.toLowerCase() === clean.toLowerCase());
+    const duplicate = nonModalCategoryOptions.find((c) => c.toLowerCase() === clean.toLowerCase());
     if (duplicate) {
       setFormCategory(duplicate);
       setNewCategoryDraft('');
@@ -411,7 +524,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
 
     const updatedMap: CustomAccountingCategoriesMap = {
       ...customCategories,
-      [formEntryType]: [...(customCategories[formEntryType] || []), clean]
+      PENDAPATAN_NON_MODAL: [...(customCategories.PENDAPATAN_NON_MODAL || []), clean]
     };
     setCustomCategories(updatedMap);
     saveCustomAccountingCategories(updatedMap);
@@ -422,14 +535,41 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     setIsAddingCategory(false);
   };
 
-  const openInputModal = (type: AccountingEntryType, existing?: AccountingEntry) => {
+  const handleConfirmAddNewProcCategory = () => {
+    const clean = newProcCategoryDraft.trim();
+    if (!clean) {
+      setNewProcCategoryError('Nama kategori baru tidak boleh kosong.');
+      return;
+    }
+    const duplicate = expenseCategoryOptions.find((c) => c.toLowerCase() === clean.toLowerCase());
+    if (duplicate) {
+      setProcCategory(duplicate);
+      setNewProcCategoryDraft('');
+      setNewProcCategoryError(null);
+      setIsAddingProcCategory(false);
+      return;
+    }
+
+    const updatedMap: CustomAccountingCategoriesMap = {
+      ...customCategories,
+      BIAYA_LAIN: [...(customCategories.BIAYA_LAIN || []), clean]
+    };
+    setCustomCategories(updatedMap);
+    saveCustomAccountingCategories(updatedMap);
+    setProcCategory(clean);
+    setProcCustomCategory('');
+    setNewProcCategoryDraft('');
+    setNewProcCategoryError(null);
+    setIsAddingProcCategory(false);
+  };
+
+  // Modal input manual HANYA untuk Pendapatan Non Modal (Input Biaya Lain-Lain dihapus & diganti Pengajuan Pengadaan)
+  const openNonModalInputModal = (existing?: AccountingEntry) => {
     setFormError(null);
     setIsAddingCategory(false);
     setNewCategoryDraft('');
     setNewCategoryError(null);
-    setFormEntryType(type);
-    const mergedList =
-      type === 'BIAYA_LAIN' ? expenseCategoryOptions : nonModalCategoryOptions;
+    const mergedList = nonModalCategoryOptions;
 
     if (existing) {
       setEditingEntryId(existing.id);
@@ -463,6 +603,375 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     setIsFormModalOpen(true);
   };
 
+  const openProcurementModal = (existing?: AccountingEntry, cloneAsNew = false) => {
+    setProcError(null);
+    setIsAddingProcCategory(false);
+    setNewProcCategoryDraft('');
+    setNewProcCategoryError(null);
+    const mergedList = expenseCategoryOptions;
+    if (existing) {
+      setEditingProcurementId(cloneAsNew ? null : existing.id);
+      setProcDate(cloneAsNew ? toLocalYMD(new Date()) : existing.date);
+      const matched = mergedList.find(
+        (c) => c.toLowerCase() === String(existing.category || '').trim().toLowerCase()
+      );
+      if (matched) {
+        setProcCategory(matched);
+        setProcCustomCategory('');
+      } else {
+        setProcCategory(mergedList[mergedList.length - 1]);
+        setProcCustomCategory(existing.category);
+      }
+      setProcDescription(existing.description);
+      const q = Math.max(1, Number(existing.procurementQty) || 1);
+      setProcQty(String(q));
+      setProcUnit(existing.procurementUnit || 'Unit');
+      setProcUnitPrice(
+        existing.procurementUnitPrice !== undefined
+          ? String(existing.procurementUnitPrice)
+          : String(Math.round(existing.amount / q))
+      );
+      setProcTotalAmount(String(existing.amount));
+      setProcVendor(existing.procurementVendor || '');
+      setProcUrgency(existing.procurementUrgency || 'NORMAL');
+      setProcPaymentMethod(existing.paymentMethod || ACCOUNTING_PAYMENT_METHODS[0]);
+      setProcNotes(existing.notes || '');
+    } else {
+      setEditingProcurementId(null);
+      setProcDate(toLocalYMD(new Date()));
+      setProcCategory(mergedList.includes('ATK & Perlengkapan') ? 'ATK & Perlengkapan' : mergedList[0]);
+      setProcCustomCategory('');
+      setProcDescription('');
+      setProcQty('1');
+      setProcUnit('Unit');
+      setProcUnitPrice('');
+      setProcTotalAmount('');
+      setProcVendor('');
+      setProcUrgency('NORMAL');
+      setProcPaymentMethod(ACCOUNTING_PAYMENT_METHODS[0]);
+      setProcNotes('');
+    }
+    setIsProcurementModalOpen(true);
+  };
+
+  const handleProcQtyOrPriceChange = (nextQtyStr: string, nextUnitPriceStr: string) => {
+    setProcQty(nextQtyStr);
+    setProcUnitPrice(nextUnitPriceStr);
+    const q = Math.max(0, Number(nextQtyStr) || 0);
+    const up = Math.max(0, Math.round(Number(String(nextUnitPriceStr).replace(/[^0-9.-]/g, '')) || 0));
+    if (q > 0 && up > 0) {
+      setProcTotalAmount(String(Math.round(q * up)));
+    }
+  };
+
+  const handleSaveProcurementRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingProc) return;
+    setProcError(null);
+
+    const parsedQty = Math.max(1, Math.round(Number(procQty) || 1));
+    const parsedUnitPrice = Math.max(0, Math.round(Number(String(procUnitPrice).replace(/[^0-9.-]/g, '')) || 0));
+    const parsedTotal = Math.max(
+      0,
+      Math.round(Number(String(procTotalAmount).replace(/[^0-9.-]/g, '')) || 0) || parsedQty * parsedUnitPrice
+    );
+
+    if (!procDate) {
+      setProcError('Tanggal pengajuan wajib diisi.');
+      return;
+    }
+    if (!procDescription.trim()) {
+      setProcError('Nama barang / kebutuhan pengadaan wajib diisi.');
+      return;
+    }
+    if (parsedTotal <= 0) {
+      setProcError('Estimasi biaya pengadaan harus lebih dari Rp 0.');
+      return;
+    }
+
+    const finalCategory =
+      procCategory === 'Lain-Lain' && procCustomCategory.trim()
+        ? procCustomCategory.trim()
+        : procCategory;
+    const nowIso = new Date().toISOString();
+    const existingObj = editingProcurementId
+      ? entries.find((x) => x.id === editingProcurementId)
+      : undefined;
+    const newId =
+      existingObj?.id ||
+      `PGD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const refNo =
+      existingObj?.referenceNo ||
+      `REQ-${procDate.replace(/-/g, '')}-${String(allProcurementRequests.length + 1).padStart(2, '0')}`;
+
+    const record: AccountingEntry = {
+      id: newId,
+      entryType: 'PENGAJUAN_PENGADAAN',
+      date: procDate,
+      category: finalCategory,
+      description: procDescription.trim(),
+      amount: parsedTotal,
+      paymentMethod: procPaymentMethod,
+      referenceNo: refNo,
+      notes: procNotes.trim() || undefined,
+      petugas: existingObj?.petugas || activeStaffName || 'Petugas',
+      branchId: existingObj?.branchId || branchId || 'BR-01',
+      createdAt: existingObj?.createdAt || nowIso,
+      updatedAt: nowIso,
+      procurementStatus: existingObj?.procurementStatus || 'PENDING',
+      procurementUrgency: procUrgency,
+      procurementQty: parsedQty,
+      procurementUnit: procUnit.trim() || 'Unit',
+      procurementUnitPrice: parsedUnitPrice > 0 ? parsedUnitPrice : Math.round(parsedTotal / parsedQty),
+      procurementVendor: procVendor.trim() || undefined,
+      procurementApprovedAmount: existingObj?.procurementApprovedAmount,
+      procurementReviewedBy: existingObj?.procurementReviewedBy,
+      procurementReviewedAt: existingObj?.procurementReviewedAt,
+      procurementReviewNote: existingObj?.procurementReviewNote,
+      procurementRealizedExpenseId: existingObj?.procurementRealizedExpenseId
+    };
+
+    setIsSavingProc(true);
+    try {
+      const nextEntries = editingProcurementId
+        ? entries.map((x) => (x.id === editingProcurementId ? record : x))
+        : [record, ...entries];
+      setEntries(nextEntries);
+      saveLocalAccountingEntries(nextEntries);
+      setIsProcurementModalOpen(false);
+      setBiayaSubView('pengajuan');
+
+      onAddAuditLog?.(
+        'Pengajuan Pengadaan (Biaya Lain)',
+        `${activeStaffName || 'Petugas'} ${editingProcurementId ? 'memperbarui' : 'mengajukan'} pengadaan "${record.description}" (${parsedQty} ${record.procurementUnit}, estimasi ${formatRp(record.amount)}, prioritas ${procUrgency}) menunggu persetujuan APJ/Owner.`
+      );
+
+      upsertAccountingEntryToSupabase(record)
+        .then((res) => {
+          if (res.needsTableSetup) {
+            setNeedsTableSetup(true);
+            showBanner(
+              'warning',
+              'Pengajuan tersimpan lokal. Tabel pencatatan_keuangan belum tersedia di Supabase.'
+            );
+          } else {
+            showBanner(
+              'success',
+              `Pengajuan pengadaan "${record.description}" (${formatRp(record.amount)}) berhasil dikirim ke antrean persetujuan APJ / Owner.`
+            );
+          }
+        })
+        .catch(() => {});
+    } finally {
+      setIsSavingProc(false);
+    }
+  };
+
+  const openReviewModal = (req: AccountingEntry, mode: 'APPROVE' | 'REJECT') => {
+    if (!isOwnerAdmin) return;
+    setReviewingProcurement(req);
+    setReviewActionMode(mode);
+    setReviewApprovedAmount(String(req.procurementApprovedAmount ?? req.amount));
+    setReviewNote('');
+    setReviewAutoRecordExpense(true);
+    setReviewError(null);
+  };
+
+  const handleSubmitProcurementReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwnerAdmin || !reviewingProcurement || isSubmittingReview) return;
+    setReviewError(null);
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const reviewedAtLabel = `${toLocalYMD(now)} ${now.toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit'
+    })} WIB`;
+
+    if (reviewActionMode === 'REJECT') {
+      if (!reviewNote.trim()) {
+        setReviewError('Harap isi alasan penolakan agar petugas pengaju mengetahui pertimbangannya.');
+        return;
+      }
+      setIsSubmittingReview(true);
+      try {
+        const updatedReq: AccountingEntry = {
+          ...reviewingProcurement,
+          updatedAt: nowIso,
+          procurementStatus: 'REJECTED',
+          procurementReviewedBy: activeStaffName || 'APJ / Owner',
+          procurementReviewedAt: reviewedAtLabel,
+          procurementReviewNote: reviewNote.trim()
+        };
+        const nextEntries = entries.map((x) => (x.id === updatedReq.id ? updatedReq : x));
+        setEntries(nextEntries);
+        saveLocalAccountingEntries(nextEntries);
+        setReviewingProcurement(null);
+
+        onAddAuditLog?.(
+          'Persetujuan Pengadaan (Biaya Lain)',
+          `APJ/Owner (${activeStaffName}) MENOLAK pengajuan pengadaan "${updatedReq.description}" (${formatRp(updatedReq.amount)}) dari ${updatedReq.petugas}. Alasan: ${reviewNote.trim()}`
+        );
+
+        upsertAccountingEntryToSupabase(updatedReq).catch(() => {});
+        showBanner('warning', `Pengajuan "${updatedReq.description}" telah ditolak.`);
+      } finally {
+        setIsSubmittingReview(false);
+      }
+      return;
+    }
+
+    // APPROVE mode
+    const parsedApproved = Math.round(
+      Number(String(reviewApprovedAmount).replace(/[^0-9.-]/g, '')) || 0
+    );
+    if (parsedApproved <= 0) {
+      setReviewError('Nominal yang disetujui harus lebih dari Rp 0.');
+      return;
+    }
+
+    setIsSubmittingReview(true);
+    try {
+      let realizedExpenseRecord: AccountingEntry | null = null;
+      if (reviewAutoRecordExpense && !reviewingProcurement.procurementRealizedExpenseId) {
+        const qtyLabel =
+          reviewingProcurement.procurementQty && reviewingProcurement.procurementQty > 1
+            ? ` (${reviewingProcurement.procurementQty} ${reviewingProcurement.procurementUnit || 'Unit'})`
+            : '';
+        const noteParts = [
+          reviewingProcurement.procurementVendor
+            ? `Vendor: ${reviewingProcurement.procurementVendor}`
+            : '',
+          `Disetujui APJ/Owner: ${activeStaffName || 'APJ / Owner'}`,
+          reviewNote.trim() ? `Catatan: ${reviewNote.trim()}` : '',
+          reviewingProcurement.notes || ''
+        ].filter(Boolean);
+
+        realizedExpenseRecord = {
+          id: `BYL-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          entryType: 'BIAYA_LAIN',
+          date: toLocalYMD(now),
+          category: reviewingProcurement.category,
+          description: `[Pengadaan] ${reviewingProcurement.description}${qtyLabel}`,
+          amount: parsedApproved,
+          paymentMethod: reviewingProcurement.paymentMethod || ACCOUNTING_PAYMENT_METHODS[0],
+          referenceNo: reviewingProcurement.referenceNo || reviewingProcurement.id,
+          notes: noteParts.join(' · ') || undefined,
+          petugas: reviewingProcurement.petugas || activeStaffName || 'Apoteker',
+          branchId: reviewingProcurement.branchId || branchId || 'BR-01',
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+      }
+
+      const updatedReq: AccountingEntry = {
+        ...reviewingProcurement,
+        updatedAt: nowIso,
+        procurementStatus: 'APPROVED',
+        procurementApprovedAmount: parsedApproved,
+        procurementReviewedBy: activeStaffName || 'APJ / Owner',
+        procurementReviewedAt: reviewedAtLabel,
+        procurementReviewNote: reviewNote.trim() || undefined,
+        procurementRealizedExpenseId:
+          realizedExpenseRecord?.id || reviewingProcurement.procurementRealizedExpenseId
+      };
+
+      const mappedEntries = entries.map((x) => (x.id === updatedReq.id ? updatedReq : x));
+      const nextEntries = realizedExpenseRecord
+        ? [realizedExpenseRecord, ...mappedEntries]
+        : mappedEntries;
+      setEntries(nextEntries);
+      saveLocalAccountingEntries(nextEntries);
+      setReviewingProcurement(null);
+
+      onAddAuditLog?.(
+        'Persetujuan Pengadaan (Biaya Lain)',
+        `APJ/Owner (${activeStaffName}) MENYETUJUI pengajuan pengadaan "${updatedReq.description}" dari ${updatedReq.petugas} sebesar ${formatRp(parsedApproved)}${
+          realizedExpenseRecord ? ' dan langsung mencatat ke Biaya Lain-Lain.' : '.'
+        }`
+      );
+
+      upsertAccountingEntryToSupabase(updatedReq).catch(() => {});
+      if (realizedExpenseRecord) {
+        upsertAccountingEntryToSupabase(realizedExpenseRecord).catch(() => {});
+      }
+
+      showBanner(
+        'success',
+        realizedExpenseRecord
+          ? `Pengajuan "${updatedReq.description}" (${formatRp(parsedApproved)}) disetujui & langsung tercatat di Biaya Lain-Lain.`
+          : `Pengajuan "${updatedReq.description}" (${formatRp(parsedApproved)}) berhasil disetujui APJ / Owner.`
+      );
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
+
+  const handleRealizeApprovedProcurement = (req: AccountingEntry) => {
+    if (!isOwnerAdmin) return;
+    if (req.procurementStatus !== 'APPROVED' || req.procurementRealizedExpenseId) return;
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const approvedAmount = Math.max(
+      1,
+      Math.round(Number(req.procurementApprovedAmount ?? req.amount) || 0)
+    );
+    const qtyLabel =
+      req.procurementQty && req.procurementQty > 1
+        ? ` (${req.procurementQty} ${req.procurementUnit || 'Unit'})`
+        : '';
+    const noteParts = [
+      req.procurementVendor ? `Vendor: ${req.procurementVendor}` : '',
+      req.procurementReviewedBy ? `Disetujui APJ/Owner: ${req.procurementReviewedBy}` : '',
+      req.procurementReviewNote ? `Catatan: ${req.procurementReviewNote}` : '',
+      req.notes || ''
+    ].filter(Boolean);
+
+    const realizedExpenseRecord: AccountingEntry = {
+      id: `BYL-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      entryType: 'BIAYA_LAIN',
+      date: toLocalYMD(now),
+      category: req.category,
+      description: `[Pengadaan] ${req.description}${qtyLabel}`,
+      amount: approvedAmount,
+      paymentMethod: req.paymentMethod || ACCOUNTING_PAYMENT_METHODS[0],
+      referenceNo: req.referenceNo || req.id,
+      notes: noteParts.join(' · ') || undefined,
+      petugas: req.petugas || activeStaffName || 'Apoteker',
+      branchId: req.branchId || branchId || 'BR-01',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const updatedReq: AccountingEntry = {
+      ...req,
+      updatedAt: nowIso,
+      procurementRealizedExpenseId: realizedExpenseRecord.id
+    };
+
+    const nextEntries = [
+      realizedExpenseRecord,
+      ...entries.map((x) => (x.id === req.id ? updatedReq : x))
+    ];
+    setEntries(nextEntries);
+    saveLocalAccountingEntries(nextEntries);
+
+    onAddAuditLog?.(
+      'Realisasi Pengadaan (Biaya Lain)',
+      `APJ/Owner (${activeStaffName}) mencatat realisasi pengajuan "${req.description}" ke Biaya Lain-Lain sebesar ${formatRp(approvedAmount)}.`
+    );
+
+    upsertAccountingEntryToSupabase(updatedReq).catch(() => {});
+    upsertAccountingEntryToSupabase(realizedExpenseRecord).catch(() => {});
+    showBanner(
+      'success',
+      `Pengajuan "${req.description}" (${formatRp(approvedAmount)}) berhasil dicatat ke Biaya Lain-Lain.`
+    );
+  };
+
+  // Simpan entri manual HANYA untuk Pendapatan Non Modal
   const handleSaveEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingForm) return;
@@ -482,17 +991,15 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       return;
     }
 
-    const isOtherCat =
-      formCategory === 'Lain-Lain' || formCategory === 'Pendapatan Non Modal Lainnya';
+    const isOtherCat = formCategory === 'Pendapatan Non Modal Lainnya';
     const finalCategory =
       isOtherCat && formCustomCategory.trim() ? formCustomCategory.trim() : formCategory;
 
     const nowIso = new Date().toISOString();
     const existingObj = editingEntryId ? entries.find((x) => x.id === editingEntryId) : undefined;
-    const prefix = formEntryType === 'BIAYA_LAIN' ? 'BYL' : 'PNM';
     const record: AccountingEntry = {
-      id: existingObj?.id || `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
-      entryType: formEntryType,
+      id: existingObj?.id || `PNM-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      entryType: 'PENDAPATAN_NON_MODAL',
       date: formDate,
       category: finalCategory,
       description: formDescription.trim(),
@@ -529,7 +1036,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
           } else {
             showBanner(
               'success',
-              `${formEntryType === 'BIAYA_LAIN' ? 'Biaya Lain-Lain' : 'Pendapatan Non Modal'} "${record.description}" (${formatRp(record.amount)}) berhasil disimpan${isDemoMode() ? ' (Mode Demo).' : ' & disinkronkan ke Supabase.'}`
+              `Pendapatan Non Modal "${record.description}" (${formatRp(record.amount)}) berhasil disimpan${isDemoMode() ? ' (Mode Demo).' : ' & disinkronkan ke Supabase.'}`
             );
           }
         })
@@ -542,6 +1049,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   const handleConfirmDelete = async () => {
     if (!confirmDeleteEntry) return;
     const target = confirmDeleteEntry;
+    if (target.entryType === 'BIAYA_LAIN' && !isOwnerAdmin) {
+      setConfirmDeleteEntry(null);
+      return;
+    }
     setConfirmDeleteEntry(null);
 
     const nextEntries = entries.filter((x) => x.id !== target.id);
@@ -550,7 +1061,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
 
     const res = await deleteAccountingEntryFromSupabase(target.id);
     if (res.needsTableSetup) setNeedsTableSetup(true);
-    showBanner('success', `Catatan "${target.description}" berhasil dihapus.`);
+    showBanner(
+      'success',
+      `${target.entryType === 'PENGAJUAN_PENGADAAN' ? 'Pengajuan pengadaan' : 'Catatan'} "${target.description}" berhasil dihapus.`
+    );
   };
 
   const handleCopySql = () => {
@@ -561,10 +1075,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     }
   };
 
-  const activeCategoriesList =
-    formEntryType === 'BIAYA_LAIN' ? expenseCategoryOptions : nonModalCategoryOptions;
-  const showCustomCategoryInput =
-    formCategory === 'Lain-Lain' || formCategory === 'Pendapatan Non Modal Lainnya';
+  const showCustomCategoryInput = formCategory === 'Pendapatan Non Modal Lainnya';
 
   return (
     <div className="space-y-4">
@@ -638,6 +1149,14 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                 >
                   {periodExpenses.length}
                 </span>
+                {pendingProcurementRequests.length > 0 && (
+                  <span
+                    className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black bg-amber-400 text-slate-950"
+                    title="Pengajuan pengadaan/pembelian menunggu persetujuan APJ/Owner"
+                  >
+                    {pendingProcurementRequests.length} Ajuan
+                  </span>
+                )}
               </button>
             )}
             {canAccessPendapatanNonModal && (
@@ -742,182 +1261,633 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 1: BIAYA LAIN-LAIN                                                */}
+      {/* TAB 1: BIAYA LAIN-LAIN & PENGAJUAN PENGADAAN / PEMBELIAN              */}
       {/* ===================================================================== */}
       {activeSubTab === 'biaya-lain' && canAccessBiayaLain && (
         <div className="space-y-4">
-          {/* KPI Summary Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-white p-4 rounded-2xl border border-rose-200 shadow-xs">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 block">
-                Total Biaya Lain-Lain (Beban Apotek)
-              </span>
-              <div className="font-mono font-black text-xl text-rose-700 mt-1">
-                {formatRp(totalPeriodExpenses)}
-              </div>
-              <span className="text-[11px] text-slate-500 mt-1 block">
-                Otomatis masuk sebagai beban pengurang di Laporan Laba Rugi
-              </span>
-            </div>
-            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                Jumlah Pengeluaran Tercatat
-              </span>
-              <div className="font-mono font-black text-xl text-slate-900 mt-1">
-                {periodExpenses.length} Transaksi
-              </div>
-              <span className="text-[11px] text-slate-500 mt-1 block">
-                Periode {startDate} s.d. {endDate}
-              </span>
-            </div>
-            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                Kategori Pengeluaran Terbesar
-              </span>
-              <div className="font-extrabold text-sm text-slate-900 mt-1 truncate">
-                {expenseCategoryBreakdown[0]?.category || '-'}
-              </div>
-              <span className="text-[11px] font-mono font-bold text-rose-600 mt-1 block">
-                {expenseCategoryBreakdown[0]
-                  ? `${formatRp(expenseCategoryBreakdown[0].total)} (${expenseCategoryBreakdown[0].count}x)`
-                  : 'Belum ada pengeluaran'}
-              </span>
-            </div>
-          </div>
-
-          {/* Action Bar & Table */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
-                <div className="relative flex-1 max-w-xs">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={expenseSearch}
-                    onChange={(e) => setExpenseSearch(e.target.value)}
-                    placeholder="Cari uraian, kategori, no. bukti..."
-                    className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-xs font-medium bg-slate-50 focus:bg-white focus:ring-2 focus:ring-rose-500 outline-none"
-                  />
-                </div>
-                <select
-                  value={expenseCategoryFilter}
-                  onChange={(e) => setExpenseCategoryFilter(e.target.value)}
-                  className="px-3 py-2 border border-slate-200 rounded-xl text-xs font-bold bg-slate-50 text-slate-700"
+          {/* Sub-View Switcher inside Biaya Lain-Lain */}
+          <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setBiayaSubView('catatan')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-2 cursor-pointer ${
+                  biayaSubView === 'catatan'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>Catatan Biaya Lain-Lain</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono ${
+                    biayaSubView === 'catatan'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-white text-slate-600'
+                  }`}
                 >
-                  <option value="SEMUA">Semua Kategori</option>
-                  {Array.from(
-                    new Set([
-                      ...expenseCategoryOptions,
-                      ...periodExpenses.map((e) => e.category)
-                    ])
-                  ).map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  {periodExpenses.length}
+                </span>
+              </button>
 
               <button
                 type="button"
-                onClick={() => openInputModal('BIAYA_LAIN')}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+                onClick={() => setBiayaSubView('pengajuan')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-2 cursor-pointer ${
+                  biayaSubView === 'pengajuan'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : pendingProcurementRequests.length > 0
+                    ? 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
               >
-                <Plus className="w-4 h-4" />
-                <span>Input Biaya Lain-Lain</span>
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span>Pengajuan Pengadaan / Pembelian</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black ${
+                    biayaSubView === 'pengajuan'
+                      ? 'bg-amber-800 text-amber-100'
+                      : pendingProcurementRequests.length > 0
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-white text-slate-600'
+                  }`}
+                >
+                  {pendingProcurementRequests.length > 0
+                    ? `${pendingProcurementRequests.length} Menunggu`
+                    : visibleProcurementRequests.length}
+                </span>
               </button>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-[10px] uppercase font-black text-slate-500 border-b border-slate-200">
-                  <tr>
-                    <th className="px-4 py-3 w-28">Tanggal</th>
-                    <th className="px-4 py-3">Kategori</th>
-                    <th className="px-4 py-3">Uraian / Keterangan</th>
-                    <th className="px-4 py-3">Metode &amp; Bukti</th>
-                    <th className="px-4 py-3">Petugas</th>
-                    <th className="px-4 py-3 text-right">Nominal</th>
-                    <th className="px-4 py-3 text-center w-24">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredExpenses.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
-                        Belum ada pencatatan biaya lain-lain pada periode ini. Klik tombol{' '}
-                        <strong className="text-rose-600">+ Input Biaya Lain-Lain</strong> untuk mencatat pengeluaran apotek (listrik, makanan, ATK, dll.).
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredExpenses.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 font-mono font-bold text-slate-700 whitespace-nowrap">
-                          {entry.date}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="inline-block px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
-                            {entry.category}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-bold text-slate-900">{entry.description}</div>
-                          {entry.notes && (
-                            <div className="text-[11px] text-slate-500 mt-0.5">{entry.notes}</div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">
-                          <div className="font-semibold">{entry.paymentMethod || 'Kas Apotek (Tunai)'}</div>
-                          {entry.referenceNo && (
-                            <div className="text-[10px] font-mono text-slate-400">
-                              Ref: {entry.referenceNo}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-slate-600 font-medium">{entry.petugas}</td>
-                        <td className="px-4 py-3 text-right font-mono font-black text-rose-700 whitespace-nowrap">
-                          {formatRp(entry.amount)}
-                        </td>
-                        <td className="px-4 py-3 text-center">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openInputModal('BIAYA_LAIN', entry)}
-                              title="Edit catatan"
-                              className="p-1.5 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded-lg cursor-pointer"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteEntry(entry)}
-                              title="Hapus catatan"
-                              className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-                {filteredExpenses.length > 0 && (
-                  <tfoot>
-                    <tr className="bg-rose-50/70 border-t-2 border-rose-200 font-black">
-                      <td colSpan={5} className="px-4 py-3 text-right uppercase text-[11px] text-rose-900">
-                        Total Biaya Lain-Lain Ditampilkan ({filteredExpenses.length} Item):
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono text-sm text-rose-800 whitespace-nowrap">
-                        {formatRp(filteredExpenses.reduce((s, e) => s + e.amount, 0))}
-                      </td>
-                      <td />
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openProcurementModal()}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span>Pengajuan Pengadaan / Pembelian</span>
+              </button>
             </div>
           </div>
+
+          {/* Pending Procurement Banner when viewing Catatan Biaya Lain-Lain */}
+          {biayaSubView === 'catatan' && pendingProcurementRequests.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-black text-amber-950">
+                    {isOwnerAdmin
+                      ? `Ada ${pendingProcurementRequests.length} Pengajuan Pengadaan / Pembelian Menunggu Persetujuan Anda`
+                      : `Ada ${pendingProcurementRequests.length} Pengajuan Pengadaan / Pembelian Menunggu Persetujuan APJ / Owner`}
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    Total estimasi pengajuan menunggu:{' '}
+                    <strong className="font-mono">{formatRp(procurementStats.pendingTotal)}</strong>. Pengajuan belum masuk ke Biaya Lain-Lain &amp; Laba Rugi sebelum disetujui dan direalisasikan.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBiayaSubView('pengajuan');
+                  setProcurementStatusFilter('PENDING');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+              >
+                <span>{isOwnerAdmin ? 'Tinjau & Setujui' : 'Lihat Pengajuan'}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {biayaSubView === 'catatan' ? (
+            <>
+              {/* KPI Summary Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-white p-4 rounded-2xl border border-rose-200 shadow-xs">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 block">
+                    Total Biaya Lain-Lain (Beban Apotek)
+                  </span>
+                  <div className="font-mono font-black text-xl text-rose-700 mt-1">
+                    {formatRp(totalPeriodExpenses)}
+                  </div>
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    Otomatis masuk sebagai beban pengurang di Laporan Laba Rugi
+                  </span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Jumlah Pengeluaran Tercatat
+                  </span>
+                  <div className="font-mono font-black text-xl text-slate-900 mt-1">
+                    {periodExpenses.length} Transaksi
+                  </div>
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    Periode {startDate} s.d. {endDate}
+                  </span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Kategori Pengeluaran Terbesar
+                  </span>
+                  <div className="font-extrabold text-sm text-slate-900 mt-1 truncate">
+                    {expenseCategoryBreakdown[0]?.category || '-'}
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-rose-600 mt-1 block">
+                    {expenseCategoryBreakdown[0]
+                      ? `${formatRp(expenseCategoryBreakdown[0].total)} (${expenseCategoryBreakdown[0].count}x)`
+                      : 'Belum ada pengeluaran'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Action Bar & Table */}
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+                <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <div className="relative flex-1 max-w-xs">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={expenseSearch}
+                        onChange={(e) => setExpenseSearch(e.target.value)}
+                        placeholder="Cari uraian, kategori, no. bukti..."
+                        className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-xs font-medium bg-slate-50 focus:bg-white focus:ring-2 focus:ring-rose-500 outline-none"
+                      />
+                    </div>
+                    <select
+                      value={expenseCategoryFilter}
+                      onChange={(e) => setExpenseCategoryFilter(e.target.value)}
+                      className="px-3 py-2 border border-slate-200 rounded-xl text-xs font-bold bg-slate-50 text-slate-700"
+                    >
+                      <option value="SEMUA">Semua Kategori</option>
+                      {Array.from(
+                        new Set([
+                          ...expenseCategoryOptions,
+                          ...periodExpenses.map((e) => e.category)
+                        ])
+                      ).map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openProcurementModal()}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+                  >
+                    <ShoppingBag className="w-4 h-4" />
+                    <span>Pengajuan Pengadaan / Pembelian</span>
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[10px] uppercase font-black text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="px-4 py-3 w-28">Tanggal</th>
+                        <th className="px-4 py-3">Kategori</th>
+                        <th className="px-4 py-3">Uraian / Keterangan</th>
+                        <th className="px-4 py-3">Metode &amp; Bukti</th>
+                        <th className="px-4 py-3">Petugas</th>
+                        <th className="px-4 py-3 text-right">Nominal</th>
+                        <th className="px-4 py-3 text-center w-24">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredExpenses.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                            Belum ada pencatatan biaya lain-lain yang disetujui pada periode ini. Klik tombol{' '}
+                            <strong className="text-amber-700">Pengajuan Pengadaan / Pembelian</strong> untuk mengajukan kebutuhan ke APJ / Owner.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredExpenses.map((entry) => (
+                          <tr key={entry.id} className="hover:bg-slate-50/70">
+                            <td className="px-4 py-3 font-mono font-bold text-slate-700 whitespace-nowrap">
+                              {entry.date}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span className="inline-block px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                                {entry.category}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-bold text-slate-900">{entry.description}</div>
+                              {entry.notes && (
+                                <div className="text-[11px] text-slate-500 mt-0.5">{entry.notes}</div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600">
+                              <div className="font-semibold">{entry.paymentMethod || 'Kas Apotek (Tunai)'}</div>
+                              {entry.referenceNo && (
+                                <div className="text-[10px] font-mono text-slate-400">
+                                  Ref: {entry.referenceNo}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600 font-medium">{entry.petugas}</td>
+                            <td className="px-4 py-3 text-right font-mono font-black text-rose-700 whitespace-nowrap">
+                              {formatRp(entry.amount)}
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              {isOwnerAdmin ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteEntry(entry)}
+                                  title="Hapus catatan (Khusus APJ / Owner)"
+                                  className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-slate-400">
+                                  Terkunci
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                    {filteredExpenses.length > 0 && (
+                      <tfoot>
+                        <tr className="bg-rose-50/70 border-t-2 border-rose-200 font-black">
+                          <td colSpan={5} className="px-4 py-3 text-right uppercase text-[11px] text-rose-900">
+                            Total Biaya Lain-Lain Ditampilkan ({filteredExpenses.length} Item):
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-sm text-rose-800 whitespace-nowrap">
+                            {formatRp(filteredExpenses.reduce((s, e) => s + e.amount, 0))}
+                          </td>
+                          <td />
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : (
+            /* =============================================================== */
+            /* SUB-VIEW: PENGAJUAN PENGADAAN / PEMBELIAN (APPROVAL APJ/OWNER)  */
+            /* =============================================================== */
+            <div className="space-y-4">
+              {/* KPI Strip Pengajuan */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="bg-white p-4 rounded-2xl border border-amber-200 shadow-xs">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">
+                    Menunggu Persetujuan APJ / Owner
+                  </span>
+                  <div className="font-mono font-black text-xl text-amber-700 mt-1">
+                    {procurementStats.pendingCount} Ajuan
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-slate-600 mt-1 block">
+                    Estimasi: {formatRp(procurementStats.pendingTotal)}
+                  </span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-emerald-200 shadow-xs">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+                    Disetujui APJ / Owner
+                  </span>
+                  <div className="font-mono font-black text-xl text-emerald-700 mt-1">
+                    {procurementStats.approvedCount} Ajuan
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-slate-600 mt-1 block">
+                    Disetujui: {formatRp(procurementStats.approvedTotal)}
+                  </span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-indigo-200 shadow-xs">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 block">
+                    Sudah Tercatat di Biaya Lain
+                  </span>
+                  <div className="font-mono font-black text-xl text-indigo-700 mt-1">
+                    {procurementStats.realizedCount} Terealisasi
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-slate-600 mt-1 block">
+                    Total: {formatRp(procurementStats.realizedTotal)}
+                  </span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Pengajuan Ditolak
+                  </span>
+                  <div className="font-mono font-black text-xl text-slate-800 mt-1">
+                    {procurementStats.rejectedCount} Ajuan
+                  </div>
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    Periode {startDate} s.d. {endDate}
+                  </span>
+                </div>
+              </div>
+
+              {/* Info Strip */}
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-900">
+                    Alur Pengajuan Pengadaan / Pembelian Operasional (Persetujuan APJ / Owner)
+                  </p>
+                  <p className="text-[11px] text-slate-600">
+                    Petugas dapat mengajukan kebutuhan pembelian/pengadaan operasional (ATK, perlengkapan, servis, aset, dll.). Persetujuan atau penolakan hanya dapat dilakukan oleh akun <strong>APJ / Owner</strong>. Setelah disetujui, pengadaan dapat langsung dicatat ke <strong>Biaya Lain-Lain</strong> agar masuk Laporan Laba Rugi tanpa input ulang.
+                  </p>
+                </div>
+              </div>
+
+              {/* Filter & Table Pengajuan */}
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+                <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <div className="relative flex-1 max-w-xs">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={procurementSearch}
+                        onChange={(e) => setProcurementSearch(e.target.value)}
+                        placeholder="Cari kebutuhan, vendor, pengaju..."
+                        className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-xs font-medium bg-slate-50 focus:bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+                      />
+                    </div>
+                    <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-0.5 text-[11px] font-bold">
+                      {([
+                        { id: 'ALL', label: `Semua (${visibleProcurementRequests.length})` },
+                        { id: 'PENDING', label: `Menunggu (${procurementStats.pendingCount})` },
+                        { id: 'APPROVED', label: `Disetujui (${procurementStats.approvedCount})` },
+                        { id: 'REJECTED', label: `Ditolak (${procurementStats.rejectedCount})` }
+                      ] as const).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setProcurementStatusFilter(opt.id)}
+                          className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+                            procurementStatusFilter === opt.id
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openProcurementModal()}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Buat Pengajuan Baru</span>
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[10px] uppercase font-black text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="px-4 py-3 w-32">Tanggal &amp; Prioritas</th>
+                        <th className="px-4 py-3">Barang / Kebutuhan Pengadaan</th>
+                        <th className="px-4 py-3">Pengaju &amp; Rencana Bayar</th>
+                        <th className="px-4 py-3 text-right">Estimasi / Disetujui</th>
+                        <th className="px-4 py-3">Status Persetujuan APJ/Owner</th>
+                        <th className="px-4 py-3 text-center w-48">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredProcurementRequests.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                            Belum ada data pengajuan pengadaan / pembelian untuk filter ini. Klik{' '}
+                            <strong className="text-amber-700">+ Buat Pengajuan Baru</strong> untuk mengajukan kebutuhan operasional ke APJ / Owner.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredProcurementRequests.map((req) => {
+                          const status = req.procurementStatus || 'PENDING';
+                          const urgency = req.procurementUrgency || 'NORMAL';
+                          const isRealized = Boolean(req.procurementRealizedExpenseId);
+                          const canEditPending =
+                            status === 'PENDING' &&
+                            (isOwnerAdmin ||
+                              req.petugas.toLowerCase() === (activeStaffName || '').toLowerCase());
+
+                          return (
+                            <tr
+                              key={req.id}
+                              className={
+                                status === 'PENDING'
+                                  ? 'bg-amber-50/25 hover:bg-amber-50/50'
+                                  : 'hover:bg-slate-50/70'
+                              }
+                            >
+                              <td className="px-4 py-3 align-top whitespace-nowrap">
+                                <div className="font-mono font-bold text-slate-800">{req.date}</div>
+                                {req.referenceNo && (
+                                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                                    {req.referenceNo}
+                                  </div>
+                                )}
+                                <span
+                                  className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${
+                                    urgency === 'MENDESAK'
+                                      ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                      : urgency === 'PENTING'
+                                      ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                      : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  {urgency === 'MENDESAK'
+                                    ? 'Mendesak'
+                                    : urgency === 'PENTING'
+                                    ? 'Penting'
+                                    : 'Normal'}
+                                </span>
+                              </td>
+
+                              <td className="px-4 py-3 align-top">
+                                <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                  <span className="inline-block px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
+                                    {req.category}
+                                  </span>
+                                  {req.procurementVendor && (
+                                    <span className="inline-block px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-bold">
+                                      Vendor: {req.procurementVendor}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-bold text-slate-900">{req.description}</div>
+                                <div className="text-[11px] text-slate-600 font-mono mt-0.5">
+                                  Qty: <strong>{req.procurementQty || 1} {req.procurementUnit || 'Unit'}</strong>
+                                  {req.procurementUnitPrice !== undefined && req.procurementUnitPrice > 0
+                                    ? ` × ${formatRp(req.procurementUnitPrice)}`
+                                    : ''}
+                                </div>
+                                {req.notes && (
+                                  <div className="text-[11px] text-slate-500 mt-1">
+                                    Keterangan: {req.notes}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="px-4 py-3 align-top text-slate-700">
+                                <div className="font-bold">{req.petugas}</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  {req.paymentMethod || 'Kas Apotek (Tunai)'}
+                                </div>
+                              </td>
+
+                              <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                                <div className="font-mono font-black text-slate-900">
+                                  {formatRp(req.amount)}
+                                </div>
+                                {status === 'APPROVED' &&
+                                  req.procurementApprovedAmount !== undefined && (
+                                    <div className="text-[11px] font-mono font-extrabold text-emerald-700 mt-0.5">
+                                      Disetujui: {formatRp(req.procurementApprovedAmount)}
+                                    </div>
+                                  )}
+                              </td>
+
+                              <td className="px-4 py-3 align-top">
+                                {status === 'PENDING' ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold uppercase">
+                                    <Clock className="w-3 h-3" />
+                                    Menunggu APJ / Owner
+                                  </span>
+                                ) : status === 'APPROVED' ? (
+                                  <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-extrabold uppercase">
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        Disetujui
+                                      </span>
+                                      {isRealized && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-extrabold">
+                                          Tercatat di Biaya Lain
+                                        </span>
+                                      )}
+                                    </div>
+                                    {req.procurementReviewedBy && (
+                                      <div className="text-[10px] text-slate-500">
+                                        Oleh <strong>{req.procurementReviewedBy}</strong>
+                                        {req.procurementReviewedAt ? ` · ${req.procurementReviewedAt}` : ''}
+                                      </div>
+                                    )}
+                                    {req.procurementReviewNote && (
+                                      <div className="text-[11px] text-emerald-800 bg-emerald-50 px-2 py-1 rounded-lg border border-emerald-200">
+                                        Catatan APJ: {req.procurementReviewNote}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-extrabold uppercase">
+                                      <XCircle className="w-3 h-3" />
+                                      Ditolak
+                                    </span>
+                                    {req.procurementReviewedBy && (
+                                      <div className="text-[10px] text-slate-500">
+                                        Oleh <strong>{req.procurementReviewedBy}</strong>
+                                        {req.procurementReviewedAt ? ` · ${req.procurementReviewedAt}` : ''}
+                                      </div>
+                                    )}
+                                    {req.procurementReviewNote && (
+                                      <div className="text-[11px] text-rose-800 bg-rose-50 px-2 py-1 rounded-lg border border-rose-200">
+                                        Alasan: {req.procurementReviewNote}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="px-4 py-3 align-top text-center">
+                                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                                  {status === 'PENDING' && isOwnerAdmin && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openReviewModal(req, 'APPROVE')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition"
+                                        title="Tinjau & setujui pengajuan ini"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>Setujui</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openReviewModal(req, 'REJECT')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition"
+                                        title="Tolak pengajuan ini"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                        <span>Tolak</span>
+                                      </button>
+                                    </>
+                                  )}
+
+                                  {status === 'APPROVED' && !isRealized && isOwnerAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRealizeApprovedProcurement(req)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition"
+                                      title="Catat pengadaan yang sudah disetujui ke Biaya Lain-Lain (Khusus APJ / Owner)"
+                                    >
+                                      <ClipboardList className="w-3.5 h-3.5" />
+                                      <span>Catat ke Biaya Lain</span>
+                                    </button>
+                                  )}
+
+                                  {status === 'REJECTED' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openProcurementModal(req, true)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer transition"
+                                      title="Buat pengajuan revisi baru dari data ini"
+                                    >
+                                      Ajukan Ulang
+                                    </button>
+                                  )}
+
+                                  {canEditPending && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openProcurementModal(req, false)}
+                                      title="Edit pengajuan"
+                                      className="p-1.5 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded-lg cursor-pointer"
+                                    >
+                                      <Edit2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+
+                                  {(isOwnerAdmin || canEditPending) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteEntry(req)}
+                                      title="Hapus pengajuan"
+                                      className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1036,7 +2006,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
 
               <button
                 type="button"
-                onClick={() => openInputModal('PENDAPATAN_NON_MODAL')}
+                onClick={() => openNonModalInputModal()}
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
               >
                 <Plus className="w-4 h-4" />
@@ -1096,7 +2066,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => openInputModal('PENDAPATAN_NON_MODAL', row.entry)}
+                                onClick={() => openNonModalInputModal(row.entry)}
                                 title="Edit catatan manual"
                                 className="p-1.5 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded-lg cursor-pointer"
                               >
@@ -1139,27 +2109,16 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       )}
 
       {/* ===================================================================== */}
-      {/* INPUT / EDIT MODAL                                                    */}
+      {/* INPUT / EDIT MODAL (KHUSUS PENDAPATAN NON MODAL MANUAL)               */}
       {/* ===================================================================== */}
       {isFormModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden">
-            <div
-              className={`px-5 py-4 border-b flex items-center justify-between ${
-                formEntryType === 'BIAYA_LAIN'
-                  ? 'bg-rose-50 border-rose-200'
-                  : 'bg-emerald-50 border-emerald-200'
-              }`}
-            >
+            <div className="px-5 py-4 border-b flex items-center justify-between bg-emerald-50 border-emerald-200">
               <div className="flex items-center gap-2">
-                {formEntryType === 'BIAYA_LAIN' ? (
-                  <Receipt className="w-4 h-4 text-rose-600" />
-                ) : (
-                  <Wallet className="w-4 h-4 text-emerald-600" />
-                )}
+                <Wallet className="w-4 h-4 text-emerald-600" />
                 <h4 className="font-black text-sm text-slate-900">
-                  {editingEntryId ? 'Edit' : 'Input'}{' '}
-                  {formEntryType === 'BIAYA_LAIN' ? 'Biaya Lain-Lain Apotek' : 'Pendapatan Non Modal Manual'}
+                  {editingEntryId ? 'Edit' : 'Input'} Pendapatan Non Modal Manual
                 </h4>
               </div>
               <button
@@ -1197,7 +2156,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                       onChange={(e) => setFormCategory(e.target.value)}
                       className="flex-1 min-w-0 p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
                     >
-                      {activeCategoriesList.map((cat) => (
+                      {nonModalCategoryOptions.map((cat) => (
                         <option key={cat} value={cat}>
                           {cat}
                         </option>
@@ -1210,13 +2169,11 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                         setNewCategoryDraft('');
                         setNewCategoryError(null);
                       }}
-                      title={`Tambah kategori ${formEntryType === 'BIAYA_LAIN' ? 'Biaya Lain-Lain' : 'Pendapatan Non Modal'} baru`}
+                      title="Tambah kategori Pendapatan Non Modal baru"
                       aria-label="Tambah kategori baru"
                       className={`shrink-0 h-[38px] w-[38px] rounded-xl border font-black flex items-center justify-center transition cursor-pointer ${
                         isAddingCategory
                           ? 'bg-slate-200 border-slate-300 text-slate-700'
-                          : formEntryType === 'BIAYA_LAIN'
-                          ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
                           : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
                       }`}
                     >
@@ -1227,16 +2184,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
               </div>
 
               {isAddingCategory && (
-                <div
-                  className={`p-3 rounded-2xl border space-y-2 ${
-                    formEntryType === 'BIAYA_LAIN'
-                      ? 'bg-rose-50/70 border-rose-200'
-                      : 'bg-emerald-50/70 border-emerald-200'
-                  }`}
-                >
+                <div className="p-3 rounded-2xl border space-y-2 bg-emerald-50/70 border-emerald-200">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-extrabold text-slate-800">
-                      Tambah Kategori Baru ({formEntryType === 'BIAYA_LAIN' ? 'Biaya Lain-Lain' : 'Pendapatan Non Modal'})
+                      Tambah Kategori Baru (Pendapatan Non Modal)
                     </span>
                     <button
                       type="button"
@@ -1264,22 +2215,14 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                           handleConfirmAddNewCategory();
                         }
                       }}
-                      placeholder={
-                        formEntryType === 'BIAYA_LAIN'
-                          ? 'Contoh: Parkir, Gas & Galon, BPJS, Promosi...'
-                          : 'Contoh: Jasa Fotokopi, Parkir, Sewa Rak...'
-                      }
+                      placeholder="Contoh: Jasa Fotokopi, Parkir, Sewa Rak..."
                       autoFocus
                       className="flex-1 p-2 border border-slate-300 rounded-xl font-bold text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                     <button
                       type="button"
                       onClick={handleConfirmAddNewCategory}
-                      className={`px-3 py-2 rounded-xl text-xs font-extrabold text-white transition cursor-pointer shrink-0 ${
-                        formEntryType === 'BIAYA_LAIN'
-                          ? 'bg-rose-600 hover:bg-rose-700'
-                          : 'bg-emerald-600 hover:bg-emerald-700'
-                      }`}
+                      className="px-3 py-2 rounded-xl text-xs font-extrabold text-white transition cursor-pointer shrink-0 bg-emerald-600 hover:bg-emerald-700"
                     >
                       Simpan
                     </button>
@@ -1299,7 +2242,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                     type="text"
                     value={formCustomCategory}
                     onChange={(e) => setFormCustomCategory(e.target.value)}
-                    placeholder="Contoh: Parkir, Konsumsi Rapat, Sewa Etalase..."
+                    placeholder="Contoh: Parkir, Sewa Etalase..."
                     className="w-full p-2.5 border border-slate-200 rounded-xl font-medium bg-white"
                   />
                 </div>
@@ -1314,11 +2257,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                   required
                   value={formDescription}
                   onChange={(e) => setFormDescription(e.target.value)}
-                  placeholder={
-                    formEntryType === 'BIAYA_LAIN'
-                      ? 'Contoh: Token listrik PLN bulan ini / Beli kertas struk & pulpen'
-                      : 'Contoh: Cashback target pembelian PBF / Sewa display produk'
-                  }
+                  placeholder="Contoh: Cashback target pembelian PBF / Sewa display produk"
                   className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
                 />
               </div>
@@ -1338,9 +2277,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Metode {formEntryType === 'BIAYA_LAIN' ? 'Pembayaran' : 'Penerimaan'}
-                  </label>
+                  <label className="block font-bold text-slate-700 mb-1">Metode Penerimaan</label>
                   <select
                     value={formPaymentMethod}
                     onChange={(e) => setFormPaymentMethod(e.target.value)}
@@ -1389,13 +2326,492 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                 <button
                   type="submit"
                   disabled={isSavingForm}
-                  className={`px-5 py-2 rounded-xl text-white font-extrabold cursor-pointer disabled:opacity-50 ${
-                    formEntryType === 'BIAYA_LAIN'
-                      ? 'bg-rose-600 hover:bg-rose-700'
-                      : 'bg-emerald-600 hover:bg-emerald-700'
-                  }`}
+                  className="px-5 py-2 rounded-xl text-white font-extrabold cursor-pointer disabled:opacity-50 bg-emerald-600 hover:bg-emerald-700"
                 >
                   {isSavingForm ? 'Menyimpan...' : editingEntryId ? 'Simpan Perubahan' : 'Simpan Catatan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL PENGAJUAN PENGADAAN / PEMBELIAN (BIAYA LAIN-LAIN)               */}
+      {/* ===================================================================== */}
+      {isProcurementModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden my-auto">
+            <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShoppingBag className="w-4 h-4 text-amber-700" />
+                <h4 className="font-black text-sm text-slate-900">
+                  {editingProcurementId
+                    ? 'Edit Pengajuan Pengadaan / Pembelian'
+                    : 'Form Pengajuan Pengadaan / Pembelian'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsProcurementModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-white/80 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProcurementRequest} className="p-5 space-y-3.5 text-xs">
+              {procError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold">
+                  {procError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tanggal Pengajuan *</label>
+                  <input
+                    type="date"
+                    required
+                    value={procDate}
+                    onChange={(e) => setProcDate(e.target.value)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-mono font-bold bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tingkat Prioritas *</label>
+                  <select
+                    value={procUrgency}
+                    onChange={(e) => setProcUrgency(e.target.value as ProcurementUrgency)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                  >
+                    <option value="NORMAL">Normal</option>
+                    <option value="PENTING">Penting</option>
+                    <option value="MENDESAK">Mendesak (Urgent)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Kategori Biaya *</label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={procCategory}
+                      onChange={(e) => setProcCategory(e.target.value)}
+                      className="flex-1 min-w-0 p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                    >
+                      {expenseCategoryOptions.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddingProcCategory((prev) => !prev);
+                        setNewProcCategoryDraft('');
+                        setNewProcCategoryError(null);
+                      }}
+                      title="Tambah kategori Biaya Lain-Lain baru"
+                      aria-label="Tambah kategori baru"
+                      className={`shrink-0 h-[38px] w-[38px] rounded-xl border font-black flex items-center justify-center transition cursor-pointer ${
+                        isAddingProcCategory
+                          ? 'bg-slate-200 border-slate-300 text-slate-700'
+                          : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-700'
+                      }`}
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Rencana Metode Pembayaran
+                  </label>
+                  <select
+                    value={procPaymentMethod}
+                    onChange={(e) => setProcPaymentMethod(e.target.value)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                  >
+                    {ACCOUNTING_PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {isAddingProcCategory && (
+                <div className="p-3 rounded-2xl border space-y-2 bg-amber-50/70 border-amber-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-slate-800">
+                      Tambah Kategori Biaya Baru
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddingProcCategory(false);
+                        setNewProcCategoryDraft('');
+                        setNewProcCategoryError(null);
+                      }}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newProcCategoryDraft}
+                      onChange={(e) => {
+                        setNewProcCategoryDraft(e.target.value);
+                        if (newProcCategoryError) setNewProcCategoryError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleConfirmAddNewProcCategory();
+                        }
+                      }}
+                      placeholder="Contoh: Parkir, Gas & Galon, BPJS, Promosi..."
+                      autoFocus
+                      className="flex-1 p-2 border border-slate-300 rounded-xl font-bold text-xs bg-white outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleConfirmAddNewProcCategory}
+                      className="px-3 py-2 rounded-xl text-xs font-extrabold text-white transition cursor-pointer shrink-0 bg-amber-600 hover:bg-amber-700"
+                    >
+                      Simpan
+                    </button>
+                  </div>
+                  {newProcCategoryError && (
+                    <p className="text-[11px] font-bold text-rose-600">{newProcCategoryError}</p>
+                  )}
+                </div>
+              )}
+
+              {procCategory === 'Lain-Lain' && (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Nama Kategori Khusus (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={procCustomCategory}
+                    onChange={(e) => setProcCustomCategory(e.target.value)}
+                    placeholder="Contoh: Pengadaan Aset / Peralatan Apotek..."
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-medium bg-white"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Nama Barang / Kebutuhan Pengadaan *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={procDescription}
+                  onChange={(e) => setProcDescription(e.target.value)}
+                  placeholder="Contoh: Kertas Thermal Struk 80mm / Printer Barcode / Rak Obat Baru"
+                  className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Jumlah *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={procQty}
+                    onChange={(e) => handleProcQtyOrPriceChange(e.target.value, procUnitPrice)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-mono font-bold bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Satuan</label>
+                  <input
+                    type="text"
+                    value={procUnit}
+                    onChange={(e) => setProcUnit(e.target.value)}
+                    placeholder="Unit / Box / Rim"
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Estimasi Harga Satuan (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={procUnitPrice}
+                    onChange={(e) => handleProcQtyOrPriceChange(procQty, e.target.value)}
+                    placeholder="Opsional (otomatis hitung total)"
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-mono font-bold bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Total Estimasi Biaya (Rp) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={procTotalAmount}
+                    onChange={(e) => setProcTotalAmount(e.target.value)}
+                    placeholder="0"
+                    className="w-full p-2.5 border border-amber-300 rounded-xl font-mono font-black text-sm bg-amber-50/40 focus:bg-white outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Toko / Vendor / Supplier (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={procVendor}
+                    onChange={(e) => setProcVendor(e.target.value)}
+                    placeholder="Contoh: Toko ATK Makmur / Tokopedia"
+                    className="w-full p-2.5 border border-slate-200 rounded-xl bg-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Alasan / Keterangan Kebutuhan
+                </label>
+                <textarea
+                  rows={2}
+                  value={procNotes}
+                  onChange={(e) => setProcNotes(e.target.value)}
+                  placeholder="Jelaskan urgensi atau detail spesifikasi barang yang dibutuhkan..."
+                  className="w-full p-2.5 border border-slate-200 rounded-xl bg-white"
+                />
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                Pengajuan akan masuk ke antrean persetujuan <strong>APJ / Owner</strong> dan belum tercatat sebagai beban pada Laporan Laba Rugi sebelum disetujui &amp; direalisasikan.
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsProcurementModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProc}
+                  className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingProc
+                    ? 'Mengirim...'
+                    : editingProcurementId
+                    ? 'Simpan Perubahan Pengajuan'
+                    : 'Kirim Pengajuan ke APJ / Owner'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL PERSETUJUAN / PENOLAKAN PENGAJUAN (KHUSUS APJ / OWNER)          */}
+      {/* ===================================================================== */}
+      {isOwnerAdmin && reviewingProcurement && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden my-auto">
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                <h4 className="font-black text-sm">
+                  Persetujuan Pengadaan / Pembelian (APJ / Owner)
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewingProcurement(null)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitProcurementReview} className="p-5 space-y-4 text-xs">
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] font-bold text-slate-500">
+                    {reviewingProcurement.referenceNo || reviewingProcurement.id} · {reviewingProcurement.date}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 text-[10px] font-bold">
+                    {reviewingProcurement.category}
+                  </span>
+                </div>
+                <div className="font-black text-sm text-slate-900">
+                  {reviewingProcurement.description}
+                </div>
+                <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                  <span>
+                    Pengaju: <strong>{reviewingProcurement.petugas}</strong>
+                  </span>
+                  <span>
+                    Jumlah:{' '}
+                    <strong className="font-mono">
+                      {reviewingProcurement.procurementQty || 1} {reviewingProcurement.procurementUnit || 'Unit'}
+                    </strong>
+                  </span>
+                  <span>
+                    Estimasi:{' '}
+                    <strong className="font-mono text-slate-900">
+                      {formatRp(reviewingProcurement.amount)}
+                    </strong>
+                  </span>
+                </div>
+                {reviewingProcurement.procurementVendor && (
+                  <div className="text-[11px] text-sky-800 font-semibold">
+                    Vendor/Toko: {reviewingProcurement.procurementVendor}
+                  </div>
+                )}
+                {reviewingProcurement.notes && (
+                  <div className="text-[11px] text-slate-600 pt-1 border-t border-slate-200">
+                    Keterangan: {reviewingProcurement.notes}
+                  </div>
+                )}
+              </div>
+
+              {/* Decision Toggle */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewActionMode('APPROVE');
+                    setReviewError(null);
+                  }}
+                  className={`py-2.5 rounded-xl font-extrabold flex items-center justify-center gap-1.5 border cursor-pointer transition ${
+                    reviewActionMode === 'APPROVE'
+                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Setujui Pengajuan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewActionMode('REJECT');
+                    setReviewError(null);
+                  }}
+                  className={`py-2.5 rounded-xl font-extrabold flex items-center justify-center gap-1.5 border cursor-pointer transition ${
+                    reviewActionMode === 'REJECT'
+                      ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-rose-50'
+                  }`}
+                >
+                  <XCircle className="w-4 h-4" />
+                  <span>Tolak Pengajuan</span>
+                </button>
+              </div>
+
+              {reviewError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold">
+                  {reviewError}
+                </div>
+              )}
+
+              {reviewActionMode === 'APPROVE' ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Nominal Disetujui (Rp) *
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={reviewApprovedAmount}
+                      onChange={(e) => setReviewApprovedAmount(e.target.value)}
+                      className="w-full p-2.5 border border-emerald-300 rounded-xl font-mono font-black text-sm bg-emerald-50/40 focus:bg-white outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Catatan Persetujuan APJ / Owner (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={reviewNote}
+                      onChange={(e) => setReviewNote(e.target.value)}
+                      placeholder="Contoh: Silakan beli maksimal sesuai nominal disetujui & lampirkan nota"
+                      className="w-full p-2.5 border border-slate-200 rounded-xl bg-white"
+                    />
+                  </div>
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={reviewAutoRecordExpense}
+                      onChange={(e) => setReviewAutoRecordExpense(e.target.checked)}
+                      className="mt-0.5 rounded border-indigo-400 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span className="text-[11px] text-indigo-950 leading-relaxed">
+                      <strong>Langsung catat ke Biaya Lain-Lain sekarang</strong> (otomatis masuk beban Laporan Laba Rugi hari ini). Kosongkan jika barang baru akan dibeli nanti dan dicatat saat nota tersedia.
+                    </span>
+                  </label>
+                </div>
+              ) : (
+                <div>
+                  <label className="block font-bold text-rose-800 mb-1">
+                    Alasan Penolakan APJ / Owner *
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={reviewNote}
+                    onChange={(e) => setReviewNote(e.target.value)}
+                    placeholder="Contoh: Stok perlengkapan masih mencukupi bulan ini / mohon cari pembanding harga..."
+                    className="w-full p-2.5 border border-rose-300 rounded-xl bg-white outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setReviewingProcurement(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingReview}
+                  className={`px-5 py-2 rounded-xl text-white font-extrabold cursor-pointer disabled:opacity-50 ${
+                    reviewActionMode === 'APPROVE'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
+                >
+                  {isSubmittingReview
+                    ? 'Memproses...'
+                    : reviewActionMode === 'APPROVE'
+                    ? 'Konfirmasi Setujui'
+                    : 'Konfirmasi Tolak'}
                 </button>
               </div>
             </form>
@@ -1407,9 +2823,21 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       {confirmDeleteEntry && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-5 space-y-4">
-            <h4 className="font-black text-sm text-slate-900">Hapus Catatan Keuangan?</h4>
+            <h4 className="font-black text-sm text-slate-900">
+              {confirmDeleteEntry.entryType === 'PENGAJUAN_PENGADAAN'
+                ? 'Hapus Pengajuan Pengadaan?'
+                : 'Hapus Catatan Keuangan?'}
+            </h4>
             <p className="text-xs text-slate-600">
-              Catatan <strong>{confirmDeleteEntry.description}</strong> ({formatRp(confirmDeleteEntry.amount)}) akan dihapus dari daftar lokal dan Supabase serta tidak lagi dihitung pada Laporan Laba Rugi.
+              {confirmDeleteEntry.entryType === 'PENGAJUAN_PENGADAAN' ? (
+                <>
+                  Pengajuan <strong>{confirmDeleteEntry.description}</strong> ({formatRp(confirmDeleteEntry.amount)}) akan dihapus dari daftar pengadaan lokal dan Supabase.
+                </>
+              ) : (
+                <>
+                  Catatan <strong>{confirmDeleteEntry.description}</strong> ({formatRp(confirmDeleteEntry.amount)}) akan dihapus dari daftar lokal dan Supabase serta tidak lagi dihitung pada Laporan Laba Rugi.
+                </>
+              )}
             </p>
             <div className="flex justify-end gap-2 text-xs">
               <button

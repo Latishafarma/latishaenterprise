@@ -40,7 +40,8 @@ import {
   getStaffRegistrationShareUrl,
   normalizeRolePermissionsMap,
   resolveRoleDefaultPermissions,
-  saveRolePermissionsLocally
+  saveRolePermissionsLocally,
+  validateCustomStaffId
 } from '../utils/staffRegistrationHelper';
 import {
   PharmacyProfile,
@@ -159,7 +160,7 @@ interface PharmacySettingsModalProps {
   staffList?: Staff[];
   branches?: Branch[];
   onAddStaff?: (staff: Staff) => void;
-  onUpdateStaff?: (staff: Staff) => void;
+  onUpdateStaff?: (staff: Staff, previousId?: string) => void;
   onValidateStaff?: (staff: Staff) => void;
   onRejectStaff?: (staff: Staff) => void;
   onDeleteStaff?: (id: string) => void;
@@ -223,7 +224,10 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
   const [syncStaffLoading, setSyncStaffLoading] = useState(false);
   const [confirmRejectStaffId, setConfirmRejectStaffId] = useState<string | null>(null);
   const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [editStaffIdError, setEditStaffIdError] = useState<string>('');
+  const [newStaffIdError, setNewStaffIdError] = useState<string>('');
   const [editStaffForm, setEditStaffForm] = useState<{
+    id: string;
     name: string;
     phone: string;
     branchId: string;
@@ -236,6 +240,7 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     sipbNumber: string;
     isDpj: boolean;
   }>({
+    id: '',
     name: '',
     phone: '',
     branchId: defaultBranchId,
@@ -249,6 +254,7 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     isDpj: false
   });
   const [newStaffForm, setNewStaffForm] = useState({
+    customId: '',
     name: '',
     phone: '',
     role: 'Apoteker' as StaffRole,
@@ -694,7 +700,9 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
 
   const handleStartEditStaff = (st: Staff) => {
     setEditingStaffId(st.id);
+    setEditStaffIdError('');
     setEditStaffForm({
+      id: st.id,
       name: st.name,
       phone: st.phone,
       branchId: st.branchId || defaultBranchId,
@@ -711,6 +719,19 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
 
   const handleSaveEditStaff = (st: Staff) => {
     if (!onUpdateStaff || !editStaffForm.name.trim()) return;
+
+    let resolvedId = st.id;
+    const rawEditedId = String(editStaffForm.id || '').trim();
+    if (isSuperAdmin && rawEditedId !== st.id) {
+      const check = validateCustomStaffId(rawEditedId, staffList, st.id);
+      if (!check.valid) {
+        setEditStaffIdError(check.error || 'ID Pegawai tidak valid.');
+        return;
+      }
+      resolvedId = check.normalizedId;
+    }
+    setEditStaffIdError('');
+
     const stRoles = getStaffRoles(st);
     const hasDoctor = stRoles.includes('Dokter');
     const hasPharmacist = stRoles.includes('Apoteker');
@@ -721,6 +742,7 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
 
     const updated: Staff = {
       ...st,
+      id: resolvedId,
       name: editStaffForm.name.trim(),
       phone: editStaffForm.phone.trim() || st.phone,
       branchId: editStaffForm.branchId || st.branchId,
@@ -735,12 +757,14 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
       isDpj: hasDoctor ? Boolean(editStaffForm.isDpj) : false,
       sipbNumber: hasNurseOrMidwife ? editStaffForm.sipbNumber.trim() || undefined : undefined
     };
-    onUpdateStaff(updated);
+    const previousId = resolvedId !== st.id ? st.id : undefined;
+    onUpdateStaff(updated, previousId);
 
     // If this staff member is the primary APJ, or a Dokter checked as DPJ, sync to localStorage & Supabase profile
     if (
       st.id === 'STF-001' ||
       st.id === 'STF-01' ||
+      isPrimaryOwnerStaffRecord(st) ||
       isOwnerAdminRole(st.role)
     ) {
       const nextApj = { ...apj, name: updated.name, phone: updated.phone };
@@ -762,6 +786,9 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
       void pushProfilesToSupabase(pharmacy, apj, nextDpj);
     }
 
+    if (previousId && expandedStaffId === previousId) {
+      setExpandedStaffId(resolvedId);
+    }
     setEditingStaffId(null);
     setSaveSuccess(true);
     onProfileUpdate?.();
@@ -929,6 +956,19 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
   const handleAddNewStaffInline = (e: React.FormEvent) => {
     e.preventDefault();
     if (!onAddStaff || !newStaffForm.name.trim() || !newStaffForm.phone.trim()) return;
+
+    let resolvedNewId = generateNextStaffId(staffList);
+    const trimmedCustomId = String(newStaffForm.customId || '').trim();
+    if (isSuperAdmin && trimmedCustomId) {
+      const check = validateCustomStaffId(trimmedCustomId, staffList);
+      if (!check.valid) {
+        setNewStaffIdError(check.error || 'ID Pegawai tidak valid.');
+        return;
+      }
+      resolvedNewId = check.normalizedId;
+    }
+    setNewStaffIdError('');
+
     const roles: StaffRole[] =
       newStaffForm.roles.length > 0 ? newStaffForm.roles : [newStaffForm.role];
     const primaryRole: StaffRole = roles.some((r) => isOwnerAdminRole(r))
@@ -951,7 +991,7 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
       roles.includes('Perawat / Nakes Lapangan');
 
     const created: Staff = {
-      id: generateNextStaffId(staffList),
+      id: resolvedNewId,
       name: newStaffForm.name.trim(),
       phone: newStaffForm.phone.trim(),
       role: primaryRole,
@@ -991,6 +1031,7 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     }
 
     setNewStaffForm({
+      customId: '',
       name: '',
       phone: '',
       role: 'Apoteker',
@@ -2518,8 +2559,31 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
                         <Plus className="w-4 h-4 text-violet-600" />
                         <span>Tambah User (Pegawai) Baru &amp; Pilih Peran Hak Akses</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        <div>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                        {isSuperAdmin && (
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                              ID Pegawai (Opsional)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={50}
+                              placeholder={`Otomatis: ${generateNextStaffId(staffList)}`}
+                              value={newStaffForm.customId}
+                              onChange={(e) => {
+                                setNewStaffForm({ ...newStaffForm, customId: e.target.value });
+                                if (newStaffIdError) setNewStaffIdError('');
+                              }}
+                              className={`w-full p-2 border rounded-xl font-mono font-bold bg-white ${
+                                newStaffIdError ? 'border-rose-400 focus:ring-rose-500' : 'border-slate-300'
+                              }`}
+                            />
+                            {newStaffIdError && (
+                              <p className="text-[10px] text-rose-600 font-bold mt-1">{newStaffIdError}</p>
+                            )}
+                          </div>
+                        )}
+                        <div className={isSuperAdmin ? '' : 'sm:col-span-2'}>
                           <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
                             Nama Pegawai &amp; Gelar *
                           </label>
@@ -2941,7 +3005,41 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
                                   <span>Edit Data Pegawai ({st.id}) — Otomatis Terintegrasi ke Seluruh Form</span>
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                                  <div className="sm:col-span-2">
+                                  {isSuperAdmin && (
+                                    <div>
+                                      <label className="block text-[10px] font-bold text-sky-900 uppercase mb-1">
+                                        ID Pegawai (Login) *
+                                      </label>
+                                      <input
+                                        type="text"
+                                        maxLength={50}
+                                        value={editStaffForm.id}
+                                        onChange={(e) => {
+                                          setEditStaffForm({ ...editStaffForm, id: e.target.value });
+                                          if (editStaffIdError) setEditStaffIdError('');
+                                        }}
+                                        placeholder="Contoh: STF-002"
+                                        className={`w-full p-2 border rounded-xl font-mono font-black bg-white ${
+                                          editStaffIdError
+                                            ? 'border-rose-400 text-rose-700'
+                                            : 'border-sky-300 text-sky-900'
+                                        }`}
+                                      />
+                                      {editStaffIdError ? (
+                                        <p className="text-[10px] text-rose-600 font-bold mt-1">
+                                          {editStaffIdError}
+                                        </p>
+                                      ) : (
+                                        editStaffForm.id.trim() !== st.id && (
+                                          <p className="text-[10px] text-amber-800 font-semibold mt-1">
+                                            ID login akan berubah dari <span className="font-mono font-bold">{st.id}</span> ke{' '}
+                                            <span className="font-mono font-bold">{editStaffForm.id.trim() || '...'}</span>
+                                          </p>
+                                        )
+                                      )}
+                                    </div>
+                                  )}
+                                  <div className={isSuperAdmin ? '' : 'sm:col-span-2'}>
                                     <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
                                       Nama Lengkap &amp; Gelar *
                                     </label>

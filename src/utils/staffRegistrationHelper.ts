@@ -226,6 +226,55 @@ export function generateNextStaffId(staffList: Staff[]): string {
   return candidate;
 }
 
+export const STAFF_ID_REGEX = /^[A-Za-z0-9._/-]{2,50}$/;
+
+/**
+ * Validasi ID Pegawai kustom yang diatur oleh APJ / Owner:
+ * - Tidak boleh kosong, panjang 2-50 karakter (sesuai VARCHAR(50) Supabase)
+ * - Hanya huruf, angka, dan tanda - _ . / tanpa spasi
+ * - Tidak boleh duplikat dengan ID pegawai lain (case-insensitive)
+ */
+export function validateCustomStaffId(
+  rawId: string,
+  staffList: Staff[],
+  excludeCurrentId?: string
+): { valid: boolean; normalizedId: string; error?: string } {
+  const normalizedId = String(rawId || '').trim();
+  if (!normalizedId) {
+    return { valid: false, normalizedId: '', error: 'ID Pegawai tidak boleh kosong.' };
+  }
+  if (normalizedId.length < 2 || normalizedId.length > 50) {
+    return {
+      valid: false,
+      normalizedId,
+      error: 'ID Pegawai harus terdiri dari 2 hingga 50 karakter.'
+    };
+  }
+  if (!STAFF_ID_REGEX.test(normalizedId)) {
+    return {
+      valid: false,
+      normalizedId,
+      error: 'ID Pegawai hanya boleh berisi huruf, angka, dan tanda (- _ . /) tanpa spasi.'
+    };
+  }
+  const lowerCandidate = normalizedId.toLowerCase();
+  const lowerExclude = String(excludeCurrentId || '').trim().toLowerCase();
+  const duplicate = (staffList || []).find((st) => {
+    const existing = String(st?.id || '').trim().toLowerCase();
+    if (!existing) return false;
+    if (lowerExclude && existing === lowerExclude) return false;
+    return existing === lowerCandidate;
+  });
+  if (duplicate) {
+    return {
+      valid: false,
+      normalizedId,
+      error: `ID Pegawai "${normalizedId}" sudah digunakan oleh ${duplicate.name} (${duplicate.id}).`
+    };
+  }
+  return { valid: true, normalizedId };
+}
+
 /**
  * Menghitung daftar ID hak akses modul default sesuai konfigurasi peran pada sistem.
  */

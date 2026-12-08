@@ -3214,6 +3214,101 @@ export async function syncStaffToSupabase(st: Staff): Promise<{ success: boolean
   }
 }
 
+// Atomic & quota-efficient Staff ID rename in Supabase (1 tiny duplicate check + 1 single-row UPDATE; safe fallback if row not yet in cloud)
+export async function renameStaffIdInSupabase(
+  oldId: string,
+  updatedStaff: Staff
+): Promise<{ success: boolean; duplicate?: boolean; error?: string }> {
+  const cleanOldId = String(oldId || '').trim();
+  const cleanNewId = String(updatedStaff?.id || '').trim();
+  if (!cleanOldId || !cleanNewId) {
+    return { success: false, error: 'ID Pegawai lama atau baru tidak valid.' };
+  }
+  if (cleanOldId === cleanNewId) {
+    return syncStaffToSupabase(updatedStaff);
+  }
+  if (isDemoMode()) return { success: true };
+  const client = getSupabaseClient();
+  if (!client) {
+    return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
+  }
+
+  const { staffTable } = getSupabaseConfig();
+
+  try {
+    // 1. Lightweight single-row duplicate guard (only 3 tiny columns, limit 1)
+    if (cleanOldId.toLowerCase() !== cleanNewId.toLowerCase()) {
+      const { data: existingDup, error: dupErr } = await client
+        .from(staffTable)
+        .select('id,id_pegawai,nama_lengkap')
+        .or(`id.eq.${cleanNewId},id_pegawai.eq.${cleanNewId}`)
+        .limit(1);
+
+      if (!dupErr && Array.isArray(existingDup) && existingDup.length > 0) {
+        const hit = existingDup[0];
+        const hitId = String(hit.id || hit.id_pegawai || '').trim();
+        if (hitId && hitId.toLowerCase() !== cleanOldId.toLowerCase()) {
+          return {
+            success: false,
+            duplicate: true,
+            error: `ID Pegawai "${cleanNewId}" sudah digunakan oleh ${hit.nama_lengkap || hitId} di Supabase.`
+          };
+        }
+      }
+    }
+
+    // 2. Single-query in-place UPDATE (updates PK `id`, `id_pegawai`, and fields in 1 roundtrip)
+    let currentRow = staffToSupabaseRow({ ...updatedStaff, id: cleanNewId });
+    let updateError: any = null;
+    let updatedRows: any[] | null = null;
+
+    for (let attempt = 0; attempt <= OPTIONAL_STAFF_COLS.length + 4; attempt++) {
+      const res = await client
+        .from(staffTable)
+        .update(currentRow)
+        .or(`id.eq.${cleanOldId},id_pegawai.eq.${cleanOldId}`)
+        .select('id');
+      updateError = res.error;
+      if (!updateError) {
+        updatedRows = res.data;
+        break;
+      }
+      const missingCol = findMissingOptionalStaffCol(updateError, currentRow);
+      if (missingCol) {
+        const nextRow = { ...currentRow };
+        delete nextRow[missingCol];
+        currentRow = nextRow;
+        continue;
+      }
+      break;
+    }
+
+    if (!updateError && Array.isArray(updatedRows) && updatedRows.length > 0) {
+      console.info(
+        `[Supabase Rename Staff ID Success] ${updatedStaff.name}: ${cleanOldId} -> ${cleanNewId}`
+      );
+      return { success: true };
+    }
+
+    // 3. Fallback (e.g., row didn't exist yet on Supabase or PK update blocked by custom DB constraint):
+    // Upsert new row FIRST, then delete old row only after new row is safely persisted.
+    const upsertRes = await syncStaffToSupabase({ ...updatedStaff, id: cleanNewId });
+    if (!upsertRes.success) {
+      return upsertRes;
+    }
+    if (cleanOldId.toLowerCase() !== cleanNewId.toLowerCase()) {
+      await deleteStaffFromSupabase(cleanOldId).catch(() => {});
+    }
+    console.info(
+      `[Supabase Rename Staff ID Fallback Success] ${updatedStaff.name}: ${cleanOldId} -> ${cleanNewId}`
+    );
+    return { success: true };
+  } catch (err: any) {
+    console.warn('[Supabase Rename Staff ID Exception]:', err);
+    return { success: false, error: err?.message || String(err) };
+  }
+}
+
 // Atomic self-registration into Supabase: fetches live staff list first, prevents duplicate names,
 // computes collision-free STF-XXX ID, and performs INSERT (never silently overwriting an existing employee)
 export async function registerNewStaffToSupabase(

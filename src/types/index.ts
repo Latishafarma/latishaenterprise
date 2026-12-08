@@ -2229,7 +2229,10 @@ export interface ConsignmentReturnRecord {
   updatedAt?: string;
 }
 
-export type AccountingEntryType = 'BIAYA_LAIN' | 'PENDAPATAN_NON_MODAL';
+export type AccountingEntryType = 'BIAYA_LAIN' | 'PENDAPATAN_NON_MODAL' | 'PENGAJUAN_PENGADAAN';
+
+export type ProcurementRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type ProcurementUrgency = 'NORMAL' | 'PENTING' | 'MENDESAK';
 
 export interface AccountingEntry {
   id: string;
@@ -2245,4 +2248,16 @@ export interface AccountingEntry {
   branchId: string;
   createdAt: string;
   updatedAt?: string;
+  // Optional metadata for PENGAJUAN_PENGADAAN (Pengajuan Pengadaan / Pembelian Operasional)
+  procurementStatus?: ProcurementRequestStatus;
+  procurementUrgency?: ProcurementUrgency;
+  procurementQty?: number;
+  procurementUnit?: string;
+  procurementUnitPrice?: number;
+  procurementVendor?: string;
+  procurementApprovedAmount?: number;
+  procurementReviewedBy?: string;
+  procurementReviewedAt?: string;
+  procurementReviewNote?: string;
+  procurementRealizedExpenseId?: string;
 }
