@@ -387,6 +387,7 @@ import {
   syncFacilityProfilesToSupabase,
   subscribeFacilityProfileRealtime,
   fetchPrescriptionsFromSupabase,
+  fetchExistingPrescriptionForRmeFromSupabase,
   syncPrescriptionToSupabase,
   seedPrescriptionsToSupabase,
   deletePrescriptionFromSupabase,
@@ -7685,6 +7686,8 @@ function LatishaMainApp() {
       );
     }
 
+    let deferredCloudRxCheck = false;
+
     if (matchedIdx !== -1) {
       const target = currentPrescriptions[matchedIdx];
       linkedRxId = target.id;
@@ -7727,31 +7730,162 @@ function LatishaMainApp() {
         });
       }
     } else if (nextItems.length > 0) {
-      // Jika RME sebelumnya belum memiliki E-Resep dan sekarang ditambahkan obat, otomatis buat antrean E-Resep baru
-      const newRx: EPrescription = {
-        id: `RX-${Date.now().toString().slice(-4)}`,
-        rmeRecordId: finalRecord.id,
-        rmId: finalRecord.rmId,
-        patientName: finalRecord.patientName,
-        doctorName: finalRecord.doctorName,
-        items: nextItems,
-        status: 'Pending Skrining',
-        timestamp: nextTimestamp || new Date().toLocaleString('id-ID'),
-        assignedStaff: finalRecord.assignedStaff ? [...finalRecord.assignedStaff] : [],
-        screeningChecks: {
-          admin: { namaDokter: true, sip: true, tglResep: true, paraf: true },
-          farmasetik: { bentukSediaan: true, dosis: true, stabilitas: true, kompatibilitas: true },
-          klinis: { tepatDosis: true, tepatWaktu: true, kontraIndikasi: true, interaksi: true }
-        },
-        branchId: finalRecord.branchId || 'BR-01'
+      // Pengamanan Anti-Duplikat: cek dulu apakah RME ini sudah memiliki transaksi E-Resep di POS lokal
+      const normalizeDateKey = (raw?: string): string => {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+        if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+        const dmy = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+        if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+        return '';
       };
-      rxToSync = newRx;
-      linkedRxId = newRx.id;
-      setPrescriptions((prev) => {
-        const next = [newRx, ...prev];
-        persistPrescriptionsNow(next);
-        return next;
+      const targetNameLow = String(prevRecord?.patientName || finalRecord.patientName || '').trim().toLowerCase();
+      const targetRmLow = String(prevRecord?.rmId || finalRecord.rmId || '').trim().toLowerCase();
+      const targetDateKey = normalizeDateKey(prevRecord?.date || finalRecord.date);
+
+      const matchedPaidEresepTrx = transactionsRef.current.find((trx) => {
+        if (trx.status === 'Dibatalkan' || trx.status === 'Diretur') return false;
+        const rxItem = (trx.items || []).find(
+          (it) => Boolean(it.prescriptionId) || String(it.id || '').startsWith('ERESEP-RX-')
+        );
+        if (!rxItem) return false;
+        const trxDateKey = normalizeDateKey(trx.date);
+        if (targetDateKey && trxDateKey && trxDateKey !== targetDateKey) return false;
+        const trxRmLow = String(trx.rmId || '').trim().toLowerCase();
+        const trxCustLow = String(trx.customerName || '').trim().toLowerCase();
+        return Boolean(
+          (targetRmLow && trxRmLow && trxRmLow === targetRmLow) ||
+            (targetNameLow && trxCustLow && trxCustLow === targetNameLow)
+        );
       });
+
+      const paidRxItem = matchedPaidEresepTrx?.items.find(
+        (it) => Boolean(it.prescriptionId) || String(it.id || '').startsWith('ERESEP-RX-')
+      );
+      const existingRxIdFromTrx =
+        paidRxItem?.prescriptionId ||
+        (paidRxItem?.id && String(paidRxItem.id).startsWith('ERESEP-')
+          ? String(paidRxItem.id).replace(/^ERESEP-/, '')
+          : null);
+
+      if (existingRxIdFromTrx && matchedPaidEresepTrx) {
+        // Resep untuk RME ini SUDAH selesai dibayar di POS — jangan buat duplikat Pending Skrining
+        linkedRxId = existingRxIdFromTrx;
+        processedPosTrxIdFromRx = matchedPaidEresepTrx.id;
+      } else if (!isDemoActive && !isDemoMode()) {
+        // Verifikasi ringan ke Supabase sebelum membuat E-Resep baru agar tidak menduplikasi resep dari perangkat lain
+        deferredCloudRxCheck = true;
+        const buildFallbackNewRx = (): EPrescription => ({
+          id: `RX-${Date.now().toString().slice(-4)}`,
+          rmeRecordId: finalRecord.id,
+          rmId: finalRecord.rmId,
+          patientName: finalRecord.patientName,
+          doctorName: finalRecord.doctorName,
+          items: nextItems,
+          status: 'Pending Skrining',
+          timestamp: nextTimestamp || new Date().toLocaleString('id-ID'),
+          assignedStaff: finalRecord.assignedStaff ? [...finalRecord.assignedStaff] : [],
+          screeningChecks: {
+            admin: { namaDokter: true, sip: true, tglResep: true, paraf: true },
+            farmasetik: { bentukSediaan: true, dosis: true, stabilitas: true, kompatibilitas: true },
+            klinis: { tepatDosis: true, tepatWaktu: true, kontraIndikasi: true, interaksi: true }
+          },
+          branchId: finalRecord.branchId || 'BR-01'
+        });
+
+        const prevHadPrescription = Boolean(prevRecord?.prescription && prevRecord.prescription.length > 0);
+        void (async () => {
+          const cloudRes = await fetchExistingPrescriptionForRmeFromSupabase(
+            finalRecord.id,
+            finalRecord.rmId,
+            finalRecord.date
+          ).catch(() => ({ data: null, error: 'lookup_failed' }));
+
+          if (cloudRes.data) {
+            const existingCloudRx = cloudRes.data;
+            const revertedFromReject = existingCloudRx.status === 'Ditolak' && nextItems.length > 0;
+            const syncedExistingRx: EPrescription = {
+              ...existingCloudRx,
+              rmeRecordId: finalRecord.id,
+              rmId: finalRecord.rmId,
+              patientName: finalRecord.patientName,
+              doctorName: finalRecord.doctorName,
+              items: nextItems,
+              assignedStaff: finalRecord.assignedStaff
+                ? [...finalRecord.assignedStaff]
+                : existingCloudRx.assignedStaff,
+              timestamp: nextTimestamp || existingCloudRx.timestamp,
+              branchId: finalRecord.branchId || existingCloudRx.branchId,
+              status: revertedFromReject ? 'Pending Skrining' : existingCloudRx.status,
+              screeningNotes: revertedFromReject
+                ? 'Diperbarui dari Edit e-RME — menunggu skrining ulang apoteker.'
+                : existingCloudRx.screeningNotes
+            };
+            setPrescriptions((prev) => {
+              const exists = prev.some((rx) => rx.id === syncedExistingRx.id);
+              const next = exists
+                ? prev.map((rx) => (rx.id === syncedExistingRx.id ? syncedExistingRx : rx))
+                : [syncedExistingRx, ...prev];
+              persistPrescriptionsNow(next);
+              return next;
+            });
+            markIdsPendingSync('prescriptions', [syncedExistingRx.id]);
+            syncPrescriptionToSupabase(syncedExistingRx)
+              .then((res) => {
+                if (res.success) confirmCloudSync('prescriptions', [syncedExistingRx.id]);
+              })
+              .catch((err) => console.warn('Supabase prescription update error:', err));
+            return;
+          }
+
+          // Jika lookup Supabase gagal (offline) dan RME sebelumnya sudah pernah punya resep,
+          // jangan membuat duplikat Pending Skrining secara membabi-buta.
+          if (cloudRes.error && prevHadPrescription) {
+            return;
+          }
+
+          const newRx = buildFallbackNewRx();
+          setPrescriptions((prev) => {
+            if (prev.some((rx) => rx.rmeRecordId === finalRecord.id)) return prev;
+            const next = [newRx, ...prev];
+            persistPrescriptionsNow(next);
+            return next;
+          });
+          markIdsPendingSync('prescriptions', [newRx.id]);
+          syncPrescriptionToSupabase(newRx)
+            .then((res) => {
+              if (res.success) confirmCloudSync('prescriptions', [newRx.id]);
+            })
+            .catch((err) => console.warn('Supabase new prescription from RME edit sync error:', err));
+        })();
+      } else {
+        // Mode Demo / Sandbox lokal
+        const newRx: EPrescription = {
+          id: `RX-${Date.now().toString().slice(-4)}`,
+          rmeRecordId: finalRecord.id,
+          rmId: finalRecord.rmId,
+          patientName: finalRecord.patientName,
+          doctorName: finalRecord.doctorName,
+          items: nextItems,
+          status: 'Pending Skrining',
+          timestamp: nextTimestamp || new Date().toLocaleString('id-ID'),
+          assignedStaff: finalRecord.assignedStaff ? [...finalRecord.assignedStaff] : [],
+          screeningChecks: {
+            admin: { namaDokter: true, sip: true, tglResep: true, paraf: true },
+            farmasetik: { bentukSediaan: true, dosis: true, stabilitas: true, kompatibilitas: true },
+            klinis: { tepatDosis: true, tepatWaktu: true, kontraIndikasi: true, interaksi: true }
+          },
+          branchId: finalRecord.branchId || 'BR-01'
+        };
+        rxToSync = newRx;
+        linkedRxId = newRx.id;
+        setPrescriptions((prev) => {
+          const next = [newRx, ...prev];
+          persistPrescriptionsNow(next);
+          return next;
+        });
+      }
     }
 
     if (rxIdToDelete) {
@@ -7764,7 +7898,7 @@ function LatishaMainApp() {
           })
           .catch((err) => console.warn('Supabase prescription delete error:', err));
       }
-    } else if (rxToSync) {
+    } else if (rxToSync && !deferredCloudRxCheck) {
       if (!isDemoActive && !isDemoMode()) {
         const syncId = rxToSync.id;
         markIdsPendingSync('prescriptions', [syncId]);

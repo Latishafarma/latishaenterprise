@@ -8968,6 +8968,86 @@ export function isDemoPrescriptionId(id?: string): boolean {
   return ['RX-9921', 'RX-9922', 'RX-9923'].includes(clean) || clean.startsWith('RX-DEMO-');
 }
 
+/**
+ * Mengecek ringan ke Supabase apakah sebuah catatan e-RME sudah memiliki E-Resep terkait
+ * (menghindari pembuatan duplikat Pending Skrining saat cache resep lokal perangkat belum lengkap).
+ */
+export async function fetchExistingPrescriptionForRmeFromSupabase(
+  rmeRecordId: string,
+  rmId?: string,
+  dateYmd?: string
+): Promise<{ data: EPrescription | null; error?: string }> {
+  if (isDemoMode()) return { data: null };
+  const client = getSupabaseClient();
+  if (!client) return { data: null };
+
+  const cleanRmeId = String(rmeRecordId || '').trim();
+  if (!cleanRmeId) return { data: null };
+
+  const { prescriptionTable } = getSupabaseConfig();
+  const tableName = prescriptionTable || DEFAULT_PRESCRIPTION_TABLE;
+
+  const pickBestRx = (rows: Record<string, any>[]): EPrescription | null => {
+    const mapped = rows
+      .map(supabaseRowToPrescription)
+      .filter((rx) => rx.id && !isDemoPrescriptionId(rx.id));
+    if (mapped.length === 0) return null;
+    const rank = (rx: EPrescription): number => {
+      if (rx.status === 'Selesai di POS' || rx.screeningChecks?.posQueueMeta?.processedPosTrxId) return 4;
+      if (rx.status === 'Diserahkan') return 3;
+      if (rx.status === 'Lolos Skrining') return 2;
+      if (rx.status === 'Pending Skrining') return 1;
+      return 0;
+    };
+    mapped.sort((a, b) => rank(b) - rank(a));
+    return mapped[0];
+  };
+
+  try {
+    const { data: byRmeRows, error: byRmeErr } = await client
+      .from(tableName)
+      .select('*')
+      .eq('rme_record_id', cleanRmeId)
+      .order('created_at', { ascending: true })
+      .limit(5);
+
+    if (byRmeErr) {
+      return { data: null, error: byRmeErr.message };
+    }
+    if (Array.isArray(byRmeRows) && byRmeRows.length > 0) {
+      const best = pickBestRx(byRmeRows);
+      if (best) {
+        upsertCachedTableItem(tableName, best.id, best);
+        return { data: best };
+      }
+    }
+
+    const cleanRmId = String(rmId || '').trim();
+    const cleanDate = String(dateYmd || '').trim();
+    if (cleanRmId && cleanDate) {
+      const { data: byRmRows, error: byRmErr } = await client
+        .from(tableName)
+        .select('*')
+        .eq('rm_id', cleanRmId)
+        .ilike('rx_timestamp', `${cleanDate}%`)
+        .order('created_at', { ascending: true })
+        .limit(5);
+
+      if (!byRmErr && Array.isArray(byRmRows) && byRmRows.length > 0) {
+        const best = pickBestRx(byRmRows);
+        if (best) {
+          upsertCachedTableItem(tableName, best.id, best);
+          return { data: best };
+        }
+      }
+    }
+
+    return { data: null };
+  } catch (err: any) {
+    return { data: null, error: err?.message || String(err) };
+  }
+}
+
 export async function syncPrescriptionToSupabase(
   rx: EPrescription,
   timeoutMs = 8000
