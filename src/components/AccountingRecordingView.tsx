@@ -38,12 +38,18 @@ import {
   ACCOUNTING_ENTRIES_STORAGE_KEY,
   ACCOUNTING_ENTRIES_UPDATED_EVENT,
   ACCOUNTING_PAYMENT_METHODS,
+  CUSTOM_ACCOUNTING_CATEGORIES_STORAGE_KEY,
   CustomAccountingCategoriesMap,
   EXPENSE_CATEGORIES,
+  PROCUREMENT_ACK_UPDATED_EVENT,
+  PROCUREMENT_APPROVED_ACK_STORAGE_KEY,
   SUPABASE_ACCOUNTING_ENTRIES_SQL_SCHEMA,
+  acknowledgeApprovedProcurementsForStaff,
   computeAutoNonModalRevenues,
   deleteAccountingEntryFromSupabase,
   getMergedAccountingCategories,
+  getMergedAccountingPaymentMethods,
+  getUnacknowledgedApprovedProcurements,
   loadCustomAccountingCategories,
   loadLocalAccountingEntries,
   saveCustomAccountingCategories,
@@ -65,6 +71,8 @@ interface AccountingRecordingViewProps {
   canAccessBiayaLain?: boolean;
   canAccessPendapatanNonModal?: boolean;
   onNavigateToLabaRugi?: () => void;
+  initialBiayaSubView?: 'catatan' | 'pengajuan';
+  initialBiayaSubViewTrigger?: number;
 }
 
 const toLocalYMD = (d: Date) => {
@@ -85,12 +93,17 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   onAddAuditLog,
   canAccessBiayaLain = true,
   canAccessPendapatanNonModal = true,
-  onNavigateToLabaRugi
+  onNavigateToLabaRugi,
+  initialBiayaSubView,
+  initialBiayaSubViewTrigger
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'biaya-lain' | 'pendapatan-non-modal'>(() =>
     canAccessBiayaLain ? 'biaya-lain' : 'pendapatan-non-modal'
   );
-  const [biayaSubView, setBiayaSubView] = useState<'catatan' | 'pengajuan'>('catatan');
+  const [biayaSubView, setBiayaSubView] = useState<'catatan' | 'pengajuan'>(
+    initialBiayaSubView || 'catatan'
+  );
+  const [ackRevision, setAckRevision] = useState(0);
 
   useEffect(() => {
     if (activeSubTab === 'biaya-lain' && !canAccessBiayaLain && canAccessPendapatanNonModal) {
@@ -103,6 +116,18 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       setActiveSubTab('biaya-lain');
     }
   }, [activeSubTab, canAccessBiayaLain, canAccessPendapatanNonModal]);
+
+  useEffect(() => {
+    if (initialBiayaSubViewTrigger && initialBiayaSubView) {
+      if (canAccessBiayaLain) {
+        setActiveSubTab('biaya-lain');
+        setBiayaSubView(initialBiayaSubView);
+        if (initialBiayaSubView === 'pengajuan') {
+          setProcurementStatusFilter('APPROVED');
+        }
+      }
+    }
+  }, [initialBiayaSubViewTrigger, initialBiayaSubView, canAccessBiayaLain]);
 
   // Default range: current month
   const [startDate, setStartDate] = useState<string>(() => {
@@ -159,9 +184,9 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   const [procDate, setProcDate] = useState(() => toLocalYMD(new Date()));
   const [procCategory, setProcCategory] = useState<string>(EXPENSE_CATEGORIES[2] || EXPENSE_CATEGORIES[0]);
   const [procCustomCategory, setProcCustomCategory] = useState('');
-  const [isAddingProcCategory, setIsAddingProcCategory] = useState(false);
-  const [newProcCategoryDraft, setNewProcCategoryDraft] = useState('');
-  const [newProcCategoryError, setNewProcCategoryError] = useState<string | null>(null);
+  const [procCategoryAction, setProcCategoryAction] = useState<'add' | 'edit' | 'delete' | null>(null);
+  const [procCategoryDraft, setProcCategoryDraft] = useState('');
+  const [procCategoryError, setProcCategoryError] = useState<string | null>(null);
   const [procDescription, setProcDescription] = useState('');
   const [procQty, setProcQty] = useState<string>('1');
   const [procUnit, setProcUnit] = useState<string>('Unit');
@@ -170,6 +195,9 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   const [procVendor, setProcVendor] = useState('');
   const [procUrgency, setProcUrgency] = useState<ProcurementUrgency>('NORMAL');
   const [procPaymentMethod, setProcPaymentMethod] = useState<string>(ACCOUNTING_PAYMENT_METHODS[0]);
+  const [procPaymentAction, setProcPaymentAction] = useState<'add' | 'edit' | 'delete' | null>(null);
+  const [procPaymentDraft, setProcPaymentDraft] = useState('');
+  const [procPaymentError, setProcPaymentError] = useState<string | null>(null);
   const [procNotes, setProcNotes] = useState('');
   const [procError, setProcError] = useState<string | null>(null);
   const [isSavingProc, setIsSavingProc] = useState(false);
@@ -189,12 +217,20 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   // Background non-blocking sync on mount (skipped in Demo Mode)
   useEffect(() => {
     const handleExternalUpdate = () => setEntries(loadLocalAccountingEntries());
+    const handleProfileMetaUpdate = () => setCustomCategories(loadCustomAccountingCategories());
+    const handleAckUpdate = () => setAckRevision((r) => r + 1);
     const handleStorageSync = (e: StorageEvent) => {
       if (e.key === getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY)) {
         setEntries(loadLocalAccountingEntries());
+      } else if (e.key === getScopedStorageKey(CUSTOM_ACCOUNTING_CATEGORIES_STORAGE_KEY)) {
+        setCustomCategories(loadCustomAccountingCategories());
+      } else if (e.key === getScopedStorageKey(PROCUREMENT_APPROVED_ACK_STORAGE_KEY)) {
+        setAckRevision((r) => r + 1);
       }
     };
     window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
+    window.addEventListener('latisha_profile_updated', handleProfileMetaUpdate);
+    window.addEventListener(PROCUREMENT_ACK_UPDATED_EVENT, handleAckUpdate);
     window.addEventListener('storage', handleStorageSync);
 
     if (!isDemoMode()) {
@@ -209,12 +245,16 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       return () => {
         cancelled = true;
         window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
+        window.removeEventListener('latisha_profile_updated', handleProfileMetaUpdate);
+        window.removeEventListener(PROCUREMENT_ACK_UPDATED_EVENT, handleAckUpdate);
         window.removeEventListener('storage', handleStorageSync);
       };
     }
 
     return () => {
       window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
+      window.removeEventListener('latisha_profile_updated', handleProfileMetaUpdate);
+      window.removeEventListener(PROCUREMENT_ACK_UPDATED_EVENT, handleAckUpdate);
       window.removeEventListener('storage', handleStorageSync);
     };
   }, []);
@@ -329,6 +369,38 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     return entries.filter((e) => e.entryType === 'PENGAJUAN_PENGADAAN');
   }, [entries]);
 
+  const unackedApprovedForMe = useMemo(
+    () => getUnacknowledgedApprovedProcurements(entries, activeStaffName),
+    [entries, activeStaffName, ackRevision]
+  );
+
+  const procurementRequestDateLookup = useMemo(() => {
+    const byExpenseId = new Map<string, string>();
+    const byRef = new Map<string, string>();
+    allProcurementRequests.forEach((req) => {
+      if (!req.date) return;
+      if (req.procurementRealizedExpenseId) {
+        byExpenseId.set(req.procurementRealizedExpenseId, req.date);
+      }
+      if (req.referenceNo) {
+        byRef.set(req.referenceNo, req.date);
+      }
+      byRef.set(req.id, req.date);
+    });
+    return { byExpenseId, byRef };
+  }, [allProcurementRequests]);
+
+  const getExpenseRequestDate = (entry: AccountingEntry): string => {
+    if (entry.procurementRequestDate) return entry.procurementRequestDate;
+    const byExp = procurementRequestDateLookup.byExpenseId.get(entry.id);
+    if (byExp) return byExp;
+    if (entry.referenceNo) {
+      const byRef = procurementRequestDateLookup.byRef.get(entry.referenceNo);
+      if (byRef) return byRef;
+    }
+    return '';
+  };
+
   const pendingProcurementRequests = useMemo(
     () => allProcurementRequests.filter((e) => (e.procurementStatus || 'PENDING') === 'PENDING'),
     [allProcurementRequests]
@@ -411,15 +483,22 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     return periodExpenses.filter((e) => {
       if (expenseCategoryFilter !== 'SEMUA' && e.category !== expenseCategoryFilter) return false;
       if (!q) return true;
+      const reqDate =
+        e.procurementRequestDate ||
+        procurementRequestDateLookup.byExpenseId.get(e.id) ||
+        (e.referenceNo ? procurementRequestDateLookup.byRef.get(e.referenceNo) : '') ||
+        '';
       return (
         e.description.toLowerCase().includes(q) ||
         e.category.toLowerCase().includes(q) ||
         (e.referenceNo || '').toLowerCase().includes(q) ||
         (e.notes || '').toLowerCase().includes(q) ||
-        e.petugas.toLowerCase().includes(q)
+        e.petugas.toLowerCase().includes(q) ||
+        e.date.toLowerCase().includes(q) ||
+        reqDate.toLowerCase().includes(q)
       );
     });
-  }, [periodExpenses, expenseCategoryFilter, expenseSearch]);
+  }, [periodExpenses, expenseCategoryFilter, expenseSearch, procurementRequestDateLookup]);
 
   const totalManualNonModal = useMemo(
     () => periodManualNonModal.reduce((acc, e) => acc + e.amount, 0),
@@ -539,6 +618,11 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     [customCategories, entries]
   );
 
+  const paymentMethodOptions = useMemo(
+    () => getMergedAccountingPaymentMethods(customCategories, entries),
+    [customCategories, entries]
+  );
+
   const handleConfirmAddNewCategory = () => {
     const clean = newCategoryDraft.trim();
     if (!clean) {
@@ -556,7 +640,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
 
     const updatedMap: CustomAccountingCategoriesMap = {
       ...customCategories,
-      PENDAPATAN_NON_MODAL: [...(customCategories.PENDAPATAN_NON_MODAL || []), clean]
+      PENDAPATAN_NON_MODAL: [...(customCategories.PENDAPATAN_NON_MODAL || []), clean],
+      PENDAPATAN_NON_MODAL_HIDDEN: (customCategories.PENDAPATAN_NON_MODAL_HIDDEN || []).filter(
+        (h) => h.trim().toLowerCase() !== clean.toLowerCase()
+      )
     };
     setCustomCategories(updatedMap);
     saveCustomAccountingCategories(updatedMap);
@@ -567,32 +654,399 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     setIsAddingCategory(false);
   };
 
+  const closeProcCategoryAction = () => {
+    setProcCategoryAction(null);
+    setProcCategoryDraft('');
+    setProcCategoryError(null);
+  };
+
+  const closeProcPaymentAction = () => {
+    setProcPaymentAction(null);
+    setProcPaymentDraft('');
+    setProcPaymentError(null);
+  };
+
   const handleConfirmAddNewProcCategory = () => {
-    const clean = newProcCategoryDraft.trim();
+    const clean = procCategoryDraft.trim();
     if (!clean) {
-      setNewProcCategoryError('Nama kategori baru tidak boleh kosong.');
+      setProcCategoryError('Nama kategori baru tidak boleh kosong.');
       return;
     }
     const duplicate = expenseCategoryOptions.find((c) => c.toLowerCase() === clean.toLowerCase());
     if (duplicate) {
       setProcCategory(duplicate);
-      setNewProcCategoryDraft('');
-      setNewProcCategoryError(null);
-      setIsAddingProcCategory(false);
+      closeProcCategoryAction();
       return;
     }
 
+    const updatedHidden = (customCategories.BIAYA_LAIN_HIDDEN || []).filter(
+      (h) => h.trim().toLowerCase() !== clean.toLowerCase()
+    );
+    const updatedCustom = [
+      ...(customCategories.BIAYA_LAIN || []).filter(
+        (c) => c.trim().toLowerCase() !== clean.toLowerCase()
+      ),
+      clean
+    ];
     const updatedMap: CustomAccountingCategoriesMap = {
       ...customCategories,
-      BIAYA_LAIN: [...(customCategories.BIAYA_LAIN || []), clean]
+      BIAYA_LAIN: updatedCustom,
+      BIAYA_LAIN_HIDDEN: updatedHidden
     };
     setCustomCategories(updatedMap);
     saveCustomAccountingCategories(updatedMap);
     setProcCategory(clean);
     setProcCustomCategory('');
-    setNewProcCategoryDraft('');
-    setNewProcCategoryError(null);
-    setIsAddingProcCategory(false);
+    closeProcCategoryAction();
+  };
+
+  const handleConfirmEditProcCategory = () => {
+    const oldName = procCategory.trim();
+    const newName = procCategoryDraft.trim();
+    if (!newName) {
+      setProcCategoryError('Nama kategori tidak boleh kosong.');
+      return;
+    }
+    if (oldName.toLowerCase() === 'lain-lain') {
+      setProcCategoryError('Kategori bawaan "Lain-Lain" tidak dapat diubah.');
+      return;
+    }
+    if (newName.toLowerCase() === 'lain-lain') {
+      setProcCategoryError('Gunakan nama lain selain "Lain-Lain".');
+      return;
+    }
+    if (newName === oldName) {
+      closeProcCategoryAction();
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const basePresetsLower = EXPENSE_CATEGORIES.slice(0, -1).map((c) => c.toLowerCase());
+    const oldLow = oldName.toLowerCase();
+    const newLow = newName.toLowerCase();
+
+    // Update daftar custom & hidden agar kategori lama hilang & kategori baru aktif
+    const prevCustom = customCategories.BIAYA_LAIN || [];
+    const replacedCustom: string[] = [];
+    const seenCustom = new Set<string>();
+    let insertedNew = false;
+
+    for (const item of prevCustom) {
+      const itemClean = item.trim();
+      if (!itemClean) continue;
+      const low = itemClean.toLowerCase();
+      if (low === oldLow) {
+        if (!seenCustom.has(newLow)) {
+          replacedCustom.push(newName);
+          seenCustom.add(newLow);
+        }
+        insertedNew = true;
+      } else if (!seenCustom.has(low)) {
+        replacedCustom.push(itemClean);
+        seenCustom.add(low);
+      }
+    }
+    if (!insertedNew && !seenCustom.has(newLow) && !basePresetsLower.includes(newLow)) {
+      replacedCustom.push(newName);
+    }
+
+    const prevHidden = customCategories.BIAYA_LAIN_HIDDEN || [];
+    const nextHiddenSet = new Set<string>();
+    const nextHidden: string[] = [];
+    prevHidden.forEach((h) => {
+      const cleanH = h.trim();
+      if (!cleanH) return;
+      const lowH = cleanH.toLowerCase();
+      if (lowH === newLow || nextHiddenSet.has(lowH)) return;
+      nextHiddenSet.add(lowH);
+      nextHidden.push(cleanH);
+    });
+    if (oldLow !== newLow && !nextHiddenSet.has(oldLow)) {
+      nextHiddenSet.add(oldLow);
+      nextHidden.push(oldName);
+    }
+
+    const updatedMap: CustomAccountingCategoriesMap = {
+      ...customCategories,
+      BIAYA_LAIN: replacedCustom,
+      BIAYA_LAIN_HIDDEN: nextHidden
+    };
+    setCustomCategories(updatedMap);
+    saveCustomAccountingCategories(updatedMap);
+
+    // Otomatis ubah nama kategori pada seluruh data Biaya Lain-Lain & Pengajuan Pengadaan sebelumnya
+    const changedEntries: AccountingEntry[] = [];
+    const nextEntries = entries.map((entry) => {
+      if (
+        (entry.entryType === 'BIAYA_LAIN' || entry.entryType === 'PENGAJUAN_PENGADAAN') &&
+        entry.category.trim().toLowerCase() === oldLow
+      ) {
+        const updatedEntry: AccountingEntry = {
+          ...entry,
+          category: newName,
+          updatedAt: nowIso
+        };
+        changedEntries.push(updatedEntry);
+        return updatedEntry;
+      }
+      return entry;
+    });
+
+    if (changedEntries.length > 0) {
+      setEntries(nextEntries);
+      saveLocalAccountingEntries(nextEntries);
+      if (!isDemoMode()) {
+        Promise.allSettled(changedEntries.map((rec) => upsertAccountingEntryToSupabase(rec))).catch(
+          () => {}
+        );
+      }
+    }
+
+    setProcCategory(newName);
+    if (expenseCategoryFilter.trim().toLowerCase() === oldLow) {
+      setExpenseCategoryFilter(newName);
+    }
+    closeProcCategoryAction();
+
+    onAddAuditLog?.(
+      'Edit Kategori Biaya (Pengadaan)',
+      `${activeStaffName || 'Petugas'} mengubah nama kategori "${oldName}" menjadi "${newName}" (${changedEntries.length} data sebelumnya diperbarui otomatis).`
+    );
+    showBanner(
+      'success',
+      changedEntries.length > 0
+        ? `Kategori "${oldName}" diubah menjadi "${newName}". ${changedEntries.length} data sebelumnya ikut diperbarui otomatis.`
+        : `Kategori "${oldName}" berhasil diubah menjadi "${newName}".`
+    );
+  };
+
+  const handleConfirmDeleteProcCategory = () => {
+    const target = procCategory.trim();
+    const targetLow = target.toLowerCase();
+    if (!target || targetLow === 'lain-lain') {
+      closeProcCategoryAction();
+      return;
+    }
+
+    const nextCustom = (customCategories.BIAYA_LAIN || []).filter(
+      (c) => c.trim().toLowerCase() !== targetLow
+    );
+    const prevHidden = customCategories.BIAYA_LAIN_HIDDEN || [];
+    const hasHidden = prevHidden.some((h) => h.trim().toLowerCase() === targetLow);
+    const nextHidden = hasHidden ? prevHidden : [...prevHidden, target];
+
+    const updatedMap: CustomAccountingCategoriesMap = {
+      ...customCategories,
+      BIAYA_LAIN: nextCustom,
+      BIAYA_LAIN_HIDDEN: nextHidden
+    };
+    setCustomCategories(updatedMap);
+    saveCustomAccountingCategories(updatedMap);
+
+    const remainingOptions = expenseCategoryOptions.filter(
+      (c) => c.trim().toLowerCase() !== targetLow
+    );
+    setProcCategory(remainingOptions[0] || 'Lain-Lain');
+    if (expenseCategoryFilter.trim().toLowerCase() === targetLow) {
+      setExpenseCategoryFilter('SEMUA');
+    }
+    closeProcCategoryAction();
+
+    onAddAuditLog?.(
+      'Hapus Kategori Biaya (Pengadaan)',
+      `${activeStaffName || 'Petugas'} menghapus kategori "${target}" dari pilihan dropdown.`
+    );
+    showBanner('success', `Kategori "${target}" berhasil dihapus dari pilihan dropdown.`);
+  };
+
+  const handleConfirmAddNewProcPayment = () => {
+    const clean = procPaymentDraft.trim();
+    if (!clean) {
+      setProcPaymentError('Nama metode pembayaran baru tidak boleh kosong.');
+      return;
+    }
+    const duplicate = paymentMethodOptions.find((m) => m.toLowerCase() === clean.toLowerCase());
+    if (duplicate) {
+      setProcPaymentMethod(duplicate);
+      closeProcPaymentAction();
+      return;
+    }
+
+    const updatedHidden = (customCategories.PAYMENT_METHODS_HIDDEN || []).filter(
+      (h) => h.trim().toLowerCase() !== clean.toLowerCase()
+    );
+    const updatedCustom = [
+      ...(customCategories.PAYMENT_METHODS || []).filter(
+        (m) => m.trim().toLowerCase() !== clean.toLowerCase()
+      ),
+      clean
+    ];
+    const updatedMap: CustomAccountingCategoriesMap = {
+      ...customCategories,
+      PAYMENT_METHODS: updatedCustom,
+      PAYMENT_METHODS_HIDDEN: updatedHidden
+    };
+    setCustomCategories(updatedMap);
+    saveCustomAccountingCategories(updatedMap);
+    setProcPaymentMethod(clean);
+    closeProcPaymentAction();
+    showBanner('success', `Metode pembayaran "${clean}" berhasil ditambahkan.`);
+  };
+
+  const handleConfirmEditProcPayment = () => {
+    const oldName = procPaymentMethod.trim();
+    const newName = procPaymentDraft.trim();
+    if (!newName) {
+      setProcPaymentError('Nama metode pembayaran tidak boleh kosong.');
+      return;
+    }
+    if (oldName.toLowerCase() === 'lainnya') {
+      setProcPaymentError('Metode bawaan "Lainnya" tidak dapat diubah.');
+      return;
+    }
+    if (newName.toLowerCase() === 'lainnya') {
+      setProcPaymentError('Gunakan nama lain selain "Lainnya".');
+      return;
+    }
+    if (newName === oldName) {
+      closeProcPaymentAction();
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const basePresetsLower = ACCOUNTING_PAYMENT_METHODS.slice(0, -1).map((m) => m.toLowerCase());
+    const oldLow = oldName.toLowerCase();
+    const newLow = newName.toLowerCase();
+
+    const prevCustom = customCategories.PAYMENT_METHODS || [];
+    const replacedCustom: string[] = [];
+    const seenCustom = new Set<string>();
+    let insertedNew = false;
+
+    for (const item of prevCustom) {
+      const itemClean = item.trim();
+      if (!itemClean) continue;
+      const low = itemClean.toLowerCase();
+      if (low === oldLow) {
+        if (!seenCustom.has(newLow)) {
+          replacedCustom.push(newName);
+          seenCustom.add(newLow);
+        }
+        insertedNew = true;
+      } else if (!seenCustom.has(low)) {
+        replacedCustom.push(itemClean);
+        seenCustom.add(low);
+      }
+    }
+    if (!insertedNew && !seenCustom.has(newLow) && !basePresetsLower.includes(newLow)) {
+      replacedCustom.push(newName);
+    }
+
+    const prevHidden = customCategories.PAYMENT_METHODS_HIDDEN || [];
+    const nextHiddenSet = new Set<string>();
+    const nextHidden: string[] = [];
+    prevHidden.forEach((h) => {
+      const cleanH = h.trim();
+      if (!cleanH) return;
+      const lowH = cleanH.toLowerCase();
+      if (lowH === newLow || nextHiddenSet.has(lowH)) return;
+      nextHiddenSet.add(lowH);
+      nextHidden.push(cleanH);
+    });
+    if (oldLow !== newLow && !nextHiddenSet.has(oldLow)) {
+      nextHiddenSet.add(oldLow);
+      nextHidden.push(oldName);
+    }
+
+    const updatedMap: CustomAccountingCategoriesMap = {
+      ...customCategories,
+      PAYMENT_METHODS: replacedCustom,
+      PAYMENT_METHODS_HIDDEN: nextHidden
+    };
+    setCustomCategories(updatedMap);
+    saveCustomAccountingCategories(updatedMap);
+
+    // Perbarui otomatis data pencatatan sebelumnya yang memakai metode pembayaran lama
+    const changedEntries: AccountingEntry[] = [];
+    const nextEntries = entries.map((entry) => {
+      if ((entry.paymentMethod || '').trim().toLowerCase() === oldLow) {
+        const updatedEntry: AccountingEntry = {
+          ...entry,
+          paymentMethod: newName,
+          updatedAt: nowIso
+        };
+        changedEntries.push(updatedEntry);
+        return updatedEntry;
+      }
+      return entry;
+    });
+
+    if (changedEntries.length > 0) {
+      setEntries(nextEntries);
+      saveLocalAccountingEntries(nextEntries);
+      if (!isDemoMode()) {
+        Promise.allSettled(changedEntries.map((rec) => upsertAccountingEntryToSupabase(rec))).catch(
+          () => {}
+        );
+      }
+    }
+
+    setProcPaymentMethod(newName);
+    if (formPaymentMethod.trim().toLowerCase() === oldLow) {
+      setFormPaymentMethod(newName);
+    }
+    closeProcPaymentAction();
+
+    onAddAuditLog?.(
+      'Edit Metode Pembayaran (Pengadaan)',
+      `${activeStaffName || 'Petugas'} mengubah metode pembayaran "${oldName}" menjadi "${newName}" (${changedEntries.length} data sebelumnya ikut diperbarui).`
+    );
+    showBanner(
+      'success',
+      changedEntries.length > 0
+        ? `Metode pembayaran "${oldName}" diubah menjadi "${newName}". ${changedEntries.length} data sebelumnya ikut diperbarui otomatis.`
+        : `Metode pembayaran "${oldName}" berhasil diubah menjadi "${newName}".`
+    );
+  };
+
+  const handleConfirmDeleteProcPayment = () => {
+    const target = procPaymentMethod.trim();
+    const targetLow = target.toLowerCase();
+    if (!target || targetLow === 'lainnya') {
+      closeProcPaymentAction();
+      return;
+    }
+
+    const nextCustom = (customCategories.PAYMENT_METHODS || []).filter(
+      (m) => m.trim().toLowerCase() !== targetLow
+    );
+    const prevHidden = customCategories.PAYMENT_METHODS_HIDDEN || [];
+    const hasHidden = prevHidden.some((h) => h.trim().toLowerCase() === targetLow);
+    const nextHidden = hasHidden ? prevHidden : [...prevHidden, target];
+
+    const updatedMap: CustomAccountingCategoriesMap = {
+      ...customCategories,
+      PAYMENT_METHODS: nextCustom,
+      PAYMENT_METHODS_HIDDEN: nextHidden
+    };
+    setCustomCategories(updatedMap);
+    saveCustomAccountingCategories(updatedMap);
+
+    const remainingOptions = paymentMethodOptions.filter(
+      (m) => m.trim().toLowerCase() !== targetLow
+    );
+    const fallbackNext = remainingOptions[0] || 'Lainnya';
+    setProcPaymentMethod(fallbackNext);
+    if (formPaymentMethod.trim().toLowerCase() === targetLow) {
+      setFormPaymentMethod(fallbackNext);
+    }
+    closeProcPaymentAction();
+
+    onAddAuditLog?.(
+      'Hapus Metode Pembayaran (Pengadaan)',
+      `${activeStaffName || 'Petugas'} menghapus metode pembayaran "${target}" dari dropdown.`
+    );
+    showBanner('success', `Metode pembayaran "${target}" berhasil dihapus dari dropdown.`);
   };
 
   // Modal input manual HANYA untuk Pendapatan Non Modal (Input Biaya Lain-Lain dihapus & diganti Pengajuan Pengadaan)
@@ -602,6 +1056,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     setNewCategoryDraft('');
     setNewCategoryError(null);
     const mergedList = nonModalCategoryOptions;
+    const defaultPay = paymentMethodOptions[0] || ACCOUNTING_PAYMENT_METHODS[0];
 
     if (existing) {
       setEditingEntryId(existing.id);
@@ -618,7 +1073,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       }
       setFormDescription(existing.description);
       setFormAmount(String(existing.amount));
-      setFormPaymentMethod(existing.paymentMethod || ACCOUNTING_PAYMENT_METHODS[0]);
+      const matchedPay = paymentMethodOptions.find(
+        (m) => m.toLowerCase() === String(existing.paymentMethod || '').trim().toLowerCase()
+      );
+      setFormPaymentMethod(matchedPay || existing.paymentMethod || defaultPay);
       setFormReferenceNo(existing.referenceNo || '');
       setFormNotes(existing.notes || '');
     } else {
@@ -628,7 +1086,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       setFormCustomCategory('');
       setFormDescription('');
       setFormAmount('');
-      setFormPaymentMethod(ACCOUNTING_PAYMENT_METHODS[0]);
+      setFormPaymentMethod(defaultPay);
       setFormReferenceNo('');
       setFormNotes('');
     }
@@ -637,10 +1095,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
 
   const openProcurementModal = (existing?: AccountingEntry, cloneAsNew = false) => {
     setProcError(null);
-    setIsAddingProcCategory(false);
-    setNewProcCategoryDraft('');
-    setNewProcCategoryError(null);
+    closeProcCategoryAction();
+    closeProcPaymentAction();
     const mergedList = expenseCategoryOptions;
+    const defaultPay = paymentMethodOptions[0] || ACCOUNTING_PAYMENT_METHODS[0];
     if (existing) {
       setEditingProcurementId(cloneAsNew ? null : existing.id);
       setProcDate(cloneAsNew ? toLocalYMD(new Date()) : existing.date);
@@ -666,7 +1124,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       setProcTotalAmount(String(existing.amount));
       setProcVendor(existing.procurementVendor || '');
       setProcUrgency(existing.procurementUrgency || 'NORMAL');
-      setProcPaymentMethod(existing.paymentMethod || ACCOUNTING_PAYMENT_METHODS[0]);
+      const matchedPay = paymentMethodOptions.find(
+        (m) => m.toLowerCase() === String(existing.paymentMethod || '').trim().toLowerCase()
+      );
+      setProcPaymentMethod(matchedPay || existing.paymentMethod || defaultPay);
       setProcNotes(existing.notes || '');
     } else {
       setEditingProcurementId(null);
@@ -680,7 +1141,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       setProcTotalAmount('');
       setProcVendor('');
       setProcUrgency('NORMAL');
-      setProcPaymentMethod(ACCOUNTING_PAYMENT_METHODS[0]);
+      setProcPaymentMethod(defaultPay);
       setProcNotes('');
     }
     setIsProcurementModalOpen(true);
@@ -884,6 +1345,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
           id: `BYL-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
           entryType: 'BIAYA_LAIN',
           date: toLocalYMD(now),
+          procurementRequestDate: reviewingProcurement.date,
           category: reviewingProcurement.category,
           description: `[Pengadaan] ${reviewingProcurement.description}${qtyLabel}`,
           amount: parsedApproved,
@@ -965,6 +1427,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       id: `BYL-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       entryType: 'BIAYA_LAIN',
       date: toLocalYMD(now),
+      procurementRequestDate: req.date,
       category: req.category,
       description: `[Pengadaan] ${req.description}${qtyLabel}`,
       amount: approvedAmount,
@@ -1363,6 +1826,82 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
             </div>
           </div>
 
+          {/* Notification Banner for Staff: Approved Procurement Requests */}
+          {unackedApprovedForMe.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-300 shadow-xs space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-emerald-600 text-white shrink-0">
+                    <CheckCircle2 className="w-4 h-4" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-xs font-black text-emerald-950">
+                      {unackedApprovedForMe.length === 1
+                        ? 'Pengajuan Pengadaan / Pembelian Anda Telah Disetujui APJ / Owner'
+                        : `${unackedApprovedForMe.length} Pengajuan Pengadaan / Pembelian Anda Telah Disetujui APJ / Owner`}
+                    </p>
+                    <div className="space-y-1">
+                      {unackedApprovedForMe.slice(0, 3).map((item) => (
+                        <div
+                          key={item.id}
+                          className="text-[11px] text-emerald-900 bg-white/75 border border-emerald-200 rounded-lg px-2.5 py-1.5"
+                        >
+                          <div className="font-bold flex flex-wrap items-center gap-1.5">
+                            <span>{item.description}</span>
+                            <span className="font-mono text-emerald-700">
+                              ({formatRp(item.procurementApprovedAmount ?? item.amount)})
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-500">
+                              • Tgl Ajuan: {item.date}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-emerald-800 mt-0.5">
+                            Disetujui oleh <strong>{item.procurementReviewedBy || 'APJ / Owner'}</strong>
+                            {item.procurementReviewedAt ? ` pada ${item.procurementReviewedAt}` : ''}
+                            {item.procurementRealizedExpenseId
+                              ? ' • Sudah tercatat di Biaya Lain-Lain'
+                              : ' • Siap direalisasikan pencatatannya'}
+                            {item.procurementReviewNote ? ` — Catatan: "${item.procurementReviewNote}"` : ''}
+                          </div>
+                        </div>
+                      ))}
+                      {unackedApprovedForMe.length > 3 && (
+                        <p className="text-[10px] font-bold text-emerald-800">
+                          +{unackedApprovedForMe.length - 3} pengajuan disetujui lainnya.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {biayaSubView !== 'pengajuan' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBiayaSubView('pengajuan');
+                        setProcurementStatusFilter('APPROVED');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-extrabold cursor-pointer transition"
+                    >
+                      Lihat di Pengajuan
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      acknowledgeApprovedProcurementsForStaff(unackedApprovedForMe, activeStaffName);
+                      setAckRevision((r) => r + 1);
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Tandai Sudah Dibaca</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Pending Procurement Banner when viewing Catatan Biaya Lain-Lain */}
           {biayaSubView === 'catatan' && pendingProcurementRequests.length > 0 && (
             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1485,6 +2024,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                     <thead className="bg-slate-50 text-[10px] uppercase font-black text-slate-500 border-b border-slate-200">
                       <tr>
                         <th className="px-4 py-3 w-28">Tanggal</th>
+                        <th className="px-4 py-3 w-28">Tgl Pengajuan</th>
                         <th className="px-4 py-3">Kategori</th>
                         <th className="px-4 py-3">Uraian / Keterangan</th>
                         <th className="px-4 py-3">Metode &amp; Bukti</th>
@@ -1496,64 +2036,76 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                     <tbody className="divide-y divide-slate-100">
                       {filteredExpenses.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                          <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
                             Belum ada pencatatan biaya lain-lain yang disetujui pada periode ini. Klik tombol{' '}
                             <strong className="text-amber-700">Pengajuan Pengadaan / Pembelian</strong> untuk mengajukan kebutuhan ke APJ / Owner.
                           </td>
                         </tr>
                       ) : (
-                        filteredExpenses.map((entry) => (
-                          <tr key={entry.id} className="hover:bg-slate-50/70">
-                            <td className="px-4 py-3 font-mono font-bold text-slate-700 whitespace-nowrap">
-                              {entry.date}
-                            </td>
-                            <td className="px-4 py-3">
-                              <span className="inline-block px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
-                                {entry.category}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="font-bold text-slate-900">{entry.description}</div>
-                              {entry.notes && (
-                                <div className="text-[11px] text-slate-500 mt-0.5">{entry.notes}</div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-slate-600">
-                              <div className="font-semibold">{entry.paymentMethod || 'Kas Apotek (Tunai)'}</div>
-                              {entry.referenceNo && (
-                                <div className="text-[10px] font-mono text-slate-400">
-                                  Ref: {entry.referenceNo}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-slate-600 font-medium">{entry.petugas}</td>
-                            <td className="px-4 py-3 text-right font-mono font-black text-rose-700 whitespace-nowrap">
-                              {formatRp(entry.amount)}
-                            </td>
-                            <td className="px-4 py-3 text-center">
-                              {isOwnerAdmin ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteEntry(entry)}
-                                  title="Hapus catatan (Khusus APJ / Owner)"
-                                  className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              ) : (
-                                <span className="text-[10px] font-semibold text-slate-400">
-                                  Terkunci
+                        filteredExpenses.map((entry) => {
+                          const reqDate = getExpenseRequestDate(entry);
+                          return (
+                            <tr key={entry.id} className="hover:bg-slate-50/70">
+                              <td className="px-4 py-3 font-mono font-bold text-slate-700 whitespace-nowrap">
+                                {entry.date}
+                              </td>
+                              <td className="px-4 py-3 font-mono whitespace-nowrap">
+                                {reqDate ? (
+                                  <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[11px]">
+                                    {reqDate}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 font-semibold">-</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className="inline-block px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                                  {entry.category}
                                 </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-bold text-slate-900">{entry.description}</div>
+                                {entry.notes && (
+                                  <div className="text-[11px] text-slate-500 mt-0.5">{entry.notes}</div>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-slate-600">
+                                <div className="font-semibold">{entry.paymentMethod || 'Kas Apotek (Tunai)'}</div>
+                                {entry.referenceNo && (
+                                  <div className="text-[10px] font-mono text-slate-400">
+                                    Ref: {entry.referenceNo}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-slate-600 font-medium">{entry.petugas}</td>
+                              <td className="px-4 py-3 text-right font-mono font-black text-rose-700 whitespace-nowrap">
+                                {formatRp(entry.amount)}
+                              </td>
+                              <td className="px-4 py-3 text-center">
+                                {isOwnerAdmin ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteEntry(entry)}
+                                    title="Hapus catatan (Khusus APJ / Owner)"
+                                    className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] font-semibold text-slate-400">
+                                    Terkunci
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                     {filteredExpenses.length > 0 && (
                       <tfoot>
                         <tr className="bg-rose-50/70 border-t-2 border-rose-200 font-black">
-                          <td colSpan={5} className="px-4 py-3 text-right uppercase text-[11px] text-rose-900">
+                          <td colSpan={6} className="px-4 py-3 text-right uppercase text-[11px] text-rose-900">
                             Total Biaya Lain-Lain Ditampilkan ({filteredExpenses.length} Item):
                           </td>
                           <td className="px-4 py-3 text-right font-mono text-sm text-rose-800 whitespace-nowrap">
@@ -2326,7 +2878,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                     onChange={(e) => setFormPaymentMethod(e.target.value)}
                     className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
                   >
-                    {ACCOUNTING_PAYMENT_METHODS.map((m) => (
+                    {paymentMethodOptions.map((m) => (
                       <option key={m} value={m}>
                         {m}
                       </option>
@@ -2438,10 +2990,15 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Kategori Biaya *</label>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <select
                       value={procCategory}
-                      onChange={(e) => setProcCategory(e.target.value)}
+                      onChange={(e) => {
+                        setProcCategory(e.target.value);
+                        if (procCategoryAction === 'edit' || procCategoryAction === 'delete') {
+                          closeProcCategoryAction();
+                        }
+                      }}
                       className="flex-1 min-w-0 p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
                     >
                       {expenseCategoryOptions.map((cat) => (
@@ -2453,19 +3010,82 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                     <button
                       type="button"
                       onClick={() => {
-                        setIsAddingProcCategory((prev) => !prev);
-                        setNewProcCategoryDraft('');
-                        setNewProcCategoryError(null);
+                        closeProcPaymentAction();
+                        if (procCategoryAction === 'add') {
+                          closeProcCategoryAction();
+                        } else {
+                          setProcCategoryAction('add');
+                          setProcCategoryDraft('');
+                          setProcCategoryError(null);
+                        }
                       }}
                       title="Tambah kategori Biaya Lain-Lain baru"
                       aria-label="Tambah kategori baru"
-                      className={`shrink-0 h-[38px] w-[38px] rounded-xl border font-black flex items-center justify-center transition cursor-pointer ${
-                        isAddingProcCategory
+                      className={`shrink-0 h-[38px] w-[32px] rounded-xl border font-black flex items-center justify-center transition cursor-pointer ${
+                        procCategoryAction === 'add'
                           ? 'bg-slate-200 border-slate-300 text-slate-700'
                           : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-700'
                       }`}
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={procCategory.trim().toLowerCase() === 'lain-lain'}
+                      onClick={() => {
+                        closeProcPaymentAction();
+                        if (procCategoryAction === 'edit') {
+                          closeProcCategoryAction();
+                        } else {
+                          setProcCategoryAction('edit');
+                          setProcCategoryDraft(procCategory);
+                          setProcCategoryError(null);
+                        }
+                      }}
+                      title={
+                        procCategory.trim().toLowerCase() === 'lain-lain'
+                          ? 'Kategori bawaan Lain-Lain tidak dapat diedit'
+                          : `Edit nama kategori "${procCategory}" (otomatis ubah data sebelumnya)`
+                      }
+                      aria-label="Edit kategori terpilih"
+                      className={`shrink-0 h-[38px] w-[32px] rounded-xl border font-black flex items-center justify-center transition ${
+                        procCategory.trim().toLowerCase() === 'lain-lain'
+                          ? 'bg-slate-100 border-slate-200 text-slate-300 cursor-not-allowed'
+                          : procCategoryAction === 'edit'
+                          ? 'bg-sky-600 border-sky-700 text-white cursor-pointer'
+                          : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700 cursor-pointer'
+                      }`}
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={procCategory.trim().toLowerCase() === 'lain-lain'}
+                      onClick={() => {
+                        closeProcPaymentAction();
+                        if (procCategoryAction === 'delete') {
+                          closeProcCategoryAction();
+                        } else {
+                          setProcCategoryAction('delete');
+                          setProcCategoryDraft('');
+                          setProcCategoryError(null);
+                        }
+                      }}
+                      title={
+                        procCategory.trim().toLowerCase() === 'lain-lain'
+                          ? 'Kategori bawaan Lain-Lain tidak dapat dihapus'
+                          : `Hapus kategori "${procCategory}" dari daftar`
+                      }
+                      aria-label="Hapus kategori terpilih"
+                      className={`shrink-0 h-[38px] w-[32px] rounded-xl border font-black flex items-center justify-center transition ${
+                        procCategory.trim().toLowerCase() === 'lain-lain'
+                          ? 'bg-slate-100 border-slate-200 text-slate-300 cursor-not-allowed'
+                          : procCategoryAction === 'delete'
+                          ? 'bg-rose-600 border-rose-700 text-white cursor-pointer'
+                          : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700 cursor-pointer'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
@@ -2473,21 +3093,108 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                   <label className="block font-bold text-slate-700 mb-1">
                     Rencana Metode Pembayaran
                   </label>
-                  <select
-                    value={procPaymentMethod}
-                    onChange={(e) => setProcPaymentMethod(e.target.value)}
-                    className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
-                  >
-                    {ACCOUNTING_PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-1">
+                    <select
+                      value={procPaymentMethod}
+                      onChange={(e) => {
+                        setProcPaymentMethod(e.target.value);
+                        if (procPaymentAction === 'edit' || procPaymentAction === 'delete') {
+                          closeProcPaymentAction();
+                        }
+                      }}
+                      className="flex-1 min-w-0 p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                    >
+                      {paymentMethodOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeProcCategoryAction();
+                        if (procPaymentAction === 'add') {
+                          closeProcPaymentAction();
+                        } else {
+                          setProcPaymentAction('add');
+                          setProcPaymentDraft('');
+                          setProcPaymentError(null);
+                        }
+                      }}
+                      title="Tambah metode pembayaran baru"
+                      aria-label="Tambah metode pembayaran baru"
+                      className={`shrink-0 h-[38px] w-[32px] rounded-xl border font-black flex items-center justify-center transition cursor-pointer ${
+                        procPaymentAction === 'add'
+                          ? 'bg-slate-200 border-slate-300 text-slate-700'
+                          : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-700'
+                      }`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={procPaymentMethod.trim().toLowerCase() === 'lainnya'}
+                      onClick={() => {
+                        closeProcCategoryAction();
+                        if (procPaymentAction === 'edit') {
+                          closeProcPaymentAction();
+                        } else {
+                          setProcPaymentAction('edit');
+                          setProcPaymentDraft(procPaymentMethod);
+                          setProcPaymentError(null);
+                        }
+                      }}
+                      title={
+                        procPaymentMethod.trim().toLowerCase() === 'lainnya'
+                          ? 'Metode bawaan Lainnya tidak dapat diedit'
+                          : `Edit metode pembayaran "${procPaymentMethod}"`
+                      }
+                      aria-label="Edit metode pembayaran terpilih"
+                      className={`shrink-0 h-[38px] w-[32px] rounded-xl border font-black flex items-center justify-center transition ${
+                        procPaymentMethod.trim().toLowerCase() === 'lainnya'
+                          ? 'bg-slate-100 border-slate-200 text-slate-300 cursor-not-allowed'
+                          : procPaymentAction === 'edit'
+                          ? 'bg-sky-600 border-sky-700 text-white cursor-pointer'
+                          : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700 cursor-pointer'
+                      }`}
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={procPaymentMethod.trim().toLowerCase() === 'lainnya'}
+                      onClick={() => {
+                        closeProcCategoryAction();
+                        if (procPaymentAction === 'delete') {
+                          closeProcPaymentAction();
+                        } else {
+                          setProcPaymentAction('delete');
+                          setProcPaymentDraft('');
+                          setProcPaymentError(null);
+                        }
+                      }}
+                      title={
+                        procPaymentMethod.trim().toLowerCase() === 'lainnya'
+                          ? 'Metode bawaan Lainnya tidak dapat dihapus'
+                          : `Hapus metode pembayaran "${procPaymentMethod}"`
+                      }
+                      aria-label="Hapus metode pembayaran terpilih"
+                      className={`shrink-0 h-[38px] w-[32px] rounded-xl border font-black flex items-center justify-center transition ${
+                        procPaymentMethod.trim().toLowerCase() === 'lainnya'
+                          ? 'bg-slate-100 border-slate-200 text-slate-300 cursor-not-allowed'
+                          : procPaymentAction === 'delete'
+                          ? 'bg-rose-600 border-rose-700 text-white cursor-pointer'
+                          : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700 cursor-pointer'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {isAddingProcCategory && (
+              {procCategoryAction === 'add' && (
                 <div className="p-3 rounded-2xl border space-y-2 bg-amber-50/70 border-amber-200">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-extrabold text-slate-800">
@@ -2495,11 +3202,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsAddingProcCategory(false);
-                        setNewProcCategoryDraft('');
-                        setNewProcCategoryError(null);
-                      }}
+                      onClick={closeProcCategoryAction}
                       className="text-slate-400 hover:text-slate-600 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -2508,10 +3211,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
-                      value={newProcCategoryDraft}
+                      value={procCategoryDraft}
                       onChange={(e) => {
-                        setNewProcCategoryDraft(e.target.value);
-                        if (newProcCategoryError) setNewProcCategoryError(null);
+                        setProcCategoryDraft(e.target.value);
+                        if (procCategoryError) setProcCategoryError(null);
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
@@ -2531,9 +3234,225 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                       Simpan
                     </button>
                   </div>
-                  {newProcCategoryError && (
-                    <p className="text-[11px] font-bold text-rose-600">{newProcCategoryError}</p>
+                  {procCategoryError && (
+                    <p className="text-[11px] font-bold text-rose-600">{procCategoryError}</p>
                   )}
+                </div>
+              )}
+
+              {procCategoryAction === 'edit' && (
+                <div className="p-3 rounded-2xl border space-y-2 bg-sky-50/70 border-sky-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-slate-800">
+                      Edit Kategori: <span className="text-sky-700">{procCategory}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={closeProcCategoryAction}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-sky-900 leading-snug">
+                    Mengubah nama kategori akan otomatis memperbarui kategori pada seluruh data Biaya Lain-Lain &amp; Pengajuan sebelumnya.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={procCategoryDraft}
+                      onChange={(e) => {
+                        setProcCategoryDraft(e.target.value);
+                        if (procCategoryError) setProcCategoryError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleConfirmEditProcCategory();
+                        }
+                      }}
+                      placeholder="Masukkan nama kategori baru..."
+                      autoFocus
+                      className="flex-1 p-2 border border-sky-300 rounded-xl font-bold text-xs bg-white outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleConfirmEditProcCategory}
+                      className="px-3 py-2 rounded-xl text-xs font-extrabold text-white transition cursor-pointer shrink-0 bg-sky-600 hover:bg-sky-700"
+                    >
+                      Simpan Perubahan
+                    </button>
+                  </div>
+                  {procCategoryError && (
+                    <p className="text-[11px] font-bold text-rose-600">{procCategoryError}</p>
+                  )}
+                </div>
+              )}
+
+              {procCategoryAction === 'delete' && (
+                <div className="p-3 rounded-2xl border space-y-2 bg-rose-50/80 border-rose-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-rose-900">
+                      Hapus Kategori &ldquo;{procCategory}&rdquo;?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={closeProcCategoryAction}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-rose-800 leading-snug">
+                    Kategori akan dihapus dari dropdown pilihan. Catatan riwayat keuangan yang sudah ada sebelumnya tetap tersimpan aman.
+                  </p>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={closeProcCategoryAction}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmDeleteProcCategory}
+                      className="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                    >
+                      Ya, Hapus Kategori
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {procPaymentAction === 'add' && (
+                <div className="p-3 rounded-2xl border space-y-2 bg-amber-50/70 border-amber-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-slate-800">
+                      Tambah Metode Pembayaran Baru
+                    </span>
+                    <button
+                      type="button"
+                      onClick={closeProcPaymentAction}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={procPaymentDraft}
+                      onChange={(e) => {
+                        setProcPaymentDraft(e.target.value);
+                        if (procPaymentError) setProcPaymentError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleConfirmAddNewProcPayment();
+                        }
+                      }}
+                      placeholder="Contoh: Transfer BCA, Kas Kecil, Tempo 14 Hari..."
+                      autoFocus
+                      className="flex-1 p-2 border border-slate-300 rounded-xl font-bold text-xs bg-white outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleConfirmAddNewProcPayment}
+                      className="px-3 py-2 rounded-xl text-xs font-extrabold text-white transition cursor-pointer shrink-0 bg-amber-600 hover:bg-amber-700"
+                    >
+                      Simpan
+                    </button>
+                  </div>
+                  {procPaymentError && (
+                    <p className="text-[11px] font-bold text-rose-600">{procPaymentError}</p>
+                  )}
+                </div>
+              )}
+
+              {procPaymentAction === 'edit' && (
+                <div className="p-3 rounded-2xl border space-y-2 bg-sky-50/70 border-sky-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-slate-800">
+                      Edit Metode Pembayaran: <span className="text-sky-700">{procPaymentMethod}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={closeProcPaymentAction}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-sky-900 leading-snug">
+                    Mengubah nama metode pembayaran juga otomatis memperbarui data pengajuan &amp; pencatatan sebelumnya yang memakai metode ini.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={procPaymentDraft}
+                      onChange={(e) => {
+                        setProcPaymentDraft(e.target.value);
+                        if (procPaymentError) setProcPaymentError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleConfirmEditProcPayment();
+                        }
+                      }}
+                      placeholder="Masukkan nama metode pembayaran baru..."
+                      autoFocus
+                      className="flex-1 p-2 border border-sky-300 rounded-xl font-bold text-xs bg-white outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleConfirmEditProcPayment}
+                      className="px-3 py-2 rounded-xl text-xs font-extrabold text-white transition cursor-pointer shrink-0 bg-sky-600 hover:bg-sky-700"
+                    >
+                      Simpan Perubahan
+                    </button>
+                  </div>
+                  {procPaymentError && (
+                    <p className="text-[11px] font-bold text-rose-600">{procPaymentError}</p>
+                  )}
+                </div>
+              )}
+
+              {procPaymentAction === 'delete' && (
+                <div className="p-3 rounded-2xl border space-y-2 bg-rose-50/80 border-rose-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-rose-900">
+                      Hapus Metode Pembayaran &ldquo;{procPaymentMethod}&rdquo;?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={closeProcPaymentAction}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-rose-800 leading-snug">
+                    Metode pembayaran akan dihapus dari daftar dropdown. Data pengajuan sebelumnya tetap tersimpan aman.
+                  </p>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={closeProcPaymentAction}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmDeleteProcPayment}
+                      className="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                    >
+                      Ya, Hapus Metode
+                    </button>
+                  </div>
                 </div>
               )}
 

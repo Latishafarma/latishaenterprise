@@ -92,7 +92,12 @@ import {
 } from './utils/opnameVerificationHelper';
 import { syncStoredMedicationLabelWithPrescription } from './utils/medicationLabelHelper';
 import { resolveMedicineUnitFactor } from './utils/unitConversionHelper';
-import { PWAInstallButton, PWA_LAUNCH_MODE_STORAGE_KEY, syncDocumentManifestForMode } from './components/PWAInstallBanner';
+import { PWAInstallButton, PWA_LAUNCH_MODE_STORAGE_KEY } from './components/PWAInstallBanner';
+import {
+  detectDeviceClass,
+  isPhoneDevice,
+  stripStaleMobileUrlParamOnTabletOrDesktop
+} from './utils/deviceModeHelper';
 import { SingleTabGuard } from './components/SingleTabGuard';
 import { AutoFitTablesController } from './components/AutoFitTablesController';
 import { OperationalHoursLockView } from './components/OperationalHoursLockView';
@@ -183,7 +188,8 @@ import {
   ConsignmentSaleLedgerEntry,
   ConsignmentSettlementRecord,
   ConsignmentReturnRecord,
-  isConsignmentMedicine
+  isConsignmentMedicine,
+  AccountingEntry
 } from './types';
 import {
   CONSIGNMENT_STORAGE_KEYS,
@@ -238,8 +244,17 @@ import {
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import {
+  ACCOUNTING_ENTRIES_STORAGE_KEY,
+  ACCOUNTING_ENTRIES_UPDATED_EVENT,
+  PROCUREMENT_ACK_UPDATED_EVENT,
+  PROCUREMENT_APPROVED_ACK_STORAGE_KEY,
+  acknowledgeApprovedProcurementsForStaff,
+  emitAccountingEntriesUpdated,
+  getUnacknowledgedApprovedProcurements,
+  loadLocalAccountingEntries,
   syncAllAccountingEntriesWithSupabase,
-  emitAccountingEntriesUpdated
+  syncProcurementRequestsFromSupabase,
+  doesProcurementRequesterMatch
 } from './utils/accountingEntryService';
 import {
   getSavedPharmacyProfile,
@@ -581,7 +596,7 @@ import {
   PORTAL_ACTIVITY_CHANNEL_NAME,
   PORTAL_ACTIVITY_STORAGE_KEY
 } from './utils/portalActivityLogger';
-import { Lock, ShieldCheck, KeyRound, IdCard, User, AlertCircle, AlertTriangle, ArrowRight, ClipboardCheck, CheckCircle, Globe, Store, FlaskConical, RotateCcw, Copy, Check, LogOut, Sparkles, Siren, Volume2, VolumeX, Eye, FolderArchive, X, QrCode, LogIn, UserPlus, ExternalLink, Bell, Clock, Handshake, Smartphone } from 'lucide-react';
+import { Lock, ShieldCheck, KeyRound, IdCard, User, AlertCircle, AlertTriangle, ArrowRight, ClipboardCheck, CheckCircle, Globe, Store, FlaskConical, RotateCcw, Copy, Check, LogOut, Sparkles, Siren, Volume2, VolumeX, Eye, FolderArchive, X, QrCode, LogIn, UserPlus, ExternalLink, Bell, Clock, Handshake, Smartphone, Monitor } from 'lucide-react';
 import {
   RBAC_BROADCAST_CHANNEL_BASE,
   ROLE_PERMISSIONS_UPDATED_EVENT,
@@ -912,81 +927,17 @@ function LatishaMainApp() {
   }, []);
   const MOBILE_DESKTOP_OVERRIDE_SESSION_KEY = 'latisha_mobile_manual_desktop_override';
   const detectSmartphoneBrowser = useCallback((): boolean => {
-    if (typeof window === 'undefined') return false;
-    try {
-      const search = window.location.search || '';
-      const pathname = window.location.pathname || '';
-      const hash = window.location.hash || '';
-      const sp = new URLSearchParams(search);
-      const viewParam = (sp.get('view') || '').toLowerCase();
-      if (
-        viewParam === 'mobile-staff' ||
-        viewParam === 'mobile-lapangan' ||
-        viewParam === 'mobile' ||
-        pathname.includes('/mobile-staff') ||
-        pathname.includes('/mobile-lapangan') ||
-        hash.includes('mobile-staff')
-      ) {
-        return true;
-      }
-      const isStandalonePwa =
-        (typeof window.matchMedia === 'function' &&
-          window.matchMedia('(display-mode: standalone)').matches) ||
-        (window.navigator as { standalone?: boolean })?.standalone === true;
-      if (
-        isStandalonePwa &&
-        window.localStorage.getItem('latisha_pwa_launch_mode') === 'mobile-staff'
-      ) {
-        return true;
-      }
-    } catch {}
-    const ua = String(window.navigator?.userAgent || '');
-    const isPhoneUA = /Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(ua);
-    const isNarrowTouchScreen =
-      window.innerWidth <= 767 &&
-      (typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)').matches : true);
-    return isPhoneUA || isNarrowTouchScreen;
+    return isPhoneDevice();
   }, []);
 
   const [isMobileMode, setIsMobileMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    try {
-      const search = window.location.search || '';
-      const pathname = window.location.pathname || '';
-      const hash = window.location.hash || '';
-      const sp = new URLSearchParams(search);
-      const viewParam = (sp.get('view') || '').toLowerCase();
-      if (
-        viewParam === 'mobile-staff' ||
-        viewParam === 'mobile-lapangan' ||
-        viewParam === 'mobile' ||
-        pathname.includes('/mobile-staff') ||
-        pathname.includes('/mobile-lapangan') ||
-        hash.includes('mobile-staff')
-      ) {
-        window.sessionStorage.removeItem('latisha_mobile_manual_desktop_override');
-        window.localStorage.setItem('latisha_pwa_launch_mode', 'mobile-staff');
-        return true;
-      }
-      const isStandalonePwa =
-        (typeof window.matchMedia === 'function' &&
-          window.matchMedia('(display-mode: standalone)').matches) ||
-        (window.navigator as { standalone?: boolean })?.standalone === true;
-      if (
-        isStandalonePwa &&
-        window.localStorage.getItem('latisha_pwa_launch_mode') === 'mobile-staff'
-      ) {
-        return true;
-      }
-    } catch {}
-    const ua = String(window.navigator?.userAgent || '');
-    const isPhoneUA = /Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(ua);
-    const isNarrowTouchScreen =
-      window.innerWidth <= 767 &&
-      (typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)').matches : true);
-    return isPhoneUA || isNarrowTouchScreen;
+    stripStaleMobileUrlParamOnTabletOrDesktop();
+    return isPhoneDevice();
   });
   const [mobileInitialTab, setMobileInitialTab] = useState<'stokopname' | 'cekstok' | 'antrean' | 'absensi' | undefined>(undefined);
+  const [accountingInitialBiayaSubView, setAccountingInitialBiayaSubView] = useState<'catatan' | 'pengajuan' | undefined>(undefined);
+  const [accountingInitialBiayaSubViewTrigger, setAccountingInitialBiayaSubViewTrigger] = useState<number>(0);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => {
     return demoGetItem('latisha_desktop_sidebar_collapsed') === 'true';
@@ -2115,9 +2066,11 @@ function LatishaMainApp() {
         'Alarm Pengawasan Obat',
         `APJ / Owner mengecek transaksi #${normTrxId} (Akun ${alarm.cashierName} melakukan penjualan ${alarm.categoryLabel} jalur ${alarm.trxType}).`
       );
-      setIsMobileMode(false);
-      setActiveTab('pos-riwayat');
-      setInspectTransactionId(normTrxId);
+      if (!isPhoneDevice()) {
+        setIsMobileMode(false);
+        setActiveTab('pos-riwayat');
+        setInspectTransactionId(normTrxId);
+      }
     }
   };
 
@@ -19365,7 +19318,7 @@ function LatishaMainApp() {
     setUserName(resolvedName);
     setIsLoggedIn(true);
     setActiveTab('dashboard');
-    setIsMobileMode(false);
+    setIsMobileMode(isPhoneDevice());
     setDemoResetVersion((v) => v + 1);
     window.dispatchEvent(new Event('latisha_profile_updated'));
   };
@@ -19602,6 +19555,127 @@ function LatishaMainApp() {
   const [overdueCurrentUserSchedules, setOverdueCurrentUserSchedules] = useState<DutySchedule[]>([]);
   const [dismissedCheckInBanner, setDismissedCheckInBanner] = useState<boolean>(false);
   const [dismissedPreGateBanner, setDismissedPreGateBanner] = useState<boolean>(false);
+  const [accountingEntriesForNotif, setAccountingEntriesForNotif] = useState<AccountingEntry[]>(() =>
+    loadLocalAccountingEntries()
+  );
+  const [procurementAckRevision, setProcurementAckRevision] = useState<number>(0);
+
+  useEffect(() => {
+    const refreshEntries = () => setAccountingEntriesForNotif(loadLocalAccountingEntries());
+    const refreshAck = () => setProcurementAckRevision((r) => r + 1);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY)) {
+        refreshEntries();
+      } else if (e.key === getScopedStorageKey(PROCUREMENT_APPROVED_ACK_STORAGE_KEY)) {
+        refreshAck();
+      }
+    };
+    window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, refreshEntries);
+    window.addEventListener(PROCUREMENT_ACK_UPDATED_EVENT, refreshAck);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, refreshEntries);
+      window.removeEventListener(PROCUREMENT_ACK_UPDATED_EVENT, refreshAck);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const hasOwnPendingProcurement = useMemo(() => {
+    if (!userName) return false;
+    return accountingEntriesForNotif.some(
+      (e) =>
+        e.entryType === 'PENGAJUAN_PENGADAAN' &&
+        (e.procurementStatus || 'PENDING') === 'PENDING' &&
+        doesProcurementRequesterMatch(e.petugas, userName)
+    );
+  }, [accountingEntriesForNotif, userName]);
+
+  const unackedApprovedProcurements = useMemo(() => {
+    if (!isLoggedIn || !userName) return [];
+    return getUnacknowledgedApprovedProcurements(accountingEntriesForNotif, userName);
+  }, [isLoggedIn, accountingEntriesForNotif, userName, procurementAckRevision]);
+
+  // One-time light fetch of PENGAJUAN_PENGADAAN on login so approvals done from other devices appear immediately
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      isDemoActive ||
+      isDemoMode() ||
+      showPublicPortal ||
+      showMitraPortal ||
+      showStaffRegistration ||
+      isOperationalHoursLocked ||
+      shouldBlockNonApjNetworkSync()
+    ) {
+      return;
+    }
+    let cancelled = false;
+    syncProcurementRequestsFromSupabase(false)
+      .then((res) => {
+        if (!cancelled && res.entries) {
+          setAccountingEntriesForNotif(res.entries);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isLoggedIn,
+    isDemoActive,
+    showPublicPortal,
+    showMitraPortal,
+    showStaffRegistration,
+    isOperationalHoursLocked,
+    shouldBlockNonApjNetworkSync
+  ]);
+
+  // Lightweight periodic check ONLY when the logged-in user currently has a PENDING procurement request
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      !hasOwnPendingProcurement ||
+      isDemoActive ||
+      isDemoMode() ||
+      showPublicPortal ||
+      showMitraPortal ||
+      showStaffRegistration ||
+      isOperationalHoursLocked ||
+      shouldBlockNonApjNetworkSync()
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const pullIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (shouldBlockNonApjNetworkSync()) return;
+      syncProcurementRequestsFromSupabase(false)
+        .then((res) => {
+          if (!cancelled && res.entries) {
+            setAccountingEntriesForNotif(res.entries);
+          }
+        })
+        .catch(() => {});
+    };
+    const timer = window.setInterval(pullIfVisible, 60000);
+    window.addEventListener('focus', pullIfVisible);
+    document.addEventListener('visibilitychange', pullIfVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', pullIfVisible);
+      document.removeEventListener('visibilitychange', pullIfVisible);
+    };
+  }, [
+    isLoggedIn,
+    hasOwnPendingProcurement,
+    isDemoActive,
+    showPublicPortal,
+    showMitraPortal,
+    showStaffRegistration,
+    isOperationalHoursLocked,
+    shouldBlockNonApjNetworkSync
+  ]);
   const [todayIsoForGate, setTodayIsoForGate] = useState<string>(() => getWibDateTimeSnapshot().isoDate);
   const [gateClockMinuteKey, setGateClockMinuteKey] = useState<string>(() => {
     const snap = getWibDateTimeSnapshot();
@@ -19916,12 +19990,22 @@ function LatishaMainApp() {
     return () => window.clearInterval(interval);
   }, [isLoggedIn, isDemoActive, isOperationalHoursLocked, attendanceGate.canAccessDesktop, shouldBlockNonApjNetworkSync]);
 
-  // Otomatis kunci tampilan paten Mode Mobile saat aplikasi dijalankan di HP atau PWA Latisha Mobile Lite
+  // Otomatis kunci tampilan paten HANYA Mode Mobile saat aplikasi dijalankan atau login melalui HP
   useEffect(() => {
     if (!isLoggedIn || showPublicPortal || showMitraPortal || showStaffRegistration) return;
-    if (!detectSmartphoneBrowser()) return;
-    setIsMobileMode(true);
-  }, [isLoggedIn, showPublicPortal, showMitraPortal, showStaffRegistration, detectSmartphoneBrowser]);
+    const enforcePhoneLock = () => {
+      if (isPhoneDevice()) {
+        setIsMobileMode(true);
+      }
+    };
+    enforcePhoneLock();
+    window.addEventListener('resize', enforcePhoneLock);
+    window.addEventListener('orientationchange', enforcePhoneLock);
+    return () => {
+      window.removeEventListener('resize', enforcePhoneLock);
+      window.removeEventListener('orientationchange', enforcePhoneLock);
+    };
+  }, [isLoggedIn, isMobileMode, showPublicPortal, showMitraPortal, showStaffRegistration]);
 
   // Enforce mobile-lapangan RBAC only on non-smartphone browsers when desktop is not gated.
   // On smartphones, all staff accounts are allowed to use Mode Mobile automatically (for hemat Supabase & UX HP).
@@ -19930,11 +20014,11 @@ function LatishaMainApp() {
       isMobileMode &&
       attendanceGate.canAccessDesktop &&
       !allowedPermissions.includes('mobile-lapangan') &&
-      !detectSmartphoneBrowser()
+      !isPhoneDevice()
     ) {
       setIsMobileMode(false);
     }
-  }, [isMobileMode, attendanceGate.canAccessDesktop, allowedPermissions, detectSmartphoneBrowser]);
+  }, [isMobileMode, attendanceGate.canAccessDesktop, allowedPermissions]);
 
   useEffect(() => {
     if (!isLoggedIn || showPublicPortal || showMitraPortal) {
@@ -20381,13 +20465,12 @@ function LatishaMainApp() {
           }}
           onSwitchToStaffMobileMode={() => {
             try {
-              window.localStorage.setItem(PWA_LAUNCH_MODE_STORAGE_KEY, 'mobile-staff');
               window.sessionStorage.removeItem('latisha_mobile_manual_desktop_override');
-              syncDocumentManifestForMode('mobile-staff');
             } catch {}
+            stripStaleMobileUrlParamOnTabletOrDesktop();
             setShowMitraPortal(false);
             setShowPublicPortal(false);
-            setIsMobileMode(true);
+            setIsMobileMode(isPhoneDevice());
           }}
           mitraList={mitraList}
           initialMedicines={medicines}
@@ -20657,6 +20740,8 @@ function LatishaMainApp() {
 
   // Login Screen if logged out
   const matchedLoginStaff = verifyStaffCredentials(loginNameInput, loginIdInput, staffList);
+  const loginDeviceClass = detectDeviceClass();
+  const isPhoneLoginDevice = loginDeviceClass === 'phone';
 
   if (!isLoggedIn) {
     return (
@@ -20799,6 +20884,8 @@ function LatishaMainApp() {
                     latestRolePerms
                   );
 
+                  stripStaleMobileUrlParamOnTabletOrDesktop();
+                  const shouldLockToMobile = isPhoneDevice();
                   lastDomainSyncAtRef.current = {};
                   setLoginErrorMessage('');
                   setActiveStaffId(matched.id);
@@ -20807,23 +20894,42 @@ function LatishaMainApp() {
                   if (!nextPerms.includes(activeTab)) {
                     setActiveTab(nextPerms[0] || 'dashboard');
                   }
+                  setIsMobileMode(shouldLockToMobile);
+                  setMobileInitialTab(undefined);
                   setIsLoggedIn(true);
                   demoSetItem('latisha_is_logged_in', 'true');
                   addAuditLog(
                     'Auth',
-                    `Pengguna ${matched.name} (ID: ${matched.id}) berhasil masuk dengan peran ${primaryRole}`
+                    `Pengguna ${matched.name} (ID: ${matched.id}) berhasil masuk dengan peran ${primaryRole} (${shouldLockToMobile ? 'Mode Mobile HP' : 'Mode Browser Komputer'})`
                   );
                 }}
                 className="md:col-span-7 p-4 sm:p-6 lg:p-7 space-y-4 text-xs"
               >
-                <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
                   <span className="font-extrabold text-slate-800 text-xs sm:text-sm uppercase tracking-wide">
                     Login Pegawai / Petugas
                   </span>
-                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                    Apotek Latisha Farma
-                  </span>
+                  {isPhoneLoginDevice ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-sky-800 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
+                      <Smartphone className="w-3 h-3 shrink-0" />
+                      Mode Mobile (HP)
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                      <Monitor className="w-3 h-3 shrink-0" />
+                      Mode Browser Komputer ({loginDeviceClass === 'tablet' ? 'Tablet' : 'PC'})
+                    </span>
+                  )}
                 </div>
+
+                {isPhoneLoginDevice && (
+                  <div className="p-2.5 bg-sky-50 border border-sky-200 rounded-xl text-sky-900 text-[11px] flex items-start gap-2">
+                    <Smartphone className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                    <span className="leading-snug">
+                      Anda mengakses dari <strong>HP</strong>. Login melalui HP hanya diperbolehkan masuk ke <strong>Mode Mobile Pegawai</strong>.
+                    </span>
+                  </div>
+                )}
 
                 {/* Notification alert if rejected */}
                 {loginErrorMessage && (
@@ -21328,6 +21434,10 @@ function LatishaMainApp() {
         allowedPermissions={allowedPermissions}
         isMobileMode={isMobileMode}
         onToggleMobileMode={() => {
+          if (isPhoneDevice()) {
+            setIsMobileMode(true);
+            return;
+          }
           if (!attendanceGate.canAccessDesktop) {
             if (isMobileMode) {
               setIsMobileMode(false);
@@ -22007,6 +22117,90 @@ function LatishaMainApp() {
               </div>
             </div>
           )}
+
+          {/* Global Notification Banner: Approved Procurement Requests for Submitting Staff */}
+          {!isMobileMode &&
+            attendanceGate.canAccessDesktop &&
+            unackedApprovedProcurements.length > 0 &&
+            activeTab !== 'keuangan-pencatatan' && (
+              <div className="no-print print:hidden mb-4 p-3.5 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-300 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-start sm:items-center gap-2.5">
+                  <span className="p-2 bg-emerald-600 text-white rounded-xl shrink-0">
+                    <CheckCircle className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <p className="font-black text-emerald-950 text-xs sm:text-sm">
+                      {unackedApprovedProcurements.length === 1
+                        ? `Pengajuan Pengadaan Anda Disetujui APJ / Owner (${unackedApprovedProcurements[0].description})`
+                        : `${unackedApprovedProcurements.length} Pengajuan Pengadaan Anda Telah Disetujui APJ / Owner`}
+                    </p>
+                    <p className="text-[11px] text-emerald-900 mt-0.5">
+                      {unackedApprovedProcurements.length === 1 ? (
+                        <>
+                          Nominal disetujui:{' '}
+                          <strong className="font-mono">
+                            Rp{' '}
+                            {Math.round(
+                              Number(
+                                unackedApprovedProcurements[0].procurementApprovedAmount ??
+                                  unackedApprovedProcurements[0].amount
+                              ) || 0
+                            ).toLocaleString('id-ID')}
+                          </strong>{' '}
+                          (Tgl Pengajuan: {unackedApprovedProcurements[0].date}) • Disetujui oleh{' '}
+                          <strong>
+                            {unackedApprovedProcurements[0].procurementReviewedBy || 'APJ / Owner'}
+                          </strong>
+                          {unackedApprovedProcurements[0].procurementReviewNote
+                            ? ` • Catatan: "${unackedApprovedProcurements[0].procurementReviewNote}"`
+                            : ''}
+                        </>
+                      ) : (
+                        <>
+                          {unackedApprovedProcurements
+                            .slice(0, 2)
+                            .map((item) => item.description)
+                            .join(', ')}
+                          {unackedApprovedProcurements.length > 2
+                            ? ` (+${unackedApprovedProcurements.length - 2} lainnya)`
+                            : ''}{' '}
+                          telah disetujui APJ / Owner.
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {(isOwnerAdminRole(activeRole) ||
+                    allowedPermissions.includes('keuangan-pencatatan') ||
+                    allowedPermissions.includes('keuangan-pencatatan-biaya')) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountingInitialBiayaSubView('pengajuan');
+                        setAccountingInitialBiayaSubViewTrigger((t) => t + 1);
+                        handleNavigateTab('keuangan-pencatatan');
+                      }}
+                      className="px-3.5 py-1.5 bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-xl font-extrabold text-[11px] flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <span>Lihat Pengajuan</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      acknowledgeApprovedProcurementsForStaff(unackedApprovedProcurements, userName);
+                      setProcurementAckRevision((r) => r + 1);
+                    }}
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-[11px] flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Tandai Dibaca</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
           {/* Mobile Field Staff Mode View */}
           <div className={isTabTransitionPending ? 'opacity-80 transition-opacity duration-150' : ''}>
@@ -23034,6 +23228,8 @@ function LatishaMainApp() {
                       ? () => setActiveTab('keuangan-labarugi')
                       : undefined
                   }
+                  initialBiayaSubView={accountingInitialBiayaSubView}
+                  initialBiayaSubViewTrigger={accountingInitialBiayaSubViewTrigger}
                 />
               )}
 

@@ -13,6 +13,7 @@ import {
   Check
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { isPhoneDevice } from '../utils/deviceModeHelper';
 
 export const PWA_LAUNCH_MODE_STORAGE_KEY = 'latisha_pwa_launch_mode';
 
@@ -63,15 +64,6 @@ export const syncDocumentManifestForMode = (mode: 'portal-pelanggan' | 'mobile-s
       link.href = targetHref;
       document.head.appendChild(link);
     }
-    if (mode === 'mobile-staff') {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get('view') !== 'mobile-staff') {
-        url.searchParams.set('view', 'mobile-staff');
-        url.searchParams.delete('tab');
-        url.searchParams.delete('room');
-        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
-      }
-    }
   } catch {}
 };
 
@@ -93,7 +85,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const [justInstalledToast, setJustInstalledToast] = useState(false);
 
   useEffect(() => {
-    syncDocumentManifestForMode(launchMode);
+    if (launchMode === 'portal-pelanggan' || isPhoneDevice()) {
+      syncDocumentManifestForMode(launchMode);
+    }
   }, [launchMode]);
 
   const rememberLaunchMode = () => {

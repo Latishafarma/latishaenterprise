@@ -41,7 +41,8 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
-  Play
+  Play,
+  Monitor
 } from 'lucide-react';
 import {
   Medicine,
@@ -100,6 +101,7 @@ import {
 } from '../utils/supabaseClient';
 import { isDemoMode, demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
+import { isPhoneDevice } from '../utils/deviceModeHelper';
 import { PWAInstallButton, OfflineIndicator, PWA_LAUNCH_MODE_STORAGE_KEY } from './PWAInstallBanner';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
@@ -209,6 +211,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   queue,
   transactions = [],
   onApplyStockOpname,
+  onCloseMobileMode,
   onLogout,
   staffName = 'Petugas Lapangan',
   opnameRecords = [],
@@ -2077,6 +2080,17 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onCloseMobileMode && !isPhoneDevice() && (
+            <button
+              type="button"
+              onClick={onCloseMobileMode}
+              title="Kembali ke Mode Browser Komputer"
+              className="px-2 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 text-[10px] font-extrabold flex items-center gap-1 transition cursor-pointer"
+            >
+              <Monitor className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xs:inline">Desktop</span>
+            </button>
+          )}
           <PWAInstallButton compact launchMode="mobile-staff" />
           <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/90 border border-slate-700">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />

@@ -27,6 +27,8 @@ import { normalizeTransactionDateToYMD } from './serviceFeeHelper';
 
 export const ACCOUNTING_ENTRIES_STORAGE_KEY = 'latisha_accounting_entries_v1';
 export const ACCOUNTING_ENTRIES_UPDATED_EVENT = 'latisha:accounting-entries-updated';
+export const PROCUREMENT_APPROVED_ACK_STORAGE_KEY = 'latisha_ack_approved_procurement_v1';
+export const PROCUREMENT_ACK_UPDATED_EVENT = 'latisha:procurement-ack-updated';
 export const ACCOUNTING_ENTRIES_TABLE = 'pencatatan_keuangan';
 
 const ACCOUNTING_ENTRY_COLUMNS =
@@ -73,23 +75,46 @@ export const CUSTOM_ACCOUNTING_CATEGORIES_STORAGE_KEY = 'latisha_accounting_cust
 export interface CustomAccountingCategoriesMap {
   BIAYA_LAIN: string[];
   PENDAPATAN_NON_MODAL: string[];
+  BIAYA_LAIN_HIDDEN?: string[];
+  PENDAPATAN_NON_MODAL_HIDDEN?: string[];
+  PAYMENT_METHODS?: string[];
+  PAYMENT_METHODS_HIDDEN?: string[];
 }
+
+const normalizeStringArray = (val: unknown): string[] =>
+  Array.isArray(val) ? val.map((s: unknown) => String(s || '').trim()).filter(Boolean) : [];
 
 export const loadCustomAccountingCategories = (): CustomAccountingCategoriesMap => {
   try {
     const raw = demoGetItem(CUSTOM_ACCOUNTING_CATEGORIES_STORAGE_KEY);
-    if (!raw) return { BIAYA_LAIN: [], PENDAPATAN_NON_MODAL: [] };
+    if (!raw) {
+      return {
+        BIAYA_LAIN: [],
+        PENDAPATAN_NON_MODAL: [],
+        BIAYA_LAIN_HIDDEN: [],
+        PENDAPATAN_NON_MODAL_HIDDEN: [],
+        PAYMENT_METHODS: [],
+        PAYMENT_METHODS_HIDDEN: []
+      };
+    }
     const parsed = JSON.parse(raw);
     return {
-      BIAYA_LAIN: Array.isArray(parsed?.BIAYA_LAIN)
-        ? parsed.BIAYA_LAIN.map((s: unknown) => String(s || '').trim()).filter(Boolean)
-        : [],
-      PENDAPATAN_NON_MODAL: Array.isArray(parsed?.PENDAPATAN_NON_MODAL)
-        ? parsed.PENDAPATAN_NON_MODAL.map((s: unknown) => String(s || '').trim()).filter(Boolean)
-        : []
+      BIAYA_LAIN: normalizeStringArray(parsed?.BIAYA_LAIN),
+      PENDAPATAN_NON_MODAL: normalizeStringArray(parsed?.PENDAPATAN_NON_MODAL),
+      BIAYA_LAIN_HIDDEN: normalizeStringArray(parsed?.BIAYA_LAIN_HIDDEN),
+      PENDAPATAN_NON_MODAL_HIDDEN: normalizeStringArray(parsed?.PENDAPATAN_NON_MODAL_HIDDEN),
+      PAYMENT_METHODS: normalizeStringArray(parsed?.PAYMENT_METHODS),
+      PAYMENT_METHODS_HIDDEN: normalizeStringArray(parsed?.PAYMENT_METHODS_HIDDEN)
     };
   } catch {
-    return { BIAYA_LAIN: [], PENDAPATAN_NON_MODAL: [] };
+    return {
+      BIAYA_LAIN: [],
+      PENDAPATAN_NON_MODAL: [],
+      BIAYA_LAIN_HIDDEN: [],
+      PENDAPATAN_NON_MODAL_HIDDEN: [],
+      PAYMENT_METHODS: [],
+      PAYMENT_METHODS_HIDDEN: []
+    };
   }
 };
 
@@ -124,6 +149,16 @@ export const getMergedAccountingCategories = (
   const fallbackOther = presets[presets.length - 1];
   const basePresets = presets.slice(0, -1);
   const customList = customMap ? customMap[type] || [] : [];
+  const hiddenList = customMap
+    ? (type === 'BIAYA_LAIN'
+        ? customMap.BIAYA_LAIN_HIDDEN
+        : customMap.PENDAPATAN_NON_MODAL_HIDDEN) || []
+    : [];
+  const hiddenLower = new Set(
+    hiddenList.map((s) => s.trim().toLowerCase()).filter(Boolean)
+  );
+  hiddenLower.delete(fallbackOther.toLowerCase());
+
   const entryCats = (existingEntries || [])
     .filter(
       (e) =>
@@ -141,7 +176,7 @@ export const getMergedAccountingCategories = (
     const clean = label.trim();
     if (!clean) return;
     const low = clean.toLowerCase();
-    if (low === fallbackOther.toLowerCase() || seenLower.has(low)) return;
+    if (low === fallbackOther.toLowerCase() || hiddenLower.has(low) || seenLower.has(low)) return;
     seenLower.add(low);
     result.push(clean);
   };
@@ -149,6 +184,43 @@ export const getMergedAccountingCategories = (
   basePresets.forEach(pushUnique);
   customList.forEach(pushUnique);
   entryCats.forEach(pushUnique);
+  result.push(fallbackOther);
+  return result;
+};
+
+export const getMergedAccountingPaymentMethods = (
+  customMap?: CustomAccountingCategoriesMap,
+  existingEntries?: AccountingEntry[]
+): string[] => {
+  const fallbackOther = ACCOUNTING_PAYMENT_METHODS[ACCOUNTING_PAYMENT_METHODS.length - 1];
+  const basePresets = ACCOUNTING_PAYMENT_METHODS.slice(0, -1);
+  const customList = customMap?.PAYMENT_METHODS || [];
+  const hiddenLower = new Set(
+    (customMap?.PAYMENT_METHODS_HIDDEN || [])
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  hiddenLower.delete(fallbackOther.toLowerCase());
+
+  const entryMethods = (existingEntries || [])
+    .map((e) => String(e.paymentMethod || '').trim())
+    .filter(Boolean);
+
+  const seenLower = new Set<string>();
+  const result: string[] = [];
+
+  const pushUnique = (label: string) => {
+    const clean = label.trim();
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    if (low === fallbackOther.toLowerCase() || hiddenLower.has(low) || seenLower.has(low)) return;
+    seenLower.add(low);
+    result.push(clean);
+  };
+
+  basePresets.forEach(pushUnique);
+  customList.forEach(pushUnique);
+  entryMethods.forEach(pushUnique);
   result.push(fallbackOther);
   return result;
 };
@@ -188,6 +260,7 @@ interface EncodedProcurementMeta {
   ra?: string;
   rn?: string;
   re?: string;
+  rd?: string;
 }
 
 const stripAndDecodeProcurementMeta = (
@@ -214,6 +287,11 @@ const stripAndDecodeProcurementMeta = (
 
 const encodeProcurementNotes = (e: AccountingEntry): string => {
   const baseNotes = String(e.notes || '').trim();
+  if (e.entryType === 'BIAYA_LAIN') {
+    if (!e.procurementRequestDate) return baseNotes;
+    const encoded = `${PROC_META_PREFIX}${JSON.stringify({ rd: e.procurementRequestDate })}${PROC_META_SUFFIX}`;
+    return baseNotes ? `${baseNotes}\n${encoded}` : encoded;
+  }
   if (e.entryType !== 'PENGAJUAN_PENGADAAN') return baseNotes;
   const meta: EncodedProcurementMeta = {
     st: e.procurementStatus || 'PENDING',
@@ -269,6 +347,13 @@ const normalizeEntry = (raw: any): AccountingEntry | null => {
     updatedAt: raw.updatedAt || raw.updated_at ? String(raw.updatedAt || raw.updated_at) : undefined
   };
 
+  if (entryType === 'BIAYA_LAIN') {
+    const reqDateRaw = String(raw.procurementRequestDate || meta?.rd || '').trim();
+    if (reqDateRaw) {
+      baseEntry.procurementRequestDate = normalizeTransactionDateToYMD(reqDateRaw) || reqDateRaw;
+    }
+  }
+
   if (entryType === 'PENGAJUAN_PENGADAAN') {
     const rawStatus = String(raw.procurementStatus || meta?.st || 'PENDING').toUpperCase();
     const procurementStatus: ProcurementRequestStatus =
@@ -305,6 +390,93 @@ const normalizeEntry = (raw: any): AccountingEntry | null => {
   }
 
   return baseEntry;
+};
+
+const normalizeStaffNameForMatch = (rawName: string): string => {
+  return String(rawName || '')
+    .toLowerCase()
+    .replace(/\b(apt|dr|drs|ns|skep|sfarm|s\.farm|s\.si|m\.farm|amd|a\.md|kep|farm|keb|str)\b\.?/gi, ' ')
+    .replace(/[,.\s]+/g, ' ')
+    .trim();
+};
+
+export const doesProcurementRequesterMatch = (
+  requesterName: string,
+  activeStaffName: string
+): boolean => {
+  const reqLow = String(requesterName || '').trim().toLowerCase();
+  const actLow = String(activeStaffName || '').trim().toLowerCase();
+  if (!reqLow || !actLow) return false;
+  if (reqLow === actLow) return true;
+  const reqCore = normalizeStaffNameForMatch(reqLow);
+  const actCore = normalizeStaffNameForMatch(actLow);
+  return Boolean(reqCore && actCore && reqCore === actCore);
+};
+
+export const buildProcurementApprovalAckKey = (entry: AccountingEntry): string => {
+  return `${entry.id}::${entry.procurementReviewedAt || entry.updatedAt || 'APPROVED'}`;
+};
+
+const loadAckApprovedProcurementMap = (): Record<string, string[]> => {
+  try {
+    const raw = demoGetItem(PROCUREMENT_APPROVED_ACK_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+};
+
+export const getUnacknowledgedApprovedProcurements = (
+  entries: AccountingEntry[],
+  staffName: string
+): AccountingEntry[] => {
+  const cleanStaff = String(staffName || '').trim();
+  if (!cleanStaff) return [];
+  const ackMap = loadAckApprovedProcurementMap();
+  const userKey = cleanStaff.toLowerCase();
+  const ackSet = new Set<string>([
+    ...(Array.isArray(ackMap[userKey]) ? ackMap[userKey] : []),
+    ...(Array.isArray(ackMap[normalizeStaffNameForMatch(cleanStaff)])
+      ? ackMap[normalizeStaffNameForMatch(cleanStaff)]
+      : [])
+  ]);
+
+  return entries
+    .filter(
+      (e) =>
+        e.entryType === 'PENGAJUAN_PENGADAAN' &&
+        e.procurementStatus === 'APPROVED' &&
+        doesProcurementRequesterMatch(e.petugas, cleanStaff) &&
+        !ackSet.has(buildProcurementApprovalAckKey(e))
+    )
+    .sort((a, b) => (b.updatedAt || b.date).localeCompare(a.updatedAt || a.date));
+};
+
+export const acknowledgeApprovedProcurementsForStaff = (
+  entriesToAck: AccountingEntry[],
+  staffName: string
+): void => {
+  const cleanStaff = String(staffName || '').trim();
+  if (!cleanStaff || entriesToAck.length === 0) return;
+  try {
+    const ackMap = loadAckApprovedProcurementMap();
+    const userKey = cleanStaff.toLowerCase();
+    const normKey = normalizeStaffNameForMatch(cleanStaff) || userKey;
+    const existing = new Set<string>([
+      ...(Array.isArray(ackMap[userKey]) ? ackMap[userKey] : []),
+      ...(Array.isArray(ackMap[normKey]) ? ackMap[normKey] : [])
+    ]);
+    entriesToAck.forEach((e) => existing.add(buildProcurementApprovalAckKey(e)));
+    const nextList = Array.from(existing).slice(-150);
+    ackMap[userKey] = nextList;
+    if (normKey !== userKey) ackMap[normKey] = nextList;
+    demoSetItem(PROCUREMENT_APPROVED_ACK_STORAGE_KEY, JSON.stringify(ackMap));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(PROCUREMENT_ACK_UPDATED_EVENT));
+    }
+  } catch {}
 };
 
 export const loadLocalAccountingEntries = (): AccountingEntry[] => {

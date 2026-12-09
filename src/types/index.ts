@@ -1581,6 +1581,10 @@ export interface PharmacyProfile {
   customAccountingCategories?: {
     BIAYA_LAIN?: string[];
     PENDAPATAN_NON_MODAL?: string[];
+    BIAYA_LAIN_HIDDEN?: string[];
+    PENDAPATAN_NON_MODAL_HIDDEN?: string[];
+    PAYMENT_METHODS?: string[];
+    PAYMENT_METHODS_HIDDEN?: string[];
   };
   appReleaseVersion?: string;
 }
@@ -2291,4 +2295,5 @@ export interface AccountingEntry {
   procurementReviewedAt?: string;
   procurementReviewNote?: string;
   procurementRealizedExpenseId?: string;
+  procurementRequestDate?: string; // YYYY-MM-DD (tanggal pengajuan asal pada BIAYA_LAIN hasil realisasi pengadaan)
 }
