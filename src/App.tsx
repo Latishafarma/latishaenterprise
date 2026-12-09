@@ -580,7 +580,9 @@ import {
   markTriggeredCheckInOverdueAlert,
   getTodayIsoLocal,
   autoCheckOutExpiredAttendanceRecords,
-  getWibDateTimeSnapshot
+  getWibDateTimeSnapshot,
+  hasCompletedInitialAttendanceCloudSync,
+  markInitialAttendanceCloudSyncCompleted
 } from './utils/attendanceService';
 import { getMergedPrintSearchParams } from './utils/printHelper';
 import { buildRestrictedSaleAlarm, RestrictedSaleAlarm } from './utils/medicineRegulation';
@@ -4753,10 +4755,12 @@ function LatishaMainApp() {
         onAttendanceUpdated: (incomingAtt) => {
           if (!incomingAtt?.id) return;
           setGlobalAttendanceRecords((prev) => {
-            const exists = prev.some((r) => r.id === incomingAtt.id);
-            return exists
-              ? prev.map((r) => (r.id === incomingAtt.id ? incomingAtt : r))
-              : [incomingAtt, ...prev];
+            const existing = prev.find((r) => r.id === incomingAtt.id);
+            if (!existing) return [incomingAtt, ...prev];
+            const prevTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+            const incTs = Date.parse(incomingAtt.updatedAt || incomingAtt.createdAt || '') || 0;
+            if (prevTs > incTs) return prev;
+            return prev.map((r) => (r.id === incomingAtt.id ? incomingAtt : r));
           });
         }
       });
@@ -19621,13 +19625,18 @@ function LatishaMainApp() {
     window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
 
     // Immediately pull latest attendance records from Supabase on login (non-demo)
-    // so check-in/check-out performed on mobile/another device is recognized immediately.
+    // so check-in/check-out and APJ approvals performed on another device are recognized immediately.
     if (!isDemoActive && !isDemoMode() && !shouldBlockNonApjNetworkSync()) {
       syncAllAttendanceWithSupabase()
         .then((res) => {
           if (res.records) setGlobalAttendanceRecords(res.records);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          markInitialAttendanceCloudSyncCompleted();
+        });
+    } else {
+      markInitialAttendanceCloudSyncCompleted();
     }
 
     return () => {
@@ -19635,7 +19644,7 @@ function LatishaMainApp() {
     };
   }, [isLoggedIn, isDemoActive, isOperationalHoursLocked, shouldBlockNonApjNetworkSync]);
 
-  // Otomatis Check-Out 1 menit setelah jam akhir shift berakhir (misal 08.00–14.00 -> auto check-out pkl 14.01 WIB)
+  // Otomatis Check-Out 1 jam (60 menit) setelah jam akhir shift berakhir (misal 08.00–14.00 -> batas akhir Check-Out 15.00 WIB)
   const addAuditLogRef = useRef(addAuditLog);
   addAuditLogRef.current = addAuditLog;
 
@@ -19643,6 +19652,14 @@ function LatishaMainApp() {
     if (!isLoggedIn || showPublicPortal || showMitraPortal || showStaffRegistration) return;
 
     const runAutoCheckOutSweep = () => {
+      const needsInitialCloudSync =
+        !isDemoActive &&
+        !isDemoMode() &&
+        !isOperationalHoursLocked &&
+        !shouldBlockNonApjNetworkSync();
+      if (needsInitialCloudSync && !hasCompletedInitialAttendanceCloudSync()) {
+        return;
+      }
       const currentRecords = loadLocalAttendanceRecords();
       if (currentRecords.length === 0) return;
       const res = autoCheckOutExpiredAttendanceRecords({
@@ -19655,7 +19672,7 @@ function LatishaMainApp() {
         res.autoCheckedOutRecords.forEach((closedRec) => {
           addAuditLogRef.current(
             'Kehadiran Pegawai',
-            `Auto Check-Out (${closedRec.staffName} • ${closedRec.date} ${closedRec.checkOutTime} WIB setelah jam akhir shift)`
+            `Auto Check-Out (${closedRec.staffName} • ${closedRec.date} ${closedRec.checkOutTime} WIB melewati batas +1 jam akhir shift)`
           );
         });
       }

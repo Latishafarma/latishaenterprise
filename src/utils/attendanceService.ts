@@ -33,6 +33,24 @@ export const DEFAULT_ATTENDANCE_TABLE = 'staff_attendance';
 export const ATTENDANCE_UPDATED_EVENT = 'latisha_attendance_updated';
 
 const missingAttendanceTables = new Set<string>();
+let initialAttendanceCloudSyncCompleted = false;
+
+export const hasCompletedInitialAttendanceCloudSync = (): boolean =>
+  initialAttendanceCloudSyncCompleted;
+
+export const markInitialAttendanceCloudSyncCompleted = (): void => {
+  initialAttendanceCloudSyncCompleted = true;
+};
+
+const isExplicitApjApprovalDecision = (
+  rec?: Pick<StaffAttendanceRecord, 'approvalStatus' | 'approvedBy' | 'status'> | null
+): boolean => {
+  if (!rec) return false;
+  if (rec.approvalStatus === 'Ditolak') return true;
+  if (rec.approvalStatus !== 'Disetujui') return false;
+  if (rec.status === 'Lembur' || rec.status === 'Cuti') return true;
+  return Boolean(rec.approvedBy && rec.approvedBy !== 'Otomatis (Shift)');
+};
 
 export const getAttendanceTableName = (): string => {
   if (typeof window === 'undefined') return DEFAULT_ATTENDANCE_TABLE;
@@ -709,12 +727,48 @@ export const syncAllAttendanceWithSupabase = async (options?: {
     }
   }
 
-  // 2. Flush pending upserts
+  // 2. Flush pending upserts (never overwrite a newer remote record or explicit APJ decision)
   const remainingUpserts: string[] = [];
   if (!hitTableSetup) {
-    for (const upId of pendingOps.upserts) {
+    const validPendingUpsertIds = pendingOps.upserts.filter((upId) => localById.has(upId));
+    const remoteExistingMap = new Map<string, StaffAttendanceRecord>();
+
+    if (validPendingUpsertIds.length > 0) {
+      try {
+        const { data: remoteCheckRows, error: remoteCheckErr } = await client
+          .from(tableName)
+          .select('*')
+          .in('id', validPendingUpsertIds);
+        if (!remoteCheckErr && Array.isArray(remoteCheckRows)) {
+          for (const raw of remoteCheckRows) {
+            const mapped = supabaseRowToAttendance(raw);
+            if (mapped.id) remoteExistingMap.set(mapped.id, mapped);
+          }
+        }
+      } catch {
+        // Non-fatal; proceed normally
+      }
+    }
+
+    for (const upId of validPendingUpsertIds) {
       const rec = localById.get(upId);
       if (!rec) continue;
+
+      const remoteRec = remoteExistingMap.get(upId);
+      if (remoteRec) {
+        const localTs = Date.parse(rec.updatedAt || rec.createdAt || '') || 0;
+        const remoteTs = Date.parse(remoteRec.updatedAt || remoteRec.createdAt || '') || 0;
+        const remoteAlreadyDecidedWhileLocalPending =
+          rec.approvalStatus === 'Menunggu Persetujuan' &&
+          isExplicitApjApprovalDecision(remoteRec);
+
+        if (remoteAlreadyDecidedWhileLocalPending || remoteTs > localTs) {
+          localById.set(upId, remoteRec);
+          upsertCachedTableItem<StaffAttendanceRecord>(tableName, upId, remoteRec);
+          continue;
+        }
+      }
+
       const res = await syncAttendanceRecordToSupabase(rec);
       if (res.needsTableSetup) {
         hitTableSetup = true;
@@ -792,6 +846,44 @@ export const syncAllAttendanceWithSupabase = async (options?: {
           deltaState.cursorColumn
         );
 
+        // Reconcile any local 'Menunggu Persetujuan' records missed by delta cursor (0 egress when none pending)
+        try {
+          const deltaSeenIds = new Set(deltaMapped.map((r) => r.id));
+          const stalePendingIds = merged
+            .filter(
+              (r) =>
+                r.approvalStatus === 'Menunggu Persetujuan' &&
+                !deltaSeenIds.has(r.id) &&
+                !pendingUpsertSet.has(r.id) &&
+                !pendingDeleteSet.has(r.id)
+            )
+            .map((r) => r.id)
+            .slice(0, 100);
+
+          if (stalePendingIds.length > 0) {
+            const { data: reconciledRows, error: reconcileErr } = await client
+              .from(tableName)
+              .select('*')
+              .in('id', stalePendingIds);
+            if (!reconcileErr && Array.isArray(reconciledRows) && reconciledRows.length > 0) {
+              const reconciledMapped = reconciledRows
+                .map((r) => supabaseRowToAttendance(r))
+                .filter((r) => Boolean(r.id));
+              if (reconciledMapped.length > 0) {
+                merged = mergeDeltaTableRows<StaffAttendanceRecord>(
+                  tableName,
+                  reconciledMapped,
+                  (r) => r.id,
+                  reconciledRows,
+                  deltaState.cursorColumn
+                );
+              }
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+
         // Zero-egress HEAD count reconciliation only when cloud count dropped below cached length
         try {
           const { count: remoteCount, error: countErr } = await client
@@ -845,6 +937,7 @@ export const syncAllAttendanceWithSupabase = async (options?: {
         }
         const finalList = Array.from(mergedMap.values());
         saveLocalAttendanceRecords(finalList);
+        markInitialAttendanceCloudSyncCompleted();
         if (hasLocalServerBackend() && finalList.length > 0) {
           void pushBulkAttendanceToServer(finalList).catch(() => {});
         }
@@ -915,6 +1008,7 @@ export const syncAllAttendanceWithSupabase = async (options?: {
 
     const finalList = Array.from(mergedMap.values());
     saveLocalAttendanceRecords(finalList);
+    markInitialAttendanceCloudSyncCompleted();
     if (hasLocalServerBackend() && finalList.length > 0) {
       void pushBulkAttendanceToServer(finalList).catch(() => {});
     }
@@ -1047,10 +1141,12 @@ export const applyCheckOutOnRecord = (params: {
 
   const nowIso = new Date().toISOString();
   const becameSundayOvertime = metrics.isSunday && metrics.status === 'Lembur' && metrics.overtimeMinutes > 0;
-  const approvalStatus: AttendanceApprovalStatus =
-    becameSundayOvertime && !params.isOwnerAdmin
-      ? 'Menunggu Persetujuan'
-      : params.record.approvalStatus || 'Disetujui';
+  const preserveExistingDecision = isExplicitApjApprovalDecision(params.record);
+  const approvalStatus: AttendanceApprovalStatus = preserveExistingDecision
+    ? params.record.approvalStatus
+    : becameSundayOvertime && !params.isOwnerAdmin
+    ? 'Menunggu Persetujuan'
+    : params.record.approvalStatus || 'Disetujui';
 
   return {
     ...params.record,
@@ -1063,10 +1159,13 @@ export const applyCheckOutOnRecord = (params: {
     overtimeSource: metrics.overtimeSource,
     approvalStatus,
     approvedBy:
-      approvalStatus === 'Disetujui'
+      approvalStatus === 'Disetujui' || approvalStatus === 'Ditolak'
         ? params.record.approvedBy || params.approverName || 'APJ / Owner'
         : undefined,
-    approvedAt: approvalStatus === 'Disetujui' ? params.record.approvedAt || nowIso : undefined,
+    approvedAt:
+      approvalStatus === 'Disetujui' || approvalStatus === 'Ditolak'
+        ? params.record.approvedAt || nowIso
+        : undefined,
     updatedAt: nowIso
   };
 };
@@ -1186,11 +1285,31 @@ export const resolveAttendanceScheduledTimes = (
   };
 };
 
+export const AUTO_CHECKOUT_GRACE_MINUTES = 60;
+
+const formatMinutesAsHHMM = (totalMinutes: number): string => {
+  const normalized = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(normalized / 60)).padStart(2, '0');
+  const mm = String(normalized % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+};
+
+const computeIsoDayDiff = (fromIso: string, toIso: string): number | null => {
+  const m1 = String(fromIso || '').slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const m2 = String(toIso || '').slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m1 || !m2) return null;
+  const utc1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const utc2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+  if (!Number.isFinite(utc1) || !Number.isFinite(utc2)) return null;
+  return Math.round((utc2 - utc1) / 86400000);
+};
+
 export interface CheckOutAvailabilityResult {
   canCheckOut: boolean;
   isLockedBeforeShiftEnd: boolean;
   hasShiftEnd: boolean;
   scheduledEndTime?: string;
+  autoCheckOutDeadlineHHMM?: string;
   currentWibHHMM: string;
   reason: string;
 }
@@ -1200,6 +1319,8 @@ export interface CheckOutAvailabilityResult {
  * Aturan:
  * - Jika pegawai memiliki jam akhir shift (misal 08.00–14.00), selama waktu masih < 14:00 WIB
  *   tombol Check-Out NON-AKTIF (`canCheckOut = false`) dan baru aktif mulai tepat pukul 14:00 WIB.
+ * - Setelah jam akhir shift berakhir, batas Check-Out mandiri diperpanjang maksimal 1 jam
+ *   (misal 14:00 -> maks 15:00 WIB) sebelum sistem melakukan Auto Check-Out.
  * - Sesi dari tanggal sebelumnya atau sesi tanpa jam akhir shift terjadwal tetap diizinkan.
  */
 export const evaluateCheckOutAvailability = (params: {
@@ -1242,6 +1363,8 @@ export const evaluateCheckOutAvailability = (params: {
     };
   }
 
+  const autoCheckOutDeadlineHHMM = formatMinutesAsHHMM(endMins + AUTO_CHECKOUT_GRACE_MINUTES);
+
   // Jika tanggal catatan sudah lewat (< hari ini WIB), check-out diperbolehkan
   if (rec.date < wibNow.isoDate) {
     return {
@@ -1249,6 +1372,7 @@ export const evaluateCheckOutAvailability = (params: {
       isLockedBeforeShiftEnd: false,
       hasShiftEnd: true,
       scheduledEndTime: endTime,
+      autoCheckOutDeadlineHHMM,
       currentWibHHMM: wibNow.hhmm,
       reason: ''
     };
@@ -1261,8 +1385,9 @@ export const evaluateCheckOutAvailability = (params: {
       isLockedBeforeShiftEnd: true,
       hasShiftEnd: true,
       scheduledEndTime: endTime,
+      autoCheckOutDeadlineHHMM,
       currentWibHHMM: wibNow.hhmm,
-      reason: `Check-Out dinonaktifkan selama jam jadwal shift. Tombol Check-Out aktif pukul ${endTime} WIB.`
+      reason: `Check-Out dinonaktifkan selama jam jadwal shift. Tombol Check-Out aktif pukul ${endTime} WIB (toleransi maks. 1 jam hingga ${autoCheckOutDeadlineHHMM} WIB).`
     };
   }
 
@@ -1276,8 +1401,9 @@ export const evaluateCheckOutAvailability = (params: {
       isLockedBeforeShiftEnd: true,
       hasShiftEnd: true,
       scheduledEndTime: endTime,
+      autoCheckOutDeadlineHHMM,
       currentWibHHMM: wibNow.hhmm,
-      reason: `Selama jam shift berlangsung, Check-Out dinonaktifkan dan baru aktif pada pukul ${endTime} WIB.`
+      reason: `Selama jam shift berlangsung, Check-Out dinonaktifkan dan baru aktif pada pukul ${endTime} WIB (batas maks. 1 jam hingga ${autoCheckOutDeadlineHHMM} WIB).`
     };
   }
 
@@ -1288,8 +1414,9 @@ export const evaluateCheckOutAvailability = (params: {
       isLockedBeforeShiftEnd: true,
       hasShiftEnd: true,
       scheduledEndTime: endTime,
+      autoCheckOutDeadlineHHMM,
       currentWibHHMM: wibNow.hhmm,
-      reason: `Selama jam shift berlangsung, Check-Out dinonaktifkan dan baru aktif pada pukul ${endTime} WIB.`
+      reason: `Selama jam shift berlangsung, Check-Out dinonaktifkan dan baru aktif pada pukul ${endTime} WIB (batas maks. 1 jam hingga ${autoCheckOutDeadlineHHMM} WIB).`
     };
   }
 
@@ -1298,6 +1425,7 @@ export const evaluateCheckOutAvailability = (params: {
     isLockedBeforeShiftEnd: false,
     hasShiftEnd: true,
     scheduledEndTime: endTime,
+    autoCheckOutDeadlineHHMM,
     currentWibHHMM: wibNow.hhmm,
     reason: ''
   };
@@ -1324,32 +1452,30 @@ const isAttendanceRecordExpiredForAutoCheckOut = (
     return { expired: false };
   }
 
-  const startMins = parseTimeToMinutes(startTime || record.checkInTime);
-  const isCrossMidnightShift = startMins !== null && endMins <= startMins;
-
-  if (record.date < wibNow.isoDate) {
-    if (!isCrossMidnightShift) {
-      return { expired: true, scheduledStartTime: startTime, scheduledEndTime: endTime };
-    }
-    // Jika lintas tengah malam dari kemarin, pastikan hari ini sudah melewati endMins + 1 menit
-    const yesterdayCheck = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const yesterdayWibIso = getWibDateTimeSnapshot(yesterdayCheck).isoDate;
-    if (record.date < yesterdayWibIso || wibNow.totalMinutes >= endMins + 1) {
-      return { expired: true, scheduledStartTime: startTime, scheduledEndTime: endTime };
-    }
+  const dayDiff = computeIsoDayDiff(record.date, wibNow.isoDate);
+  if (dayDiff === null || dayDiff < 0) {
     return { expired: false };
   }
 
-  if (record.date === wibNow.isoDate && !isCrossMidnightShift) {
-    // Jangan auto check-out mundur jika petugas baru check-in pada/setelah jam akhir jadwal lama (misal shift pengganti/sore)
+  const startMins = parseTimeToMinutes(startTime || record.checkInTime);
+  const isCrossMidnightShift = startMins !== null && endMins <= startMins;
+
+  // Jangan auto check-out mundur pada hari yang sama jika petugas baru check-in pada/setelah jam akhir jadwal lama (misal shift pengganti/sore)
+  if (dayDiff === 0 && !isCrossMidnightShift) {
     const checkInMins = parseTimeToMinutes(record.checkInTime);
     if (checkInMins !== null && checkInMins >= endMins) {
       return { expired: false };
     }
-    // Contoh: shift 08.00–14.00 -> aktif manual di 14.00, otomatis check-out di 14.01 (endMins + 1)
-    if (wibNow.totalMinutes >= endMins + 1) {
-      return { expired: true, scheduledStartTime: startTime, scheduledEndTime: endTime };
-    }
+  }
+
+  // Batas maksimal Check-Out diperpanjang 1 jam (60 menit) dari jam akhir jadwal shift
+  // Contoh: shift 08.00–14.00 -> Check-Out mandiri dibuka 14.00–14.59 WIB, otomatis check-out tepat 15.00 WIB
+  const shiftEndAbsMins = isCrossMidnightShift ? 1440 + endMins : endMins;
+  const deadlineAbsMins = shiftEndAbsMins + AUTO_CHECKOUT_GRACE_MINUTES;
+  const elapsedAbsMins = dayDiff * 1440 + wibNow.totalMinutes;
+
+  if (elapsedAbsMins >= deadlineAbsMins) {
+    return { expired: true, scheduledStartTime: startTime, scheduledEndTime: endTime };
   }
 
   return { expired: false };
@@ -1362,7 +1488,8 @@ export interface AutoCheckOutBatchResult {
 
 /**
  * Menutup otomatis catatan kehadiran yang belum Check-Out ketika waktu WIB telah
- * melewati 1 menit setelah jam akhir shift (misal shift 08.00–14.00 -> otomatis check-out pkl 14.01 WIB
+ * melewati batas maksimal 1 jam (60 menit) setelah jam akhir shift
+ * (misal shift 08.00–14.00 -> Check-Out diperpanjang hingga 15.00 WIB, lalu otomatis check-out pkl 15.00 WIB
  * dengan jam pulang tercatat sesuai jam akhir shift 14.00 WIB).
  */
 export const autoCheckOutExpiredAttendanceRecords = (params: {
@@ -1385,7 +1512,7 @@ export const autoCheckOutExpiredAttendanceRecords = (params: {
       scheduledStartTime: rec.scheduledStartTime || check.scheduledStartTime,
       scheduledEndTime: rec.scheduledEndTime || check.scheduledEndTime
     };
-    const autoNoteTag = `[Auto Check-Out pkl ${wibNow.hhmm} WIB · Akhir shift ${check.scheduledEndTime}]`;
+    const autoNoteTag = `[Auto Check-Out pkl ${wibNow.hhmm} WIB · Akhir shift ${check.scheduledEndTime} (+1 jam)]`;
     const mergedNotes = baseRecord.notes?.includes('[Auto Check-Out')
       ? baseRecord.notes
       : baseRecord.notes?.trim()

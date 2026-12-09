@@ -3971,10 +3971,18 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                           {mobileCheckOutAvailability.isLockedBeforeShiftEnd && (
                             <p className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
                               Check-Out dikunci selama jam jadwal shift. Aktif tepat pukul{' '}
-                              <strong>{mobileCheckOutAvailability.scheduledEndTime} WIB</strong> dan otomatis
-                              check-out 1 menit setelahnya.
+                              <strong>{mobileCheckOutAvailability.scheduledEndTime} WIB</strong> dan diperpanjang maksimal 1 jam hingga{' '}
+                              <strong>{mobileCheckOutAvailability.autoCheckOutDeadlineHHMM || '--:--'} WIB</strong> (otomatis check-out jika belum check-out).
                             </p>
                           )}
+                          {mobileCheckOutAvailability.canCheckOut &&
+                            mobileCheckOutAvailability.hasShiftEnd &&
+                            mobileCheckOutAvailability.autoCheckOutDeadlineHHMM && (
+                              <p className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                                Check-Out diperpanjang maksimal 1 jam dari jadwal shift hingga pkl{' '}
+                                <strong>{mobileCheckOutAvailability.autoCheckOutDeadlineHHMM} WIB</strong>. Jika belum check-out, sistem akan otomatis check-out.
+                              </p>
+                            )}
                         </>
                       ) : (
                         <p className="text-[10px] font-semibold text-emerald-800 bg-emerald-50/70 border border-emerald-200 rounded-lg px-2.5 py-1.5 leading-snug">

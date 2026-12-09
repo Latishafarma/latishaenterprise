@@ -1960,7 +1960,7 @@
       "category": "MAKANAN & MINUMAN",
       "kelas": "",
       "kekuatan": "",
-      "stock": 1,
+      "stock": 0,
       "unit": "BOX",
       "sellPrice": 41225
     },
@@ -1969,7 +1969,7 @@
       "category": "MAKANAN & MINUMAN",
       "kelas": "",
       "kekuatan": "",
-      "stock": 1,
+      "stock": 0,
       "unit": "BOX",
       "sellPrice": 41225
     },
@@ -9547,7 +9547,7 @@
       "category": "OBAT OTC",
       "kelas": "Saluran Pencernaan / Antidiare",
       "kekuatan": "Attapulgite, Pectin",
-      "stock": 0,
+      "stock": 200,
       "unit": "TAB",
       "sellPrice": 400
     },
@@ -11158,9 +11158,9 @@
       "category": "Alat Kesehatan",
       "kelas": "Alat Kesehatan & Pengemas Obat",
       "kekuatan": "",
-      "stock": -1,
+      "stock": 27,
       "unit": "PAK",
-      "sellPrice": 12099
+      "sellPrice": 12000
     },
     {
       "name": "BETASON N CREAM 5 GR",
@@ -14850,5 +14850,5 @@
   "queueSummary": {
     "waitingCount": 0
   },
-  "updatedAt": 1796797929354
+  "updatedAt": 1796800457379
 }

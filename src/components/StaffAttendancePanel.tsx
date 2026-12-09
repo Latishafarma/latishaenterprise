@@ -201,7 +201,10 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     async (forceRefresh = false, showFeedback = false) => {
       setIsSyncing(true);
       try {
-        const res = await syncAllAttendanceWithSupabase({ forceRefresh });
+        const res = await syncAllAttendanceWithSupabase({
+          forceRefresh,
+          forceFull: forceRefresh
+        });
         setRecords(res.records);
         setNeedsTableSetup(Boolean(res.needsTableSetup));
         if (showFeedback) {
@@ -527,8 +530,22 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
       (formLiveMetrics.status === 'Cuti' || formLiveMetrics.status === 'Lembur') &&
       !isOwnerAdmin;
 
+    const coreFieldsUnchanged = Boolean(
+      existing &&
+        existing.staffId === stf.id &&
+        existing.date === formDate &&
+        existing.status === formLiveMetrics.status &&
+        (existing.checkInTime || '') ===
+          (formLiveMetrics.status === 'Cuti' ? '' : formCheckIn || '') &&
+        (existing.checkOutTime || '') ===
+          (formLiveMetrics.status === 'Cuti' ? '' : formCheckOut || '') &&
+        (existing.overtimeType || '') === (formLiveMetrics.overtimeType || '') &&
+        (existing.leaveReason || '') ===
+          (formLiveMetrics.status === 'Cuti' ? formLeaveReason : '')
+    );
+
     const approvalStatus = existing
-      ? isOwnerAdmin
+      ? isOwnerAdmin || (coreFieldsUnchanged && existing.approvalStatus !== 'Menunggu Persetujuan')
         ? existing.approvalStatus
         : requiresApproval
         ? 'Menunggu Persetujuan'
@@ -1104,9 +1121,17 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                     </div>
                     {!quickTodayRecord.checkOutTime && quickCheckOutAvailability.isLockedBeforeShiftEnd && (
                       <span className="text-[10px] font-semibold text-amber-700">
-                        Check-Out nonaktif hingga pkl {quickCheckOutAvailability.scheduledEndTime} WIB (otomatis 1 menit setelahnya)
+                        Check-Out nonaktif hingga pkl {quickCheckOutAvailability.scheduledEndTime} WIB (diperpanjang maks. 1 jam hingga {quickCheckOutAvailability.autoCheckOutDeadlineHHMM || '--:--'} WIB sebelum auto check-out)
                       </span>
                     )}
+                    {!quickTodayRecord.checkOutTime &&
+                      quickCheckOutAvailability.canCheckOut &&
+                      quickCheckOutAvailability.hasShiftEnd &&
+                      quickCheckOutAvailability.autoCheckOutDeadlineHHMM && (
+                        <span className="text-[10px] font-semibold text-indigo-700">
+                          Batas Check-Out diperpanjang maks. 1 jam hingga pkl {quickCheckOutAvailability.autoCheckOutDeadlineHHMM} WIB (otomatis check-out jika lewat)
+                        </span>
+                      )}
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
