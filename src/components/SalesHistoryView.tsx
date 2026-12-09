@@ -734,18 +734,28 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   useEffect(() => {
     if (invoicePaymentOptions.length === 0) {
       if (invoiceForm.paymentMethod) {
-        setInvoiceForm((prev) => ({ ...prev, paymentMethod: '' }));
+        setInvoiceForm((prev) => (prev.paymentMethod ? { ...prev, paymentMethod: '' } : prev));
       }
       return;
     }
     const exists = invoicePaymentOptions.some((o) => o.value === invoiceForm.paymentMethod);
-    if (!exists) {
-      setInvoiceForm((prev) => ({
-        ...prev,
-        paymentMethod: preferredInvoicePaymentValue,
-        term: preferredInvoiceTerm.termLabel,
-        dueDate: calculateDueDateFromTerm(prev.date, preferredInvoiceTerm.termLabel)
-      }));
+    if (!exists && preferredInvoicePaymentValue) {
+      setInvoiceForm((prev) => {
+        const nextDueDate = calculateDueDateFromTerm(prev.date, preferredInvoiceTerm.termLabel);
+        if (
+          prev.paymentMethod === preferredInvoicePaymentValue &&
+          prev.term === preferredInvoiceTerm.termLabel &&
+          prev.dueDate === nextDueDate
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          paymentMethod: preferredInvoicePaymentValue,
+          term: preferredInvoiceTerm.termLabel,
+          dueDate: nextDueDate
+        };
+      });
     }
   }, [invoicePaymentOptions, invoiceForm.paymentMethod, preferredInvoicePaymentValue, preferredInvoiceTerm]);
 

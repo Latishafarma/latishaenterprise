@@ -103,6 +103,8 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
       }),
     [pharmacyProfile]
   );
+  const salesOrderPaymentOptionsRef = useRef(salesOrderPaymentOptions);
+  salesOrderPaymentOptionsRef.current = salesOrderPaymentOptions;
 
   // Order metadata
   const [status, setStatus] = useState<MitraOrderStatus>('Dikonfirmasi');
@@ -179,12 +181,13 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
       setPicName(editingOrder.picName || '');
       setStatus(editingOrder.status || 'Dikonfirmasi');
       const rawOrderPm = (editingOrder.paymentMethod || '').trim().toLowerCase();
+      const currentPaymentOptions = salesOrderPaymentOptionsRef.current;
       const matchedOpt =
-        salesOrderPaymentOptions.find(
+        currentPaymentOptions.find(
           (o) =>
             o.value.toLowerCase() === rawOrderPm ||
             o.method.name.toLowerCase() === rawOrderPm
-        ) || salesOrderPaymentOptions[0];
+        ) || currentPaymentOptions[0];
       setPaymentMethod(matchedOpt?.value || '');
       setPaymentStatus(editingOrder.paymentStatus || 'Menunggu Pembayaran');
       const existingDiscAmount = Number(editingOrder.discountAmount) || 0;
@@ -230,7 +233,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
       setCustomerAddress('');
       setPicName('');
       setStatus('Dikonfirmasi');
-      setPaymentMethod(salesOrderPaymentOptions[0]?.value || '');
+      setPaymentMethod(salesOrderPaymentOptionsRef.current[0]?.value || '');
       setPaymentStatus('Menunggu Pembayaran');
       setDiscountType('RP');
       setDiscountAmount(0);
@@ -240,7 +243,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
       setItems([]);
       setPickedUnitMode('BESAR');
     }
-  }, [isOpen, editingOrder, todayStr, salesOrderPaymentOptions]);
+  }, [isOpen, editingOrder, todayStr]);
 
   useEffect(() => {
     if (salesOrderPaymentOptions.length === 0) {

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { safeBackendFetch } from './serverBridgeHelper';
 import {
   getSavedRolePermissions,
@@ -725,7 +725,7 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
 let facilityProfilesHydratedOnce = false;
 
 export const useFacilityProfiles = () => {
-  const [, setVersion] = useState(0);
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
     const handleProfileChange = () => setVersion((v) => v + 1);
@@ -800,9 +800,12 @@ export const useFacilityProfiles = () => {
     };
   }, []);
 
-  return {
-    pharmacyProfile: getSavedPharmacyProfile(),
-    apjProfile: getSavedAPJProfile(),
-    dpjProfile: getSavedDPJProfile()
-  };
+  return useMemo(
+    () => ({
+      pharmacyProfile: getSavedPharmacyProfile(),
+      apjProfile: getSavedAPJProfile(),
+      dpjProfile: getSavedDPJProfile()
+    }),
+    [version]
+  );
 };
