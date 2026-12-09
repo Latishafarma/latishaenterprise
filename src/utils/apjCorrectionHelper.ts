@@ -183,8 +183,9 @@ const normalizeCartItemSnapshots = (
     const qty = Math.max(1, Number(item.qty) || 1);
     const price = Math.max(0, Math.round(Number(item.price) || 0));
     const tuslah = Math.max(0, Math.round(Number(item.tuslah) || 0));
+    const embalase = Math.max(0, Math.round(Number(item.embalase) || 0));
     const discount = Math.max(0, Math.round(Number(item.discount) || 0));
-    const subtotal = Math.max(0, price * qty + tuslah - discount);
+    const subtotal = Math.max(0, price * qty + tuslah + embalase - discount);
     const isCons = isConsignmentMedicine(med);
     const consCostUnit = isCons
       ? Math.round((Number(med.consignmentCostPerUnit) || Number(med.hpp) || 0) * unitFactor)
@@ -198,6 +199,7 @@ const normalizeCartItemSnapshots = (
       qty,
       price,
       tuslah,
+      embalase,
       discount,
       subtotal,
       hpp: unitHpp || item.hpp || 0,
@@ -760,10 +762,11 @@ export const buildCorrectedSalesItemsFromRmePrescription = (params: {
       if (!it.isEresepSummary) return it;
       const disc = Math.max(0, Number(it.discount) || 0);
       const tuslah = Math.max(0, Number(it.tuslah) || 0);
+      const embalase = Math.max(0, Number(it.embalase) || 0);
       return {
         ...it,
         price: nextTotalRxPrice,
-        subtotal: Math.max(0, nextTotalRxPrice + tuslah - disc),
+        subtotal: Math.max(0, nextTotalRxPrice + tuslah + embalase - disc),
         hpp: nextTotalRxHpp,
         prescriptionConsumedProducts: nextConsumed
       };
@@ -809,6 +812,7 @@ export const buildCorrectedSalesItemsFromRmePrescription = (params: {
           };
       const price = existing && existing.unit === unit ? existing.price : pricing.unitPrice;
       const tuslah = existing ? Number(existing.tuslah) || 0 : 0;
+      const embalase = existing ? Number(existing.embalase) || 0 : 0;
       const discount = existing ? Number(existing.discount) || 0 : 0;
 
       return {
@@ -821,9 +825,10 @@ export const buildCorrectedSalesItemsFromRmePrescription = (params: {
         qty,
         unit,
         tuslah,
+        embalase,
         price,
         discount,
-        subtotal: Math.max(0, price * qty + tuslah - discount),
+        subtotal: Math.max(0, price * qty + tuslah + embalase - discount),
         hpp: pricing.unitHpp
       };
     });

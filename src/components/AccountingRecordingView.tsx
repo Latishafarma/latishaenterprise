@@ -289,6 +289,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
         countBiayaFasilitas: 0,
         totalServiceCharge: 0,
         countServiceCharge: 0,
+        totalTuslah: 0,
+        totalEmbalase: 0,
+        totalTuslahEmbalase: 0,
+        countTuslahEmbalase: 0,
         totalAutoNonModal: 0
       };
     }
@@ -460,15 +464,23 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
             ? 'Otomatis · Bagi Hasil Jasa'
             : r.sourceType === 'BIAYA_FASILITAS'
             ? 'Otomatis · Biaya Fasilitas'
+            : r.sourceType === 'TUSLAH_EMBALASE'
+            ? 'Otomatis · Tuslah & Embalase'
             : 'Otomatis · Service Charge';
         const tone =
           r.sourceType === 'BAGI_HASIL_FASILITAS'
             ? 'bg-emerald-100 text-emerald-800'
             : r.sourceType === 'BIAYA_FASILITAS'
             ? 'bg-sky-100 text-sky-800'
+            : r.sourceType === 'TUSLAH_EMBALASE'
+            ? 'bg-teal-100 text-teal-800'
             : 'bg-indigo-100 text-indigo-800';
         const detailNote =
-          r.grossServiceAmount !== undefined && r.staffFeeAmount !== undefined && r.staffFeeAmount > 0
+          r.sourceType === 'TUSLAH_EMBALASE'
+            ? `Tuslah ${formatRp(r.tuslahAmount || 0)} · Embalase ${formatRp(r.embalaseAmount || 0)} · Jalur ${r.channel}`
+            : r.grossServiceAmount !== undefined &&
+              r.staffFeeAmount !== undefined &&
+              r.staffFeeAmount > 0
             ? `Tarif ${formatRp(r.grossServiceAmount)} − Fee Petugas ${formatRp(r.staffFeeAmount)} · ${r.channel}`
             : `Jalur ${r.channel}`;
         list.push({
@@ -1924,13 +1936,13 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                 Rekap Otomatis POS &amp; Input Manual Pendapatan Non Modal
               </p>
               <p className="text-[11px] text-emerald-900/80">
-                <strong>Bagi Hasil Fasilitas Jasa</strong>, <strong>Biaya Fasilitas Jasa</strong>, dan <strong>Service Charge</strong> direkap otomatis dari transaksi POS aktif (sudah termasuk dalam Pendapatan Operasional sehingga tidak dihitung ganda). Pendapatan lain di luar POS dapat diinput manual dan otomatis terintegrasi ke Laporan Laba Rugi.
+                <strong>Bagi Hasil Fasilitas Jasa</strong>, <strong>Biaya Fasilitas Jasa</strong>, <strong>Tuslah &amp; Embalase Resep</strong>, dan <strong>Service Charge</strong> direkap otomatis dari transaksi POS aktif (sudah termasuk dalam Pendapatan Operasional sehingga tidak dihitung ganda). Pendapatan lain di luar POS dapat diinput manual dan otomatis terintegrasi ke Laporan Laba Rugi.
               </p>
             </div>
           </div>
 
-          {/* 5 KPI Summary Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          {/* 6 KPI Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
             <div className="bg-white p-3.5 rounded-2xl border border-emerald-200 shadow-xs">
               <span className="text-[10px] font-bold uppercase text-emerald-700 block">
                 Bagi Hasil Fasilitas Jasa
@@ -1951,6 +1963,17 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
               </div>
               <span className="text-[10px] text-slate-500 mt-0.5 block">
                 Otomatis · {autoNonModalSummary.countBiayaFasilitas} layanan
+              </span>
+            </div>
+            <div className="bg-white p-3.5 rounded-2xl border border-teal-200 shadow-xs">
+              <span className="text-[10px] font-bold uppercase text-teal-700 block">
+                Tuslah &amp; Embalase Resep
+              </span>
+              <div className="font-mono font-black text-base text-teal-800 mt-1">
+                {formatRp(autoNonModalSummary.totalTuslahEmbalase)}
+              </div>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">
+                Tuslah {formatRp(autoNonModalSummary.totalTuslah)} · Embalase {formatRp(autoNonModalSummary.totalEmbalase)}
               </span>
             </div>
             <div className="bg-white p-3.5 rounded-2xl border border-indigo-200 shadow-xs">

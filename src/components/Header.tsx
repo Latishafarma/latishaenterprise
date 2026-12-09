@@ -14,7 +14,6 @@ import {
   Menu,
   X,
   Bell,
-  Sparkles,
   Handshake,
   UserCheck,
   Radio
@@ -51,9 +50,6 @@ interface HeaderProps {
   onToggleSidebar?: () => void;
   isDesktopSidebarCollapsed?: boolean;
   onToggleDesktopSidebar?: () => void;
-  appVersion?: string;
-  hasPendingAppUpdate?: boolean;
-  onOpenAppUpdateModal?: () => void;
   activeCashierShift?: CashierShiftSession | null;
   onNavigateToCashier?: () => void;
   onlineStaffCount?: number;
@@ -92,9 +88,6 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   onToggleSidebar,
   isDesktopSidebarCollapsed = false,
   onToggleDesktopSidebar,
-  appVersion = 'v4.9.1',
-  hasPendingAppUpdate = false,
-  onOpenAppUpdateModal,
   activeCashierShift = null,
   onNavigateToCashier,
   onlineStaffCount = 0,
@@ -362,37 +355,6 @@ export const Header: React.FC<HeaderProps> = React.memo(({
                 className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white"
                 title="Pesan peringatan sedang tayang di sidebar non-APJ"
               />
-            )}
-          </button>
-        )}
-        {onOpenAppUpdateModal && (
-          <button
-            type="button"
-            onClick={onOpenAppUpdateModal}
-            aria-label={`Update Aplikasi & Info Pembaharuan (${appVersion})`}
-            title={
-              hasPendingAppUpdate
-                ? `Tersedia Update Aplikasi Baru (${appVersion})! Klik untuk melihat fitur terbaru & memperbaharui data akun sebelum transaksi.`
-                : `Update Aplikasi & Catatan Pembaharuan (${appVersion}) — Klik untuk cek update & sinkronisasi penuh.`
-            }
-            className={`relative inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all shadow-xs cursor-pointer shrink-0 ${
-              hasPendingAppUpdate
-                ? 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-400 ring-2 ring-amber-300/70'
-                : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
-            }`}
-          >
-            <Sparkles
-              className={`w-4 h-4 shrink-0 ${
-                hasPendingAppUpdate ? 'text-amber-700 animate-pulse' : 'text-sky-600'
-              }`}
-            />
-            <span className="hidden md:inline">
-              {hasPendingAppUpdate ? `Update ${appVersion}` : `Update Aplikasi`}
-            </span>
-            {hasPendingAppUpdate && (
-              <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none uppercase">
-                Baru
-              </span>
             )}
           </button>
         )}

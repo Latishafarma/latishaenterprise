@@ -302,7 +302,7 @@ export const SalesPerItemTab: React.FC<SalesPerItemTabProps> = ({
       const rawItemsSubtotalSum = items.reduce((sum, it) => {
         const sub = Number(it.subtotal);
         if (Number.isFinite(sub) && sub >= 0) return sum + sub;
-        return sum + Math.max(0, (Number(it.price) || 0) * (Number(it.qty) || 0) + (Number(it.tuslah) || 0) - (Number(it.discount) || 0));
+        return sum + Math.max(0, (Number(it.price) || 0) * (Number(it.qty) || 0) + (Number(it.tuslah) || 0) + (Number(it.embalase) || 0) - (Number(it.discount) || 0));
       }, 0);
 
       // Proportional allocation if transaction has a global header discount (e.g. POS overallDiscount or Faktur total discount)
@@ -320,7 +320,7 @@ export const SalesPerItemTab: React.FC<SalesPerItemTabProps> = ({
         const rawName = String(it.name || 'Item Tanpa Nama').trim();
         const rawItemSub = Number.isFinite(Number(it.subtotal))
           ? Math.max(0, Number(it.subtotal))
-          : Math.max(0, (Number(it.price) || 0) * qty + (Number(it.tuslah) || 0) - (Number(it.discount) || 0));
+          : Math.max(0, (Number(it.price) || 0) * qty + (Number(it.tuslah) || 0) + (Number(it.embalase) || 0) - (Number(it.discount) || 0));
 
         const allocatedDisc =
           effectiveGlobalDiscount > 0 && rawItemsSubtotalSum > 0

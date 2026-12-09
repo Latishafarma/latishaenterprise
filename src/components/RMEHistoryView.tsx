@@ -2310,6 +2310,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
                 <RmeRxSummarySection
                   items={editPrescription}
+                  feeConfig={feeConfig}
                   onOpenRxModal={() => {
                     setOpenRacikanInEditRxModal(false);
                     setIsEditRxModalOpen(true);
@@ -2337,6 +2338,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                 patientName={editPatientName}
                 rmId={editRmId}
                 doctorName={editDoctorName}
+                feeConfig={feeConfig}
                 openRacikanOnMount={openRacikanInEditRxModal}
               />
 

@@ -13,7 +13,7 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { Medicine, PrescriptionItem } from '../types';
+import { FeeConfig, Medicine, PrescriptionItem } from '../types';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { RacikanBuilderModal } from './RacikanBuilderModal';
 import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
@@ -23,6 +23,11 @@ import {
   normalizePrescriptionItemForRx
 } from '../utils/medicationLabelHelper';
 import { getMedicineUnitOptions, resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
+import {
+  getDefaultFeesForRxType,
+  resolvePrescriptionItemFees,
+  summarizePrescriptionTotals
+} from '../utils/rxFeeHelper';
 
 export const COMMON_SIGNA_SUGGESTIONS = [
   '3x1 Tablet',
@@ -62,6 +67,7 @@ interface RmeRxInputModalProps {
   openRacikanOnMount?: boolean;
   requireAtLeastOneItem?: boolean;
   priceTier?: 'Harga Jual 1' | 'Harga Jual 2' | 'Harga Jual 3';
+  feeConfig?: FeeConfig;
   modalTitle?: string;
   saveButtonLabel?: string;
 }
@@ -81,16 +87,21 @@ const resolveMedPriceByTier = (
   return factor > 1 ? Math.round(baseKecil * factor) : baseKecil;
 };
 
-const createEmptyPrescriptionRow = (): PrescriptionItem => ({
-  medicineId: '',
-  name: '',
-  qty: 0,
-  unit: 'Tablet',
-  price: 0,
-  dosage: '',
-  waktuMinum: '',
-  notes: ''
-});
+const createEmptyPrescriptionRow = (feeConfig?: FeeConfig): PrescriptionItem => {
+  const def = getDefaultFeesForRxType(false, feeConfig);
+  return {
+    medicineId: '',
+    name: '',
+    qty: 0,
+    unit: 'Tablet',
+    price: 0,
+    dosage: '',
+    waktuMinum: '',
+    notes: '',
+    tuslah: def.tuslah,
+    embalase: def.embalase
+  };
+};
 
 export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   isOpen,
@@ -105,6 +116,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   openRacikanOnMount = false,
   requireAtLeastOneItem = false,
   priceTier = 'Harga Jual 2',
+  feeConfig,
   modalTitle = 'Form Input Resep (Rx) — Terapi Obat Pasien',
   saveButtonLabel = 'Simpan Resep (Rx)'
 }) => {
@@ -123,12 +135,20 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    const normalized = (items || []).map((item) => normalizePrescriptionItemForRx(item));
+    const normalized = (items || []).map((item) => {
+      const norm = normalizePrescriptionItemForRx(item);
+      const resolvedFees = resolvePrescriptionItemFees(norm, feeConfig);
+      return {
+        ...norm,
+        tuslah: resolvedFees.tuslah,
+        embalase: resolvedFees.embalase
+      };
+    });
     if (normalized.length > 0) {
       setDraftRows(normalized);
       setActiveSearchRowIdx(null);
     } else {
-      setDraftRows([createEmptyPrescriptionRow()]);
+      setDraftRows([createEmptyPrescriptionRow(feeConfig)]);
       setActiveSearchRowIdx(0);
     }
     setHighlightedMedIdx(0);
@@ -184,7 +204,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   const handleAddRow = () => {
     setValidationError(null);
     const nextIdx = draftRows.length;
-    setDraftRows((prev) => [...prev, createEmptyPrescriptionRow()]);
+    setDraftRows((prev) => [...prev, createEmptyPrescriptionRow(feeConfig)]);
     setActiveSearchRowIdx(nextIdx);
     setHighlightedMedIdx(0);
     setTimeout(() => {
@@ -218,13 +238,19 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
     setDraftRows((prev) =>
       prev.map((row, i) => {
         if (i !== rowIdx) return row;
+        const resolvedFees = resolvePrescriptionItemFees(
+          { ...row, isRacikan: false },
+          feeConfig
+        );
         return {
           ...row,
           medicineId: med.id,
           name: med.name,
           unit: resolvedUnit,
           price: resolvedPrice,
-          qty: row.qty > 0 ? row.qty : 1
+          qty: row.qty > 0 ? row.qty : 1,
+          tuslah: row.tuslah !== undefined ? row.tuslah : resolvedFees.tuslah,
+          embalase: row.embalase !== undefined ? row.embalase : resolvedFees.embalase
         };
       })
     );
@@ -267,14 +293,11 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
     [draftRows]
   );
 
-  const estimatedTotal = useMemo(
-    () =>
-      validRows.reduce(
-        (acc, r) => acc + (Number(r.price) || 0) * Math.max(0, Number(r.qty) || 0),
-        0
-      ),
-    [validRows]
+  const feeTotalsSummary = useMemo(
+    () => summarizePrescriptionTotals(validRows, feeConfig),
+    [validRows, feeConfig]
   );
+  const estimatedTotal = feeTotalsSummary.grandTotal;
 
   const handleConfirmSave = () => {
     // Filter out completely blank rows
@@ -315,6 +338,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
           )
         : undefined;
       const finalUnit = (r.unit || matchedMed?.satuanKecil || matchedMed?.unit || 'Tablet').trim();
+      const resolvedFees = resolvePrescriptionItemFees(r, feeConfig);
 
       return {
         ...r,
@@ -329,7 +353,9 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
           ? resolveMedPriceByTier(matchedMed, priceTier, finalUnit)
           : Number(r.price) || 0,
         dosage: (r.dosage || '').trim(),
-        waktuMinum: (r.waktuMinum || '').trim()
+        waktuMinum: (r.waktuMinum || '').trim(),
+        tuslah: resolvedFees.tuslah,
+        embalase: resolvedFees.embalase
       };
     });
 
@@ -454,11 +480,14 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                     <th className="py-3 px-3 min-w-[210px] w-[22%]">
                       Signa (Aturan Pakai)
                     </th>
-                    <th className="py-3 px-3 min-w-[210px] w-[22%]">
+                    <th className="py-3 px-3 min-w-[200px] w-[20%]">
                       <div className="flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5 text-indigo-600" />
                         <span>Waktu Minum</span>
                       </div>
+                    </th>
+                    <th className="py-3 px-3 min-w-[140px] w-[14%] text-right">
+                      Tuslah &amp; Embalase
                     </th>
                     <th className="py-3 px-3 w-12 text-center">Aksi</th>
                   </tr>
@@ -466,7 +495,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                 <tbody className="divide-y divide-slate-200 text-xs">
                   {draftRows.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-slate-400">
+                      <td colSpan={7} className="py-12 text-center text-slate-400">
                         <Pill className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                         <p className="font-bold text-slate-600 text-sm">
                           Belum ada baris obat pada resep ini
@@ -883,6 +912,50 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                             </div>
                           </td>
 
+                          {/* Kolom Tuslah & Embalase */}
+                          <td className="py-3 px-3">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10px] font-bold text-slate-500 w-14">Tuslah</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={100}
+                                  value={
+                                    row.tuslah !== undefined
+                                      ? row.tuslah
+                                      : resolvePrescriptionItemFees(row, feeConfig).tuslah
+                                  }
+                                  onChange={(e) =>
+                                    handleUpdateRow(idx, {
+                                      tuslah: Math.max(0, Math.round(Number(e.target.value) || 0))
+                                    })
+                                  }
+                                  className="w-20 px-2 py-1 bg-white border border-teal-300 rounded-lg text-[11px] font-mono font-bold text-right text-teal-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                                />
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10px] font-bold text-slate-500 w-14">Embalase</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={100}
+                                  value={
+                                    row.embalase !== undefined
+                                      ? row.embalase
+                                      : resolvePrescriptionItemFees(row, feeConfig).embalase
+                                  }
+                                  onChange={(e) =>
+                                    handleUpdateRow(idx, {
+                                      embalase: Math.max(0, Math.round(Number(e.target.value) || 0))
+                                    })
+                                  }
+                                  className="w-20 px-2 py-1 bg-white border border-teal-300 rounded-lg text-[11px] font-mono font-bold text-right text-teal-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                                />
+                              </div>
+                            </div>
+                          </td>
+
                           {/* Kolom Aksi */}
                           <td className="py-3 px-3 text-center pt-4">
                             <button
@@ -924,13 +997,34 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                 </button>
               </div>
 
-              <div className="text-xs text-slate-600 flex items-center gap-3">
+              <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2.5">
                 <span>
-                  Total Item Valid: <strong className="text-slate-900">{validRows.length} Obat</strong>
+                  Total Item: <strong className="text-slate-900">{validRows.length}</strong>
                 </span>
                 <span>·</span>
                 <span>
-                  Estimasi Subtotal Obat:{' '}
+                  Obat:{' '}
+                  <strong className="font-mono text-slate-800">
+                    Rp {feeTotalsSummary.totalObatPrice.toLocaleString('id-ID')}
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Tuslah:{' '}
+                  <strong className="font-mono text-teal-700">
+                    Rp {feeTotalsSummary.totalTuslah.toLocaleString('id-ID')}
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Embalase:{' '}
+                  <strong className="font-mono text-teal-700">
+                    Rp {feeTotalsSummary.totalEmbalase.toLocaleString('id-ID')}
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Total Resep:{' '}
                   <strong className="font-mono text-indigo-700">
                     Rp {estimatedTotal.toLocaleString('id-ID')}
                   </strong>
@@ -989,6 +1083,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         }}
         medicines={medicines}
         patientAllergy={patientAllergy}
+        feeConfig={feeConfig}
         initialItem={
           editingRacikanIdx !== null ? draftRows[editingRacikanIdx] || null : null
         }
@@ -1003,6 +1098,7 @@ interface RmeRxSummarySectionProps {
   onOpenRxModal: () => void;
   onOpenRacikanModal?: () => void;
   onRemoveItem: (index: number) => void;
+  feeConfig?: FeeConfig;
   title?: string;
   subtitle?: string;
   badgeText?: string;
@@ -1013,6 +1109,7 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
   onOpenRxModal,
   onOpenRacikanModal,
   onRemoveItem,
+  feeConfig,
   title = 'Resep & Terapi Obat (E-Prescription)',
   subtitle = 'Gunakan tombol Input Rx untuk membuka form resep tampilan luas (Nama Obat, QTY, Signa, Waktu Minum)',
   badgeText
@@ -1022,14 +1119,11 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
     [items]
   );
 
-  const totalCost = useMemo(
-    () =>
-      normalizedItems.reduce(
-        (acc, item) => acc + (Number(item.price) || 0) * (Number(item.qty) || 0),
-        0
-      ),
-    [normalizedItems]
+  const rxTotalsSummary = useMemo(
+    () => summarizePrescriptionTotals(normalizedItems, feeConfig),
+    [normalizedItems, feeConfig]
   );
+  const totalCost = rxTotalsSummary.grandTotal;
 
   return (
     <div className="space-y-3">
@@ -1177,7 +1271,23 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
                       )}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono font-bold text-indigo-700">
-                      Rp {((Number(item.price) || 0) * (Number(item.qty) || 0)).toLocaleString('id-ID')}
+                      {(() => {
+                        const fees = resolvePrescriptionItemFees(item, feeConfig);
+                        const obatSub = (Number(item.price) || 0) * (Number(item.qty) || 0);
+                        return (
+                          <div>
+                            <div>Rp {(obatSub + fees.totalFee).toLocaleString('id-ID')}</div>
+                            {fees.totalFee > 0 && (
+                              <div className="text-[9px] font-semibold text-teal-700">
+                                +T {fees.tuslah.toLocaleString('id-ID')}
+                                {fees.embalase > 0
+                                  ? ` · +E ${fees.embalase.toLocaleString('id-ID')}`
+                                  : ''}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="py-2.5 px-3 text-center">
                       <div className="flex items-center justify-center gap-1">
@@ -1212,10 +1322,26 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
             >
               <Edit className="w-3.5 h-3.5" /> Buka Form Input Rx untuk tambah / ubah obat
             </button>
-            <div className="font-bold text-slate-600">
-              Estimasi Total Obat:{' '}
-              <span className="font-mono font-black text-indigo-700">
-                Rp {totalCost.toLocaleString('id-ID')}
+            <div className="font-bold text-slate-600 flex flex-wrap items-center gap-2">
+              <span>
+                Obat:{' '}
+                <strong className="font-mono text-slate-800">
+                  Rp {rxTotalsSummary.totalObatPrice.toLocaleString('id-ID')}
+                </strong>
+              </span>
+              <span>·</span>
+              <span className="text-teal-700">
+                Tuslah Rp {rxTotalsSummary.totalTuslah.toLocaleString('id-ID')}
+                {rxTotalsSummary.totalEmbalase > 0
+                  ? ` + Embalase Rp ${rxTotalsSummary.totalEmbalase.toLocaleString('id-ID')}`
+                  : ''}
+              </span>
+              <span>·</span>
+              <span>
+                Estimasi Total:{' '}
+                <span className="font-mono font-black text-indigo-700">
+                  Rp {totalCost.toLocaleString('id-ID')}
+                </span>
               </span>
             </div>
           </div>

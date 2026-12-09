@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   CompoundIngredientItem,
+  FeeConfig,
   Medicine,
   PrescriptionItem
 } from '../types';
@@ -26,6 +27,7 @@ import {
   formatDateDDMMYYYY,
   resolveMedicineEarliestExpDate
 } from '../utils/racikanBudHelper';
+import { getDefaultFeesForRxType, resolvePrescriptionItemFees } from '../utils/rxFeeHelper';
 
 type RacikanType = 'Puyer' | 'Kapsul Racikan' | 'Salep Racikan' | 'Sirup Racikan';
 type CalcTabMode = 'puyer' | 'sirup';
@@ -44,6 +46,7 @@ interface RacikanBuilderModalProps {
   medicines: Medicine[];
   patientAllergy?: string;
   initialItem?: PrescriptionItem | null;
+  feeConfig?: FeeConfig;
   onSaveRacikan: (item: PrescriptionItem) => void;
 }
 
@@ -191,6 +194,7 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
   medicines,
   patientAllergy = '',
   initialItem = null,
+  feeConfig,
   onSaveRacikan
 }) => {
   const [racikanType, setRacikanType] = useState<RacikanType>('Puyer');
@@ -200,6 +204,10 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
   const [method, setMethod] = useState<'dtd' | 'non-dtd'>('dtd');
   const [dosage, setDosage] = useState('');
   const [notes, setNotes] = useState('');
+  const [tuslah, setTuslah] = useState<number>(() => getDefaultFeesForRxType(true, feeConfig).tuslah);
+  const [embalase, setEmbalase] = useState<number>(
+    () => getDefaultFeesForRxType(true, feeConfig).embalase
+  );
   const [ingredients, setIngredients] = useState<DraftIngredientItem[]>([]);
   const [ingredientSearch, setIngredientSearch] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
@@ -313,6 +321,9 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       setMethod(initialItem.racikanMethod || 'dtd');
       setDosage(initialItem.dosage || '');
       setNotes(initialItem.notes || '');
+      const resolvedInitFees = resolvePrescriptionItemFees(initialItem, feeConfig);
+      setTuslah(resolvedInitFees.tuslah);
+      setEmbalase(resolvedInitFees.embalase);
       setIngredients(mappedIngredients);
       setManualBudDate(rType === 'Sirup Racikan' ? initialItem.budDate || '' : '');
       setBudEnabled(rType === 'Sirup Racikan' ? Boolean(initialItem.budDate) : true);
@@ -323,6 +334,7 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       setSirupBottleCountInput(rType === 'Sirup Racikan' ? String(initialQty) : '1');
       syncCalculatorMetadataForIngredient(mappedIngredients[0], true);
     } else {
+      const defFees = getDefaultFeesForRxType(true, feeConfig);
       setRacikanType('Puyer');
       setRacikanName('');
       setQty(10);
@@ -330,6 +342,8 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       setMethod('dtd');
       setDosage('');
       setNotes('');
+      setTuslah(defFees.tuslah);
+      setEmbalase(defFees.embalase);
       setIngredients([]);
       setManualBudDate('');
       setBudEnabled(true);
@@ -347,7 +361,7 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       setSirupStockBottleMl('60');
       syncCalculatorMetadataForIngredient(undefined, true);
     }
-  }, [isOpen, initialItem]);
+  }, [isOpen, initialItem, feeConfig]);
 
   // Keep calcTargetIdx in bounds when ingredients are removed
   useEffect(() => {
@@ -992,7 +1006,9 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       racikanMethod: method,
       racikanName: cleanTitle,
       racikanIngredients: cleanIngredients,
-      budDate: effectiveBudDate || undefined
+      budDate: effectiveBudDate || undefined,
+      tuslah: Math.max(0, Math.round(Number(tuslah) || 0)),
+      embalase: Math.max(0, Math.round(Number(embalase) || 0))
     };
 
     onSaveRacikan(builtItem);
@@ -2087,6 +2103,36 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
                 />
               </div>
             </div>
+
+            {/* Jasa Tuslah & Embalase Racikan (Pendapatan Non-Modal) */}
+            <div className="pt-2 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-teal-800 mb-1">
+                  Tuslah Racikan (Rp / Item)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={100}
+                  value={tuslah}
+                  onChange={(e) => setTuslah(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                  className="w-full p-2.5 border border-teal-300 rounded-xl bg-white font-mono font-black text-teal-900 focus:ring-2 focus:ring-teal-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-teal-800 mb-1">
+                  Embalase Racikan (Rp / Item)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={100}
+                  value={embalase}
+                  onChange={(e) => setEmbalase(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                  className="w-full p-2.5 border border-teal-300 rounded-xl bg-white font-mono font-black text-teal-900 focus:ring-2 focus:ring-teal-500 outline-none"
+                />
+              </div>
+            </div>
           </div>
 
           {/* 4. Beyond Use Date (BUD) Racikan */}
@@ -2194,14 +2240,23 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
 
         {/* Footer */}
         <div className="px-6 py-4 bg-slate-100 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="text-xs text-slate-700">
-            <span className="font-semibold">{ingredients.length} bahan obat</span> · Total Bahan:{' '}
-            <strong className="font-mono text-indigo-800">
-              Rp {totalIngredientCost.toLocaleString('id-ID')}
-            </strong>{' '}
-            <span className="text-[11px] text-slate-500">
-              (± Rp {unitPriceEquivalent.toLocaleString('id-ID')}/{unit || 'sediaan'})
-            </span>
+          <div className="text-xs text-slate-700 space-y-0.5">
+            <div>
+              <span className="font-semibold">{ingredients.length} bahan obat</span> · Total Bahan:{' '}
+              <strong className="font-mono text-indigo-800">
+                Rp {totalIngredientCost.toLocaleString('id-ID')}
+              </strong>{' '}
+              <span className="text-[11px] text-slate-500">
+                (± Rp {unitPriceEquivalent.toLocaleString('id-ID')}/{unit || 'sediaan'})
+              </span>
+            </div>
+            <div className="text-[11px] text-teal-800 font-semibold">
+              Tuslah: <strong className="font-mono">Rp {tuslah.toLocaleString('id-ID')}</strong> · Embalase:{' '}
+              <strong className="font-mono">Rp {embalase.toLocaleString('id-ID')}</strong> · Total + Jasa:{' '}
+              <strong className="font-mono text-teal-950">
+                Rp {(totalIngredientCost + tuslah + embalase).toLocaleString('id-ID')}
+              </strong>
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <button

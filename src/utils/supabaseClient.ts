@@ -17734,11 +17734,55 @@ export function feeConfigToSupabaseRow(
         sundayOvertime: {
           ...DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime,
           ...(config.payrollConfig.sundayOvertime || {}),
+          plannedMealAllowanceEnabled: Boolean(
+            config.payrollConfig.sundayOvertime?.plannedMealAllowanceEnabled
+          ),
+          plannedMealAllowanceAmount: Math.max(
+            0,
+            Math.round(
+              Number(
+                config.payrollConfig.sundayOvertime?.plannedMealAllowanceAmount ??
+                  DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime.plannedMealAllowanceAmount ??
+                  25000
+              ) || 0
+            )
+          ),
+          unscheduledMealAllowanceEnabled: Boolean(
+            config.payrollConfig.sundayOvertime?.unscheduledMealAllowanceEnabled
+          ),
+          unscheduledMealAllowanceAmount: Math.max(
+            0,
+            Math.round(
+              Number(
+                config.payrollConfig.sundayOvertime?.unscheduledMealAllowanceAmount ??
+                  DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime.unscheduledMealAllowanceAmount ??
+                  25000
+              ) || 0
+            )
+          ),
           sundayOnly: true
         },
         updatedAt: config.payrollConfig.updatedAt || nowIso
       }
     : DEFAULT_PAYROLL_OVERTIME_CONFIG;
+
+  const rawRxFee: Partial<NonNullable<FeeConfig['rxFeeConfig']>> =
+    config.rxFeeConfig && typeof config.rxFeeConfig === 'object' ? config.rxFeeConfig : {};
+  const defaultRxFee = DEFAULT_FEE_CONFIG.rxFeeConfig!;
+  const toSafeRxFee = (val: unknown, fallback: number): number => {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
+  };
+  const normalizedRxFeeConfig: NonNullable<FeeConfig['rxFeeConfig']> = {
+    autoApplyOnRx:
+      typeof rawRxFee.autoApplyOnRx === 'boolean'
+        ? rawRxFee.autoApplyOnRx
+        : defaultRxFee.autoApplyOnRx,
+    nonRacikTuslah: toSafeRxFee(rawRxFee.nonRacikTuslah, defaultRxFee.nonRacikTuslah),
+    nonRacikEmbalase: toSafeRxFee(rawRxFee.nonRacikEmbalase, defaultRxFee.nonRacikEmbalase),
+    racikTuslah: toSafeRxFee(rawRxFee.racikTuslah, defaultRxFee.racikTuslah),
+    racikEmbalase: toSafeRxFee(rawRxFee.racikEmbalase, defaultRxFee.racikEmbalase)
+  };
 
   const normalizedConfig: FeeConfig = {
     doctorFee: Number(config.doctorFee) || 0,
@@ -17751,7 +17795,8 @@ export function feeConfigToSupabaseRow(
     rmeStaffFeeEnabled: config.rmeStaffFeeEnabled ?? true,
     customTariffs: normalizedCustomTariffs,
     systemTariffConfigs: normalizedSystemTariffConfigs,
-    payrollConfig: normalizedPayroll
+    payrollConfig: normalizedPayroll,
+    rxFeeConfig: normalizedRxFeeConfig
   };
 
   return {
@@ -17848,6 +17893,32 @@ export function supabaseRowToFeeConfig(row: Record<string, any>): FeeConfig {
         sundayOvertime: {
           ...DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime,
           ...(rawPayroll.sundayOvertime || {}),
+          plannedMealAllowanceEnabled: Boolean(
+            rawPayroll.sundayOvertime?.plannedMealAllowanceEnabled
+          ),
+          plannedMealAllowanceAmount: Math.max(
+            0,
+            Math.round(
+              Number(
+                rawPayroll.sundayOvertime?.plannedMealAllowanceAmount ??
+                  DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime.plannedMealAllowanceAmount ??
+                  25000
+              ) || 0
+            )
+          ),
+          unscheduledMealAllowanceEnabled: Boolean(
+            rawPayroll.sundayOvertime?.unscheduledMealAllowanceEnabled
+          ),
+          unscheduledMealAllowanceAmount: Math.max(
+            0,
+            Math.round(
+              Number(
+                rawPayroll.sundayOvertime?.unscheduledMealAllowanceAmount ??
+                  DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime.unscheduledMealAllowanceAmount ??
+                  25000
+              ) || 0
+            )
+          ),
           sundayOnly: true
         }
       }
@@ -17861,6 +17932,32 @@ export function supabaseRowToFeeConfig(row: Record<string, any>): FeeConfig {
         ? Boolean(jsonPayload.rmeStaffFeeEnabled)
         : true;
 
+  const rawRxFeeCol = parseJsonMaybe<Partial<NonNullable<FeeConfig['rxFeeConfig']>>>(
+    pickDefined('rx_fee_config', 'rxfeeconfig')
+  );
+  const rawRxFee =
+    (rawRxFeeCol && Object.keys(rawRxFeeCol).length > 0 ? rawRxFeeCol : null) ||
+    (jsonPayload.rxFeeConfig && typeof jsonPayload.rxFeeConfig === 'object'
+      ? jsonPayload.rxFeeConfig
+      : null);
+  const defaultRxFee = DEFAULT_FEE_CONFIG.rxFeeConfig!;
+  const toSafeRxFee = (val: unknown, fallback: number): number => {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
+  };
+  const rxFeeConfig: NonNullable<FeeConfig['rxFeeConfig']> = rawRxFee
+    ? {
+        autoApplyOnRx:
+          typeof rawRxFee.autoApplyOnRx === 'boolean'
+            ? rawRxFee.autoApplyOnRx
+            : defaultRxFee.autoApplyOnRx,
+        nonRacikTuslah: toSafeRxFee(rawRxFee.nonRacikTuslah, defaultRxFee.nonRacikTuslah),
+        nonRacikEmbalase: toSafeRxFee(rawRxFee.nonRacikEmbalase, defaultRxFee.nonRacikEmbalase),
+        racikTuslah: toSafeRxFee(rawRxFee.racikTuslah, defaultRxFee.racikTuslah),
+        racikEmbalase: toSafeRxFee(rawRxFee.racikEmbalase, defaultRxFee.racikEmbalase)
+      }
+    : { ...defaultRxFee };
+
   return {
     doctorFee: pickNumeric(DEFAULT_FEE_CONFIG.doctorFee, jsonPayload.doctorFee, 'doctor_fee', 'doctorfee', 'jasa_dokter'),
     specialistFee: pickNumeric(DEFAULT_FEE_CONFIG.specialistFee, jsonPayload.specialistFee, 'specialist_fee', 'specialistfee', 'jasa_spesialis'),
@@ -17872,7 +17969,8 @@ export function supabaseRowToFeeConfig(row: Record<string, any>): FeeConfig {
     rmeStaffFeeEnabled,
     customTariffs,
     systemTariffConfigs,
-    payrollConfig
+    payrollConfig,
+    rxFeeConfig
   };
 }
 

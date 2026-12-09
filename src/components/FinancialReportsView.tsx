@@ -680,6 +680,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         acc.totalPatients += r.patientCount;
         acc.plannedOvertimePay += r.plannedOvertimePay;
         acc.unscheduledOvertimePay += r.unscheduledOvertimePay;
+        acc.totalOvertimeMealAllowance += r.totalOvertimeMealAllowance;
         acc.totalOvertimePay += r.totalOvertimePay;
         acc.totalOvertimeMinutes += r.totalOvertimeMinutes;
         acc.sundayOvertimeSessions += r.sundayOvertimeSessions;
@@ -695,6 +696,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         totalPatients: 0,
         plannedOvertimePay: 0,
         unscheduledOvertimePay: 0,
+        totalOvertimeMealAllowance: 0,
         totalOvertimePay: 0,
         totalOvertimeMinutes: 0,
         sundayOvertimeSessions: 0,
@@ -722,6 +724,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
       'Durasi Lembur (Menit)',
       'Lembur Terencana (Rp)',
       'Lembur di Luar Jadwal (Rp)',
+      'Uang Lauk/Pauk Lembur (Rp)',
       'Total Lembur Minggu (Rp)',
       'Total Keseluruhan Gaji + Fee + Lembur (Rp)'
     ];
@@ -744,6 +747,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         r.totalOvertimeMinutes,
         r.plannedOvertimePay,
         r.unscheduledOvertimePay,
+        r.totalOvertimeMealAllowance,
         r.totalOvertimePay,
         r.grandTotal
       ]
@@ -767,6 +771,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
       filteredPayrollTotals.totalOvertimeMinutes,
       filteredPayrollTotals.plannedOvertimePay,
       filteredPayrollTotals.unscheduledOvertimePay,
+      filteredPayrollTotals.totalOvertimeMealAllowance,
       filteredPayrollTotals.totalOvertimePay,
       filteredPayrollTotals.grandTotal
     ]
@@ -968,6 +973,10 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         countBiayaFasilitas: 0,
         totalServiceCharge: 0,
         countServiceCharge: 0,
+        totalTuslah: 0,
+        totalEmbalase: 0,
+        totalTuslahEmbalase: 0,
+        countTuslahEmbalase: 0,
         totalAutoNonModal: 0
       };
     }
@@ -1408,6 +1417,14 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 <div className="flex justify-between text-slate-700 pl-4">
                   <span>- Service Charge POS ({autoNonModalSummary.countServiceCharge} Transaksi)</span>
                   <span>Rp {autoNonModalSummary.totalServiceCharge.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>
+                    - Tuslah &amp; Embalase Resep ({autoNonModalSummary.countTuslahEmbalase} Transaksi: Tuslah Rp{' '}
+                    {autoNonModalSummary.totalTuslah.toLocaleString('id-ID')} + Embalase Rp{' '}
+                    {autoNonModalSummary.totalEmbalase.toLocaleString('id-ID')})
+                  </span>
+                  <span>Rp {autoNonModalSummary.totalTuslahEmbalase.toLocaleString('id-ID')}</span>
                 </div>
                 <div className="flex justify-between font-bold text-teal-900 pl-4 pt-1 border-t border-dashed border-teal-200/80">
                   <span>Subtotal Pendapatan Non Modal Otomatis POS (Info)</span>
@@ -2201,6 +2218,8 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 <span className="text-[10px] text-amber-900/80 font-medium mt-0.5 block">
                   {filteredPayrollTotals.sundayOvertimeSessions} Sesi ({formatMinutesDuration(filteredPayrollTotals.totalOvertimeMinutes)}) ·
                   Terencana Rp {filteredPayrollTotals.plannedOvertimePay.toLocaleString('id-ID')}
+                  {filteredPayrollTotals.totalOvertimeMealAllowance > 0 &&
+                    ` · Lauk/Pauk Rp ${filteredPayrollTotals.totalOvertimeMealAllowance.toLocaleString('id-ID')}`}
                 </span>
               </div>
 
@@ -2349,6 +2368,11 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                               {row.sundayOvertimeSessions} Sesi ({formatMinutesDuration(row.totalOvertimeMinutes)})
                               {row.plannedOvertimeSessions > 0 && ` · Terencana ${row.plannedOvertimeSessions}`}
                               {row.unscheduledOvertimeSessions > 0 && ` · Luar Jadwal ${row.unscheduledOvertimeSessions}`}
+                              {row.totalOvertimeMealAllowance > 0 && (
+                                <span className="block text-amber-700 font-semibold">
+                                  Termasuk Lauk/Pauk: Rp {row.totalOvertimeMealAllowance.toLocaleString('id-ID')}
+                                </span>
+                              )}
                             </div>
                           ) : (
                             <div className="text-[9px] text-slate-400">

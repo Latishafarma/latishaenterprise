@@ -786,6 +786,8 @@ export interface PrescriptionItem {
   racikanName?: string;
   racikanIngredients?: CompoundIngredientItem[];
   budDate?: string;
+  tuslah?: number;
+  embalase?: number;
 }
 
 export interface StaffFeeItem {
@@ -960,6 +962,7 @@ export interface CartItem {
   qty: number;
   unit: string;
   tuslah: number;
+  embalase?: number;
   price: number;
   discount: number;
   discountType?: 'nominal' | 'persen';
@@ -1149,6 +1152,10 @@ export interface SundayOvertimeRuleConfig {
   unscheduledHourlyRate: number; // Tarif per jam untuk Lembur di Luar Jadwal (Minggu)
   plannedSessionRate: number; // Tarif datar per sesi untuk Lembur Terencana (Minggu)
   unscheduledSessionRate: number; // Tarif datar per sesi untuk Lembur di Luar Jadwal (Minggu)
+  plannedMealAllowanceEnabled?: boolean; // Aktifkan Uang Lauk/Pauk untuk Lembur Terencana
+  plannedMealAllowanceAmount?: number; // Nominal Uang Lauk/Pauk Lembur Terencana (Rp/sesi)
+  unscheduledMealAllowanceEnabled?: boolean; // Aktifkan Uang Lauk/Pauk untuk Lembur di Luar Jadwal
+  unscheduledMealAllowanceAmount?: number; // Nominal Uang Lauk/Pauk Lembur di Luar Jadwal (Rp/sesi)
   roundingMinutes: 1 | 15 | 30 | 60;
   requireApprovalForPayout: boolean;
 }
@@ -1160,6 +1167,14 @@ export interface PayrollOvertimeConfig {
   staffSalaries: StaffSalarySetting[];
   sundayOvertime: SundayOvertimeRuleConfig;
   updatedAt?: string;
+}
+
+export interface RxTuslahEmbalaseConfig {
+  autoApplyOnRx: boolean;
+  nonRacikTuslah: number;
+  nonRacikEmbalase: number;
+  racikTuslah: number;
+  racikEmbalase: number;
 }
 
 export interface FeeConfig {
@@ -1174,6 +1189,7 @@ export interface FeeConfig {
   customTariffs?: TariffItem[];
   systemTariffConfigs?: Record<string, Partial<TariffItem>>;
   payrollConfig?: PayrollOvertimeConfig;
+  rxFeeConfig?: RxTuslahEmbalaseConfig;
 }
 
 export const DEFAULT_PAYROLL_OVERTIME_CONFIG: PayrollOvertimeConfig = {
@@ -1195,6 +1211,10 @@ export const DEFAULT_PAYROLL_OVERTIME_CONFIG: PayrollOvertimeConfig = {
     unscheduledHourlyRate: 35000,
     plannedSessionRate: 100000,
     unscheduledSessionRate: 125000,
+    plannedMealAllowanceEnabled: false,
+    plannedMealAllowanceAmount: 25000,
+    unscheduledMealAllowanceEnabled: false,
+    unscheduledMealAllowanceAmount: 25000,
     roundingMinutes: 15,
     requireApprovalForPayout: true
   }
@@ -1211,7 +1231,14 @@ export const DEFAULT_FEE_CONFIG: FeeConfig = {
   rmeStaffFeeEnabled: true,
   customTariffs: [],
   systemTariffConfigs: {},
-  payrollConfig: DEFAULT_PAYROLL_OVERTIME_CONFIG
+  payrollConfig: DEFAULT_PAYROLL_OVERTIME_CONFIG,
+  rxFeeConfig: {
+    autoApplyOnRx: true,
+    nonRacikTuslah: 1000,
+    nonRacikEmbalase: 0,
+    racikTuslah: 2000,
+    racikEmbalase: 3000
+  }
 };
 
 export type MitraValidationStatus = 'Pending' | 'Tervalidasi' | 'Ditolak';

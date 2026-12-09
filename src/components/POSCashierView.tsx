@@ -78,6 +78,7 @@ import {
   getRacikanIngredientBulletLines,
   isRacikanPrescriptionItem
 } from '../utils/medicationLabelHelper';
+import { resolvePrescriptionItemFees } from '../utils/rxFeeHelper';
 import { findBestCartDiscount } from '../utils/discountHelper';
 import { RupiahInput } from './RupiahInput';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
@@ -759,6 +760,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   }, []);
 
   const [tuslah, setTuslah] = useState(0);
+  const [embalase, setEmbalase] = useState(0);
   const [qty, setQty] = useState(1);
   const [unit, setUnit] = useState('Strip');
   const [choosePrice, setChoosePrice] = useState<'Harga Jual 1' | 'Harga Jual 2' | 'Harga Jual 3'>('Harga Jual 1');
@@ -1391,12 +1393,12 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   const computeCartItemDiscountRupiah = (
     unitPrice: number,
     itemQty: number,
-    itemTuslah: number,
+    itemExtraFee: number,
     discountType: 'nominal' | 'persen',
     discountValue: number
   ): { discount: number; discountValue: number } => {
     const grossBase = Math.max(0, Math.round(Number(unitPrice) || 0) * Math.max(1, Number(itemQty) || 1));
-    const maxCap = grossBase + Math.max(0, Number(itemTuslah) || 0);
+    const maxCap = grossBase + Math.max(0, Number(itemExtraFee) || 0);
     if (discountType === 'persen') {
       const pct = Math.max(0, Math.min(100, Number(discountValue) || 0));
       const discRp = Math.min(maxCap, Math.round((grossBase * pct) / 100));
@@ -1414,12 +1416,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     const cleanQty = Math.max(1, Number(nextQty) || 1);
     const price = Math.max(0, Number(item.price) || 0);
     const tuslahVal = Number(item.tuslah) || 0;
+    const embalaseVal = Number(item.embalase) || 0;
     const discType = item.discountType || 'nominal';
     const rawDiscVal =
       discType === 'persen' ? Number(item.discountValue ?? 0) : Number(item.discountValue ?? item.discount ?? 0);
     const { discount: resolvedDiscount, discountValue: resolvedDiscountVal } =
-      computeCartItemDiscountRupiah(price, cleanQty, tuslahVal, discType, rawDiscVal);
-    const subtotal = Math.max(0, price * cleanQty + tuslahVal - resolvedDiscount);
+      computeCartItemDiscountRupiah(price, cleanQty, tuslahVal + embalaseVal, discType, rawDiscVal);
+    const subtotal = Math.max(0, price * cleanQty + tuslahVal + embalaseVal - resolvedDiscount);
 
     const updatedAllocations = nextAllocations.map((alloc) => {
       const role = normalizeServiceFeeRole(alloc.penerima_role);
@@ -1734,13 +1737,16 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         const { discount: nextDiscount, discountValue: nextDiscVal } = computeCartItemDiscountRupiah(
           item.price,
           cleanQty,
-          item.tuslah || 0,
+          (item.tuslah || 0) + (item.embalase || 0),
           discType,
           rawDiscVal
         );
         const nextSubtotal = Math.max(
           0,
-          Number(item.price) * cleanQty + (Number(item.tuslah) || 0) - nextDiscount
+          Number(item.price) * cleanQty +
+            (Number(item.tuslah) || 0) +
+            (Number(item.embalase) || 0) -
+            nextDiscount
         );
         if (!isJasaCartItem(item)) {
           return {
@@ -1816,14 +1822,15 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         const { discount: nextDiscount, discountValue: cleanDiscVal } = computeCartItemDiscountRupiah(
           item.price,
           item.qty,
-          item.tuslah || 0,
+          (item.tuslah || 0) + (item.embalase || 0),
           nextType,
           nextRawValue
         );
         const nextSubtotal = Math.max(
           0,
           (Number(item.price) || 0) * Math.max(1, Number(item.qty) || 1) +
-            (Number(item.tuslah) || 0) -
+            (Number(item.tuslah) || 0) +
+            (Number(item.embalase) || 0) -
             nextDiscount
         );
 
@@ -2006,6 +2013,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         qty: it.qty,
         unit: it.unit,
         price: it.price,
+        tuslah: it.tuslah,
+        embalase: it.embalase,
         isRacikan: Boolean(it.isRacikan),
         racikanName: it.racikanName,
         racikanType: it.racikanType,
@@ -2065,9 +2074,12 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
     let totalRxPrice = 0;
     let totalRxTuslah = 0;
+    let totalRxEmbalase = 0;
     let totalRxHpp = 0;
 
     (activePrescription.items || []).forEach((it, itemIdx) => {
+      const resolvedItemFees = resolvePrescriptionItemFees(it, latestCurrentFeesRef.current);
+
       if (it.isRacikan || (it.racikanIngredients && it.racikanIngredients.length > 0)) {
         const consumedIngredients: LabConsumedProduct[] = (it.racikanIngredients || []).map(
           (ing, ingIdx) => {
@@ -2117,6 +2129,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         );
 
         totalRxPrice += totalIngredientsPrice;
+        totalRxTuslah += resolvedItemFees.tuslah;
+        totalRxEmbalase += resolvedItemFees.embalase;
         totalRxHpp += totalIngredientsHpp;
         return;
       }
@@ -2143,7 +2157,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       });
 
       totalRxPrice += p * itemQty;
-      totalRxTuslah += 1000;
+      totalRxTuslah += resolvedItemFees.tuslah;
+      totalRxEmbalase += resolvedItemFees.embalase;
       totalRxHpp += unitHpp * itemQty;
     });
 
@@ -2156,9 +2171,10 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         qty: 1,
         unit: 'Resep',
         tuslah: totalRxTuslah,
+        embalase: totalRxEmbalase,
         price: totalRxPrice,
         discount: 0,
-        subtotal: totalRxPrice + totalRxTuslah,
+        subtotal: totalRxPrice + totalRxTuslah + totalRxEmbalase,
         hpp: Math.round(totalRxHpp),
         isEresepSummary: true,
         prescriptionId: activePrescription.id,
@@ -2258,7 +2274,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             const { discount: nextDiscount, discountValue: nextDiscVal } = computeCartItemDiscountRupiah(
               item.price,
               nextQty,
-              item.tuslah || 0,
+              (item.tuslah || 0) + (item.embalase || 0),
               discType,
               rawDiscVal
             );
@@ -2268,7 +2284,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               discount: nextDiscount,
               discountType: discType,
               discountValue: nextDiscVal,
-              subtotal: Math.max(0, item.price * nextQty + item.tuslah - nextDiscount)
+              subtotal: Math.max(
+                0,
+                item.price * nextQty +
+                  (Number(item.tuslah) || 0) +
+                  (Number(item.embalase) || 0) -
+                  nextDiscount
+              )
             };
           });
         }
@@ -2278,6 +2300,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           qty: 1,
           unit: targetUnit,
           tuslah: 0,
+          embalase: 0,
           price: resolvedUnitPrice,
           discount: 0,
           subtotal: resolvedUnitPrice,
@@ -2327,8 +2350,54 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   };
 
   const computedSubtotalInput = useMemo(() => {
-    return Math.max(0, Number(price) * Number(qty) + Number(tuslah) - Number(itemDiscount));
-  }, [price, qty, tuslah, itemDiscount]);
+    return Math.max(
+      0,
+      Number(price) * Number(qty) + Number(tuslah) + Number(embalase) - Number(itemDiscount)
+    );
+  }, [price, qty, tuslah, embalase, itemDiscount]);
+
+  const handleUpdateCartItemFees = (
+    cartIdx: number,
+    patch: { tuslah?: number; embalase?: number }
+  ) => {
+    setCart((prev) =>
+      prev.map((item, idx) => {
+        if (idx !== cartIdx) return item;
+        const nextTuslah =
+          patch.tuslah !== undefined
+            ? Math.max(0, Math.round(Number(patch.tuslah) || 0))
+            : Math.max(0, Math.round(Number(item.tuslah) || 0));
+        const nextEmbalase =
+          patch.embalase !== undefined
+            ? Math.max(0, Math.round(Number(patch.embalase) || 0))
+            : Math.max(0, Math.round(Number(item.embalase) || 0));
+        const cleanQty = Math.max(1, Number(item.qty) || 1);
+        const unitPrice = Math.max(0, Number(item.price) || 0);
+        const discType = item.discountType || 'nominal';
+        const rawDiscVal =
+          discType === 'persen'
+            ? Number(item.discountValue ?? 0)
+            : Number(item.discountValue ?? item.discount ?? 0);
+        const { discount: nextDiscount, discountValue: cleanDiscVal } =
+          computeCartItemDiscountRupiah(
+            unitPrice,
+            cleanQty,
+            nextTuslah + nextEmbalase,
+            discType,
+            rawDiscVal
+          );
+        return {
+          ...item,
+          tuslah: nextTuslah,
+          embalase: nextEmbalase,
+          discount: nextDiscount,
+          discountType: discType,
+          discountValue: cleanDiscVal,
+          subtotal: Math.max(0, unitPrice * cleanQty + nextTuslah + nextEmbalase - nextDiscount)
+        };
+      })
+    );
+  };
 
   const handleAddItem = () => {
     if (!selectedMed && !pluInput.trim()) {
@@ -2362,16 +2431,22 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     }
 
     const finalPrice = price > 0 ? price : resolvePrice(med, choosePrice, fallbackUnit);
+    const cleanTuslah = Math.max(0, Math.round(Number(tuslah) || 0));
+    const cleanEmbalase = Math.max(0, Math.round(Number(embalase) || 0));
 
     const newItem: CartItem = {
       id: med.id,
       name: med.name,
       qty: requestedQty,
       unit: fallbackUnit,
-      tuslah: Number(tuslah) || 0,
+      tuslah: cleanTuslah,
+      embalase: cleanEmbalase,
       price: finalPrice,
       discount: Number(itemDiscount) || 0,
-      subtotal: Math.max(0, finalPrice * requestedQty + Number(tuslah) - Number(itemDiscount)),
+      subtotal: Math.max(
+        0,
+        finalPrice * requestedQty + cleanTuslah + cleanEmbalase - Number(itemDiscount)
+      ),
       hpp: resolveMedicineItemUnitHpp(med, fallbackUnit, 2000)
     };
 
@@ -2383,6 +2458,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setSelectedMed(null);
     setShowMedDropdown(false);
     setTuslah(0);
+    setEmbalase(0);
     setQty(1);
     setPrice(0);
     setItemDiscount(0);
@@ -3903,19 +3979,30 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           />
         </div>
 
-        {/* Tuslah */}
+        {/* Tuslah & Embalase */}
         <div className="col-span-1">
-          <label className="block font-bold text-slate-600 text-[10px] mb-0.5">Tuslah (Rp)</label>
+          <label className="block font-bold text-slate-600 text-[10px] mb-0.5">Tuslah</label>
           <input
             type="number"
+            min={0}
             value={tuslah}
-            onChange={(e) => setTuslah(parseInt(e.target.value) || 0)}
+            onChange={(e) => setTuslah(Math.max(0, parseInt(e.target.value, 10) || 0))}
+            className="w-full p-2 border rounded-xl bg-white font-mono font-bold text-center"
+          />
+        </div>
+        <div className="col-span-1">
+          <label className="block font-bold text-slate-600 text-[10px] mb-0.5">Embalase</label>
+          <input
+            type="number"
+            min={0}
+            value={embalase}
+            onChange={(e) => setEmbalase(Math.max(0, parseInt(e.target.value, 10) || 0))}
             className="w-full p-2 border rounded-xl bg-white font-mono font-bold text-center"
           />
         </div>
 
         {/* Harga @ */}
-        <div className="col-span-2">
+        <div className="col-span-1">
           <label className="block font-bold text-slate-600 text-[10px] mb-0.5">Harga @ (Rp)</label>
           <input
             type="number"
@@ -3953,7 +4040,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               <th className="p-2.5 border-r">Nama Obat / Barang</th>
               <th className="p-2.5 border-r text-center w-16">Qty</th>
               <th className="p-2.5 border-r text-center w-20">Satuan</th>
-              <th className="p-2.5 border-r text-right w-24">Tuslah</th>
+              <th className="p-2.5 border-r text-right w-36">Tuslah &amp; Embalase</th>
               <th className="p-2.5 border-r text-right w-28">Harga Satuan</th>
               <th className="p-2.5 border-r text-right w-36">Diskon (Rp / %)</th>
               <th className="p-2.5 text-right w-36">Subtotal Netto</th>
@@ -4171,7 +4258,46 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       )}
                     </td>
                     <td className="p-2.5 border-r text-center text-[11px] font-semibold">{item.unit}</td>
-                    <td className="p-2.5 border-r text-right font-mono">Rp {item.tuslah.toLocaleString('id-ID')}</td>
+                    <td className="p-2 border-r text-right font-mono">
+                      {isJasa || item.id.startsWith('LAB-FEE-') ? (
+                        <span className="text-slate-400">-</span>
+                      ) : (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-end gap-1">
+                            <span className="text-[9px] font-sans font-bold text-slate-500">T</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={100}
+                              value={Number(item.tuslah) || 0}
+                              onChange={(e) =>
+                                handleUpdateCartItemFees(idx, {
+                                  tuslah: Math.max(0, Math.round(Number(e.target.value) || 0))
+                                })
+                              }
+                              title="Edit Tuslah (Rp)"
+                              className="w-20 px-1.5 py-0.5 border border-teal-200 rounded bg-white text-right font-mono font-bold text-[11px] text-teal-900 focus:ring-1 focus:ring-teal-500 outline-none"
+                            />
+                          </div>
+                          <div className="flex items-center justify-end gap-1">
+                            <span className="text-[9px] font-sans font-bold text-slate-500">E</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={100}
+                              value={Number(item.embalase) || 0}
+                              onChange={(e) =>
+                                handleUpdateCartItemFees(idx, {
+                                  embalase: Math.max(0, Math.round(Number(e.target.value) || 0))
+                                })
+                              }
+                              title="Edit Embalase (Rp)"
+                              className="w-20 px-1.5 py-0.5 border border-teal-200 rounded bg-white text-right font-mono font-bold text-[11px] text-teal-900 focus:ring-1 focus:ring-teal-500 outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </td>
                     <td className="p-2.5 border-r text-right font-mono">
                       {isDynamicServicePrice ? (
                         <div className="min-w-[116px]">
@@ -4816,6 +4942,19 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                             <div className="text-[10px] text-slate-500">
                               {it.qty} {it.unit} x Rp {it.price.toLocaleString('id-ID')}
                             </div>
+                            {((Number(it.tuslah) || 0) > 0 || (Number(it.embalase) || 0) > 0) && (
+                              <div className="text-[9px] text-teal-700 font-semibold">
+                                {(Number(it.tuslah) || 0) > 0
+                                  ? `Tuslah Rp ${(Number(it.tuslah) || 0).toLocaleString('id-ID')}`
+                                  : ''}
+                                {(Number(it.tuslah) || 0) > 0 && (Number(it.embalase) || 0) > 0
+                                  ? ' · '
+                                  : ''}
+                                {(Number(it.embalase) || 0) > 0
+                                  ? `Embalase Rp ${(Number(it.embalase) || 0).toLocaleString('id-ID')}`
+                                  : ''}
+                              </div>
+                            )}
                           </div>
                           <div className="font-bold">Rp {it.subtotal.toLocaleString('id-ID')}</div>
                         </div>
@@ -6152,6 +6291,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             }
             requireAtLeastOneItem={true}
             priceTier={editingQueueRx.isExternalRx ? 'Harga Jual 1' : 'Harga Jual 2'}
+            feeConfig={currentFees}
             modalTitle={`Edit Item Obat E-Resep #${editingQueueRx.id}`}
             saveButtonLabel="Simpan Perubahan Resep"
           />

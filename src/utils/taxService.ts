@@ -327,7 +327,7 @@ export function extractProductSalesFromTransaction(
     const lineSubtotal =
       it.subtotal !== undefined && it.subtotal !== null
         ? Math.max(0, Number(it.subtotal))
-        : Math.max(0, unitPrice * qty + (Number(it.tuslah) || 0) - (Number(it.discount) || 0));
+        : Math.max(0, unitPrice * qty + (Number(it.tuslah) || 0) + (Number(it.embalase) || 0) - (Number(it.discount) || 0));
 
     if (isJasaCartItem(it)) {
       hasJasaItem = true;

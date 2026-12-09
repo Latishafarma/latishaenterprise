@@ -1232,6 +1232,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
           <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
             <RmeRxSummarySection
               items={presItems}
+              feeConfig={feeConfig}
               onOpenRxModal={() => {
                 setOpenRacikanInRxModal(false);
                 setIsRxInputModalOpen(true);
@@ -1270,6 +1271,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
             patientName={patientName}
             rmId={rmId}
             doctorName={doctorName}
+            feeConfig={feeConfig}
             openRacikanOnMount={openRacikanInRxModal}
           />
 

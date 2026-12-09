@@ -82,6 +82,16 @@ export const normalizePayrollConfig = (raw?: Partial<PayrollOvertimeConfig> | nu
     unscheduledHourlyRate: toSafeMoney(rawOt.unscheduledHourlyRate, defaults.sundayOvertime.unscheduledHourlyRate),
     plannedSessionRate: toSafeMoney(rawOt.plannedSessionRate, defaults.sundayOvertime.plannedSessionRate),
     unscheduledSessionRate: toSafeMoney(rawOt.unscheduledSessionRate, defaults.sundayOvertime.unscheduledSessionRate),
+    plannedMealAllowanceEnabled: Boolean(rawOt.plannedMealAllowanceEnabled),
+    plannedMealAllowanceAmount: toSafeMoney(
+      rawOt.plannedMealAllowanceAmount,
+      defaults.sundayOvertime.plannedMealAllowanceAmount ?? 25000
+    ),
+    unscheduledMealAllowanceEnabled: Boolean(rawOt.unscheduledMealAllowanceEnabled),
+    unscheduledMealAllowanceAmount: toSafeMoney(
+      rawOt.unscheduledMealAllowanceAmount,
+      defaults.sundayOvertime.unscheduledMealAllowanceAmount ?? 25000
+    ),
     roundingMinutes,
     requireApprovalForPayout:
       rawOt.requireApprovalForPayout !== undefined
@@ -190,6 +200,8 @@ export interface SundayOvertimePayResult {
   eligible: boolean;
   reason?: string;
   billedMinutes: number;
+  baseAmount: number;
+  mealAllowance: number;
   amount: number;
   category: 'Lembur Terencana' | 'Lembur di Luar Jadwal' | null;
   rateLabel: string;
@@ -207,6 +219,8 @@ export const calculateSundayOvertimePay = (
       eligible: false,
       reason: 'Bukan lembur hari Minggu',
       billedMinutes: 0,
+      baseAmount: 0,
+      mealAllowance: 0,
       amount: 0,
       category: null,
       rateLabel: '-'
@@ -219,6 +233,8 @@ export const calculateSundayOvertimePay = (
       eligible: false,
       reason: record.approvalStatus === 'Ditolak' ? 'Ditolak APJ / Owner' : 'Menunggu persetujuan APJ / Owner',
       billedMinutes: 0,
+      baseAmount: 0,
+      mealAllowance: 0,
       amount: 0,
       category: record.overtimeType || 'Lembur di Luar Jadwal',
       rateLabel: 'Belum disetujui'
@@ -228,14 +244,31 @@ export const calculateSundayOvertimePay = (
   const category: 'Lembur Terencana' | 'Lembur di Luar Jadwal' =
     record.overtimeType === 'Lembur Terencana' ? 'Lembur Terencana' : 'Lembur di Luar Jadwal';
 
+  const mealEnabled =
+    category === 'Lembur Terencana'
+      ? Boolean(rule.plannedMealAllowanceEnabled)
+      : Boolean(rule.unscheduledMealAllowanceEnabled);
+  const mealRaw =
+    category === 'Lembur Terencana'
+      ? toSafeMoney(rule.plannedMealAllowanceAmount, 0)
+      : toSafeMoney(rule.unscheduledMealAllowanceAmount, 0);
+  const mealAllowance = mealEnabled && mealRaw > 0 ? mealRaw : 0;
+
   if (rule.calculationMode === 'per-sesi') {
     const rate = category === 'Lembur Terencana' ? rule.plannedSessionRate : rule.unscheduledSessionRate;
+    const baseAmount = Math.round(rate);
+    const totalAmount = baseAmount + mealAllowance;
     return {
       eligible: true,
       billedMinutes: Math.max(0, record.overtimeMinutes || 0),
-      amount: Math.round(rate),
+      baseAmount,
+      mealAllowance,
+      amount: totalAmount,
       category,
-      rateLabel: `Rp ${rate.toLocaleString('id-ID')}/sesi`
+      rateLabel:
+        mealAllowance > 0
+          ? `Rp ${rate.toLocaleString('id-ID')}/sesi + Lauk/Pauk Rp ${mealAllowance.toLocaleString('id-ID')}`
+          : `Rp ${rate.toLocaleString('id-ID')}/sesi`
     };
   }
 
@@ -246,6 +279,8 @@ export const calculateSundayOvertimePay = (
       eligible: false,
       reason: 'Durasi lembur 0 menit',
       billedMinutes: 0,
+      baseAmount: 0,
+      mealAllowance: 0,
       amount: 0,
       category,
       rateLabel: '0 mnt'
@@ -260,14 +295,20 @@ export const calculateSundayOvertimePay = (
       ? staffSetting.customOvertimeHourlyRate
       : defaultHourly;
 
-  const amount = Math.round((billedMinutes / 60) * appliedHourly);
+  const baseAmount = Math.round((billedMinutes / 60) * appliedHourly);
+  const totalAmount = baseAmount + mealAllowance;
 
   return {
     eligible: true,
     billedMinutes,
-    amount,
+    baseAmount,
+    mealAllowance,
+    amount: totalAmount,
     category,
-    rateLabel: `Rp ${appliedHourly.toLocaleString('id-ID')}/jam`
+    rateLabel:
+      mealAllowance > 0
+        ? `Rp ${appliedHourly.toLocaleString('id-ID')}/jam + Lauk/Pauk Rp ${mealAllowance.toLocaleString('id-ID')}`
+        : `Rp ${appliedHourly.toLocaleString('id-ID')}/jam`
   };
 };
 
@@ -286,6 +327,8 @@ export interface SundayOvertimeDetailRow {
   reason?: string;
   billedMinutes: number;
   rateLabel: string;
+  baseAmount: number;
+  mealAllowance: number;
   amount: number;
 }
 
@@ -313,6 +356,7 @@ export interface StaffPayrollFeeOvertimeRow {
   totalOvertimeMinutes: number;
   plannedOvertimePay: number;
   unscheduledOvertimePay: number;
+  totalOvertimeMealAllowance: number;
   totalOvertimePay: number;
   pendingOvertimeSessions: number;
   grandTotal: number;
@@ -340,6 +384,7 @@ export const buildStaffPayrollSummary = (params: {
     totalPatients: number;
     plannedOvertimePay: number;
     unscheduledOvertimePay: number;
+    totalOvertimeMealAllowance: number;
     totalOvertimePay: number;
     totalOvertimeMinutes: number;
     sundayOvertimeSessions: number;
@@ -459,6 +504,7 @@ export const buildStaffPayrollSummary = (params: {
       totalOvertimeMinutes: 0,
       plannedOvertimePay: 0,
       unscheduledOvertimePay: 0,
+      totalOvertimeMealAllowance: 0,
       totalOvertimePay: 0,
       pendingOvertimeSessions: 0,
       grandTotal: totalSalaryPay
@@ -510,6 +556,8 @@ export const buildStaffPayrollSummary = (params: {
           reason: calc.reason,
           billedMinutes: calc.billedMinutes,
           rateLabel: calc.rateLabel,
+          baseAmount: calc.baseAmount,
+          mealAllowance: calc.mealAllowance,
           amount: calc.amount
         });
 
@@ -520,6 +568,7 @@ export const buildStaffPayrollSummary = (params: {
         if (calc.eligible) {
           row.sundayOvertimeSessions += 1;
           row.totalOvertimeMinutes += calc.billedMinutes;
+          row.totalOvertimeMealAllowance += calc.mealAllowance;
           row.totalOvertimePay += calc.amount;
           if (category === 'Lembur Terencana') {
             row.plannedOvertimeSessions += 1;
@@ -554,6 +603,7 @@ export const buildStaffPayrollSummary = (params: {
       acc.totalPatients += r.patientCount;
       acc.plannedOvertimePay += r.plannedOvertimePay;
       acc.unscheduledOvertimePay += r.unscheduledOvertimePay;
+      acc.totalOvertimeMealAllowance += r.totalOvertimeMealAllowance;
       acc.totalOvertimePay += r.totalOvertimePay;
       acc.totalOvertimeMinutes += r.totalOvertimeMinutes;
       acc.sundayOvertimeSessions += r.sundayOvertimeSessions;
@@ -569,6 +619,7 @@ export const buildStaffPayrollSummary = (params: {
       totalPatients: 0,
       plannedOvertimePay: 0,
       unscheduledOvertimePay: 0,
+      totalOvertimeMealAllowance: 0,
       totalOvertimePay: 0,
       totalOvertimeMinutes: 0,
       sundayOvertimeSessions: 0,

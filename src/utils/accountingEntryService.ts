@@ -821,7 +821,8 @@ export const syncProcurementRequestsFromSupabase = async (
 export type AutoNonModalSourceType =
   | 'BAGI_HASIL_FASILITAS'
   | 'BIAYA_FASILITAS'
-  | 'SERVICE_CHARGE';
+  | 'SERVICE_CHARGE'
+  | 'TUSLAH_EMBALASE';
 
 export interface AutoNonModalRevenueRow {
   id: string;
@@ -834,6 +835,8 @@ export interface AutoNonModalRevenueRow {
   description: string;
   grossServiceAmount?: number;
   staffFeeAmount?: number;
+  tuslahAmount?: number;
+  embalaseAmount?: number;
   amount: number;
 }
 
@@ -845,6 +848,10 @@ export interface AutoNonModalRevenueSummary {
   countBiayaFasilitas: number;
   totalServiceCharge: number;
   countServiceCharge: number;
+  totalTuslah: number;
+  totalEmbalase: number;
+  totalTuslahEmbalase: number;
+  countTuslahEmbalase: number;
   totalAutoNonModal: number;
 }
 
@@ -860,8 +867,9 @@ const getChannelDisplayLabel = (type?: string): string => {
  * 1. Bagi Hasil Fasilitas pada Jasa (item jasa yang berbagi antara Fee Petugas & Fasilitas)
  * 2. Biaya Fasilitas pada Jasa (item jasa yang 100% masuk fasilitas tanpa potongan fee petugas)
  * 3. Service Charge pada transaksi POS
+ * 4. Tuslah & Embalase Resep / Racikan pada item non-jasa transaksi POS
  *
- * Tanpa duplikasi: setiap baris jasa hanya masuk ke salah satu kategori (Bagi Hasil ATAU Biaya Fasilitas).
+ * Tanpa duplikasi: setiap komponen dihitung terpisah dan tidak saling menumpuk.
  */
 export const computeAutoNonModalRevenues = ({
   transactions,
@@ -910,6 +918,10 @@ export const computeAutoNonModalRevenues = ({
   let countBiayaFasilitas = 0;
   let totalServiceCharge = 0;
   let countServiceCharge = 0;
+  let totalTuslah = 0;
+  let totalEmbalase = 0;
+  let totalTuslahEmbalase = 0;
+  let countTuslahEmbalase = 0;
 
   activeTrx.forEach((trx) => {
     const trxDate = normalizeTransactionDateToYMD(trx.date);
@@ -999,6 +1011,71 @@ export const computeAutoNonModalRevenues = ({
         amount: svcCharge
       });
     }
+
+    // C. Tuslah & Embalase Resep / Racikan pada item non-jasa POS
+    let trxTuslahSum = 0;
+    let trxEmbalaseSum = 0;
+    const feeItemLabels: string[] = [];
+    (trx.items || []).forEach((it) => {
+      if (isJasaCartItem(it)) return;
+      const rawT = Math.max(0, Math.round(Number(it.tuslah) || 0));
+      const rawE = Math.max(0, Math.round(Number(it.embalase) || 0));
+      const rawSum = rawT + rawE;
+      if (rawSum <= 0) return;
+
+      const lineSubtotal =
+        Number.isFinite(Number(it.subtotal)) && Number(it.subtotal) >= 0
+          ? Math.round(Number(it.subtotal))
+          : Math.max(
+              0,
+              Math.round(
+                (Number(it.price) || 0) * (Number(it.qty) || 0) +
+                  rawSum -
+                  (Number(it.discount) || 0)
+              )
+            );
+      const effectiveLineFee = Math.min(lineSubtotal, rawSum);
+      if (effectiveLineFee <= 0) return;
+
+      const effectiveT = Math.min(effectiveLineFee, rawT);
+      const effectiveE = Math.max(0, effectiveLineFee - effectiveT);
+      trxTuslahSum += effectiveT;
+      trxEmbalaseSum += effectiveE;
+      if (it.name) feeItemLabels.push(it.name);
+    });
+
+    const trxTuslahEmbalase = trxTuslahSum + trxEmbalaseSum;
+    if (trxTuslahEmbalase > 0) {
+      totalTuslah += trxTuslahSum;
+      totalEmbalase += trxEmbalaseSum;
+      totalTuslahEmbalase += trxTuslahEmbalase;
+      countTuslahEmbalase += 1;
+
+      const partLabels: string[] = [];
+      if (trxTuslahSum > 0) partLabels.push(`Tuslah Rp ${trxTuslahSum.toLocaleString('id-ID')}`);
+      if (trxEmbalaseSum > 0) {
+        partLabels.push(`Embalase Rp ${trxEmbalaseSum.toLocaleString('id-ID')}`);
+      }
+      const previewItemName =
+        feeItemLabels.length > 0
+          ? feeItemLabels.slice(0, 2).join(', ') +
+            (feeItemLabels.length > 2 ? ` (+${feeItemLabels.length - 2} item)` : '')
+          : 'Item Resep / Obat';
+
+      rows.push({
+        id: `AUTO-TE-${trx.id}`,
+        date: trxDate,
+        trxId: trx.id,
+        customerName,
+        channel,
+        sourceType: 'TUSLAH_EMBALASE',
+        categoryLabel: 'Tuslah & Embalase Resep',
+        description: `${previewItemName} (${partLabels.join(' + ')}) — ${customerName}`,
+        tuslahAmount: trxTuslahSum,
+        embalaseAmount: trxEmbalaseSum,
+        amount: trxTuslahEmbalase
+      });
+    }
   });
 
   rows.sort((a, b) => b.date.localeCompare(a.date) || b.trxId.localeCompare(a.trxId));
@@ -1011,7 +1088,12 @@ export const computeAutoNonModalRevenues = ({
     countBiayaFasilitas,
     totalServiceCharge,
     countServiceCharge,
-    totalAutoNonModal: totalBagiHasilFasilitas + totalBiayaFasilitas + totalServiceCharge
+    totalTuslah,
+    totalEmbalase,
+    totalTuslahEmbalase,
+    countTuslahEmbalase,
+    totalAutoNonModal:
+      totalBagiHasilFasilitas + totalBiayaFasilitas + totalServiceCharge + totalTuslahEmbalase
   };
 };
 

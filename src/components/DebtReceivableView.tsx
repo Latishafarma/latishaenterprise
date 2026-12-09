@@ -7796,7 +7796,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                             <th className="p-2.5 text-center">Qty</th>
                             <th className="p-2.5 text-right">Harga Satuan</th>
                             <th className="p-2.5 text-right">Diskon</th>
-                            <th className="p-2.5 text-right">Tuslah</th>
+                            <th className="p-2.5 text-right">Tuslah / Embalase</th>
                             <th className="p-2.5 text-right">Subtotal</th>
                           </tr>
                         </thead>
@@ -7829,9 +7829,18 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                                   : '-'}
                               </td>
                               <td className="p-2.5 text-right font-mono text-slate-600">
-                                {(Number(item.tuslah) || 0) > 0
-                                  ? `Rp ${Number(item.tuslah).toLocaleString('id-ID')}`
-                                  : '-'}
+                                {(Number(item.tuslah) || 0) > 0 || (Number(item.embalase) || 0) > 0 ? (
+                                  <div className="space-y-0.5">
+                                    {(Number(item.tuslah) || 0) > 0 && (
+                                      <div>T: Rp {Number(item.tuslah).toLocaleString('id-ID')}</div>
+                                    )}
+                                    {(Number(item.embalase) || 0) > 0 && (
+                                      <div className="text-violet-700">E: Rp {Number(item.embalase).toLocaleString('id-ID')}</div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  '-'
+                                )}
                               </td>
                               <td className="p-2.5 text-right font-mono font-bold text-slate-900">
                                 Rp {(Number(item.subtotal) || 0).toLocaleString('id-ID')}

@@ -8,6 +8,7 @@ import {
   ServiceFeeRole,
   ServiceFeeType,
   Staff,
+  StaffAttendanceRecord,
   StaffFeeItem,
   StaffFeeLedgerEntry,
   StaffRole,
@@ -18,6 +19,11 @@ import {
 } from '../types';
 import { demoGetItem, demoSetItem } from './demoSandbox';
 import { getDeletedIdsSet } from './deletionRegistry';
+import {
+  calculateSundayOvertimePay,
+  loadLocalPayrollConfig,
+  resolveStaffSalarySetting
+} from './payrollService';
 
 export const FEE_LEDGER_STORAGE_KEY = 'latisha_fee_ledger';
 
@@ -750,7 +756,7 @@ export const syncJasaCartItemWithAssignedStaff = (
   const price = Math.max(0, Number(item.price) || 0);
   const subtotal = Math.max(
     0,
-    price * cleanQty + (Number(item.tuslah) || 0) - (Number(item.discount) || 0)
+    price * cleanQty + (Number(item.tuslah) || 0) + (Number(item.embalase) || 0) - (Number(item.discount) || 0)
   );
 
   let changed = false;
@@ -1256,6 +1262,87 @@ export const buildFeeLedgerEntriesForTransaction = (
   return entries;
 };
 
+export const isOvertimeMealLedgerEntry = (
+  entry?: Partial<StaffFeeLedgerEntry> | null
+): boolean => {
+  if (!entry) return false;
+  const id = String(entry.id || '').trim().toUpperCase();
+  const trxType = String(entry.trx_type || '').trim().toUpperCase();
+  const serviceId = String(entry.service_id || '').trim().toUpperCase();
+  return (
+    trxType === 'LEMBUR_LAUK_PAUK' ||
+    id.startsWith('FEE-OVT-') ||
+    serviceId.startsWith('LEMBUR-LAUK-PAUK')
+  );
+};
+
+export const buildOvertimeMealLedgerEntries = (
+  attendanceRecords: StaffAttendanceRecord[] = [],
+  feeConfig?: Partial<FeeConfig> | null,
+  staffList: Staff[] = []
+): StaffFeeLedgerEntry[] => {
+  if (!Array.isArray(attendanceRecords) || attendanceRecords.length === 0) return [];
+  const payrollConfig = loadLocalPayrollConfig(feeConfig as FeeConfig | null | undefined);
+  const nowIso = new Date().toISOString();
+  const entries: StaffFeeLedgerEntry[] = [];
+
+  attendanceRecords.forEach((rec) => {
+    if (!rec || !rec.id || rec.status !== 'Lembur') return;
+    const matchedStaff = resolveStaffMatch(rec.staffId, rec.staffName, staffList);
+    const staffForSetting = matchedStaff || {
+      id: rec.staffId,
+      name: rec.staffName,
+      role: rec.staffRole
+    };
+    const staffSetting = resolveStaffSalarySetting(staffForSetting, payrollConfig);
+    const calc = calculateSundayOvertimePay(rec, payrollConfig, staffSetting);
+    if (!calc.eligible || calc.mealAllowance <= 0 || !calc.category) return;
+
+    const rawRole = matchedStaff?.role || rec.staffRole || '';
+    const normRole = normalizeServiceFeeRole(rawRole);
+    const penerimaRole: ServiceFeeRole =
+      normRole === 'non_petugas' ? normalizeServiceFeeRole(normalizeStaffRole(rawRole, 'Apoteker')) : normRole;
+    const safeRole: ServiceFeeRole =
+      penerimaRole === 'non_petugas' ? 'Kasir & Front Office' : penerimaRole;
+    const roleMeta = getServiceFeeRoleMeta(safeRole);
+    const ymd = normalizeTransactionDateToYMD(rec.date);
+    const timeLabel = `${rec.checkInTime || '--:--'}–${rec.checkOutTime || '--:--'}`;
+    const mealAmount = Math.max(0, Math.round(calc.mealAllowance));
+
+    entries.push({
+      id: `FEE-OVT-${rec.id}`,
+      transaction_id: `OVT-${ymd}-${rec.id}`,
+      transaction_date: ymd,
+      transaction_datetime: rec.updatedAt || rec.createdAt || ymd,
+      customer_name: `${calc.category} (${timeLabel} WIB)`,
+      trx_type: 'LEMBUR_LAUK_PAUK',
+      service_id:
+        calc.category === 'Lembur Terencana'
+          ? 'LEMBUR-LAUK-PAUK-TERENCANA'
+          : 'LEMBUR-LAUK-PAUK-LUAR-JADWAL',
+      service_name: `Uang Lauk/Pauk — ${calc.category}`,
+      penerima_role: safeRole,
+      qty: 1,
+      tarif_biaya: 0,
+      subtotal_layanan: 0,
+      tipe_fee: 'nominal',
+      nilai_fee: mealAmount,
+      nominal_fee_satuan: mealAmount,
+      total_fee_item: mealAmount,
+      fee_fasilitas: 0,
+      petugas_id: matchedStaff?.id || rec.staffId || rec.staffName,
+      nama_petugas: matchedStaff?.name || rec.staffName || 'Petugas',
+      role_petugas: matchedStaff?.role || rec.staffRole || roleMeta.shortLabel,
+      status_pembayaran: 'belum_dibayar',
+      branch_id: matchedStaff?.branchId || 'BR-01',
+      created_at: rec.createdAt || nowIso,
+      updated_at: rec.updatedAt || nowIso
+    });
+  });
+
+  return entries;
+};
+
 /**
  * Menghitung ringkasan bagi hasil jasa layanan (Biaya Layanan Pasien vs Hak Fee Petugas vs Bagian Fasilitas)
  * dengan deduplikasi baris layanan agar multi-penerima pada satu jasa tidak menghitung ganda Biaya Layanan.
@@ -1275,6 +1362,7 @@ export const summarizeLedgerRevenueSplit = (
 
   entries.forEach((entry) => {
     if (entry.status_pembayaran === 'dibatalkan') return;
+    if (isOvertimeMealLedgerEntry(entry)) return;
     // Extract line key: FEE-TRX123-1-2 -> FEE-TRX123-1, while FEE-TRX123-AS-... uses its own unique entry.id
     const entryIdStr = String(entry.id || '');
     const isAssignedStaffEntry = /-AS-/.test(entryIdStr);
@@ -1337,11 +1425,19 @@ export const reconcileFeeLedgerWithTransactions = (
     deletedTransactionIds?: Set<string>;
     deletedLedgerIds?: Set<string>;
     pruneMissingTransactions?: boolean;
+    attendanceRecords?: StaffAttendanceRecord[];
   }
 ): StaffFeeLedgerEntry[] => {
   const deletedTrxSet = options?.deletedTransactionIds || getDeletedIdsSet('transactions');
   const deletedLedgerSet = options?.deletedLedgerIds || getDeletedIdsSet('fee_ledger');
   const pruneMissing = Boolean(options?.pruneMissingTransactions);
+  const hasAttendanceList = Array.isArray(options?.attendanceRecords);
+  const overtimeMealEntries = hasAttendanceList
+    ? buildOvertimeMealLedgerEntries(options!.attendanceRecords!, feeConfig, staffList)
+    : [];
+  const activeOvertimeById = new Map<string, StaffFeeLedgerEntry>(
+    overtimeMealEntries.map((e) => [e.id, e])
+  );
 
   const trxMap = new Map<string, Transaction>();
   (transactions || []).forEach((t) => {
@@ -1360,6 +1456,41 @@ export const reconcileFeeLedgerWithTransactions = (
     const cleanTrxId = String(entry.transaction_id || '').trim();
     if (deletedLedgerSet.has(cleanEntryId)) return;
     if (cleanTrxId && deletedTrxSet.has(cleanTrxId)) return;
+
+    const isOvtMeal = isOvertimeMealLedgerEntry(entry);
+    if (isOvtMeal) {
+      const matchedActiveOvt = activeOvertimeById.get(cleanEntryId);
+      if (hasAttendanceList && !matchedActiveOvt && entry.status_pembayaran !== 'dibayar') {
+        // Checkbox disabled or attendance deleted/rejected while still unpaid -> omit from active ledger
+        return;
+      }
+      const effectiveRole = resolveEffectiveEntryRole(entry, staffList);
+      const matchedStaff = resolveStaffMatch(entry.petugas_id, entry.nama_petugas, staffList);
+      const baseOvt = matchedActiveOvt || entry;
+      const keepPaidAmount = entry.status_pembayaran === 'dibayar';
+      byId.set(cleanEntryId, {
+        ...baseOvt,
+        penerima_role:
+          effectiveRole !== 'non_petugas' ? effectiveRole : baseOvt.penerima_role,
+        nama_petugas: matchedStaff?.name || baseOvt.nama_petugas || 'Petugas',
+        role_petugas:
+          matchedStaff?.role ||
+          baseOvt.role_petugas ||
+          (effectiveRole !== 'non_petugas' ? getServiceFeeRoleMeta(effectiveRole).shortLabel : 'Petugas'),
+        nominal_fee_satuan: keepPaidAmount
+          ? Number(entry.nominal_fee_satuan) || baseOvt.nominal_fee_satuan
+          : baseOvt.nominal_fee_satuan,
+        nilai_fee: keepPaidAmount ? Number(entry.nilai_fee) || baseOvt.nilai_fee : baseOvt.nilai_fee,
+        total_fee_item: keepPaidAmount
+          ? Number(entry.total_fee_item) || baseOvt.total_fee_item
+          : baseOvt.total_fee_item,
+        status_pembayaran: entry.status_pembayaran,
+        paid_at: entry.paid_at,
+        paid_by: entry.paid_by,
+        updated_at: entry.updated_at || baseOvt.updated_at
+      });
+      return;
+    }
 
     const matchedTrx = cleanTrxId ? trxMap.get(cleanTrxId) : undefined;
     if (pruneMissing && !matchedTrx) return;
@@ -1412,6 +1543,12 @@ export const reconcileFeeLedgerWithTransactions = (
       }
       byId.set(entry.id, entry);
     });
+  });
+
+  overtimeMealEntries.forEach((entry) => {
+    if (deletedLedgerSet.has(String(entry.id).trim())) return;
+    if (byId.has(entry.id)) return;
+    byId.set(entry.id, entry);
   });
 
   return Array.from(byId.values()).sort((a, b) => {

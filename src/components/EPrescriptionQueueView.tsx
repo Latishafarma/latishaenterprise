@@ -53,8 +53,10 @@ import {
   Medicine,
   DrugInteractionRecord,
   DrugInteractionSeverity,
-  InteractionCheckResult
+  InteractionCheckResult,
+  FeeConfig
 } from '../types';
+import { resolvePrescriptionItemFees, summarizePrescriptionTotals } from '../utils/rxFeeHelper';
 import {
   INITIAL_INTERAKSI_OBAT,
   SEVERITY_META,
@@ -91,6 +93,7 @@ interface EPrescriptionQueueViewProps {
   patients?: Patient[];
   medicines?: Medicine[];
   branchId?: string;
+  feeConfig?: FeeConfig;
   onApproveToPOS: (rx: EPrescription) => void;
   onGoToPOSCashier?: () => void;
   onRejectPrescription: (rxId: string, reason: string, extra?: Partial<EPrescription>) => void;
@@ -131,6 +134,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
   patients = [],
   medicines = [],
   branchId = 'BR-01',
+  feeConfig,
   onApproveToPOS,
   onGoToPOSCashier,
   onRejectPrescription,
@@ -595,13 +599,19 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       const matchedMed = medicines.find(
         (m) => m.name.toLowerCase().trim() === r.name.toLowerCase().trim()
       );
-      return {
+      const baseItem: PrescriptionItem = {
         medicineId: matchedMed?.id || `EXT-MED-${idx + 1}`,
         name: r.name.trim(),
         qty: Number(r.qty) > 0 ? Number(r.qty) : 1,
         unit: r.unit.trim() || 'Tab',
         price: matchedMed?.sellPriceKlinik || matchedMed?.sellPrice || 0,
         dosage: r.dosage.trim() || 'Sesuai aturan pakai'
+      };
+      const resolvedFees = resolvePrescriptionItemFees(baseItem, feeConfig);
+      return {
+        ...baseItem,
+        tuslah: resolvedFees.tuslah,
+        embalase: resolvedFees.embalase
       };
     });
 
@@ -2020,6 +2030,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                       {rx.items.map((it, idx) => {
                         const isRacik = isRacikanPrescriptionItem(it);
                         const bulletLines = isRacik ? getRacikanIngredientBulletLines(it) : [];
+                        const itemFees = resolvePrescriptionItemFees(it, feeConfig);
                         return (
                           <div
                             key={idx}
@@ -2039,13 +2050,38 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                             <div className="text-[11px] text-slate-600 font-medium">
                               Jumlah: <strong className="font-mono">{it.qty} {it.unit}</strong>
                             </div>
-                            <div className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md inline-block">
-                              Aturan: {it.dosage}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md inline-block">
+                                Aturan: {it.dosage}
+                              </span>
+                              {itemFees.totalFee > 0 && (
+                                <span className="text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded-md font-mono">
+                                  T Rp {itemFees.tuslah.toLocaleString('id-ID')}
+                                  {itemFees.embalase > 0
+                                    ? ` · E Rp ${itemFees.embalase.toLocaleString('id-ID')}`
+                                    : ''}
+                                </span>
+                              )}
                             </div>
                           </div>
                         );
                       })}
                     </div>
+                    {(() => {
+                      const rxSummary = summarizePrescriptionTotals(rx.items || [], feeConfig);
+                      if (rxSummary.totalTuslah <= 0 && rxSummary.totalEmbalase <= 0) return null;
+                      return (
+                        <div className="pt-1.5 border-t border-sky-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-teal-900 font-bold">
+                          <span>
+                            Tuslah: Rp {rxSummary.totalTuslah.toLocaleString('id-ID')} · Embalase: Rp{' '}
+                            {rxSummary.totalEmbalase.toLocaleString('id-ID')}
+                          </span>
+                          <span className="font-mono text-indigo-800">
+                            Estimasi Obat + Jasa Resep: Rp {rxSummary.grandTotal.toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* 3. SMART RX REVIEW: Tersinkronisasi Langsung dengan Tabel Supabase interaksi_obat & Duplikasi Terapi */}

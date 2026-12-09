@@ -905,6 +905,17 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     {it.qty} {it.unit} x Rp {it.price.toLocaleString('id-ID')}
                     {it.discount ? ` (disc ${it.discount}%)` : ''}
                   </div>
+                  {((Number(it.tuslah) || 0) > 0 || (Number(it.embalase) || 0) > 0) && (
+                    <div className="text-[9px] text-teal-700 font-semibold">
+                      {(Number(it.tuslah) || 0) > 0
+                        ? `Tuslah Rp ${(Number(it.tuslah) || 0).toLocaleString('id-ID')}`
+                        : ''}
+                      {(Number(it.tuslah) || 0) > 0 && (Number(it.embalase) || 0) > 0 ? ' · ' : ''}
+                      {(Number(it.embalase) || 0) > 0
+                        ? `Embalase Rp ${(Number(it.embalase) || 0).toLocaleString('id-ID')}`
+                        : ''}
+                    </div>
+                  )}
                 </div>
                 <div className="font-bold text-slate-900 text-right">
                   Rp {it.subtotal.toLocaleString('id-ID')}
@@ -1700,7 +1711,22 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 {docSummary.productItems.map((it, idx) => (
                   <tr key={idx} className="hover:bg-slate-50">
                     <td className="border border-slate-300 p-1.5 text-center">{idx + 1}</td>
-                    <td className="border border-slate-300 p-1.5 font-bold text-slate-800">{it.name}</td>
+                    <td className="border border-slate-300 p-1.5 font-bold text-slate-800">
+                      <div>{it.name}</div>
+                      {((Number(it.tuslah) || 0) > 0 || (Number(it.embalase) || 0) > 0) && (
+                        <div className="text-[9px] font-semibold text-teal-700">
+                          {(Number(it.tuslah) || 0) > 0
+                            ? `Tuslah Rp ${(Number(it.tuslah) || 0).toLocaleString('id-ID')}`
+                            : ''}
+                          {(Number(it.tuslah) || 0) > 0 && (Number(it.embalase) || 0) > 0
+                            ? ' · '
+                            : ''}
+                          {(Number(it.embalase) || 0) > 0
+                            ? `Embalase Rp ${(Number(it.embalase) || 0).toLocaleString('id-ID')}`
+                            : ''}
+                        </div>
+                      )}
+                    </td>
                     <td className="border border-slate-300 p-1.5 font-mono">{it.batchNo || '-'}</td>
                     <td className="border border-slate-300 p-1.5 text-center font-mono">{it.expDate || '-'}</td>
                     <td className="border border-slate-300 p-1.5 text-center font-bold">{it.qty}</td>
@@ -4203,6 +4229,10 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             countBiayaFasilitas: 0,
             totalServiceCharge: 0,
             countServiceCharge: 0,
+            totalTuslah: 0,
+            totalEmbalase: 0,
+            totalTuslahEmbalase: 0,
+            countTuslahEmbalase: 0,
             totalAutoNonModal: 0
           };
 
@@ -4400,6 +4430,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                           {r.sundayOvertimeSessions > 0 && (
                             <span className="text-[9px] text-slate-500 block">
                               {r.sundayOvertimeSessions} sesi ({formatMinutesDuration(r.totalOvertimeMinutes)})
+                              {r.totalOvertimeMealAllowance > 0 &&
+                                ` · Lauk/Pauk Rp ${r.totalOvertimeMealAllowance.toLocaleString('id-ID')}`}
                             </span>
                           )}
                         </td>
@@ -4856,6 +4888,14 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 <div className="flex justify-between text-slate-700 pl-4">
                   <span>- Service Charge POS ({autoNonModalPrint.countServiceCharge} Transaksi)</span>
                   <span>Rp {autoNonModalPrint.totalServiceCharge.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 pl-4">
+                  <span>
+                    - Tuslah &amp; Embalase Resep ({autoNonModalPrint.countTuslahEmbalase} Transaksi: Tuslah Rp{' '}
+                    {autoNonModalPrint.totalTuslah.toLocaleString('id-ID')} + Embalase Rp{' '}
+                    {autoNonModalPrint.totalEmbalase.toLocaleString('id-ID')})
+                  </span>
+                  <span>Rp {autoNonModalPrint.totalTuslahEmbalase.toLocaleString('id-ID')}</span>
                 </div>
                 <div className="flex justify-between font-bold text-teal-900 pl-4 pt-1 border-t border-dashed border-teal-200/80">
                   <span>Subtotal Pendapatan Non Modal Otomatis POS (Info)</span>

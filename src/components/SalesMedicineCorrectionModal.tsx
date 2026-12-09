@@ -96,6 +96,7 @@ export const SalesMedicineCorrectionModal: React.FC<SalesMedicineCorrectionModal
         );
         const qty = Math.max(1, Number(row.item.qty) || 1);
         const tuslah = Math.max(0, Number(row.item.tuslah) || 0);
+        const embalase = Math.max(0, Number(row.item.embalase) || 0);
         const discount = Math.min(unitPrice * qty, Math.max(0, Number(row.item.discount) || 0));
         return {
           ...row,
@@ -111,7 +112,7 @@ export const SalesMedicineCorrectionModal: React.FC<SalesMedicineCorrectionModal
             price: unitPrice,
             hpp: unitHpp,
             discount,
-            subtotal: Math.max(0, unitPrice * qty + tuslah - discount)
+            subtotal: Math.max(0, unitPrice * qty + tuslah + embalase - discount)
           }
         };
       })
@@ -169,6 +170,7 @@ export const SalesMedicineCorrectionModal: React.FC<SalesMedicineCorrectionModal
         let nextHpp = row.item.hpp;
         let nextDiscount = row.item.discount || 0;
         const tuslah = Number(row.item.tuslah) || 0;
+        const embalase = Number(row.item.embalase) || 0;
 
         if (field === 'qty') {
           nextQty = Math.max(1, Math.round(Number(rawVal) || 1));
@@ -185,7 +187,7 @@ export const SalesMedicineCorrectionModal: React.FC<SalesMedicineCorrectionModal
           nextDiscount = Math.max(0, Math.round(Number(rawVal) || 0));
         }
 
-        const gross = nextPrice * nextQty + tuslah;
+        const gross = nextPrice * nextQty + tuslah + embalase;
         const safeDiscount = Math.min(gross, nextDiscount);
         return {
           ...row,

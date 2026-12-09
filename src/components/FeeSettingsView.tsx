@@ -29,6 +29,7 @@ import {
   DEFAULT_ROLE_PERMISSIONS,
   TariffItem,
   Staff,
+  StaffAttendanceRecord,
   PayrollOvertimeConfig,
   StaffSalarySetting,
   ServiceFeeRecipientRule,
@@ -62,6 +63,7 @@ import {
   getServiceFeeRoleOptions,
   getStaffRoleList,
   isFixedAdminTariff,
+  isOvertimeMealLedgerEntry,
   normalizeServiceFeeRole,
   normalizeServiceFeeType,
   normalizeTransactionDateToYMD,
@@ -73,6 +75,8 @@ import {
   staffMatchesServiceRole,
   summarizeLedgerRevenueSplit
 } from '../utils/serviceFeeHelper';
+import { loadLocalAttendanceRecords } from '../utils/attendanceService';
+import { resolveRxTuslahEmbalaseConfig } from '../utils/rxFeeHelper';
 
 export interface FeeSettingsSyncResult {
   success: boolean;
@@ -107,6 +111,7 @@ interface FeeSettingsViewProps {
   }>;
   ledgerNeedsTableSetup?: boolean;
   currentUserName?: string;
+  attendanceRecords?: StaffAttendanceRecord[];
 }
 
 export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
@@ -122,7 +127,8 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
   onUpdateFeeLedgerStatus,
   onSyncFeeLedgerSupabase,
   ledgerNeedsTableSetup = false,
-  currentUserName = 'APJ / Owner'
+  currentUserName = 'APJ / Owner',
+  attendanceRecords: propAttendanceRecords
 }) => {
   const [activeSection, setActiveSection] = useState<'gaji-lembur' | 'jasa-fee' | 'rekap-fee'>('gaji-lembur');
   const serviceRoleOptions = useMemo(
@@ -164,6 +170,11 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
   );
   const [payrollDirty, setPayrollDirty] = useState(false);
 
+  const [rxFeeDraft, setRxFeeDraft] = useState(() =>
+    resolveRxTuslahEmbalaseConfig(initialFeeConfig || feeConfig)
+  );
+  const [rxFeeDirty, setRxFeeDirty] = useState(false);
+
   useEffect(() => {
     if (initialFeeConfig) {
       const normalizedPayroll = loadLocalPayrollConfig(initialFeeConfig);
@@ -174,8 +185,11 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
       if (!payrollDirty) {
         setPayrollDraft(normalizedPayroll);
       }
+      if (!rxFeeDirty) {
+        setRxFeeDraft(resolveRxTuslahEmbalaseConfig(initialFeeConfig));
+      }
     }
-  }, [initialFeeConfig, payrollDirty]);
+  }, [initialFeeConfig, payrollDirty, rxFeeDirty]);
 
   const [isSaved, setIsSaved] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -851,14 +865,23 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     [feeConfig]
   );
 
-  // ==================== REKAP FEE PETUGAS (LEDGER POS + POS KASIR) ====================
+  const effectiveAttendanceRecords = useMemo(
+    () =>
+      Array.isArray(propAttendanceRecords)
+        ? propAttendanceRecords
+        : loadLocalAttendanceRecords(),
+    [propAttendanceRecords]
+  );
+
+  // ==================== REKAP FEE PETUGAS (LEDGER POS + LEMBUR LAUK/PAUK) ====================
 
   const effectiveFeeLedger = useMemo(
     () =>
       reconcileFeeLedgerWithTransactions(feeLedger, transactions, feeConfig, staffList, {
-        pruneMissingTransactions: true
+        pruneMissingTransactions: true,
+        attendanceRecords: effectiveAttendanceRecords
       }),
-    [feeLedger, transactions, feeConfig, staffList]
+    [feeLedger, transactions, feeConfig, staffList, effectiveAttendanceRecords]
   );
 
   const unpaidLedgerCount = useMemo(
@@ -1552,6 +1575,53 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                       />
                     </div>
                   </div>
+                  <div className="pt-2.5 border-t border-sky-200/80 space-y-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(ot.plannedMealAllowanceEnabled)}
+                        onChange={(e) => {
+                          setPayrollDirty(true);
+                          setPayrollDraft((prev) => ({
+                            ...prev,
+                            sundayOvertime: {
+                              ...prev.sundayOvertime,
+                              plannedMealAllowanceEnabled: e.target.checked
+                            }
+                          }));
+                        }}
+                        className="w-4 h-4 rounded accent-sky-600 cursor-pointer"
+                      />
+                      <span className="text-[11px] font-extrabold text-sky-950">
+                        Aktifkan Uang Lauk / Pauk (Tercatat di Rekap Fee Petugas)
+                      </span>
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex-1 min-w-[180px]">
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                          Nominal Uang Lauk / Pauk per Sesi (Rp)
+                        </label>
+                        <RupiahInput
+                          value={ot.plannedMealAllowanceAmount ?? 25000}
+                          disabled={!ot.plannedMealAllowanceEnabled}
+                          onChangeValue={(val) => {
+                            setPayrollDirty(true);
+                            setPayrollDraft((prev) => ({
+                              ...prev,
+                              sundayOvertime: {
+                                ...prev.sundayOvertime,
+                                plannedMealAllowanceAmount: Math.max(0, val)
+                              }
+                            }));
+                          }}
+                          className="w-full py-2 pr-3 border border-sky-200 rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-sky-500 disabled:bg-slate-100 disabled:text-slate-400"
+                        />
+                      </div>
+                      <span className="text-[10px] font-semibold text-sky-800 bg-white/80 px-2.5 py-1 rounded-lg border border-sky-200 self-end">
+                        {ot.plannedMealAllowanceEnabled ? 'Aktif → Masuk Rekap Fee' : 'Non-Aktif'}
+                      </span>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3">
@@ -1597,6 +1667,53 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                       />
                     </div>
                   </div>
+                  <div className="pt-2.5 border-t border-amber-200/80 space-y-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(ot.unscheduledMealAllowanceEnabled)}
+                        onChange={(e) => {
+                          setPayrollDirty(true);
+                          setPayrollDraft((prev) => ({
+                            ...prev,
+                            sundayOvertime: {
+                              ...prev.sundayOvertime,
+                              unscheduledMealAllowanceEnabled: e.target.checked
+                            }
+                          }));
+                        }}
+                        className="w-4 h-4 rounded accent-amber-600 cursor-pointer"
+                      />
+                      <span className="text-[11px] font-extrabold text-amber-950">
+                        Aktifkan Uang Lauk / Pauk (Tercatat di Rekap Fee Petugas)
+                      </span>
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex-1 min-w-[180px]">
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                          Nominal Uang Lauk / Pauk per Sesi (Rp)
+                        </label>
+                        <RupiahInput
+                          value={ot.unscheduledMealAllowanceAmount ?? 25000}
+                          disabled={!ot.unscheduledMealAllowanceEnabled}
+                          onChangeValue={(val) => {
+                            setPayrollDirty(true);
+                            setPayrollDraft((prev) => ({
+                              ...prev,
+                              sundayOvertime: {
+                                ...prev.sundayOvertime,
+                                unscheduledMealAllowanceAmount: Math.max(0, val)
+                              }
+                            }));
+                          }}
+                          className="w-full py-2 pr-3 border border-amber-200 rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400"
+                        />
+                      </div>
+                      <span className="text-[10px] font-semibold text-amber-800 bg-white/80 px-2.5 py-1 rounded-lg border border-amber-200 self-end">
+                        {ot.unscheduledMealAllowanceEnabled ? 'Aktif → Masuk Rekap Fee' : 'Non-Aktif'}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -1611,21 +1728,38 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                     Terencana:{' '}
                     <strong className="text-sky-700">
                       Rp{' '}
-                      {(ot.calculationMode === 'per-jam'
-                        ? ot.plannedHourlyRate * 2
-                        : ot.plannedSessionRate
+                      {(
+                        (ot.calculationMode === 'per-jam'
+                          ? ot.plannedHourlyRate * 2
+                          : ot.plannedSessionRate) +
+                        (ot.plannedMealAllowanceEnabled ? ot.plannedMealAllowanceAmount || 0 : 0)
                       ).toLocaleString('id-ID')}
                     </strong>
+                    {ot.plannedMealAllowanceEnabled && (ot.plannedMealAllowanceAmount || 0) > 0 && (
+                      <span className="text-[10px] text-sky-600 ml-1">
+                        (+Lauk Rp {(ot.plannedMealAllowanceAmount || 0).toLocaleString('id-ID')})
+                      </span>
+                    )}
                   </span>
                   <span>
                     Di Luar Jadwal:{' '}
                     <strong className="text-amber-700">
                       Rp{' '}
-                      {(ot.calculationMode === 'per-jam'
-                        ? ot.unscheduledHourlyRate * 2
-                        : ot.unscheduledSessionRate
+                      {(
+                        (ot.calculationMode === 'per-jam'
+                          ? ot.unscheduledHourlyRate * 2
+                          : ot.unscheduledSessionRate) +
+                        (ot.unscheduledMealAllowanceEnabled
+                          ? ot.unscheduledMealAllowanceAmount || 0
+                          : 0)
                       ).toLocaleString('id-ID')}
                     </strong>
+                    {ot.unscheduledMealAllowanceEnabled &&
+                      (ot.unscheduledMealAllowanceAmount || 0) > 0 && (
+                        <span className="text-[10px] text-amber-600 ml-1">
+                          (+Lauk Rp {(ot.unscheduledMealAllowanceAmount || 0).toLocaleString('id-ID')})
+                        </span>
+                      )}
                   </span>
                   <span className="text-slate-500">Senin–Sabtu: Rp 0</span>
                 </div>
@@ -1888,7 +2022,136 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
 
       {/* ==================== SECTION 2: PENGATURAN JASA MEDIS & FEE LAYANAN ==================== */}
       {activeSection === 'jasa-fee' && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {/* Card Pengaturan Otomatis Tuslah & Embalase Resep (Pendapatan Non-Modal) */}
+          <div className="bg-gradient-to-br from-teal-50/90 via-white to-emerald-50/70 border border-teal-200 rounded-2xl p-4 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2 py-0.5 rounded-md bg-teal-600 text-white text-[10px] font-black uppercase tracking-wide">
+                    Tuslah &amp; Embalase Otomatis
+                  </span>
+                  <h4 className="font-black text-sm text-teal-950">
+                    Tarif Default Resep Pasien Praktik &amp; E-Resep (Pendapatan Non Modal)
+                  </h4>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Nominal di bawah otomatis terisi pada setiap item saat input resep praktik (non-racik &amp; racikan), dapat diubah dinamis per item di form Rx maupun POS Kasir, dan otomatis tercatat ke{' '}
+                  <strong className="text-teal-800">Pencatatan Keuangan → Pendapatan Non Modal</strong>.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-teal-200 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={rxFeeDraft.autoApplyOnRx}
+                  onChange={(e) => {
+                    setRxFeeDirty(true);
+                    setRxFeeDraft((prev) => ({ ...prev, autoApplyOnRx: e.target.checked }));
+                  }}
+                  className="w-4 h-4 rounded text-teal-600 focus:ring-teal-500 cursor-pointer"
+                />
+                <span className="text-xs font-extrabold text-slate-800">
+                  Terapkan Otomatis Saat Input Resep
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-1">
+                <label className="block text-[10px] font-black uppercase text-slate-600">
+                  Tuslah Non-Racik / Item
+                </label>
+                <RupiahInput
+                  value={rxFeeDraft.nonRacikTuslah}
+                  onChangeValue={(val) => {
+                    setRxFeeDirty(true);
+                    setRxFeeDraft((prev) => ({ ...prev, nonRacikTuslah: Math.max(0, val) }));
+                  }}
+                  className="w-full py-2 pr-3 border border-slate-300 rounded-xl text-xs font-mono font-black text-slate-900 focus:ring-2 focus:ring-teal-500 outline-none"
+                />
+                <span className="text-[10px] text-slate-400 block">Default: Rp 1.000 / item obat</span>
+              </div>
+
+              <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-1">
+                <label className="block text-[10px] font-black uppercase text-slate-600">
+                  Embalase Non-Racik / Item
+                </label>
+                <RupiahInput
+                  value={rxFeeDraft.nonRacikEmbalase}
+                  onChangeValue={(val) => {
+                    setRxFeeDirty(true);
+                    setRxFeeDraft((prev) => ({ ...prev, nonRacikEmbalase: Math.max(0, val) }));
+                  }}
+                  className="w-full py-2 pr-3 border border-slate-300 rounded-xl text-xs font-mono font-black text-slate-900 focus:ring-2 focus:ring-teal-500 outline-none"
+                />
+                <span className="text-[10px] text-slate-400 block">Default: Rp 0 (opsional)</span>
+              </div>
+
+              <div className="bg-white p-3 rounded-xl border border-purple-200 space-y-1">
+                <label className="block text-[10px] font-black uppercase text-purple-800">
+                  Tuslah Racikan / Item
+                </label>
+                <RupiahInput
+                  value={rxFeeDraft.racikTuslah}
+                  onChangeValue={(val) => {
+                    setRxFeeDirty(true);
+                    setRxFeeDraft((prev) => ({ ...prev, racikTuslah: Math.max(0, val) }));
+                  }}
+                  className="w-full py-2 pr-3 border border-purple-300 rounded-xl text-xs font-mono font-black text-purple-900 focus:ring-2 focus:ring-purple-500 outline-none"
+                />
+                <span className="text-[10px] text-slate-400 block">Default: Rp 2.000 / item racikan</span>
+              </div>
+
+              <div className="bg-white p-3 rounded-xl border border-purple-200 space-y-1">
+                <label className="block text-[10px] font-black uppercase text-purple-800">
+                  Embalase Racikan / Item
+                </label>
+                <RupiahInput
+                  value={rxFeeDraft.racikEmbalase}
+                  onChangeValue={(val) => {
+                    setRxFeeDirty(true);
+                    setRxFeeDraft((prev) => ({ ...prev, racikEmbalase: Math.max(0, val) }));
+                  }}
+                  className="w-full py-2 pr-3 border border-purple-300 rounded-xl text-xs font-mono font-black text-purple-900 focus:ring-2 focus:ring-purple-500 outline-none"
+                />
+                <span className="text-[10px] text-slate-400 block">Default: Rp 3.000 / item racikan</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-slate-600">
+                Simulasi per resep (1 Non-Racik + 1 Racikan):{' '}
+                <strong className="font-mono text-teal-800">
+                  Rp{' '}
+                  {(rxFeeDraft.autoApplyOnRx
+                    ? rxFeeDraft.nonRacikTuslah +
+                      rxFeeDraft.nonRacikEmbalase +
+                      rxFeeDraft.racikTuslah +
+                      rxFeeDraft.racikEmbalase
+                    : 0
+                  ).toLocaleString('id-ID')}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await handleSaveAll(
+                    {
+                      ...feeConfig,
+                      rxFeeConfig: rxFeeDraft
+                    },
+                    'Tarif Tuslah & Embalase Resep'
+                  );
+                  setRxFeeDirty(false);
+                }}
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan Tarif Tuslah &amp; Embalase</span>
+              </button>
+            </div>
+          </div>
+
           <div className="bg-sky-50/80 border border-sky-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-900">
             <div>
               <strong>Mode Harga Dinamis &amp; Bagi Hasil Fleksibel:</strong> Seluruh tarif jasa medis &amp; layanan dapat disesuaikan secara dinamis langsung di POS Kasir (terkecuali <strong>Jasa Layanan &amp; Administrasi</strong> yang menggunakan tarif tetap). Pembagian hasil tiap penerima mendukung kombinasi <strong>Nominal (Rp)</strong> maupun <strong>Persentase (%)</strong>.
@@ -2344,7 +2607,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   <span>Akumulasi Otomatis Fee per Petugas &amp; Role ({ledgerPerStaffSummary.length})</span>
                 </h4>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Merekap hak fee petugas dari item Jasa Layanan yang dipilih di POS Kasir (fee Dokter hanya tercatat saat item Jasa Layanan dipilih secara eksplisit di POS) dan ledger <code>{ledgerTableName}</code>.
+                  Merekap hak fee petugas dari item Jasa Layanan POS Kasir, Uang Lauk/Pauk Lembur (jika diaktifkan), dan ledger <code>{ledgerTableName}</code>.
                 </p>
               </div>
               <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer select-none">
@@ -2457,6 +2720,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                     {filteredFeeLedger.map((entry) => {
                       const effRole = resolveEffectiveEntryRole(entry, staffList);
                       const roleMeta = getServiceFeeRoleMeta(effRole, rolePermissions);
+                      const isOvertimeMeal = isOvertimeMealLedgerEntry(entry);
                       const rowSubtotal =
                         Number(entry.subtotal_layanan) ||
                         (Number(entry.tarif_biaya) || 0) * (Number(entry.qty) || 1);
@@ -2470,16 +2734,30 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                             <div className="font-mono font-bold text-sky-800">{entry.transaction_id}</div>
                             <div className="font-mono text-[10px] text-slate-500">{entry.transaction_date}</div>
                           </td>
-                          <td className="p-3 font-semibold text-slate-800">{entry.customer_name || '-'}</td>
+                          <td className="p-3 font-semibold text-slate-800">
+                            {isOvertimeMeal ? (
+                              <span className="text-amber-800 font-bold">{entry.customer_name || 'Lembur Minggu'}</span>
+                            ) : (
+                              entry.customer_name || '-'
+                            )}
+                          </td>
                           <td className="p-3">
                             <div className="font-bold text-slate-900">{entry.service_name}</div>
-                            <div className="text-[10px] text-slate-500 font-mono">
-                              Biaya Layanan: Rp {entry.tarif_biaya.toLocaleString('id-ID')}
-                              {entry.tipe_fee === 'persen' ? ` (Fee ${entry.nilai_fee}%)` : ''}
-                            </div>
-                            <div className="text-[10px] text-sky-700 font-mono font-semibold">
-                              Bagian Fasilitas: Rp {rowFacilityShare.toLocaleString('id-ID')}
-                            </div>
+                            {isOvertimeMeal ? (
+                              <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
+                                Tunjangan Uang Lauk/Pauk Lembur Minggu
+                              </div>
+                            ) : (
+                              <>
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  Biaya Layanan: Rp {entry.tarif_biaya.toLocaleString('id-ID')}
+                                  {entry.tipe_fee === 'persen' ? ` (Fee ${entry.nilai_fee}%)` : ''}
+                                </div>
+                                <div className="text-[10px] text-sky-700 font-mono font-semibold">
+                                  Bagian Fasilitas: Rp {rowFacilityShare.toLocaleString('id-ID')}
+                                </div>
+                              </>
+                            )}
                           </td>
                           <td className="p-3">
                             <div className="font-bold text-slate-900">{entry.nama_petugas}</div>

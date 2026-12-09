@@ -237,18 +237,6 @@ import {
 
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import { AppUpdateNotificationBanner, AppUpdateModal } from './components/AppUpdateModal';
-import {
-  CURRENT_APP_VERSION,
-  CURRENT_APP_BUILD_ID,
-  getStaffUpdateAckRecord,
-  hasStaffAcknowledgedVersion,
-  markStaffVersionUpdated,
-  getLastFullAppSyncTimestamp,
-  setLastFullAppSyncTimestamp,
-  checkServerAppVersion,
-  refreshServiceWorkerAndRuntimeCaches
-} from './utils/appUpdateHelper';
 import {
   syncAllAccountingEntriesWithSupabase,
   emitAccountingEntriesUpdated
@@ -507,7 +495,9 @@ import {
 } from './utils/supabaseClient';
 import {
   buildFeeLedgerEntriesForTransaction,
+  buildOvertimeMealLedgerEntries,
   isDemoFeeLedgerId,
+  isOvertimeMealLedgerEntry,
   loadLocalFeeLedger,
   reconcileFeeLedgerWithTransactions,
   saveLocalFeeLedger,
@@ -5002,6 +4992,7 @@ function LatishaMainApp() {
             deletedFeeSet.has(cleanId) || (cleanTrxId !== '' && deletedTrxSet.has(cleanTrxId));
           const isOrphan =
             trxIsAuthoritative &&
+            !isOvertimeMealLedgerEntry(e) &&
             (!cleanTrxId || (!activeTrxIds.has(cleanTrxId) && !pendingSyncTrxSet.has(cleanTrxId)));
           if (isDeleted || isOrphan) {
             stubbornDeletedIds.push(cleanId);
@@ -5037,6 +5028,7 @@ function LatishaMainApp() {
           if (deletedFeeSet.has(cleanId) || (cleanTrxId && deletedTrxSet.has(cleanTrxId))) return false;
           if (
             trxIsAuthoritative &&
+            !isOvertimeMealLedgerEntry(e) &&
             (!cleanTrxId || (!activeTrxIds.has(cleanTrxId) && !pendingSyncTrxSet.has(cleanTrxId)))
           ) {
             return false;
@@ -5051,6 +5043,7 @@ function LatishaMainApp() {
           if (deletedFeeSet.has(cleanId) || (cleanTrxId && deletedTrxSet.has(cleanTrxId))) return false;
           if (
             trxIsAuthoritative &&
+            !isOvertimeMealLedgerEntry(e) &&
             (!cleanTrxId || (!activeTrxIds.has(cleanTrxId) && !pendingSyncTrxSet.has(cleanTrxId)))
           ) {
             return false;
@@ -6943,8 +6936,7 @@ function LatishaMainApp() {
           ...currentPharm,
           liveQueue: nextQueue,
           liveQueueTombstones: nextTombstones,
-          liveQueueUpdatedAt: nowIso,
-          appReleaseVersion: CURRENT_APP_VERSION
+          liveQueueUpdatedAt: nowIso
         };
         demoSetItem('latisha_pharmacy_profile', JSON.stringify(updatedPharm));
         syncFacilityProfilesToSupabase({
@@ -7028,8 +7020,7 @@ function LatishaMainApp() {
           ...latestPharm,
           liveQueue: cleanedQueue,
           liveQueueTombstones: mergedTombstones,
-          liveQueueUpdatedAt: new Date().toISOString(),
-          appReleaseVersion: CURRENT_APP_VERSION
+          liveQueueUpdatedAt: new Date().toISOString()
         },
         apj: getSavedAPJProfile(),
         dpj: getSavedDPJProfile(),
@@ -7064,8 +7055,7 @@ function LatishaMainApp() {
           ...currentPharm,
           liveQueue: queue,
           liveQueueTombstones: mergedTombstones,
-          liveQueueUpdatedAt: nowIso,
-          appReleaseVersion: CURRENT_APP_VERSION
+          liveQueueUpdatedAt: nowIso
         };
         demoSetItem('latisha_pharmacy_profile', JSON.stringify(updatedPharm));
         syncFacilityProfilesToSupabase({
@@ -7378,7 +7368,6 @@ function LatishaMainApp() {
       if (!brRes.error && !brRes.needsTableSetup && brRes.data !== null) {
         markBootDomainSynced('branches');
       }
-      setLastFullAppSyncTimestamp();
 
       const needsSetup = Boolean(brRes.needsTableSetup || trfRes.needsTableSetup);
       setMultiCabangNeedsTableSetup(needsSetup);
@@ -14690,11 +14679,13 @@ function LatishaMainApp() {
     if (idSet.size === 0) return;
 
     const nowIso = new Date().toISOString();
+    const localAttendance = loadLocalAttendanceRecords();
     const reconciledPool = reconcileFeeLedgerWithTransactions(
       feeLedgerRef.current,
       transactionsRef.current,
       feeConfig,
-      effectiveStaffList
+      effectiveStaffList,
+      { attendanceRecords: localAttendance }
     );
     const reconciledById = new Map(reconciledPool.map((e) => [e.id, e]));
 
@@ -14838,13 +14829,24 @@ function LatishaMainApp() {
     const orphanRemoteTrxIds = new Set<string>();
     const remoteClean: StaffFeeLedgerEntry[] = [];
 
+    const localAttendance = loadLocalAttendanceRecords();
+    const activeOvertimeMealEntries = buildOvertimeMealLedgerEntries(
+      localAttendance,
+      feeConfig,
+      effectiveStaffList
+    );
+    const activeOvertimeMealIds = new Set(activeOvertimeMealEntries.map((e) => e.id));
+
     remoteAll.forEach((e) => {
       const cleanId = String(e?.id || '').trim();
       const cleanTrxId = String(e?.transaction_id || '').trim();
       if (!cleanId || isDemoFeeLedgerId(cleanId)) return;
       const isDeleted =
         deletedFeeSet.has(cleanId) || (cleanTrxId !== '' && deletedTrxSet.has(cleanTrxId));
-      const isMissingTrx = !cleanTrxId || !activeTrxIds.has(cleanTrxId);
+      const isOvtMeal = isOvertimeMealLedgerEntry(e);
+      const isMissingTrx = isOvtMeal
+        ? !activeOvertimeMealIds.has(cleanId) && e.status_pembayaran !== 'dibayar'
+        : !cleanTrxId || !activeTrxIds.has(cleanTrxId);
       if (isDeleted || isMissingTrx) {
         orphanRemoteIds.push(cleanId);
         if (cleanTrxId) orphanRemoteTrxIds.add(cleanTrxId);
@@ -14861,14 +14863,19 @@ function LatishaMainApp() {
       confirmCloudDeletes('fee_ledger', orphanRemoteIds);
     }
 
-    // 4. Reconcile local & remote ledger strictly against activeTransactions
+    // 4. Reconcile local & remote ledger strictly against activeTransactions & active overtime meal entries
     const mergedSeedPoolMap = new Map<string, StaffFeeLedgerEntry>();
     remoteClean.forEach((e) => mergedSeedPoolMap.set(e.id, e));
     feeLedgerRef.current.forEach((e) => {
       const cleanId = String(e?.id || '').trim();
       const cleanTrxId = String(e?.transaction_id || '').trim();
       if (!cleanId || isDemoFeeLedgerId(cleanId) || deletedFeeSet.has(cleanId)) return;
-      if (!cleanTrxId || deletedTrxSet.has(cleanTrxId) || !activeTrxIds.has(cleanTrxId)) return;
+      const isOvtMeal = isOvertimeMealLedgerEntry(e);
+      if (isOvtMeal) {
+        if (!activeOvertimeMealIds.has(cleanId) && e.status_pembayaran !== 'dibayar') return;
+      } else if (!cleanTrxId || deletedTrxSet.has(cleanTrxId) || !activeTrxIds.has(cleanTrxId)) {
+        return;
+      }
       if (!mergedSeedPoolMap.has(cleanId)) mergedSeedPoolMap.set(cleanId, e);
     });
 
@@ -14877,7 +14884,7 @@ function LatishaMainApp() {
       authoritativeTransactions,
       feeConfig,
       effectiveStaffList,
-      { pruneMissingTransactions: true }
+      { pruneMissingTransactions: true, attendanceRecords: localAttendance }
     ).filter((e) => e?.id && !isDemoFeeLedgerId(e.id));
 
     const remoteCleanIds = new Set(remoteClean.map((e) => e.id));
@@ -20356,104 +20363,6 @@ function LatishaMainApp() {
     };
   }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync, shouldBlockNonApjNetworkSync]);
 
-  // App Update & Per-Account Version Synchronization States
-  const [availableAppVersion, setAvailableAppVersion] = useState<string>(CURRENT_APP_VERSION);
-  const [isAppUpdateModalOpen, setIsAppUpdateModalOpen] = useState<boolean>(false);
-  const [isAppUpdatingAndSyncing, setIsAppUpdatingAndSyncing] = useState<boolean>(false);
-  const [appUpdateProgressText, setAppUpdateProgressText] = useState<string>('');
-  const [dismissedUpdateBannerForSession, setDismissedUpdateBannerForSession] = useState<boolean>(false);
-  const [updateAckTrigger, setUpdateAckTrigger] = useState<number>(0);
-
-  const staffUpdateAckRecord = useMemo(
-    () => getStaffUpdateAckRecord(activeStaffId, userName),
-    [activeStaffId, userName, updateAckTrigger]
-  );
-
-  const hasPendingAppUpdate = useMemo(
-    () => !hasStaffAcknowledgedVersion(availableAppVersion, activeStaffId, userName),
-    [availableAppVersion, activeStaffId, userName, updateAckTrigger]
-  );
-
-  // Periodically check server app version & cloud facility profile release version
-  useEffect(() => {
-    if (typeof window === 'undefined' || !isLoggedIn) return;
-    let cancelled = false;
-
-    const verifyLatestVersion = async () => {
-      const serverCheck = await checkServerAppVersion();
-      if (cancelled) return;
-      if (serverCheck.version) {
-        setAvailableAppVersion(serverCheck.version);
-      }
-      try {
-        const savedPharm = getSavedPharmacyProfile();
-        if (
-          savedPharm.appReleaseVersion &&
-          savedPharm.appReleaseVersion.localeCompare(serverCheck.version || CURRENT_APP_VERSION, undefined, {
-            numeric: true,
-            sensitivity: 'base'
-          }) > 0
-        ) {
-          setAvailableAppVersion(savedPharm.appReleaseVersion);
-        }
-      } catch {}
-    };
-
-    void verifyLatestVersion();
-    const versionTimer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        void verifyLatestVersion();
-      }
-    }, 60000);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(versionTimer);
-    };
-  }, [isLoggedIn, activeStaffId]);
-
-  const handlePerformAppUpdateAndSync = async () => {
-    if (isAppUpdatingAndSyncing) return;
-    setIsAppUpdatingAndSyncing(true);
-    try {
-      // Catat segera bahwa akun petugas ini sudah memperbaharui versi saat ini agar banner notifikasi langsung hilang dan tidak muncul lagi
-      markStaffVersionUpdated(availableAppVersion, activeStaffId, userName, CURRENT_APP_BUILD_ID);
-      setLastFullAppSyncTimestamp();
-      setUpdateAckTrigger((prev) => prev + 1);
-      setDismissedUpdateBannerForSession(true);
-
-      setAppUpdateProgressText('Memeriksa versi rilis terbaru & membersihkan cache browser...');
-      await refreshServiceWorkerAndRuntimeCaches();
-
-      setAppUpdateProgressText('Menyinkronkan seluruh database lintas akun pegawai (Pasien, RME, Obat, Transaksi, Keuangan, Profil)...');
-      lastDomainSyncAtRef.current = {};
-      await handleSyncNow();
-
-      setAppUpdateProgressText('Menyimpan status pembaruan untuk akun petugas...');
-      markStaffVersionUpdated(availableAppVersion, activeStaffId, userName, CURRENT_APP_BUILD_ID);
-      setLastFullAppSyncTimestamp();
-      setUpdateAckTrigger((prev) => prev + 1);
-
-      addAuditLog(
-        'Update Aplikasi',
-        `Petugas ${userName} (${activeStaffId} - ${activeRole}) memperbaharui aplikasi ke versi ${availableAppVersion} & menyinkronkan seluruh data lintas akun.`
-      );
-
-      setDemoResetToast(
-        `Aplikasi berhasil diperbaharui ke ${availableAppVersion} & seluruh data akun ${userName} telah tersinkronisasi!`
-      );
-      window.setTimeout(() => {
-        setDemoResetToast((curr) =>
-          curr && curr.includes(availableAppVersion) ? '' : curr
-        );
-      }, 6000);
-      setIsAppUpdateModalOpen(false);
-    } finally {
-      setIsAppUpdatingAndSyncing(false);
-      setAppUpdateProgressText('');
-    }
-  };
-
   if (showMitraPortal || showPublicPortal) {
     const initialUnifiedSection: 'order' | 'pasien' = showPublicPortal ? 'pasien' : 'order';
     return (
@@ -20891,7 +20800,6 @@ function LatishaMainApp() {
                   );
 
                   lastDomainSyncAtRef.current = {};
-                  setDismissedUpdateBannerForSession(false);
                   setLoginErrorMessage('');
                   setActiveStaffId(matched.id);
                   setUserName(matched.name);
@@ -21492,9 +21400,6 @@ function LatishaMainApp() {
             return next;
           });
         }}
-        appVersion={availableAppVersion}
-        hasPendingAppUpdate={hasPendingAppUpdate}
-        onOpenAppUpdateModal={() => setIsAppUpdateModalOpen(true)}
         activeCashierShift={activeCashierShift}
         onNavigateToCashier={() => {
           if (attendanceGate.canAccessDesktop) handleNavigateTab('pos-kasir');
@@ -21542,34 +21447,6 @@ function LatishaMainApp() {
           }}
         />
       )}
-
-      {/* Global Application Update Notification Banner for Each Staff Account Before Transactions */}
-      {hasPendingAppUpdate && !dismissedUpdateBannerForSession && (
-        <AppUpdateNotificationBanner
-          userName={userName}
-          activeRole={activeRole}
-          availableVersion={availableAppVersion}
-          isUpdating={isAppUpdatingAndSyncing}
-          onOpenDetailModal={() => setIsAppUpdateModalOpen(true)}
-          onUpdateAndSyncNow={handlePerformAppUpdateAndSync}
-          onDismissBanner={() => setDismissedUpdateBannerForSession(true)}
-        />
-      )}
-
-      {/* Modal Detail Update Aplikasi & Catatan Rilis Fitur Terbaru */}
-      <AppUpdateModal
-        isOpen={isAppUpdateModalOpen}
-        onClose={() => setIsAppUpdateModalOpen(false)}
-        userName={userName}
-        activeRole={activeRole}
-        availableVersion={availableAppVersion}
-        hasPendingUpdate={hasPendingAppUpdate}
-        staffAckRecord={staffUpdateAckRecord}
-        lastFullSyncAt={getLastFullAppSyncTimestamp()}
-        isUpdating={isAppUpdatingAndSyncing}
-        updateProgressText={appUpdateProgressText}
-        onPerformUpdateAndSync={handlePerformAppUpdateAndSync}
-      />
 
       {/* Global Super Admin Audio & Visual Alarm for Non-Clinic Psikotropik / Antibiotik Sales (All Modes) */}
       {isSuperAdminLoggedIn && activeRestrictedSaleAlarms.length > 0 && (
@@ -22619,6 +22496,7 @@ function LatishaMainApp() {
                   patients={patients}
                   medicines={medicines}
                   branchId={currentBranch.id}
+                  feeConfig={feeConfig}
                   onApproveToPOS={handleApprovePrescriptionToPOS}
                   onGoToPOSCashier={() => handleNavigateTab('pos-kasir')}
                   onRejectPrescription={handleRejectPrescription}
@@ -23288,6 +23166,7 @@ function LatishaMainApp() {
                   onSyncFeeLedgerSupabase={handleSyncFeeLedgerSupabase}
                   ledgerNeedsTableSetup={feeLedgerNeedsTableSetup}
                   currentUserName={userName}
+                  attendanceRecords={globalAttendanceRecords}
                 />
               )}
 

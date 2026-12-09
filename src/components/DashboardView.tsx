@@ -392,7 +392,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           Math.max(
             0,
             (Number(it.price) || 0) * (Number(it.qty) || 0) +
-              (Number(it.tuslah) || 0) -
+              (Number(it.tuslah) || 0) +
+              (Number(it.embalase) || 0) -
               (Number(it.discount) || 0)
           )
         );
@@ -416,7 +417,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ? Math.max(0, Number(it.subtotal))
           : Math.max(
               0,
-              (Number(it.price) || 0) * qty + (Number(it.tuslah) || 0) - (Number(it.discount) || 0)
+              (Number(it.price) || 0) * qty + (Number(it.tuslah) || 0) + (Number(it.embalase) || 0) - (Number(it.discount) || 0)
             );
         const allocatedDisc =
           effectiveGlobalDiscount > 0 && rawItemsSubtotalSum > 0

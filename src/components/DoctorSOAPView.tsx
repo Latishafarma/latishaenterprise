@@ -61,6 +61,7 @@ import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { RacikanBuilderModal } from './RacikanBuilderModal';
 import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 import { resolveSafePatientAge, resolveValidNik } from '../utils/patientHelper';
+import { getDefaultFeesForRxType, resolvePrescriptionItemFees } from '../utils/rxFeeHelper';
 
 const DOCTOR_RME_DRAFTS_KEY = 'latisha_doctor_rme_drafts_v1';
 
@@ -859,6 +860,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       if (!confirmAdd) return;
     }
 
+    const defFees = getDefaultFeesForRxType(false, feeConfig);
     const newItem: PrescriptionItem = {
       medicineId: med.id,
       name: med.name,
@@ -866,7 +868,9 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       unit: med.satuanKecil || med.unit || 'Tablet',
       price: med.sellPriceKlinik || med.sellPrice,
       dosage: '',
-      notes: ''
+      notes: '',
+      tuslah: defFees.tuslah,
+      embalase: defFees.embalase
     };
 
     setPresItems((prev) => [...prev, newItem]);
@@ -1004,6 +1008,15 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     const resolvedNik = resolveValidNik(matchedPatient?.nik, currentPatient.nik);
     const resolvedAge = resolveSafePatientAge(matchedPatient, currentPatient.age);
 
+    const resolvedPrescriptionItems: PrescriptionItem[] = presItems.map((it) => {
+      const fees = resolvePrescriptionItemFees(it, feeConfig);
+      return {
+        ...it,
+        tuslah: fees.tuslah,
+        embalase: fees.embalase
+      };
+    });
+
     const newRecord: RMERecord = {
       id: recordId,
       date: today,
@@ -1035,7 +1048,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       icdCode: joinedCodes,
       icdName: joinedNames,
       icdList: effectiveIcds,
-      prescription: presItems,
+      prescription: resolvedPrescriptionItems,
       doctorFee: assignedStaffItems.some((s) => s.role === 'Dokter')
         ? activeDoctor.feePerPatient || (feeConfig?.doctorFee ?? 20000)
         : 0,
@@ -1052,14 +1065,14 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     const finalStaff = newRecord.assignedStaff || [];
 
     let newPrescription: EPrescription | undefined = undefined;
-    if (presItems.length > 0) {
+    if (resolvedPrescriptionItems.length > 0) {
       newPrescription = {
         id: rxId,
         rmeRecordId: recordId,
         rmId: currentPatient.rmId,
         patientName: currentPatient.name,
         doctorName: resolvedExaminer.name,
-        items: presItems,
+        items: resolvedPrescriptionItems,
         status: 'Pending Skrining',
         timestamp: `${today} ${timeNow}`,
         createdAt: now.toISOString(),
@@ -2133,6 +2146,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
             <div className="pt-3 border-t border-slate-200 space-y-3">
               <RmeRxSummarySection
                 items={presItems}
+                feeConfig={feeConfig}
                 onOpenRxModal={() => setIsRxInputModalOpen(true)}
                 onOpenRacikanModal={() => {
                   setEditingRacikanIdx(null);
@@ -2154,6 +2168,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
               rmId={currentPatient.rmId}
               doctorName={resolvedExaminer.name}
               patientAllergy={patientAllergy}
+              feeConfig={feeConfig}
             />
 
             {/* Action Buttons: Simpan RME (Sementara) & Terbitkan E-Resep (Selesai) */}
@@ -2365,6 +2380,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
         }}
         medicines={medicines}
         patientAllergy={patientAllergy}
+        feeConfig={feeConfig}
         initialItem={
           editingRacikanIdx !== null && presItems[editingRacikanIdx]
             ? presItems[editingRacikanIdx]
