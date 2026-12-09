@@ -215,7 +215,7 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
                   Pemantauan Petugas Aktif &amp; Deteksi Kuota Supabase
                 </h3>
                 <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[10px] font-extrabold">
-                  0% Kuota Supabase · Real-Time Server Internal
+                  0% Kuota DB · Real-Time Lintas Perangkat
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">
@@ -361,7 +361,7 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
                   </h4>
                 </div>
                 <span className="text-[10px] font-semibold text-slate-500">
-                  Diperbarui otomatis via WebSocket lokal
+                  Diperbarui real-time lintas perangkat &amp; domain
                 </span>
               </div>
 
@@ -417,8 +417,9 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
                                 )}
                                 <span>{s.activeTabLabel}</span>
                               </div>
-                              <div className="text-[10px] text-slate-400 mt-0.5">
+                              <div className="text-[10px] text-slate-400 mt-0.5 truncate max-w-[200px]">
                                 {s.deviceMode}
+                                {s.originHost ? ` · ${s.originHost}` : ''}
                               </div>
                             </td>
                             <td className="px-3 py-3 whitespace-nowrap">

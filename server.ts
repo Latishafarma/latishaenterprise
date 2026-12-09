@@ -50,6 +50,7 @@ interface ActiveStaffSession {
   pageVisibility: 'visible' | 'hidden';
   connectedAt: number;
   lastActivityAt: number;
+  originHost?: string;
   supabaseStats: StaffPresenceSupabaseStats;
 }
 
@@ -3320,6 +3321,7 @@ ${contextLines.join('\n')}`;
             pageVisibility: event.pageVisibility === 'hidden' ? 'hidden' : 'visible',
             connectedAt: prev?.connectedAt || now,
             lastActivityAt: now,
+            originHost: event.originHost ? String(event.originHost).trim().slice(0, 60) : prev?.originHost,
             supabaseStats: normalizeStats(event.supabaseStats || prev?.supabaseStats)
           };
           activeStaffSessions.set(sid, session);
