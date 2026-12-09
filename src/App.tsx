@@ -11646,10 +11646,12 @@ function LatishaMainApp() {
     const netItemsTotal = cartItems.reduce((sum, it) => sum + (Number(it.subtotal) || 0), 0);
     const perItemDiscountTotal = Math.max(0, grossItemsTotal - netItemsTotal);
     const explicitOrderDiscount = Math.max(0, Math.round(Number(order.discountAmount) || 0));
-    const inferredHeaderDiscount = Math.max(
+    const existingOrderPembulatan = Math.max(0, Math.round(Number(order.pembulatan) || 0));
+    const orderBaseNet = Math.max(
       0,
-      netItemsTotal - Math.round(Number(order.totalAmount) || 0)
+      Math.round(Number(order.totalAmount) || 0) - existingOrderPembulatan
     );
+    const inferredHeaderDiscount = Math.max(0, netItemsTotal - orderBaseNet);
     const headerOrderDiscount = Math.min(
       netItemsTotal,
       explicitOrderDiscount > 0 ? explicitOrderDiscount : inferredHeaderDiscount
@@ -11657,7 +11659,13 @@ function LatishaMainApp() {
     const dpp = Math.max(0, netItemsTotal - headerOrderDiscount);
     const totalInvoiceDiscount = perItemDiscountTotal + headerOrderDiscount;
     const ppn = options.usePpn ? Math.round(dpp * 0.11) : 0;
-    const grandTotal = dpp + ppn;
+    const totalBeforeRounding = dpp + ppn;
+    // Pembulatan otomatis ke atas ke ribuan terdekat (selaras dengan POS Kasir & Pesanan Penjualan)
+    const pembulatan =
+      totalBeforeRounding > 0 && totalBeforeRounding % 1000 !== 0
+        ? Math.ceil(totalBeforeRounding / 1000) * 1000 - totalBeforeRounding
+        : 0;
+    const grandTotal = totalBeforeRounding + pembulatan;
     const isPaid = options.term === 'Cash / COD';
 
     const newTrx: Transaction = {
@@ -11676,6 +11684,7 @@ function LatishaMainApp() {
       status: 'Selesai',
       subtotal: dpp,
       discount: totalInvoiceDiscount,
+      pembulatan,
       chargeCC: 0,
       total: grandTotal,
       payAmount: isPaid ? grandTotal : 0,

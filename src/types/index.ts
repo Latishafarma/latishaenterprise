@@ -1744,6 +1744,7 @@ export interface MitraOrder {
   totalQtyBox: number;
   discountAmount?: number;
   appliedDiscountLabel?: string;
+  pembulatan?: number;
   totalAmount: number;
   status: MitraOrderStatus;
   paymentMethod?: string;

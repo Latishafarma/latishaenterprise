@@ -1421,7 +1421,13 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const invoiceDpp = Math.max(0, invoiceSubtotalGross - invoiceTotalDiscount);
   const invoicePpn = invoiceForm.usePpn ? Math.round(invoiceDpp * 0.11) : 0;
   const invoiceShippingFee = Math.max(0, Number(invoiceForm.shippingFee) || 0);
-  const invoiceGrandTotal = invoiceDpp + invoicePpn + invoiceShippingFee;
+  const invoiceBeforeRounding = invoiceDpp + invoicePpn + invoiceShippingFee;
+  // Pembulatan otomatis ke atas ke ribuan terdekat (selaras dengan POS Kasir)
+  const invoicePembulatan =
+    invoiceBeforeRounding > 0 && invoiceBeforeRounding % 1000 !== 0
+      ? Math.ceil(invoiceBeforeRounding / 1000) * 1000 - invoiceBeforeRounding
+      : 0;
+  const invoiceGrandTotal = invoiceBeforeRounding + invoicePembulatan;
   const invoiceTotalHpp = invoiceItems.reduce((acc, it) => acc + it.hpp * it.qty, 0);
 
   const resetInvoiceFormState = () => {
@@ -1652,6 +1658,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       subtotal: invoiceDpp,
       discount: invoiceTotalDiscount,
       shippingFee: invoiceShippingFee,
+      pembulatan: invoicePembulatan,
       chargeCC: 0,
       total: invoiceGrandTotal,
       payAmount: isTempoInvoice ? 0 : invoiceGrandTotal,
@@ -3609,6 +3616,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                       />
                     </div>
                   </div>
+                  {invoicePembulatan > 0 && (
+                    <div className="flex justify-between text-amber-700 font-semibold">
+                      <span>Pembulatan:</span>
+                      <span className="font-mono">+ Rp {invoicePembulatan.toLocaleString('id-ID')}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-slate-900 font-black text-sm border-t border-slate-300 pt-2">
                     <span>Total Netto (Faktur):</span>
                     <span className="text-indigo-700">Rp {invoiceGrandTotal.toLocaleString('id-ID')}</span>
@@ -4156,7 +4169,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                 selectedTrxForPrint.dpp ||
                                 selectedTrxForPrint.total -
                                   (selectedTrxForPrint.ppn || 0) -
-                                  (selectedTrxForPrint.shippingFee || 0);
+                                  (selectedTrxForPrint.shippingFee || 0) -
+                                  (selectedTrxForPrint.pembulatan || 0);
                               const totalDisc = Number(selectedTrxForPrint.discount) || 0;
                               return (
                                 <>
@@ -4193,6 +4207,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                               <div className="flex justify-between">
                                 <span>Est. Ongkir:</span>
                                 <span className="font-mono">Rp {selectedTrxForPrint.shippingFee.toLocaleString('id-ID')}</span>
+                              </div>
+                            ) : null}
+                            {selectedTrxForPrint.pembulatan ? (
+                              <div className="flex justify-between text-slate-600">
+                                <span>Pembulatan:</span>
+                                <span className="font-mono">+ Rp {selectedTrxForPrint.pembulatan.toLocaleString('id-ID')}</span>
                               </div>
                             ) : null}
                             <div className="flex justify-between font-black text-slate-900 border-t border-slate-300 pt-1 text-xs">

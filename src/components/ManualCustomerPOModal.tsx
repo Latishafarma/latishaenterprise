@@ -578,7 +578,13 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
     subtotalAmount > 0 && clampedDiscount > 0
       ? Number(((clampedDiscount / subtotalAmount) * 100).toFixed(2))
       : 0;
-  const grandTotalAmount = Math.max(0, subtotalAmount - clampedDiscount);
+  const netBeforeRounding = Math.max(0, subtotalAmount - clampedDiscount);
+  // Pembulatan otomatis ke atas ke ribuan terdekat (selaras dengan POS Kasir)
+  const pembulatanAmount =
+    netBeforeRounding > 0 && netBeforeRounding % 1000 !== 0
+      ? Math.ceil(netBeforeRounding / 1000) * 1000 - netBeforeRounding
+      : 0;
+  const grandTotalAmount = netBeforeRounding + pembulatanAmount;
   const totalQtySummary = useMemo(
     () => items.reduce((sum, it) => sum + (Number(it.qtyBox) || 0), 0),
     [items]
@@ -669,6 +675,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
             ? `Diskon PO Manual (${clampedPercent}%)`
             : 'Diskon PO Manual (Rp)'
           : undefined,
+      pembulatan: pembulatanAmount > 0 ? pembulatanAmount : undefined,
       totalAmount: grandTotalAmount,
       status,
       paymentMethod: paymentMethod.trim(),
@@ -1390,7 +1397,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
                   {items.length} jenis produk · {totalQtySummary.toLocaleString('id-ID')} kemasan/item
                 </strong>
               </div>
-              {(totalPerItemDiscount > 0 || clampedDiscount > 0) && (
+              {(totalPerItemDiscount > 0 || clampedDiscount > 0 || pembulatanAmount > 0) && (
                 <div className="font-mono space-y-0.5">
                   <div>Subtotal Bruto {formatRupiah(grossItemsAmount)}</div>
                   {totalPerItemDiscount > 0 && (
@@ -1404,6 +1411,11 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
                       {discountType === 'PERCENT'
                         ? `${clampedPercent}% (${formatRupiah(clampedDiscount)})`
                         : formatRupiah(clampedDiscount)}
+                    </div>
+                  )}
+                  {pembulatanAmount > 0 && (
+                    <div className="text-amber-300">
+                      Pembulatan + {formatRupiah(pembulatanAmount)}
                     </div>
                   )}
                 </div>

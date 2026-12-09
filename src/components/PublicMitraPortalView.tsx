@@ -1073,7 +1073,12 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
 
   const appliedPortalDiscount = portalDiscountEval.activeApplied;
   const portalDiscountAmount = appliedPortalDiscount?.amount || 0;
-  const netCartAmount = Math.max(0, totalCartAmount - portalDiscountAmount);
+  const netBeforeRoundingCart = Math.max(0, totalCartAmount - portalDiscountAmount);
+  const portalRoundingAmount =
+    netBeforeRoundingCart > 0 && netBeforeRoundingCart % 1000 !== 0
+      ? Math.ceil(netBeforeRoundingCart / 1000) * 1000 - netBeforeRoundingCart
+      : 0;
+  const netCartAmount = netBeforeRoundingCart + portalRoundingAmount;
 
   const handleApplyPromoCta = (promo: PromoAd) => {
     if (promo.ctaFilterCategory) {
@@ -1763,7 +1768,12 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       portalVoucherInput
     ).activeApplied;
     const finalDiscountAmount = finalDiscountEval ? finalDiscountEval.amount : 0;
-    const finalTotalAmount = Math.max(0, subtotalOrder - finalDiscountAmount);
+    const finalBeforeRounding = Math.max(0, subtotalOrder - finalDiscountAmount);
+    const finalPembulatan =
+      finalBeforeRounding > 0 && finalBeforeRounding % 1000 !== 0
+        ? Math.ceil(finalBeforeRounding / 1000) * 1000 - finalBeforeRounding
+        : 0;
+    const finalTotalAmount = finalBeforeRounding + finalPembulatan;
 
     const newOrder: MitraOrder = {
       id: orderId,
@@ -1787,6 +1797,7 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
             finalDiscountEval.discount.code ? ` (${finalDiscountEval.discount.code})` : ''
           }`
         : undefined,
+      pembulatan: finalPembulatan > 0 ? finalPembulatan : undefined,
       totalAmount: finalTotalAmount,
       status: 'Pending',
       paymentMethod: 'Transfer Bank',
@@ -4010,6 +4021,12 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
                     <div className="flex items-center justify-between text-emerald-700 font-bold">
                       <span>Potongan: {appliedPortalDiscount.discount.name}</span>
                       <span className="font-mono tabular-nums">-{formatRupiah(portalDiscountAmount)}</span>
+                    </div>
+                  )}
+                  {portalRoundingAmount > 0 && (
+                    <div className="flex items-center justify-between text-slate-500">
+                      <span>Pembulatan</span>
+                      <span className="font-mono tabular-nums">+{formatRupiah(portalRoundingAmount)}</span>
                     </div>
                   )}
                   <div className="flex items-center justify-between pt-1 border-t border-slate-100 gap-2">

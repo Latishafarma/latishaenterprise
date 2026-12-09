@@ -1818,7 +1818,10 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 {(() => {
                   const resolvedDpp =
                     selectedTrx.dpp ||
-                    selectedTrx.total - (selectedTrx.ppn || 0) - (selectedTrx.shippingFee || 0);
+                    selectedTrx.total -
+                      (selectedTrx.ppn || 0) -
+                      (selectedTrx.shippingFee || 0) -
+                      (selectedTrx.pembulatan || 0);
                   const totalDisc = Number(selectedTrx.discount) || 0;
                   return (
                     <>
@@ -1851,6 +1854,12 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                   <div className="flex justify-between">
                     <span>Est. Ongkir:</span>
                     <span className="font-mono">Rp {selectedTrx.shippingFee.toLocaleString('id-ID')}</span>
+                  </div>
+                ) : null}
+                {selectedTrx.pembulatan ? (
+                  <div className="flex justify-between text-slate-600">
+                    <span>Pembulatan:</span>
+                    <span className="font-mono">+ Rp {selectedTrx.pembulatan.toLocaleString('id-ID')}</span>
                   </div>
                 ) : null}
                 <div className="flex justify-between font-black text-slate-900 border-t border-slate-300 pt-1 text-xs">

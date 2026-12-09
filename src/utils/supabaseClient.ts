@@ -7065,11 +7065,19 @@ export function supabaseRowToMitraOrder(row: Record<string, any>): MitraOrder {
   const itemsSubtotal = items.reduce((s, it) => s + (Number(it.subtotal) || 0), 0);
   const rawTotalAmount = Number(row.total_amount ?? row.totalAmount ?? 0);
   const explicitDiscount = Number(row.discount_amount ?? row.discountAmount ?? 0);
+  const explicitPembulatan = Number(row.pembulatan ?? 0);
   const inferredDiscount =
     explicitDiscount > 0
       ? explicitDiscount
       : itemsSubtotal > rawTotalAmount
       ? itemsSubtotal - rawTotalAmount
+      : 0;
+  const netBeforeRounding = Math.max(0, itemsSubtotal - inferredDiscount);
+  const inferredPembulatan =
+    explicitPembulatan > 0
+      ? explicitPembulatan
+      : rawTotalAmount > netBeforeRounding
+      ? rawTotalAmount - netBeforeRounding
       : 0;
 
   return {
@@ -7090,6 +7098,7 @@ export function supabaseRowToMitraOrder(row: Record<string, any>): MitraOrder {
       row.applied_discount_label ||
       row.appliedDiscountLabel ||
       (inferredDiscount > 0 ? 'Diskon PO Manual' : undefined),
+    pembulatan: inferredPembulatan > 0 ? inferredPembulatan : undefined,
     totalAmount: rawTotalAmount,
     status: orderStatus,
     paymentMethod: row.payment_method || row.paymentMethod || 'Transfer Bank',

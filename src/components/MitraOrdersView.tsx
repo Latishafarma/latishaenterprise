@@ -1311,7 +1311,15 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
                                 ? itemsNetSum - Number(detailOrder.totalAmount || 0)
                                 : 0)
                           );
-                          return orderDisc > 0 ? (
+                          const netBeforeRound = Math.max(0, itemsNetSum - orderDisc);
+                          const orderPembulatan = Math.max(
+                            0,
+                            Number(detailOrder.pembulatan) ||
+                              (Number(detailOrder.totalAmount || 0) > netBeforeRound
+                                ? Number(detailOrder.totalAmount || 0) - netBeforeRound
+                                : 0)
+                          );
+                          return orderDisc > 0 || orderPembulatan > 0 ? (
                             <>
                               <tr className="bg-slate-50/70 border-t border-slate-200 text-xs">
                                 <td colSpan={4} className="py-2 px-3 text-right font-semibold text-slate-600">
@@ -1321,14 +1329,26 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
                                   {formatRupiah(itemsNetSum)}
                                 </td>
                               </tr>
-                              <tr className="bg-rose-50/50 text-xs">
-                                <td colSpan={4} className="py-2 px-3 text-right font-semibold text-rose-700">
-                                  {detailOrder.appliedDiscountLabel || 'Diskon Pesanan'}
-                                </td>
-                                <td className="py-2 px-3 text-right font-mono font-bold text-rose-700 tabular-nums">
-                                  - {formatRupiah(orderDisc)}
-                                </td>
-                              </tr>
+                              {orderDisc > 0 && (
+                                <tr className="bg-rose-50/50 text-xs">
+                                  <td colSpan={4} className="py-2 px-3 text-right font-semibold text-rose-700">
+                                    {detailOrder.appliedDiscountLabel || 'Diskon Pesanan'}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono font-bold text-rose-700 tabular-nums">
+                                    - {formatRupiah(orderDisc)}
+                                  </td>
+                                </tr>
+                              )}
+                              {orderPembulatan > 0 && (
+                                <tr className="bg-amber-50/50 text-xs">
+                                  <td colSpan={4} className="py-2 px-3 text-right font-semibold text-amber-800">
+                                    Pembulatan
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono font-bold text-amber-800 tabular-nums">
+                                    + {formatRupiah(orderPembulatan)}
+                                  </td>
+                                </tr>
+                              )}
                             </>
                           ) : null;
                         })()}
@@ -1819,11 +1839,31 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
 
               {/* Financial Summary */}
               {(() => {
-                const dpp = convertOrder.totalAmount;
+                const itemsNetSum = (convertOrder.items || []).reduce(
+                  (sum, it) => sum + (Number(it.subtotal) || 0),
+                  0
+                );
+                const explicitDisc = Math.max(0, Math.round(Number(convertOrder.discountAmount) || 0));
+                const existingPembulatan = Math.max(0, Math.round(Number(convertOrder.pembulatan) || 0));
+                const orderBaseNet = Math.max(0, Math.round(Number(convertOrder.totalAmount) || 0) - existingPembulatan);
+                const inferredDisc = itemsNetSum > orderBaseNet ? itemsNetSum - orderBaseNet : 0;
+                const headerDisc = Math.min(itemsNetSum, explicitDisc > 0 ? explicitDisc : inferredDisc);
+                const dpp = Math.max(0, itemsNetSum - headerDisc);
                 const ppn = convertUsePpn ? Math.round(dpp * 0.11) : 0;
-                const grand = dpp + ppn;
+                const beforeRounding = dpp + ppn;
+                const pembulatan =
+                  beforeRounding > 0 && beforeRounding % 1000 !== 0
+                    ? Math.ceil(beforeRounding / 1000) * 1000 - beforeRounding
+                    : 0;
+                const grand = beforeRounding + pembulatan;
                 return (
                   <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-1.5 font-mono tabular-nums">
+                    {headerDisc > 0 && (
+                      <div className="flex justify-between text-rose-300">
+                        <span>Diskon Pesanan</span>
+                        <span>- {formatRupiah(headerDisc)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-slate-300">
                       <span>Subtotal (DPP)</span>
                       <span>{formatRupiah(dpp)}</span>
@@ -1832,6 +1872,12 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
                       <span>PPN 11%</span>
                       <span>{formatRupiah(ppn)}</span>
                     </div>
+                    {pembulatan > 0 && (
+                      <div className="flex justify-between text-amber-300">
+                        <span>Pembulatan</span>
+                        <span>+ {formatRupiah(pembulatan)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between pt-2 border-t border-slate-700 text-base font-black text-emerald-400">
                       <span>Total Faktur</span>
                       <span>{formatRupiah(grand)}</span>
