@@ -114,7 +114,7 @@ interface DefectaViewProps {
 interface SPHistoryEntry {
   key: string;
   po: PurchaseOrder;
-  spType: SPGroupType | 'ALL';
+  spType: SPGroupType;
   spNumber: string;
   items: PurchaseOrderItem[];
   totalQtyBesar: number;
@@ -1078,7 +1078,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     return filteredPurchaseOrders.slice(start, start + ordersPageSize);
   }, [filteredPurchaseOrders, safeOrdersPage, ordersPageSize]);
 
-  // Flattened Riwayat Surat Pesanan (1 entry per SP group in each PO + ALL if recorded)
+  // Flattened Riwayat Surat Pesanan (khusus per kelompok SP: NAR, PSI, PRE, OOT, ALK, REG — tanpa ALL gabungan)
   const spHistoryEntries = useMemo<SPHistoryEntry[]>(() => {
     const entries: SPHistoryEntry[] = [];
     const groupOrder: SPGroupType[] = ['NAR', 'PSI', 'PRE', 'OOT', 'ALK', 'REG'];
@@ -1110,25 +1110,6 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
           groupCountInPo: distinctTypes.length
         });
       });
-
-      if (po.spPrintLogs?.ALL && items.length > 0) {
-        const romanMonth = ROMAN_MONTHS[new Date(po.date).getMonth()] || 'I';
-        const year = new Date(po.date).getFullYear() || new Date().getFullYear();
-        const allSpNumber = po.spNumbers?.REG
-          ? po.spNumbers.REG.replace('/REG/', '/ALL/')
-          : `ALF/ALL/${romanMonth}/${year}/001`;
-        entries.push({
-          key: `${po.id}::ALL`,
-          po,
-          spType: 'ALL',
-          spNumber: allSpNumber,
-          items,
-          totalQtyBesar: items.reduce((s, it) => s + (Number(it.qtyBesar) || 0), 0),
-          totalEstimatedCost: items.reduce((s, it) => s + (Number(it.subtotal) || 0), 0),
-          printLog: po.spPrintLogs.ALL,
-          groupCountInPo: distinctTypes.length
-        });
-      }
     });
 
     return entries;
@@ -1177,7 +1158,6 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     const seenPo = new Set<string>();
     let total = 0;
     filteredSpHistory.forEach((e) => {
-      if (e.spType === 'ALL') return;
       const k = `${e.po.id}::${e.spType}`;
       if (!seenPo.has(k)) {
         seenPo.add(k);
@@ -1870,10 +1850,20 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
       supplier: latestPo.supplierName
     });
 
-    // Record SP print log and sync 2-way to Supabase so Riwayat Surat Pesanan tracks print count & timestamp
+    // Jangan catat/simpan log cetak ALL (Gabungan Semua Item) ke Riwayat Surat Pesanan,
+    // karena gabungan item sudah tercatat di Riwayat Pesanan Pembelian.
+    if (isAll) {
+      return;
+    }
+
+    // Record SP print log per kelompok SP resmi (REG, ALK, PRE, OOT, PSI, NAR) and sync 2-way to Supabase
     const existingLog = latestPo.spPrintLogs?.[spType];
+    const sanitizedExistingLogs: Partial<Record<SPGroupType | 'ALL', SPPrintLogEntry>> = {
+      ...(latestPo.spPrintLogs || {})
+    };
+    delete sanitizedExistingLogs.ALL;
     const nextPrintLogs: Partial<Record<SPGroupType | 'ALL', SPPrintLogEntry>> = {
-      ...(latestPo.spPrintLogs || {}),
+      ...sanitizedExistingLogs,
       [spType]: {
         printCount: (existingLog?.printCount || 0) + 1,
         lastPrintedAt: new Date().toISOString(),
@@ -2825,7 +2815,6 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                   <option value="OOT">SP OOT (OOT)</option>
                   <option value="PSI">SP Psikotropika (PSI)</option>
                   <option value="NAR">SP Narkotika (NAR)</option>
-                  <option value="ALL">SP Gabungan (ALL)</option>
                 </select>
               </div>
 
@@ -3060,8 +3049,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                                       po: entry.po,
                                       spType: entry.spType,
                                       spNumber: entry.spNumber,
-                                      isPartialSp:
-                                        entry.spType !== 'ALL' && entry.groupCountInPo > 1
+                                      isPartialSp: entry.groupCountInPo > 1
                                     })
                                   }
                                   className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg transition cursor-pointer"

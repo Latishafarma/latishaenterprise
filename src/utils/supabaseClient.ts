@@ -18593,10 +18593,12 @@ export function isDemoPurchaseOrderId(id?: string): boolean {
 }
 
 export function purchaseOrderToSupabaseRow(po: PurchaseOrder): Record<string, any> {
-  const safePrintLogs =
+  const rawSafePrintLogs =
     po.spPrintLogs && typeof po.spPrintLogs === 'object' && !Array.isArray(po.spPrintLogs)
-      ? po.spPrintLogs
+      ? { ...po.spPrintLogs }
       : {};
+  delete (rawSafePrintLogs as Record<string, unknown>).ALL;
+  const safePrintLogs = rawSafePrintLogs;
   const safeSpNumbers =
     po.spNumbers && typeof po.spNumbers === 'object' && !Array.isArray(po.spNumbers)
       ? po.spNumbers
@@ -18656,12 +18658,15 @@ export function supabaseRowToPurchaseOrder(row: Record<string, any>): PurchaseOr
   let parsedPrintLogs: Partial<Record<SPGroupType | 'ALL', SPPrintLogEntry>> | undefined = undefined;
   const rawPrintLogs = row.sp_print_logs ?? row.spPrintLogs;
   if (rawPrintLogs && typeof rawPrintLogs === 'object' && !Array.isArray(rawPrintLogs)) {
-    parsedPrintLogs = rawPrintLogs;
+    parsedPrintLogs = { ...rawPrintLogs };
   } else if (typeof rawPrintLogs === 'string' && rawPrintLogs.trim()) {
     try {
       const p = JSON.parse(rawPrintLogs);
-      if (p && typeof p === 'object') parsedPrintLogs = p;
+      if (p && typeof p === 'object') parsedPrintLogs = { ...p };
     } catch {}
+  }
+  if (parsedPrintLogs && 'ALL' in parsedPrintLogs) {
+    delete parsedPrintLogs.ALL;
   }
 
   const validStatuses: PurchaseOrder['status'][] = [
