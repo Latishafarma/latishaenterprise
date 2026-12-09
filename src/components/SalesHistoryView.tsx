@@ -34,7 +34,9 @@ import {
   Package,
   ShoppingBag,
   ShieldCheck,
-  Edit2
+  Edit2,
+  Save,
+  CalendarClock
 } from 'lucide-react';
 import {
   Transaction,
@@ -96,7 +98,22 @@ interface SalesHistoryViewProps {
     reason: string;
     explicitSwaps: { oldMedicineId: string; oldName: string; newItem: CartItem }[];
   }) => { success: boolean; message: string };
-  onAddTransaction: (trx: Transaction, mutations: StockMutation[]) => void;
+  onChangeTransactionDate?: (payload: {
+    transactionId: string;
+    newDateYmd: string;
+    reason?: string;
+  }) => {
+    success: boolean;
+    message: string;
+    updatedMutationCount?: number;
+    updatedFeeCount?: number;
+    updatedConsignmentCount?: number;
+  };
+  onAddTransaction: (trx: Transaction, mutations: StockMutation[], previousDraftId?: string) => void;
+  onSaveDraftInvoice?: (draftTrx: Transaction, previousDraftId?: string) => void;
+  onDeleteDraftInvoice?: (
+    draftId: string
+  ) => Promise<{ success: boolean; message: string }> | { success: boolean; message: string };
   medicines: Medicine[];
   onRestockFromCancelOrReturn: (items: CartItem[], reason: string, refNo: string, type: 'Batal' | 'Retur') => void;
   currentBranch: Branch;
@@ -177,7 +194,10 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   transactions,
   onUpdateTransaction,
   onCorrectTransactionItems,
+  onChangeTransactionDate,
   onAddTransaction,
+  onSaveDraftInvoice,
+  onDeleteDraftInvoice,
   medicines,
   onRestockFromCancelOrReturn,
   currentBranch,
@@ -346,7 +366,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [dateFilterPreset, setDateFilterPreset] = useState<'all' | 'today' | '7days' | 'month' | 'custom'>('all');
   const [startDate, setStartDate] = useState(() => toLocalYMD(new Date()));
   const [endDate, setEndDate] = useState(() => toLocalYMD(new Date()));
-  const [statusFilter, setStatusFilter] = useState<'all' | 'Selesai' | 'Dibatalkan' | 'Diretur'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'Draft' | 'Selesai' | 'Dibatalkan' | 'Diretur'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'REGULER' | 'KLINIK' | 'MITRA' | 'FAKTUR'>('all');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
@@ -628,6 +648,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const [trxToReturn, setTrxToReturn] = useState<Transaction | null>(null);
   const [trxToCorrectItems, setTrxToCorrectItems] = useState<Transaction | null>(null);
   const [correctionToast, setCorrectionToast] = useState<string | null>(null);
+  const [editingDraftInvoiceId, setEditingDraftInvoiceId] = useState<string | null>(null);
+  const [draftToDelete, setDraftToDelete] = useState<Transaction | null>(null);
+  const [trxToChangeDate, setTrxToChangeDate] = useState<Transaction | null>(null);
+  const [newTrxDateInput, setNewTrxDateInput] = useState<string>('');
+  const [changeDateReason, setChangeDateReason] = useState<string>('');
+  const [changeDateError, setChangeDateError] = useState<string | null>(null);
   const [returnReason, setReturnReason] = useState('Barang Rusak / Cacat Kemasan');
   const [returnNotes, setReturnNotes] = useState('');
   const [pendingApjSalesAction, setPendingApjSalesAction] = useState<{
@@ -1384,25 +1410,161 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const invoiceGrandTotal = invoiceDpp + invoicePpn + invoiceShippingFee;
   const invoiceTotalHpp = invoiceItems.reduce((acc, it) => acc + it.hpp * it.qty, 0);
 
-  // Submit New Invoice
-  const handleSaveInvoice = (e: React.FormEvent) => {
-    e.preventDefault();
+  const resetInvoiceFormState = () => {
+    const todayStr = toLocalYMD(new Date());
+    setEditingDraftInvoiceId(null);
     setInvoiceErrorMsg(null);
-    if (invoiceItems.length === 0) {
-      setInvoiceErrorMsg('Daftar obat dalam faktur tidak boleh kosong!');
+    setInvoiceForm({
+      invoiceNo: `FPJ-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(Date.now()).slice(-4)}`,
+      date: todayStr,
+      dueDate: calculateDueDateFromTerm(todayStr, preferredInvoiceTerm.termLabel),
+      term: preferredInvoiceTerm.termLabel,
+      customerName: '',
+      customerAddress: '',
+      customerPhone: '',
+      customerLicense: '',
+      rmId: '',
+      paymentMethod: preferredInvoicePaymentValue,
+      usePpn: false,
+      shippingFee: 0,
+      description: ''
+    });
+    setManualTotalDiscountMode(false);
+    setManualDiscountType('nominal');
+    setManualDiscountValue(0);
+    setInvoiceItems([]);
+    setMitraSearchQuery('');
+    setMedSearchQuery('');
+  };
+
+  const handleOpenEditDraftInvoice = (draftTrx: Transaction) => {
+    const normalizedDate = normalizeDateToYMD(draftTrx.date) || toLocalYMD(new Date());
+    const resolvedTerm = draftTrx.term || preferredInvoiceTerm.termLabel;
+    const resolvedDueDate =
+      draftTrx.dueDate || calculateDueDateFromTerm(normalizedDate, resolvedTerm);
+    const matchedMitra = mitraList.find(
+      (m) => normalizePersonName(m.name) === normalizePersonName(draftTrx.customerName)
+    );
+    const hydratedItems: NewInvoiceItem[] = (draftTrx.items || []).map((it) => {
+      const med = medicines.find((m) => m.id === it.id);
+      const unitOptions: string[] = med
+        ? getMedicineUnitOptionsList(med).map((opt) => opt.unit)
+        : [it.unit || 'Pcs'];
+      const unit = it.unit || unitOptions[0] || 'Pcs';
+      if (!unitOptions.includes(unit)) unitOptions.push(unit);
+      const gross = (Number(it.price) || 0) * (Number(it.qty) || 0);
+      const rawDisc = Number(it.discount) || 0;
+      const savedSub = Number(it.subtotal) || Math.max(0, gross - rawDisc);
+      let inferredDiscType: 'percent' | 'nominal' = 'nominal';
+      if (rawDisc > 0 && rawDisc <= 100 && gross > 0) {
+        const subIfPercent = Math.max(0, gross - Math.round((gross * rawDisc) / 100));
+        const subIfNominal = Math.max(0, gross - rawDisc);
+        if (Math.abs(subIfPercent - savedSub) < Math.abs(subIfNominal - savedSub)) {
+          inferredDiscType = 'percent';
+        }
+      }
+      return {
+        medicineId: it.id,
+        name: it.name,
+        kekuatan: it.kekuatan || med?.kekuatan || '-',
+        batchNo: it.batchNo || med?.batchNo || '-',
+        expDate: it.expDate || med?.expDate || '',
+        unit,
+        unitOptions,
+        availableStock: med ? med.stock : 0,
+        qty: Math.max(1, Number(it.qty) || 1),
+        price: Number(it.price) || 0,
+        discount: rawDisc,
+        discountType: inferredDiscType,
+        subtotal: savedSub,
+        hpp: Number(it.hpp) || 0
+      };
+    });
+
+    const itemDiscSum = hydratedItems.reduce(
+      (acc, it) => acc + computeItemDiscountNominal(it.price, it.qty, it.discount, it.discountType),
+      0
+    );
+    const savedTotalDisc = Number(draftTrx.discount) || 0;
+    const isManualDisc = Math.abs(savedTotalDisc - itemDiscSum) > 1;
+
+    setEditingDraftInvoiceId(draftTrx.id);
+    setInvoiceErrorMsg(null);
+    setInvoiceForm({
+      invoiceNo: draftTrx.id,
+      date: normalizedDate,
+      dueDate: resolvedDueDate,
+      term: resolvedTerm,
+      customerName: draftTrx.customerName || '',
+      customerAddress: draftTrx.customerAddress || '',
+      customerPhone: draftTrx.customerPhone || '',
+      customerLicense: matchedMitra?.licenseNo || '',
+      rmId: draftTrx.rmId || '',
+      paymentMethod: draftTrx.paymentMethod || preferredInvoicePaymentValue,
+      usePpn: Boolean(draftTrx.usePpn),
+      shippingFee: Number(draftTrx.shippingFee) || 0,
+      description: draftTrx.description || ''
+    });
+    setInvoiceItems(hydratedItems);
+    setManualTotalDiscountMode(isManualDisc);
+    setManualDiscountType('nominal');
+    setManualDiscountValue(isManualDisc ? savedTotalDisc : 0);
+    setMitraSearchQuery(draftTrx.customerName || '');
+    setMedSearchQuery('');
+    setShowNewInvoiceModal(true);
+  };
+
+  // Submit New / Edit Invoice (DRAFT = Simpan Sementara, PUBLISH = Terbitkan & Potong Stok)
+  const submitSalesInvoice = (mode: 'DRAFT' | 'PUBLISH') => {
+    setInvoiceErrorMsg(null);
+    const cleanInvoiceNo = invoiceForm.invoiceNo.trim();
+    if (!cleanInvoiceNo) {
+      setInvoiceErrorMsg('Nomor Faktur Penjualan wajib diisi!');
       return;
     }
 
-    // Check stock (in base satuan terkecil)
-    for (const item of invoiceItems) {
-      const med = medicines.find((m) => m.id === item.medicineId);
-      const unitFactor = med ? resolveMedicineUnitFactor(med, item.unit) : 1;
-      const neededBaseQty = item.qty * unitFactor;
-      if (item.availableStock < neededBaseQty) {
+    // Cegah tabrakan nomor faktur dengan transaksi lain yang sudah ada
+    const collidingTrx = transactions.find(
+      (t) =>
+        t.id.trim().toLowerCase() === cleanInvoiceNo.toLowerCase() &&
+        (!editingDraftInvoiceId || t.id !== editingDraftInvoiceId)
+    );
+    if (collidingTrx) {
+      setInvoiceErrorMsg(
+        `Nomor faktur "${cleanInvoiceNo}" sudah digunakan oleh transaksi lain (${collidingTrx.status || 'Selesai'}). Gunakan nomor faktur yang berbeda.`
+      );
+      return;
+    }
+
+    if (mode === 'DRAFT') {
+      if (!invoiceForm.customerName.trim() && invoiceItems.length === 0) {
         setInvoiceErrorMsg(
-          `Stok obat "${item.name}" tidak mencukupi (Tersedia: ${item.availableStock} ${med?.satuanKecil || 'Unit'}, Diminta: ${neededBaseQty} ${med?.satuanKecil || 'Unit'} / ${item.qty} ${item.unit})!`
+          'Isi minimal nama pelanggan atau tambahkan 1 item obat sebelum menyimpan draft faktur.'
         );
         return;
+      }
+    } else {
+      if (!invoiceForm.customerName.trim()) {
+        setInvoiceErrorMsg('Nama Faskes / Apotek / Pembeli wajib diisi sebelum menerbitkan faktur!');
+        return;
+      }
+      if (invoiceItems.length === 0) {
+        setInvoiceErrorMsg('Daftar obat dalam faktur tidak boleh kosong!');
+        return;
+      }
+
+      // Check stock (in base satuan terkecil)
+      for (const item of invoiceItems) {
+        const med = medicines.find((m) => m.id === item.medicineId);
+        const liveStock = med ? med.stock : item.availableStock;
+        const unitFactor = med ? resolveMedicineUnitFactor(med, item.unit) : 1;
+        const neededBaseQty = item.qty * unitFactor;
+        if (liveStock < neededBaseQty) {
+          setInvoiceErrorMsg(
+            `Stok obat "${item.name}" tidak mencukupi (Tersedia: ${liveStock} ${med?.satuanKecil || 'Unit'}, Diminta: ${neededBaseQty} ${med?.satuanKecil || 'Unit'} / ${item.qty} ${item.unit})!`
+          );
+          return;
+        }
       }
     }
 
@@ -1434,11 +1596,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       hpp: it.hpp
     }));
 
-    const resolvedPaymentMethod = invoiceForm.paymentMethod;
+    const resolvedPaymentMethod = invoiceForm.paymentMethod || preferredInvoicePaymentValue || 'Transfer';
     const matchedInvoicePaymentOpt = invoicePaymentOptions.find(
-      (o) => o.value === resolvedPaymentMethod
+      (o) => o.value === invoiceForm.paymentMethod
     );
-    if (!resolvedPaymentMethod || !matchedInvoicePaymentOpt) {
+    if (mode === 'PUBLISH' && (!invoiceForm.paymentMethod || !matchedInvoicePaymentOpt)) {
       setInvoiceErrorMsg(
         'Belum ada metode pembayaran aktif untuk Faktur Penjualan. Daftarkan terlebih dahulu di menu Setup & Pengaturan -> Metode Pembayaran.'
       );
@@ -1448,9 +1610,9 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       parsePaymentTermDays(invoiceForm.term) > 0 ||
       isTempoPaymentMethodConfig(matchedInvoicePaymentOpt?.method, resolvedPaymentMethod);
 
-    const newTrx: Transaction = {
-      id: invoiceForm.invoiceNo,
-      date: invoiceForm.date,
+    const payloadTrx: Transaction = {
+      id: cleanInvoiceNo,
+      date: invoiceForm.date || toLocalYMD(new Date()),
       type: 'FAKTUR_PENJUALAN',
       kasir: userName,
       customerName: resolvedCustomerName,
@@ -1465,7 +1627,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       usePpn: invoiceForm.usePpn,
       dpp: invoiceDpp,
       ppn: invoicePpn,
-      status: 'Selesai',
+      status: mode === 'DRAFT' ? 'Draft' : 'Selesai',
       subtotal: invoiceDpp,
       discount: invoiceTotalDiscount,
       shippingFee: invoiceShippingFee,
@@ -1481,9 +1643,25 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       branchId: currentBranch.id
     };
 
+    if (mode === 'DRAFT') {
+      if (onSaveDraftInvoice) {
+        onSaveDraftInvoice(payloadTrx, editingDraftInvoiceId || undefined);
+      } else {
+        onUpdateTransaction(payloadTrx);
+      }
+      setShowNewInvoiceModal(false);
+      resetInvoiceFormState();
+      setSyncToast({
+        type: 'success',
+        message: `Draft Faktur Penjualan #${payloadTrx.id} disimpan sementara & masih dapat diedit kembali (stok belum berkurang hingga diterbitkan).`
+      });
+      return;
+    }
+
     // Stock mutations (dikonversi ke satuan terkecil sesuai faktor level satuan)
     const mutations: StockMutation[] = invoiceItems.map((it) => {
       const med = medicines.find((m) => m.id === it.medicineId);
+      const liveStock = med ? med.stock : it.availableStock;
       const unitFactor = med ? resolveMedicineUnitFactor(med, it.unit) : 1;
       const deductBaseQty = it.qty * unitFactor;
       return {
@@ -1492,11 +1670,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         time: new Date().toLocaleTimeString('id-ID'),
         medicineId: it.medicineId,
         medicineName: it.name,
-        refNo: invoiceForm.invoiceNo,
+        refNo: cleanInvoiceNo,
         type: 'PENJUALAN',
         inQty: 0,
         outQty: deductBaseQty,
-        balance: Math.max(0, it.availableStock - deductBaseQty),
+        balance: Math.max(0, liveStock - deductBaseQty),
         ket: `Penjualan Faktur PBF/Mitra: ${resolvedCustomerName} [${it.qty} ${it.unit}]`,
         petugas: userName,
         branchId: currentBranch.id,
@@ -1512,33 +1690,16 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       };
     });
 
-    onAddTransaction(newTrx, mutations);
+    const prevDraftId = editingDraftInvoiceId || undefined;
+    onAddTransaction(payloadTrx, mutations, prevDraftId);
     setShowNewInvoiceModal(false);
-    setSelectedTrxForPrint(newTrx); // Offer to print immediately!
+    setSelectedTrxForPrint(payloadTrx); // Offer to print immediately!
+    resetInvoiceFormState();
+  };
 
-    // Reset Form
-    const todayStr = toLocalYMD(new Date());
-    setInvoiceForm({
-      invoiceNo: `FPJ-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(Date.now()).slice(-4)}`,
-      date: todayStr,
-      dueDate: calculateDueDateFromTerm(todayStr, preferredInvoiceTerm.termLabel),
-      term: preferredInvoiceTerm.termLabel,
-      customerName: '',
-      customerAddress: '',
-      customerPhone: '',
-      customerLicense: '',
-      rmId: '',
-      paymentMethod: preferredInvoicePaymentValue,
-      usePpn: false,
-      shippingFee: 0,
-      description: ''
-    });
-    setManualTotalDiscountMode(false);
-    setManualDiscountType('nominal');
-    setManualDiscountValue(0);
-    setInvoiceItems([]);
-    setMitraSearchQuery('');
-    setMedSearchQuery('');
+  const handleSaveInvoice = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitSalesInvoice('PUBLISH');
   };
 
   // Confirm Cancel Transaction
@@ -1779,21 +1940,25 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              setInvoiceErrorMsg(null);
-              if (invoiceItems.length === 0) {
-                const matchedOpt =
-                  invoicePaymentOptions.find((o) => o.value === invoiceForm.paymentMethod) ||
-                  preferredInvoiceOption;
-                const syncedTerm = resolvePaymentMethodTerm(
-                  matchedOpt?.method,
-                  matchedOpt?.value || invoiceForm.paymentMethod
-                );
-                setInvoiceForm((prev) => ({
-                  ...prev,
-                  paymentMethod: matchedOpt?.value || prev.paymentMethod,
-                  term: syncedTerm.termLabel,
-                  dueDate: calculateDueDateFromTerm(prev.date, syncedTerm.termLabel)
-                }));
+              if (editingDraftInvoiceId) {
+                resetInvoiceFormState();
+              } else {
+                setInvoiceErrorMsg(null);
+                if (invoiceItems.length === 0) {
+                  const matchedOpt =
+                    invoicePaymentOptions.find((o) => o.value === invoiceForm.paymentMethod) ||
+                    preferredInvoiceOption;
+                  const syncedTerm = resolvePaymentMethodTerm(
+                    matchedOpt?.method,
+                    matchedOpt?.value || invoiceForm.paymentMethod
+                  );
+                  setInvoiceForm((prev) => ({
+                    ...prev,
+                    paymentMethod: matchedOpt?.value || prev.paymentMethod,
+                    term: syncedTerm.termLabel,
+                    dueDate: calculateDueDateFromTerm(prev.date, syncedTerm.termLabel)
+                  }));
+                }
               }
               setShowNewInvoiceModal(true);
             }}
@@ -2100,6 +2265,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             >
               <option value="all">Semua Status</option>
               <option value="Selesai">Selesai (Aktif)</option>
+              <option value="Draft">Draft (Sementara)</option>
               <option value="Dibatalkan">Dibatalkan</option>
               <option value="Diretur">Diretur</option>
             </select>
@@ -2446,17 +2612,25 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             status === 'Selesai'
                               ? 'bg-emerald-100 text-emerald-700'
+                              : status === 'Draft'
+                              ? 'bg-sky-100 text-sky-800 border border-sky-200'
                               : status === 'Dibatalkan'
                               ? 'bg-rose-100 text-rose-700'
                               : 'bg-amber-100 text-amber-700'
                           }`}
                         >
                           {status === 'Selesai' && <CheckCircle className="w-3 h-3" />}
+                          {status === 'Draft' && <Save className="w-3 h-3" />}
                           {status === 'Dibatalkan' && <XCircle className="w-3 h-3" />}
                           {status === 'Diretur' && <RotateCcw className="w-3 h-3" />}
-                          <span>{status}</span>
+                          <span>{status === 'Draft' ? 'Draft' : status}</span>
                         </span>
-                        {t.paymentStatus && t.paymentStatus !== 'Lunas' && (
+                        {status === 'Draft' && (
+                          <div className="text-[9px] text-sky-700 font-semibold mt-0.5">
+                            Belum potong stok
+                          </div>
+                        )}
+                        {status !== 'Draft' && t.paymentStatus && t.paymentStatus !== 'Lunas' && (
                           <div className="mt-1">
                             <span
                               className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
@@ -2488,46 +2662,96 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
                       <td className="p-3 text-center">
                         <div className="flex items-center justify-center gap-1.5">
-                          {/* Cetak Faktur Button */}
-                          <button
-                            onClick={() => setSelectedTrxForPrint(t)}
-                            title="Cetak Dokumen Faktur / Struk Resmi"
-                            className="p-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition cursor-pointer"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </button>
+                          {status === 'Draft' ? (
+                            <>
+                              {/* Edit Draft Faktur Penjualan */}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditDraftInvoice(t)}
+                                title="Edit Draft Faktur Penjualan & Terbitkan"
+                                className="px-2 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-lg text-[10px] font-bold transition inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
 
-                          {/* Koreksi Obat (Khusus APJ / Owner) */}
-                          {isSuperAdmin && status === 'Selesai' && onCorrectTransactionItems && (
-                            <button
-                              onClick={() => setTrxToCorrectItems(t)}
-                              title="Koreksi Obat Salah Pilih (Khusus APJ/Owner) — Otomatis sesuaikan Stok, Mutasi, Penjualan per Item & RME terkait"
-                              className="p-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                              {/* Hapus Draft */}
+                              {onDeleteDraftInvoice && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDraftToDelete(t)}
+                                  title="Hapus Draft Faktur Sementara (tidak memotong/mengubah stok)"
+                                  className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg transition cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              {/* Cetak Faktur Button */}
+                              <button
+                                type="button"
+                                onClick={() => setSelectedTrxForPrint(t)}
+                                title="Cetak Dokumen Faktur / Struk Resmi"
+                                className="p-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
 
-                          {/* Batal Button */}
-                          {status === 'Selesai' && (
-                            <button
-                              onClick={() => setTrxToCancel(t)}
-                              title="Batalkan Transaksi & Kembalikan Stok"
-                              className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg transition cursor-pointer"
-                            >
-                              <Ban className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                              {/* Ubah Tanggal Transaksi (Khusus APJ / Owner) */}
+                              {isSuperAdmin && onChangeTransactionDate && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTrxToChangeDate(t);
+                                    setNewTrxDateInput(normalizeDateToYMD(t.date) || toLocalYMD(new Date()));
+                                    setChangeDateReason('');
+                                    setChangeDateError(null);
+                                  }}
+                                  title="Ubah Tanggal Transaksi (Khusus APJ/Owner) — Otomatis sinkron ke Riwayat Mutasi & Kartu Stok"
+                                  className="p-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-lg transition cursor-pointer"
+                                >
+                                  <CalendarClock className="w-3.5 h-3.5" />
+                                </button>
+                              )}
 
-                          {/* Retur Button */}
-                          {status === 'Selesai' && (
-                            <button
-                              onClick={() => setTrxToReturn(t)}
-                              title="Retur Obat & Kembalikan Stok"
-                              className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg transition cursor-pointer"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                            </button>
+                              {/* Koreksi Obat (Khusus APJ / Owner) */}
+                              {isSuperAdmin && status === 'Selesai' && onCorrectTransactionItems && (
+                                <button
+                                  type="button"
+                                  onClick={() => setTrxToCorrectItems(t)}
+                                  title="Koreksi Obat Salah Pilih (Khusus APJ/Owner) — Otomatis sesuaikan Stok, Mutasi, Penjualan per Item & RME terkait"
+                                  className="p-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              {/* Batal Button */}
+                              {status === 'Selesai' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setTrxToCancel(t)}
+                                  title="Batalkan Transaksi & Kembalikan Stok"
+                                  className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg transition cursor-pointer"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              {/* Retur Button */}
+                              {status === 'Selesai' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setTrxToReturn(t)}
+                                  title="Retur Obat & Kembalikan Stok"
+                                  className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg transition cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </td>
@@ -2606,11 +2830,21 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
               <div className="flex items-center gap-2.5">
                 <FileText className="w-5 h-5 text-indigo-400" />
                 <div>
-                  <h3 className="font-bold text-sm tracking-wide">Form Faktur Penjualan</h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-bold text-sm tracking-wide">
+                      {editingDraftInvoiceId ? 'Edit Draft Faktur Penjualan' : 'Form Faktur Penjualan'}
+                    </h3>
+                    {editingDraftInvoiceId && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-200 border border-sky-400/40">
+                        Draft Sementara · Stok Belum Berkurang
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-400">Apotek Latisha Farma - Format Dokumen Niaga Farmasi Resmi</p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setShowNewInvoiceModal(false)}
                 className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
               >
@@ -3365,21 +3599,36 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
               </div>
 
               {/* Actions Footer */}
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setShowNewInvoiceModal(false)}
-                  className="px-5 py-2.5 border border-slate-300 hover:bg-slate-100 rounded-xl font-bold text-slate-700 transition"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-md transition flex items-center gap-2"
-                >
-                  <CheckCircle className="w-4 h-4" />
-                  <span>Terbitkan & Simpan Faktur Penjualan</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200">
+                <p className="text-[11px] text-slate-500">
+                  Gunakan <span className="font-bold text-sky-700">Simpan</span> untuk menyimpan sementara (Draft yang masih bisa diedit tanpa memotong stok), atau{' '}
+                  <span className="font-bold text-indigo-700">Terbitkan &amp; Simpan</span> untuk memproses faktur resmi.
+                </p>
+                <div className="flex flex-wrap items-center justify-end gap-2.5 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setShowNewInvoiceModal(false)}
+                    className="px-4 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl font-bold text-xs transition cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submitSalesInvoice('DRAFT')}
+                    title="Simpan sementara sebagai Draft (masih dapat diedit kembali, stok belum berkurang)"
+                    className="px-5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold text-xs shadow-sm transition flex items-center gap-2 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>Simpan</span>
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs shadow-md transition flex items-center gap-2 cursor-pointer"
+                  >
+                    <CheckCircle className="w-4 h-4" />
+                    <span>Terbitkan &amp; Simpan Faktur Penjualan</span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -4451,6 +4700,205 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             }
           }}
         />
+      )}
+
+      {/* Modal Ubah Tanggal Transaksi (Khusus APJ / Owner) — Sinkron Riwayat Mutasi & Kartu Stok */}
+      {isSuperAdmin && trxToChangeDate && onChangeTransactionDate && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[70] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <CalendarClock className="w-5 h-5 text-sky-400" />
+                <div>
+                  <h3 className="font-bold text-sm">Ubah Tanggal Transaksi</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Khusus APJ / Owner · Sinkron otomatis ke Mutasi &amp; Kartu Stok
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setTrxToChangeDate(null);
+                  setChangeDateError(null);
+                }}
+                className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              {changeDateError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{changeDateError}</span>
+                </div>
+              )}
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Nomor Transaksi:</span>
+                  <span className="font-mono font-bold text-slate-900">{trxToChangeDate.id}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Pelanggan / Pasien:</span>
+                  <span className="font-bold text-slate-800 truncate max-w-[210px]">
+                    {trxToChangeDate.customerName || 'Reguler'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Tanggal Saat Ini:</span>
+                  <span className="font-mono font-bold text-amber-700">{trxToChangeDate.date}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Total Transaksi:</span>
+                  <span className="font-bold text-slate-900">
+                    Rp {(Number(trxToChangeDate.total) || 0).toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Tanggal Transaksi Baru *
+                </label>
+                <input
+                  type="date"
+                  value={newTrxDateInput}
+                  onChange={(e) => {
+                    setNewTrxDateInput(e.target.value);
+                    setChangeDateError(null);
+                  }}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Jam transaksi POS asli tetap dipertahankan; hanya tanggal yang diperbarui.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Alasan Perubahan (Opsional · Tercatat di Audit Log)
+                </label>
+                <input
+                  type="text"
+                  value={changeDateReason}
+                  onChange={(e) => setChangeDateReason(e.target.value)}
+                  placeholder="Contoh: Penyesuaian tanggal tutup buku / input susulan"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-slate-800 bg-white focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-[11px] leading-relaxed">
+                <span className="font-bold">Sinkronisasi Otomatis:</span> Perubahan tanggal ini akan
+                otomatis memperbarui tanggal pada <span className="font-bold">Riwayat Penjualan</span>,{' '}
+                <span className="font-bold">Riwayat Mutasi</span>,{' '}
+                <span className="font-bold">Kartu Stok</span>, serta{' '}
+                <span className="font-bold">Log Fee &amp; Konsinyasi</span> terkait di perangkat ini &amp;
+                Supabase.
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrxToChangeDate(null);
+                    setChangeDateError(null);
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newTrxDateInput || !/^\d{4}-\d{2}-\d{2}$/.test(newTrxDateInput)) {
+                      setChangeDateError('Pilih tanggal transaksi baru yang valid terlebih dahulu.');
+                      return;
+                    }
+                    const currentYmd = normalizeDateToYMD(trxToChangeDate.date);
+                    if (currentYmd === newTrxDateInput) {
+                      setChangeDateError('Tanggal baru sama dengan tanggal transaksi saat ini.');
+                      return;
+                    }
+                    const res = onChangeTransactionDate({
+                      transactionId: trxToChangeDate.id,
+                      newDateYmd: newTrxDateInput,
+                      reason: changeDateReason.trim() || undefined
+                    });
+                    if (!res.success) {
+                      setChangeDateError(res.message);
+                      return;
+                    }
+                    setTrxToChangeDate(null);
+                    setChangeDateReason('');
+                    setChangeDateError(null);
+                    setCorrectionToast(res.message);
+                    window.setTimeout(() => setCorrectionToast(null), 6500);
+                  }}
+                  className="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold shadow-sm transition inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CalendarClock className="w-4 h-4" />
+                  <span>Simpan Perubahan Tanggal</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus Draft Faktur Sementara */}
+      {draftToDelete && onDeleteDraftInvoice && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[70] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 bg-rose-700 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4" />
+                <h3 className="font-bold text-sm">Hapus Draft Faktur?</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDraftToDelete(null)}
+                className="text-rose-100 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-700 leading-relaxed">
+                Draft faktur <span className="font-mono font-bold text-slate-900">{draftToDelete.id}</span>{' '}
+                untuk <span className="font-bold">{draftToDelete.customerName || 'Reguler'}</span> akan
+                dihapus permanen. Stok gudang <span className="font-bold">tidak berubah</span> karena draft
+                belum diterbitkan.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setDraftToDelete(null)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targetId = draftToDelete.id;
+                    setDraftToDelete(null);
+                    const res = await onDeleteDraftInvoice(targetId);
+                    setSyncToast({
+                      type: res?.success ? 'success' : 'error',
+                      message: res?.message || `Draft faktur #${targetId} dihapus.`
+                    });
+                  }}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-sm transition cursor-pointer"
+                >
+                  Ya, Hapus Draft
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modal Persetujuan APJ / Owner untuk Retur / Edit Penjualan > 24 Jam */}

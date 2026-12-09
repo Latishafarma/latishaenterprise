@@ -1293,7 +1293,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     return transactions
       .filter((trx) => {
         if (!trx?.id || deletedTrxIds.has(String(trx.id).trim())) return false;
-        if (trx.status === 'Dibatalkan' || trx.status === 'Diretur') return false;
+        if (trx.status === 'Draft' || trx.status === 'Dibatalkan' || trx.status === 'Diretur') return false;
         if (isOpeningReceivableTransaction(trx)) return true;
         const isTempoMethod =
           trx.paymentMethod?.toLowerCase().includes('tempo') ||

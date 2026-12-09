@@ -215,6 +215,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         t?.id &&
         !deletedTrxIds.has(String(t.id).trim()) &&
         !isOpeningReceivableTransaction(t) &&
+        t.status !== 'Draft' &&
         t.status !== 'Dibatalkan' &&
         t.status !== 'Diretur'
     );
@@ -610,6 +611,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         !t?.id ||
         deletedTrxIds.has(String(t.id).trim()) ||
         isOpeningReceivableTransaction(t) ||
+        t.status === 'Draft' ||
         t.status === 'Dibatalkan' ||
         t.status === 'Diretur'
       ) {

@@ -10992,7 +10992,7 @@ export function supabaseRowToTransaction(row: Record<string, any>): Transaction 
     usePpn: row.use_ppn !== undefined ? Boolean(row.use_ppn) : row.usePpn,
     dpp: row.dpp !== undefined && row.dpp !== null ? Number(row.dpp) : undefined,
     ppn: row.ppn !== undefined && row.ppn !== null ? Number(row.ppn) : undefined,
-    status: (row.status as 'Selesai' | 'Dibatalkan' | 'Diretur') || 'Selesai',
+    status: (row.status as 'Draft' | 'Selesai' | 'Dibatalkan' | 'Diretur') || 'Selesai',
     cancelReason: row.cancel_reason ?? row.cancelReason ?? undefined,
     returnReason: row.return_reason ?? row.returnReason ?? undefined,
     returnDate: row.return_date ?? row.returnDate ?? undefined,

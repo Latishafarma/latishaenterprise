@@ -3,6 +3,7 @@ import {
   getLocalSupabaseQuotaTelemetry,
   LocalSupabaseQuotaTelemetry
 } from './supabaseClient';
+import { hasLocalServerBackend, safeBackendFetch } from './serverBridgeHelper';
 
 export interface ActiveStaffSession {
   sessionId: string;
@@ -222,7 +223,7 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
   );
 
   const refreshSnapshot = useCallback(async () => {
-    if (!latestMetaRef.current.isOwnerAdmin) return;
+    if (!latestMetaRef.current.isOwnerAdmin || !hasLocalServerBackend()) return;
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
@@ -233,8 +234,8 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
       }
     }
     try {
-      const res = await fetch('/api/staff-presence/snapshot', { cache: 'no-store' });
-      if (res.ok) {
+      const res = await safeBackendFetch('/api/staff-presence/snapshot', { cache: 'no-store' });
+      if (res && res.ok) {
         const data = await res.json();
         setSnapshot(data);
         setActiveAlert(data.activeAlert || null);
@@ -253,8 +254,14 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
       if (!latestMetaRef.current.isOwnerAdmin) {
         return { ok: false, error: 'Khusus akun APJ / Owner.' };
       }
+      if (!hasLocalServerBackend()) {
+        return {
+          ok: false,
+          error: 'Fitur siaran presence memerlukan server backend aktif (tidak tersedia di hosting statis GitHub Pages).'
+        };
+      }
       try {
-        const res = await fetch('/api/staff-presence/alert', {
+        const res = await safeBackendFetch('/api/staff-presence/alert', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -265,6 +272,9 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
             targetStaffName: payload.targetStaffName
           })
         });
+        if (!res) {
+          return { ok: false, error: 'Server backend presence tidak tersedia.' };
+        }
         const data = await res.json();
         if (!res.ok || !data?.ok) {
           return { ok: false, error: data?.error || 'Gagal menyimpan pesan peringatan.' };
@@ -283,8 +293,14 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
     if (!latestMetaRef.current.isOwnerAdmin) {
       return { ok: false, error: 'Khusus akun APJ / Owner.' };
     }
+    if (!hasLocalServerBackend()) {
+      return {
+        ok: false,
+        error: 'Server backend presence tidak tersedia di hosting statis.'
+      };
+    }
     try {
-      const res = await fetch('/api/staff-presence/alert', {
+      const res = await safeBackendFetch('/api/staff-presence/alert', {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -292,6 +308,9 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
         },
         body: JSON.stringify({ isOwnerAdmin: true })
       });
+      if (!res) {
+        return { ok: false, error: 'Server backend presence tidak tersedia.' };
+      }
       const data = await res.json();
       if (!res.ok || !data?.ok) {
         return { ok: false, error: data?.error || 'Gagal menghapus pesan peringatan.' };
@@ -304,9 +323,9 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
     }
   }, []);
 
-  // Main WebSocket connection lifecycle (0% Supabase)
+  // Main WebSocket connection lifecycle (0% Supabase, skipped automatically on static hosting like GitHub Pages)
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !hasLocalServerBackend()) {
       if (wsRef.current) {
         try {
           if (wsRef.current.readyState === WebSocket.OPEN) {
@@ -326,18 +345,8 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
 
     let disposed = false;
 
-    // Fetch current active alert immediately via local Express server (0% Supabase)
-    fetch('/api/staff-presence/alert', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!disposed && data && 'activeAlert' in data) {
-          setActiveAlert(data.activeAlert || null);
-        }
-      })
-      .catch(() => {});
-
     const connect = () => {
-      if (disposed) return;
+      if (disposed || !hasLocalServerBackend()) return;
       try {
         const ws = new WebSocket(buildPresenceWsUrl());
         wsRef.current = ws;
@@ -385,7 +394,7 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
             wsRef.current = null;
           }
           setIsWsConnected(false);
-          if (!disposed) {
+          if (!disposed && hasLocalServerBackend()) {
             const delay = Math.min(15000, 1500 * Math.pow(1.6, reconnectAttemptRef.current));
             reconnectAttemptRef.current++;
             reconnectTimerRef.current = window.setTimeout(connect, delay);
@@ -404,7 +413,19 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
       }
     };
 
-    connect();
+    // Probe local Express backend via safeBackendFetch before opening WebSocket so custom static domains also never trigger WS 404 loops
+    safeBackendFetch('/api/staff-presence/alert', { cache: 'no-store' })
+      .then((r) => (r && r.ok ? r.json() : null))
+      .then((data) => {
+        if (disposed) return;
+        if (data && 'activeAlert' in data) {
+          setActiveAlert(data.activeAlert || null);
+        }
+        if (hasLocalServerBackend()) {
+          connect();
+        }
+      })
+      .catch(() => {});
 
     const heartbeatTimer = window.setInterval(() => {
       sendPresenceUpdate('presence:heartbeat');

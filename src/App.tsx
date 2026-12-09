@@ -8824,7 +8824,7 @@ function LatishaMainApp() {
     };
 
     setTransactions((prev) => {
-      const next = [enrichedTrx, ...prev];
+      const next = [enrichedTrx, ...prev.filter((t) => t.id !== enrichedTrx.id)];
       persistTransactionsNow(next);
       return next;
     });
@@ -9586,10 +9586,337 @@ function LatishaMainApp() {
     return { success: true, count: merged.length };
   };
 
-  // Handler: Add Sales Invoice Transaction
-  const handleAddSalesInvoice = (trx: Transaction, mutations: StockMutation[]) => {
+  // Handler: Add / Publish Sales Invoice Transaction (also cleans up old draft ID if renamed before publish)
+  const handleAddSalesInvoice = (
+    trx: Transaction,
+    mutations: StockMutation[],
+    previousDraftId?: string
+  ) => {
+    const cleanPrevDraftId = String(previousDraftId || '').trim();
+    if (cleanPrevDraftId && cleanPrevDraftId !== trx.id) {
+      markIdsDeleted('transactions', [cleanPrevDraftId]);
+      setTransactions((prev) => {
+        const next = prev.filter((t) => t.id !== cleanPrevDraftId);
+        persistTransactionsNow(next);
+        return next;
+      });
+      if (!isDemoActive && !isDemoMode()) {
+        deleteTransactionsFromSupabase([cleanPrevDraftId])
+          .then((res) => {
+            if (res.success) confirmCloudDeletes('transactions', [cleanPrevDraftId]);
+          })
+          .catch((err) => console.warn('Supabase old draft cleanup error:', err));
+      }
+    }
     handleSaveTransaction(trx, mutations);
-    addAuditLog('Faktur Penjualan', `Faktur penjualan #${trx.id} untuk ${trx.customerName} senilai Rp ${trx.total.toLocaleString('id-ID')} diterbitkan.`);
+    addAuditLog(
+      'Faktur Penjualan',
+      `Faktur penjualan #${trx.id} untuk ${trx.customerName} senilai Rp ${trx.total.toLocaleString('id-ID')} diterbitkan${
+        cleanPrevDraftId ? ' (dari Draft)' : ''
+      }.`
+    );
+  };
+
+  // Handler: Save Draft Sales Invoice (Simpan Sementara — tidak memotong stok / tidak masuk omzet / masih bisa diedit)
+  const handleSaveDraftSalesInvoice = (draftTrx: Transaction, previousDraftId?: string) => {
+    const normalizedDraft: Transaction = {
+      ...draftTrx,
+      type: 'FAKTUR_PENJUALAN',
+      status: 'Draft'
+    };
+    const cleanPrevId = String(previousDraftId || '').trim();
+    const renamedOldId = cleanPrevId && cleanPrevId !== normalizedDraft.id ? cleanPrevId : '';
+
+    if (renamedOldId) {
+      markIdsDeleted('transactions', [renamedOldId]);
+    }
+    setTransactions((prev) => {
+      const filtered = prev.filter(
+        (t) => t.id !== normalizedDraft.id && (!renamedOldId || t.id !== renamedOldId)
+      );
+      const next = [normalizedDraft, ...filtered];
+      persistTransactionsNow(next);
+      return next;
+    });
+
+    addAuditLog(
+      'Faktur Penjualan (Draft)',
+      `Simpan sementara draft faktur #${normalizedDraft.id} (${normalizedDraft.customerName || 'Reguler'}) senilai Rp ${normalizedDraft.total.toLocaleString('id-ID')}.`
+    );
+
+    if (!isDemoActive && !isDemoMode()) {
+      markIdsPendingSync('transactions', [normalizedDraft.id]);
+      syncTransactionToSupabase(normalizedDraft)
+        .then((res) => {
+          if (res.needsTableSetup) setTransactionsNeedsTableSetup(true);
+          if (res.success) confirmCloudSync('transactions', [normalizedDraft.id]);
+        })
+        .catch((err) => console.warn('Supabase draft faktur sync error:', err));
+
+      if (renamedOldId) {
+        deleteTransactionsFromSupabase([renamedOldId])
+          .then((res) => {
+            if (res.success) confirmCloudDeletes('transactions', [renamedOldId]);
+          })
+          .catch((err) => console.warn('Supabase draft rename cleanup error:', err));
+      }
+    }
+  };
+
+  // Handler: Delete Draft Sales Invoice (tanpa menyentuh stok karena draft belum memotong stok)
+  const handleDeleteDraftSalesInvoice = async (
+    draftId: string
+  ): Promise<{ success: boolean; message: string }> => {
+    const cleanId = String(draftId || '').trim();
+    const target = transactionsRef.current.find((t) => t.id === cleanId);
+    if (!target) {
+      return { success: false, message: 'Draft faktur penjualan tidak ditemukan.' };
+    }
+    if (target.status !== 'Draft') {
+      return {
+        success: false,
+        message: 'Hanya faktur berstatus Draft yang dapat dihapus langsung tanpa retur/pembatalan.'
+      };
+    }
+
+    markIdsDeleted('transactions', [cleanId]);
+    setTransactions((prev) => {
+      const next = prev.filter((t) => t.id !== cleanId);
+      persistTransactionsNow(next);
+      return next;
+    });
+    addAuditLog(
+      'Faktur Penjualan (Draft)',
+      `Hapus draft faktur sementara #${cleanId} (${target.customerName || 'Reguler'}).`
+    );
+
+    if (!isDemoActive && !isDemoMode()) {
+      const res = await deleteTransactionsFromSupabase([cleanId]).catch((err) => ({
+        success: false,
+        error: err?.message || String(err)
+      }));
+      if (res.success) {
+        confirmCloudDeletes('transactions', [cleanId]);
+      }
+    } else {
+      confirmCloudDeletes('transactions', [cleanId]);
+    }
+    return {
+      success: true,
+      message: `Draft faktur #${cleanId} berhasil dihapus (stok tidak berubah).`
+    };
+  };
+
+  // Handler: Ubah Tanggal Transaksi (Khusus APJ / Owner) — Sinkron ke Riwayat Penjualan, Riwayat Mutasi, Kartu Stok, Log Fee & Konsinyasi
+  const handleChangeTransactionDate = (payload: {
+    transactionId: string;
+    newDateYmd: string;
+    reason?: string;
+  }): {
+    success: boolean;
+    message: string;
+    updatedMutationCount?: number;
+    updatedFeeCount?: number;
+    updatedConsignmentCount?: number;
+  } => {
+    if (!isOwnerAdminRole(activeRole)) {
+      return {
+        success: false,
+        message: 'Akses ditolak: fitur Ubah Tanggal Transaksi hanya tersedia untuk APJ / Owner.'
+      };
+    }
+
+    const cleanTrxId = String(payload.transactionId || '').trim();
+    const newDateYmd = String(payload.newDateYmd || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newDateYmd)) {
+      return {
+        success: false,
+        message: 'Format tanggal baru tidak valid (harus YYYY-MM-DD).'
+      };
+    }
+
+    const prevTrx = transactionsRef.current.find((t) => t.id === cleanTrxId);
+    if (!prevTrx) {
+      return {
+        success: false,
+        message: `Transaksi #${cleanTrxId} tidak ditemukan.`
+      };
+    }
+
+    const buildUpdatedTrxDate = (existingDate: string, targetYmd: string): string => {
+      const trimmed = String(existingDate || '').trim();
+      const [y, m, d] = targetYmd.split('-');
+      const commaIdx = trimmed.indexOf(',');
+      if (commaIdx !== -1 && /^\d{1,2}\/\d{1,2}\/\d{4}/.test(trimmed)) {
+        return `${Number(d)}/${Number(m)}/${y}${trimmed.slice(commaIdx)}`;
+      }
+      if (/^\d{4}-\d{2}-\d{2}[T\s]/.test(trimmed)) {
+        return `${targetYmd}${trimmed.slice(10)}`;
+      }
+      return targetYmd;
+    };
+
+    const nextDateStr = buildUpdatedTrxDate(prevTrx.date, newDateYmd);
+
+    // Recalculate dueDate for Faktur Penjualan if term days exist
+    let nextDueDate = prevTrx.dueDate;
+    if (prevTrx.type === 'FAKTUR_PENJUALAN' && prevTrx.dueDate) {
+      const termMatch = String(prevTrx.term || '').match(/(\d+)/);
+      const termDays = termMatch ? parseInt(termMatch[1], 10) : 0;
+      const baseDate = new Date(`${newDateYmd}T00:00:00`);
+      if (!isNaN(baseDate.getTime())) {
+        baseDate.setDate(baseDate.getDate() + termDays);
+        const yy = baseDate.getFullYear();
+        const mm = String(baseDate.getMonth() + 1).padStart(2, '0');
+        const dd = String(baseDate.getDate()).padStart(2, '0');
+        nextDueDate = `${yy}-${mm}-${dd}`;
+      }
+    }
+
+    const updatedTrx: Transaction = {
+      ...prevTrx,
+      date: nextDateStr,
+      ...(nextDueDate ? { dueDate: nextDueDate } : {})
+    };
+
+    // 1. Update Transaction locally & persist
+    setTransactions((prev) => {
+      const next = prev.map((t) => (t.id === cleanTrxId ? updatedTrx : t));
+      persistTransactionsNow(next);
+      return next;
+    });
+
+    // Update cached print payloads if currently pointing to this transaction
+    try {
+      const activePrintTrx = demoGetItem('latisha_active_print_trx');
+      if (activePrintTrx) {
+        const parsed = JSON.parse(activePrintTrx);
+        if (parsed?.id === cleanTrxId) {
+          demoSetItem('latisha_active_print_trx', JSON.stringify(updatedTrx));
+        }
+      }
+      const activePrintReceipt = demoGetItem('latisha_active_print_receipt');
+      if (activePrintReceipt) {
+        const parsed = JSON.parse(activePrintReceipt);
+        if (parsed?.id === cleanTrxId) {
+          demoSetItem('latisha_active_print_receipt', JSON.stringify(updatedTrx));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    // 2. Synchronize Stock Mutations (Riwayat Mutasi & Kartu Stok) matching refNo === trx.id
+    const updatedMutations: StockMutation[] = [];
+    const nextStockMutations = (stockMutationsRef.current || []).map((mut) => {
+      if (String(mut.refNo || '').trim() !== cleanTrxId) return mut;
+      if (mut.date === newDateYmd) return mut;
+      const patched: StockMutation = {
+        ...mut,
+        date: newDateYmd
+      };
+      updatedMutations.push(patched);
+      return patched;
+    });
+    if (updatedMutations.length > 0) {
+      persistStockMutationsNow(nextStockMutations);
+      setStockMutations(nextStockMutations);
+    }
+
+    // 3. Synchronize Staff Fee Ledger (log_fee_petugas) matching transaction_id === trx.id
+    const nowIso = new Date().toISOString();
+    const updatedFeeRows: StaffFeeLedgerEntry[] = [];
+    const nextFeeLedger = (feeLedgerRef.current || []).map((entry) => {
+      if (String(entry.transaction_id || '').trim() !== cleanTrxId) return entry;
+      if (entry.transaction_date === newDateYmd && entry.transaction_datetime === nextDateStr) {
+        return entry;
+      }
+      const patched: StaffFeeLedgerEntry = {
+        ...entry,
+        transaction_date: newDateYmd,
+        transaction_datetime: nextDateStr,
+        updated_at: nowIso
+      };
+      updatedFeeRows.push(patched);
+      return patched;
+    });
+    if (updatedFeeRows.length > 0) {
+      persistFeeLedgerNow(nextFeeLedger);
+      setFeeLedger(nextFeeLedger);
+    }
+
+    // 4. Synchronize Consignment Sales Ledger matching transactionId === trx.id
+    const updatedConsRows: ConsignmentSaleLedgerEntry[] = [];
+    const nextConsLedger = (consignmentSalesLedgerRef.current || []).map((entry) => {
+      if (String(entry.transactionId || '').trim() !== cleanTrxId) return entry;
+      if (entry.transactionDate === newDateYmd) return entry;
+      const patched: ConsignmentSaleLedgerEntry = {
+        ...entry,
+        transactionDate: newDateYmd,
+        updatedAt: nowIso
+      };
+      updatedConsRows.push(patched);
+      return patched;
+    });
+    if (updatedConsRows.length > 0) {
+      saveLocalConsignmentList(CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER, nextConsLedger);
+      setConsignmentSalesLedger(nextConsLedger);
+    }
+
+    // 5. Targeted Supabase Sync (only affected rows — hemat kuota)
+    if (!isDemoActive && !isDemoMode()) {
+      markIdsPendingSync('transactions', [cleanTrxId]);
+      syncTransactionToSupabase(updatedTrx)
+        .then((res) => {
+          if (res.needsTableSetup) setTransactionsNeedsTableSetup(true);
+          if (res.success) confirmCloudSync('transactions', [cleanTrxId]);
+        })
+        .catch((err) => console.warn('Supabase change trx date sync error:', err));
+
+      if (updatedMutations.length > 0) {
+        const mutIds = updatedMutations.map((m) => m.id);
+        markIdsPendingSync('stock_mutations', mutIds);
+        seedStockMutationsToSupabase(updatedMutations)
+          .then((res) => {
+            if (res.success) confirmCloudSync('stock_mutations', mutIds);
+          })
+          .catch((err) => console.warn('Supabase change mutation date sync error:', err));
+      }
+
+      if (updatedFeeRows.length > 0) {
+        const feeIds = updatedFeeRows.map((f) => f.id);
+        markIdsPendingSync('fee_ledger', feeIds);
+        upsertFeeLedgerEntriesToSupabase(updatedFeeRows)
+          .then((res) => {
+            if (res.success) confirmCloudSync('fee_ledger', feeIds);
+          })
+          .catch((err) => console.warn('Supabase change fee ledger date sync error:', err));
+      }
+
+      if (updatedConsRows.length > 0) {
+        syncConsignmentLedgerEntriesToSupabase(updatedConsRows)
+          .then((res) => {
+            if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
+          })
+          .catch((err) => console.warn('Supabase change consignment date sync error:', err));
+      }
+    }
+
+    const reasonSuffix = payload.reason?.trim() ? ` | Alasan: ${payload.reason.trim()}` : '';
+    addAuditLog(
+      'Ubah Tanggal Transaksi (APJ/Owner)',
+      `Transaksi #${cleanTrxId} diubah tanggalnya dari "${prevTrx.date}" menjadi "${nextDateStr}" (${updatedMutations.length} mutasi kartu stok, ${updatedFeeRows.length} log fee, ${updatedConsRows.length} konsinyasi ikut disinkronkan)${reasonSuffix}.`
+    );
+
+    return {
+      success: true,
+      updatedMutationCount: updatedMutations.length,
+      updatedFeeCount: updatedFeeRows.length,
+      updatedConsignmentCount: updatedConsRows.length,
+      message: `Tanggal transaksi #${cleanTrxId} berhasil diubah ke ${newDateYmd}. Tersinkron otomatis ke ${updatedMutations.length} baris Riwayat Mutasi & Kartu Stok${
+        updatedFeeRows.length > 0 ? `, ${updatedFeeRows.length} Log Fee` : ''
+      }${updatedConsRows.length > 0 ? `, ${updatedConsRows.length} Konsinyasi` : ''} & Supabase.`
+    };
   };
 
   // Handler: Update Transaction
@@ -10637,8 +10964,8 @@ function LatishaMainApp() {
     cleanIds.forEach((trxId) => {
       const trx = trxById.get(trxId);
       if (!trx || !Array.isArray(trx.items) || trx.items.length === 0) return;
-      // Skip stock restoration if transaction was already cancelled or returned (stock was already restored then)
-      if (trx.status === 'Dibatalkan' || trx.status === 'Diretur') return;
+      // Skip stock restoration if transaction is still Draft or was already cancelled/returned
+      if (trx.status === 'Draft' || trx.status === 'Dibatalkan' || trx.status === 'Diretur') return;
       if (alreadyRestoredRefs.has(trxId)) return;
 
       const restoreOneItem = (
@@ -22171,7 +22498,10 @@ function LatishaMainApp() {
                   transactions={transactions}
                   onUpdateTransaction={handleUpdateTransaction}
                   onCorrectTransactionItems={handleCorrectSalesTransactionItems}
+                  onChangeTransactionDate={handleChangeTransactionDate}
                   onAddTransaction={handleAddSalesInvoice}
+                  onSaveDraftInvoice={handleSaveDraftSalesInvoice}
+                  onDeleteDraftInvoice={handleDeleteDraftSalesInvoice}
                   medicines={medicines}
                   onRestockFromCancelOrReturn={handleRestockFromCancelOrReturn}
                   currentBranch={currentBranch}

@@ -186,7 +186,7 @@ export const SalesPerItemTab: React.FC<SalesPerItemTabProps> = ({
       if (!t?.id || deletedIds.has(String(t.id).trim())) return false;
       if (isOpeningReceivableTransaction(t)) return false;
       const status = t.status || 'Selesai';
-      if (status === 'Dibatalkan' || status === 'Diretur') return false;
+      if (status === 'Draft' || status === 'Dibatalkan' || status === 'Diretur') return false;
       return true;
     });
   }, [transactions]);

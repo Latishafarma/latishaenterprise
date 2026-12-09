@@ -296,7 +296,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     const activeInRange = transactions.filter((t) => {
       if (!t?.id || deletedTrxIds.has(String(t.id).trim())) return false;
       if (isOpeningReceivableTransaction(t)) return false;
-      if (t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
+      if (t.status === 'Draft' || t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
       const d = normalizeDateToYMD(t.date);
       return (!startDate || d >= startDate) && (!endDate || d <= endDate);
     });
@@ -369,6 +369,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
         .filter(
           (t) =>
             t?.id &&
+            t.status !== 'Draft' &&
             t.status !== 'Dibatalkan' &&
             t.status !== 'Diretur' &&
             !deletedTrxIds.has(String(t.id).trim())

@@ -1010,7 +1010,7 @@ export interface Transaction {
   usePpn?: boolean;
   dpp?: number;
   ppn?: number;
-  status?: 'Selesai' | 'Dibatalkan' | 'Diretur';
+  status?: 'Draft' | 'Selesai' | 'Dibatalkan' | 'Diretur';
   cancelReason?: string;
   returnReason?: string;
   returnDate?: string;
