@@ -395,12 +395,18 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
         return prev.map((it, idx) => {
           if (idx !== existingIdx) return it;
           const nextQty = it.qtyBox + qty;
+          const discNom = computePoItemDiscountNominal(
+            nextQty,
+            unitPrice,
+            it.discount,
+            it.discountType || 'percent'
+          );
           return {
             ...it,
             qtyBox: nextQty,
             qtyTotalKecil: nextQty * ratioForLine,
             unitPriceBox: unitPrice,
-            subtotal: nextQty * unitPrice
+            subtotal: Math.max(0, nextQty * unitPrice - discNom)
           };
         });
       }
@@ -430,17 +436,34 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
     setPickedUnitPrice(0);
   };
 
+  const computePoItemDiscountNominal = (
+    qty: number,
+    unitPrice: number,
+    discount?: number,
+    discType?: 'percent' | 'nominal'
+  ): number => {
+    const gross = Math.max(0, qty * unitPrice);
+    const raw = Math.max(0, Number(discount) || 0);
+    if (raw <= 0 || gross <= 0) return 0;
+    if (discType === 'nominal') {
+      return Math.min(gross, Math.round(raw));
+    }
+    return Math.round((gross * Math.min(100, raw)) / 100);
+  };
+
   const handleUpdateItemQty = (index: number, nextQtyRaw: number) => {
     const qty = Math.max(1, Math.round(Number(nextQtyRaw) || 1));
     setItems((prev) =>
       prev.map((it, idx) => {
         if (idx !== index) return it;
         const ratio = it.unitMode === 'KECIL' ? 1 : Math.max(1, Number(it.rasioKonversi) || 1);
+        const price = Number(it.unitPriceBox) || 0;
+        const discNom = computePoItemDiscountNominal(qty, price, it.discount, it.discountType || 'percent');
         return {
           ...it,
           qtyBox: qty,
           qtyTotalKecil: qty * ratio,
-          subtotal: qty * (Number(it.unitPriceBox) || 0)
+          subtotal: Math.max(0, qty * price - discNom)
         };
       })
     );
@@ -451,10 +474,50 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
     setItems((prev) =>
       prev.map((it, idx) => {
         if (idx !== index) return it;
+        const qty = Number(it.qtyBox) || 1;
+        const discNom = computePoItemDiscountNominal(qty, price, it.discount, it.discountType || 'percent');
         return {
           ...it,
           unitPriceBox: price,
-          subtotal: (Number(it.qtyBox) || 0) * price
+          subtotal: Math.max(0, qty * price - discNom)
+        };
+      })
+    );
+  };
+
+  const handleUpdateItemDiscount = (index: number, nextDiscountRaw: number) => {
+    setItems((prev) =>
+      prev.map((it, idx) => {
+        if (idx !== index) return it;
+        const qty = Number(it.qtyBox) || 1;
+        const price = Number(it.unitPriceBox) || 0;
+        const dType: 'percent' | 'nominal' = it.discountType || 'percent';
+        const sanitized =
+          dType === 'percent'
+            ? Math.min(100, Math.max(0, Number(nextDiscountRaw) || 0))
+            : Math.min(qty * price, Math.max(0, Math.round(Number(nextDiscountRaw) || 0)));
+        const discNom = computePoItemDiscountNominal(qty, price, sanitized, dType);
+        return {
+          ...it,
+          discount: sanitized,
+          discountType: dType,
+          subtotal: Math.max(0, qty * price - discNom)
+        };
+      })
+    );
+  };
+
+  const handleToggleItemDiscountType = (index: number, nextType: 'percent' | 'nominal') => {
+    setItems((prev) =>
+      prev.map((it, idx) => {
+        if (idx !== index) return it;
+        const qty = Number(it.qtyBox) || 1;
+        const price = Number(it.unitPriceBox) || 0;
+        return {
+          ...it,
+          discountType: nextType,
+          discount: 0,
+          subtotal: qty * price
         };
       })
     );
@@ -475,16 +538,18 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
             ? Number(med.hpp) || Math.round(getMedicineHppBox(med) / medRatio)
             : getMedicineHppBox(med)
           : it.hppBox;
+        const qty = Number(it.qtyBox) || 1;
+        const discNom = computePoItemDiscountNominal(qty, nextPrice, it.discount, it.discountType || 'percent');
         return {
           ...it,
           unitMode: nextMode,
           satuanBesar: unitBesar,
           satuanKecil: unitKecil,
           rasioKonversi: nextRatio,
-          qtyTotalKecil: (Number(it.qtyBox) || 1) * nextRatio,
+          qtyTotalKecil: qty * nextRatio,
           unitPriceBox: nextPrice,
           hppBox: nextHpp,
-          subtotal: (Number(it.qtyBox) || 1) * nextPrice
+          subtotal: Math.max(0, qty * nextPrice - discNom)
         };
       })
     );
@@ -494,10 +559,15 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
     setItems((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const grossItemsAmount = useMemo(
+    () => items.reduce((sum, it) => sum + (Number(it.qtyBox) || 0) * (Number(it.unitPriceBox) || 0), 0),
+    [items]
+  );
   const subtotalAmount = useMemo(
     () => items.reduce((sum, it) => sum + (Number(it.subtotal) || 0), 0),
     [items]
   );
+  const totalPerItemDiscount = Math.max(0, grossItemsAmount - subtotalAmount);
   const clampedPercent = Math.min(100, Math.max(0, Number(discountPercent) || 0));
   const rawCalculatedDiscount =
     discountType === 'PERCENT'
@@ -1052,6 +1122,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
                       <th className="py-2 px-3">Satuan</th>
                       <th className="py-2 px-3 text-center">Qty</th>
                       <th className="py-2 px-3 text-right">Harga Satuan (Rp)</th>
+                      <th className="py-2 px-3 text-center">Diskon Item</th>
                       <th className="py-2 px-3 text-right">Subtotal</th>
                       <th className="py-2 px-2 text-center">Hapus</th>
                     </tr>
@@ -1118,6 +1189,31 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
                               onChange={(e) => handleUpdateItemPrice(idx, Number(e.target.value))}
                               className="w-28 p-1.5 border border-slate-300 rounded-lg text-right font-mono font-bold text-slate-900"
                             />
+                          </td>
+                          <td className="py-2 px-3 text-center">
+                            <div className="inline-flex items-center gap-1">
+                              <select
+                                value={it.discountType || 'percent'}
+                                onChange={(e) =>
+                                  handleToggleItemDiscountType(idx, e.target.value as 'percent' | 'nominal')
+                                }
+                                className="px-1.5 py-1.5 border border-slate-300 rounded-lg bg-slate-50 font-bold text-[10px] text-slate-700"
+                                title="Tipe Diskon Item"
+                              >
+                                <option value="percent">%</option>
+                                <option value="nominal">Rp</option>
+                              </select>
+                              <input
+                                type="number"
+                                min={0}
+                                max={(it.discountType || 'percent') === 'percent' ? 100 : undefined}
+                                step={(it.discountType || 'percent') === 'percent' ? '0.1' : '1'}
+                                value={it.discount || ''}
+                                onChange={(e) => handleUpdateItemDiscount(idx, Number(e.target.value))}
+                                placeholder="0"
+                                className="w-16 p-1.5 border border-slate-300 rounded-lg text-right font-mono font-bold text-slate-900"
+                              />
+                            </div>
                           </td>
                           <td className="py-2 px-3 text-right font-mono font-black text-slate-900 tabular-nums">
                             {formatRupiah(it.subtotal)}
@@ -1294,10 +1390,22 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
                   {items.length} jenis produk · {totalQtySummary.toLocaleString('id-ID')} kemasan/item
                 </strong>
               </div>
-              {clampedDiscount > 0 && (
-                <div className="font-mono">
-                  Subtotal {formatRupiah(subtotalAmount)} − Diskon{' '}
-                  {discountType === 'PERCENT' ? `${clampedPercent}% (${formatRupiah(clampedDiscount)})` : formatRupiah(clampedDiscount)}
+              {(totalPerItemDiscount > 0 || clampedDiscount > 0) && (
+                <div className="font-mono space-y-0.5">
+                  <div>Subtotal Bruto {formatRupiah(grossItemsAmount)}</div>
+                  {totalPerItemDiscount > 0 && (
+                    <div className="text-rose-300">
+                      Diskon Item − {formatRupiah(totalPerItemDiscount)}
+                    </div>
+                  )}
+                  {clampedDiscount > 0 && (
+                    <div className="text-rose-300">
+                      Diskon PO −{' '}
+                      {discountType === 'PERCENT'
+                        ? `${clampedPercent}% (${formatRupiah(clampedDiscount)})`
+                        : formatRupiah(clampedDiscount)}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

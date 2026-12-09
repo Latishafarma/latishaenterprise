@@ -1707,7 +1707,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     <td className="border border-slate-300 p-1.5 text-center">{it.unit}</td>
                     <td className="border border-slate-300 p-1.5 text-right">{it.price.toLocaleString('id-ID')}</td>
                     <td className="border border-slate-300 p-1.5 text-center">
-                      {it.discount && it.discount > 100
+                      {it.discount && (it.discountType === 'nominal' || (!it.discountType && it.discount > 100))
                         ? `Rp ${it.discount.toLocaleString('id-ID')}`
                         : `${it.discount || 0}%`}
                     </td>
@@ -1815,18 +1815,32 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               </div>
 
               <div className="w-64 space-y-1 text-slate-700 border border-slate-300 p-3 rounded bg-slate-50">
-                {selectedTrx.discount ? (
-                  <div className="flex justify-between text-rose-700">
-                    <span>Total Diskon:</span>
-                    <span className="font-mono">- Rp {selectedTrx.discount.toLocaleString('id-ID')}</span>
-                  </div>
-                ) : null}
-                <div className="flex justify-between">
-                  <span>Dasar Pengenaan Pajak (DPP):</span>
-                  <span className="font-mono">
-                    Rp {(selectedTrx.dpp || (selectedTrx.total - (selectedTrx.ppn || 0) - (selectedTrx.shippingFee || 0))).toLocaleString('id-ID')}
-                  </span>
-                </div>
+                {(() => {
+                  const resolvedDpp =
+                    selectedTrx.dpp ||
+                    selectedTrx.total - (selectedTrx.ppn || 0) - (selectedTrx.shippingFee || 0);
+                  const totalDisc = Number(selectedTrx.discount) || 0;
+                  return (
+                    <>
+                      {totalDisc > 0 && (
+                        <>
+                          <div className="flex justify-between">
+                            <span>Subtotal:</span>
+                            <span className="font-mono">Rp {(resolvedDpp + totalDisc).toLocaleString('id-ID')}</span>
+                          </div>
+                          <div className="flex justify-between text-rose-700">
+                            <span>Total Diskon:</span>
+                            <span className="font-mono">- Rp {totalDisc.toLocaleString('id-ID')}</span>
+                          </div>
+                        </>
+                      )}
+                      <div className="flex justify-between">
+                        <span>Dasar Pengenaan Pajak (DPP):</span>
+                        <span className="font-mono">Rp {resolvedDpp.toLocaleString('id-ID')}</span>
+                      </div>
+                    </>
+                  );
+                })()}
                 {selectedTrx.ppn ? (
                   <div className="flex justify-between">
                     <span>PPN 11%:</span>

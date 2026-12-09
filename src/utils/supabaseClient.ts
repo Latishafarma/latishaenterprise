@@ -8791,6 +8791,7 @@ export function supabaseRowToPrescription(row: Record<string, any>): EPrescripti
     items: Array.isArray(parsedItems) ? parsedItems : [],
     status: resolvedStatus,
     timestamp: String(pick('rx_timestamp', 'timestamp', 'waktu') || new Date().toLocaleString('id-ID')),
+    createdAt: pick('created_at', 'createdAt') ? String(pick('created_at', 'createdAt')) : undefined,
     screeningNotes: String(pick('screening_notes', 'catatan_skrining') || ''),
     screenedBy: pick('screened_by', 'apoteker') ? String(pick('screened_by', 'apoteker')) : undefined,
     screenedAt: pick('screened_at', 'waktu_skrining') ? String(pick('screened_at', 'waktu_skrining')) : undefined,

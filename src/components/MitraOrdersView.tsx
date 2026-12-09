@@ -82,7 +82,7 @@ interface MitraOrdersViewProps {
   onDeleteOrder?: (orderId: string) => void;
   onRefreshSupabase: () => Promise<{ success: boolean; count?: number; error?: string }>;
   onOpenPublicPortal?: () => void;
-  onNavigateToSalesHistory?: () => void;
+  onNavigateToSalesHistory?: (trxId?: string) => void;
 }
 
 const formatRupiah = (num: number): string => {
@@ -977,7 +977,8 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
                           {ord.status === 'Selesai' && ord.convertedTrxId && onNavigateToSalesHistory && (
                             <button
                               type="button"
-                              onClick={onNavigateToSalesHistory}
+                              onClick={() => onNavigateToSalesHistory(ord.convertedTrxId)}
+                              title={`Lihat & cetak faktur ${ord.convertedTrxId}`}
                               className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center gap-1 cursor-pointer"
                             >
                               <Receipt className="w-3.5 h-3.5" />
@@ -1283,13 +1284,54 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
                                 {formatRupiah(it.unitPriceBox)}
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 tabular-nums">
-                                {formatRupiah(it.subtotal)}
+                                <div>{formatRupiah(it.subtotal)}</div>
+                                {Number(it.discount || 0) > 0 && (
+                                  <div className="text-[10px] font-semibold text-rose-600">
+                                    Disc:{' '}
+                                    {it.discountType === 'nominal' || (!it.discountType && Number(it.discount) > 100)
+                                      ? formatRupiah(Number(it.discount))
+                                      : `${Number(it.discount)}%`}
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           );
                         })}
                       </tbody>
                       <tfoot>
+                        {(() => {
+                          const itemsNetSum = detailOrder.items.reduce(
+                            (sum, it) => sum + (Number(it.subtotal) || 0),
+                            0
+                          );
+                          const orderDisc = Math.max(
+                            0,
+                            Number(detailOrder.discountAmount) ||
+                              (itemsNetSum > Number(detailOrder.totalAmount || 0)
+                                ? itemsNetSum - Number(detailOrder.totalAmount || 0)
+                                : 0)
+                          );
+                          return orderDisc > 0 ? (
+                            <>
+                              <tr className="bg-slate-50/70 border-t border-slate-200 text-xs">
+                                <td colSpan={4} className="py-2 px-3 text-right font-semibold text-slate-600">
+                                  Subtotal Item
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-bold text-slate-800 tabular-nums">
+                                  {formatRupiah(itemsNetSum)}
+                                </td>
+                              </tr>
+                              <tr className="bg-rose-50/50 text-xs">
+                                <td colSpan={4} className="py-2 px-3 text-right font-semibold text-rose-700">
+                                  {detailOrder.appliedDiscountLabel || 'Diskon Pesanan'}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-bold text-rose-700 tabular-nums">
+                                  - {formatRupiah(orderDisc)}
+                                </td>
+                              </tr>
+                            </>
+                          ) : null;
+                        })()}
                         <tr className="bg-slate-50 border-t border-slate-200">
                           <td colSpan={4} className="py-3 px-3 text-right font-bold text-slate-700">
                             Total Estimasi Pesanan

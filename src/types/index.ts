@@ -846,6 +846,7 @@ export interface EPrescription {
     | 'Ganti Rx (Konfirmasi ke Dokter)'
     | string;
   timestamp: string;
+  createdAt?: string;
   screeningNotes?: string;
   screenedBy?: string;
   screenedAt?: string;
@@ -1723,6 +1724,8 @@ export interface MitraOrderItem {
   subtotal: number;
   hppBox?: number;
   unitMode?: 'KECIL' | 'BESAR';
+  discount?: number;
+  discountType?: 'percent' | 'nominal';
   rxRequirementLabel?: string;
 }
 

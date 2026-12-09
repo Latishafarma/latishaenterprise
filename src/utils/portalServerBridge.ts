@@ -12,6 +12,11 @@ import type {
 import { INITIAL_DUTY_SCHEDULES, INITIAL_MEDICINES } from '../data/initialData';
 import { demoGetItem, isDemoMode } from './demoSandbox';
 import { hasLocalServerBackend, safeBackendFetch } from './serverBridgeHelper';
+import {
+  fetchMitraOrdersFromSupabase,
+  syncMitraOrderToSupabase,
+  deleteMitraOrderFromSupabase
+} from './supabaseClient';
 
 export async function fetchPortalPromosDiscountsFromServer(): Promise<{
   promos: PromoAd[];
@@ -281,9 +286,22 @@ export async function fetchPortalOrdersFromServer(): Promise<{
         };
       }
     }
-    return { data: null, error: 'Server pesanan internal belum merespons.' };
+  } catch {
+    // fallback to Supabase below
+  }
+
+  // Fallback for static hosting (e.g. GitHub Pages) or when local Express server is unavailable
+  try {
+    const sbRes = await fetchMitraOrdersFromSupabase();
+    if (sbRes.data) {
+      return {
+        data: sbRes.data,
+        updatedAt: Date.now()
+      };
+    }
+    return { data: null, error: sbRes.error || 'Server pesanan internal belum merespons.' };
   } catch (err: any) {
-    return { data: null, error: err?.message || 'Gagal memuat pesanan dari server internal.' };
+    return { data: null, error: err?.message || 'Gagal memuat pesanan dari server.' };
   }
 }
 
@@ -293,6 +311,10 @@ export async function savePortalOrderToServer(
   if (isDemoMode()) {
     return { success: true, order };
   }
+  let localOk = false;
+  let savedOrder: MitraOrder = order;
+  let localErr = '';
+
   try {
     const res = await safeBackendFetch('/api/portal-store/orders', {
       method: 'POST',
@@ -301,20 +323,37 @@ export async function savePortalOrderToServer(
     });
     if (res && res.ok) {
       const json = await res.json();
-      return { success: Boolean(json?.ok), order: (json?.order as MitraOrder) || order };
-    }
-    let errText = 'Gagal menyimpan pesanan ke server internal.';
-    if (res) {
+      localOk = Boolean(json?.ok);
+      if (json?.order) savedOrder = json.order as MitraOrder;
+    } else if (res) {
       try {
         const j = await res.json();
-        if (j?.error) errText = String(j.error);
+        if (j?.error) localErr = String(j.error);
       } catch {
         // ignore
       }
     }
-    return { success: false, error: errText };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Koneksi ke server internal terputus.' };
+    localErr = err?.message || 'Koneksi ke server internal terputus.';
+  }
+
+  // Mirror/fallback to Supabase pesanan_mitra so static hosting (GitHub Pages) and local server stay in sync
+  if (localOk) {
+    void syncMitraOrderToSupabase(savedOrder).catch(() => {});
+    return { success: true, order: savedOrder };
+  }
+
+  try {
+    const sbRes = await syncMitraOrderToSupabase(order);
+    if (sbRes.success) {
+      return { success: true, order };
+    }
+    return {
+      success: false,
+      error: sbRes.error || localErr || 'Gagal menyimpan pesanan.'
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || localErr || 'Gagal menyimpan pesanan.' };
   }
 }
 
@@ -348,14 +387,29 @@ export async function deletePortalOrderFromServer(
   }
   const cleanId = String(orderId || '').trim();
   if (!cleanId) return { success: false, error: 'ID pesanan kosong.' };
+  let localOk = false;
   try {
     const res = await safeBackendFetch(`/api/portal-store/orders/${encodeURIComponent(cleanId)}`, {
       method: 'DELETE'
     });
     if (res && res.ok) {
+      localOk = true;
+    }
+  } catch {
+    // fallback to Supabase below
+  }
+
+  if (localOk) {
+    void deleteMitraOrderFromSupabase(cleanId).catch(() => {});
+    return { success: true };
+  }
+
+  try {
+    const sbRes = await deleteMitraOrderFromSupabase(cleanId);
+    if (sbRes.success) {
       return { success: true };
     }
-    return { success: false, error: 'Gagal menghapus pesanan dari server internal.' };
+    return { success: false, error: sbRes.error || 'Gagal menghapus pesanan.' };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Koneksi hapus pesanan terputus.' };
   }

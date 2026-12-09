@@ -11433,6 +11433,49 @@ function LatishaMainApp() {
       return { success: false, error: `Pesanan berstatus '${order.status}' tidak dapat dikonversi ulang.` };
     }
 
+    // Anti-double-invoicing & anti-double-stock-deduction guard: cek apakah pesanan ini sudah punya faktur Selesai di Riwayat Penjualan
+    const cleanOrderCode = String(order.orderCode || '').trim().toLowerCase();
+    const existingLinkedTrx = transactionsRef.current.find((t) => {
+      if (!t?.id) return false;
+      if (t.status === 'Draft' || t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
+      if (order.convertedTrxId && t.id === order.convertedTrxId) return true;
+      if (cleanOrderCode && String(t.description || '').toLowerCase().includes(cleanOrderCode)) {
+        return true;
+      }
+      return false;
+    });
+    if (existingLinkedTrx) {
+      const reconciledOrder: MitraOrder = {
+        ...order,
+        status: 'Selesai',
+        paymentStatus:
+          existingLinkedTrx.paymentStatus === 'Lunas' ? 'Lunas' : order.paymentStatus || 'Lunas',
+        convertedTrxId: existingLinkedTrx.id,
+        adminNotes: order.adminNotes?.includes(existingLinkedTrx.id)
+          ? order.adminNotes
+          : `${order.adminNotes ? `${order.adminNotes} | ` : ''}Faktur: ${existingLinkedTrx.id}`,
+        updatedAt: new Date().toISOString()
+      };
+      setMitraOrders((prev) => {
+        const next = prev.map((o) => (o.id === order.id ? reconciledOrder : o));
+        persistMitraOrdersNow(next);
+        return next;
+      });
+      if (!isDemoActive && !isDemoMode()) {
+        markIdsPendingSync('mitra_orders', [order.id]);
+        savePortalOrderToServer(reconciledOrder)
+          .then((res) => {
+            if (res.success) confirmCloudSync('mitra_orders', [order.id]);
+          })
+          .catch(() => {});
+      }
+      broadcastMitraOrderEvent({ type: 'ORDER_UPSERT', order: reconciledOrder });
+      return {
+        success: false,
+        error: `Pesanan ${order.orderCode} sudah tercatat difakturkan pada #${existingLinkedTrx.id} (stok sudah terpotong sebelumnya). Status pesanan otomatis disinkronkan menjadi Selesai agar tidak terjadi double pengurangan stok.`
+      };
+    }
+
     if ((order.paymentStatus || 'Menunggu Pembayaran') !== 'Lunas') {
       return {
         success: false,
@@ -11483,14 +11526,15 @@ function LatishaMainApp() {
       const med = medicines.find((m) => m.id === item.medicineId)!;
       const isSmallUnit = item.unitMode === 'KECIL';
       const ratio = Math.max(1, Number(med.rasioKonversi) || Number(item.rasioKonversi) || 1);
+      const qtyBox = Math.max(1, Number(item.qtyBox) || 1);
       const qtyTotalKecil = isSmallUnit
-        ? Math.max(1, Number(item.qtyTotalKecil) || Number(item.qtyBox) || 1)
-        : Math.max(1, Number(item.qtyTotalKecil) || (Number(item.qtyBox) || 1) * ratio);
+        ? Math.max(1, Number(item.qtyTotalKecil) || qtyBox)
+        : Math.max(1, Number(item.qtyTotalKecil) || qtyBox * ratio);
       const hppPerBox = Number(item.hppBox) || getMedicineHppBox(med);
       const hppPerSmall = Number(med.hpp) || Math.round(hppPerBox / ratio);
       const hppTotalItem = isSmallUnit
         ? hppPerSmall * qtyTotalKecil
-        : hppPerBox * (Number(item.qtyBox) || 1);
+        : hppPerBox * qtyBox;
       totalHppOrder += hppTotalItem;
 
       const fefoAlloc = allocateBatchesFEFO(med, qtyTotalKecil);
@@ -11505,19 +11549,69 @@ function LatishaMainApp() {
             ''
           : med.expDate || '';
 
+      // Pertahankan satuan asli sesuai pilihan input Pesanan Penjualan (satuan terbesar atau satuan terkecil),
+      // selama faktor konversi master_obat cocok agar pemotongan stok FEFO di handleSaveTransaction tetap presisi.
+      const preferredLargeUnit = String(med.satuanBesar || item.satuanBesar || 'Box').trim();
+      const preferredSmallUnit = String(med.satuanKecil || med.unit || item.satuanKecil || 'Tablet').trim();
+      const resolvedLargeFactor = resolveMedicineUnitFactor(med, preferredLargeUnit);
+      const useLargeUnitOnInvoice =
+        !isSmallUnit &&
+        preferredLargeUnit.length > 0 &&
+        (ratio <= 1 || resolvedLargeFactor === ratio);
+
+      const rawItemDiscount = Math.max(0, Number(item.discount) || 0);
+      const itemDiscType: 'percent' | 'nominal' =
+        item.discountType === 'nominal'
+          ? 'nominal'
+          : item.discountType === 'percent'
+          ? 'percent'
+          : rawItemDiscount > 100
+          ? 'nominal'
+          : 'percent';
+
+      const invoiceQty = useLargeUnitOnInvoice ? qtyBox : qtyTotalKecil;
+      const invoiceUnit = useLargeUnitOnInvoice ? preferredLargeUnit : preferredSmallUnit;
+      const invoiceHpp = useLargeUnitOnInvoice ? hppPerBox : hppPerSmall;
+
+      const rawOrderUnitPrice = Number(item.unitPriceBox) || 0;
+      const invoicePrice = useLargeUnitOnInvoice
+        ? rawOrderUnitPrice > 0
+          ? rawOrderUnitPrice
+          : Math.round((Number(item.subtotal) || 0) / Math.max(1, invoiceQty))
+        : isSmallUnit && rawOrderUnitPrice > 0
+        ? rawOrderUnitPrice
+        : Math.round(
+            (rawOrderUnitPrice > 0 ? rawOrderUnitPrice * qtyBox : Number(item.subtotal) || 0) /
+              Math.max(1, invoiceQty)
+          );
+
+      const lineGross = invoicePrice * invoiceQty;
+      const computedItemDiscNominal =
+        rawItemDiscount > 0
+          ? itemDiscType === 'nominal'
+            ? Math.min(lineGross, Math.round(rawItemDiscount))
+            : Math.round((lineGross * Math.min(100, rawItemDiscount)) / 100)
+          : 0;
+      const lineSubtotal =
+        Number(item.subtotal) > 0 || lineGross === 0
+          ? Number(item.subtotal)
+          : Math.max(0, lineGross - computedItemDiscNominal);
+
       cartItems.push({
         id: med.id,
-        name: isSmallUnit ? med.name : `${med.name} (${item.qtyBox} ${item.satuanBesar})`,
+        name: med.name,
         kekuatan: med.kekuatan || item.kekuatan || '-',
         batchNo: batchSummaryNo,
         expDate: batchSummaryExp,
-        qty: qtyTotalKecil,
-        unit: med.satuanKecil || item.satuanKecil || 'Tablet',
+        qty: invoiceQty,
+        unit: invoiceUnit,
         tuslah: 0,
-        price: Math.round(item.subtotal / qtyTotalKecil),
-        discount: 0,
-        subtotal: item.subtotal,
-        hpp: hppPerSmall
+        price: invoicePrice,
+        discount: rawItemDiscount,
+        discountType: itemDiscType === 'nominal' ? 'nominal' : 'persen',
+        discountValue: rawItemDiscount,
+        subtotal: lineSubtotal,
+        hpp: invoiceHpp
       });
 
       mutations.push({
@@ -11545,7 +11639,23 @@ function LatishaMainApp() {
       });
     });
 
-    const dpp = order.totalAmount;
+    const grossItemsTotal = cartItems.reduce(
+      (sum, it) => sum + (Number(it.price) || 0) * (Number(it.qty) || 0),
+      0
+    );
+    const netItemsTotal = cartItems.reduce((sum, it) => sum + (Number(it.subtotal) || 0), 0);
+    const perItemDiscountTotal = Math.max(0, grossItemsTotal - netItemsTotal);
+    const explicitOrderDiscount = Math.max(0, Math.round(Number(order.discountAmount) || 0));
+    const inferredHeaderDiscount = Math.max(
+      0,
+      netItemsTotal - Math.round(Number(order.totalAmount) || 0)
+    );
+    const headerOrderDiscount = Math.min(
+      netItemsTotal,
+      explicitOrderDiscount > 0 ? explicitOrderDiscount : inferredHeaderDiscount
+    );
+    const dpp = Math.max(0, netItemsTotal - headerOrderDiscount);
+    const totalInvoiceDiscount = perItemDiscountTotal + headerOrderDiscount;
     const ppn = options.usePpn ? Math.round(dpp * 0.11) : 0;
     const grandTotal = dpp + ppn;
     const isPaid = options.term === 'Cash / COD';
@@ -11565,7 +11675,7 @@ function LatishaMainApp() {
       ppn,
       status: 'Selesai',
       subtotal: dpp,
-      discount: 0,
+      discount: totalInvoiceDiscount,
       chargeCC: 0,
       total: grandTotal,
       payAmount: isPaid ? grandTotal : 0,
@@ -22537,7 +22647,12 @@ function LatishaMainApp() {
                       onConvertToPOS={handleConvertMitraOrderToPOS}
                       onDeleteOrder={handleDeleteMitraOrder}
                       onOpenPublicPortal={() => setShowMitraPortal(true)}
-                      onNavigateToSalesHistory={() => handleNavigateTab('pos-riwayat')}
+                      onNavigateToSalesHistory={(trxId) => {
+                        if (trxId) {
+                          setInspectTransactionId(trxId);
+                        }
+                        handleNavigateTab('pos-riwayat');
+                      }}
                       onRefreshSupabase={async () => {
                         if (!isDemoActive && !isDemoMode()) {
                           const pendingDeletes = getPendingDeleteIds('mitra_orders');

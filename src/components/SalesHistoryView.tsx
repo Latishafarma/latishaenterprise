@@ -690,13 +690,17 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
   useEffect(() => {
     if (!inspectTransactionId) return;
+    const cleanTargetId = inspectTransactionId.trim();
     setActiveSubTab('riwayat');
     setDateFilterPreset('all');
     setStatusFilter('all');
     setTypeFilter('all');
     setPaymentMethodFilter('all');
-    setSearchTerm(inspectTransactionId);
-    const target = transactions.find((t) => t.id === inspectTransactionId);
+    setStaffFilter('all');
+    setSearchTerm(cleanTargetId);
+    const target = transactions.find(
+      (t) => String(t.id || '').trim().toLowerCase() === cleanTargetId.toLowerCase()
+    );
     if (target) {
       setPrintDocType(target.type === 'FAKTUR_PENJUALAN' ? 'faktur' : 'kwitansi');
       setSelectedTrxForPrint(target);
@@ -1465,8 +1469,13 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       const gross = (Number(it.price) || 0) * (Number(it.qty) || 0);
       const rawDisc = Number(it.discount) || 0;
       const savedSub = Number(it.subtotal) || Math.max(0, gross - rawDisc);
-      let inferredDiscType: 'percent' | 'nominal' = 'nominal';
-      if (rawDisc > 0 && rawDisc <= 100 && gross > 0) {
+      let inferredDiscType: 'percent' | 'nominal' =
+        it.discountType === 'nominal'
+          ? 'nominal'
+          : it.discountType === 'persen'
+          ? 'percent'
+          : 'nominal';
+      if (!it.discountType && rawDisc > 0 && rawDisc <= 100 && gross > 0) {
         const subIfPercent = Math.max(0, gross - Math.round((gross * rawDisc) / 100));
         const subIfNominal = Math.max(0, gross - rawDisc);
         if (Math.abs(subIfPercent - savedSub) < Math.abs(subIfNominal - savedSub)) {
@@ -1602,6 +1611,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       tuslah: 0,
       price: it.price,
       discount: it.discount,
+      discountType: it.discountType === 'nominal' ? 'nominal' : 'persen',
+      discountValue: it.discount,
       subtotal: it.subtotal,
       hpp: it.hpp
     }));
@@ -4010,7 +4021,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                 <td className="border border-slate-300 p-1.5 text-center">{it.unit}</td>
                                 <td className="border border-slate-300 p-1.5 text-right">{it.price.toLocaleString('id-ID')}</td>
                                 <td className="border border-slate-300 p-1.5 text-center">
-                                  {it.discount && it.discount > 100
+                                  {it.discount && (it.discountType === 'nominal' || (!it.discountType && it.discount > 100))
                                     ? `Rp ${it.discount.toLocaleString('id-ID')}`
                                     : `${it.discount || 0}%`}
                                 </td>
@@ -4140,16 +4151,38 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                           </div>
 
                           <div className="w-64 space-y-1 text-slate-700 border border-slate-300 p-3 rounded bg-slate-50">
-                            {selectedTrxForPrint.discount ? (
-                              <div className="flex justify-between text-rose-700">
-                                <span>Total Diskon:</span>
-                                <span className="font-mono">- Rp {selectedTrxForPrint.discount.toLocaleString('id-ID')}</span>
-                              </div>
-                            ) : null}
-                            <div className="flex justify-between">
-                              <span>Dasar Pengenaan Pajak (DPP):</span>
-                              <span className="font-mono">Rp {(selectedTrxForPrint.dpp || (selectedTrxForPrint.total - (selectedTrxForPrint.ppn || 0) - (selectedTrxForPrint.shippingFee || 0))).toLocaleString('id-ID')}</span>
-                            </div>
+                            {(() => {
+                              const resolvedDpp =
+                                selectedTrxForPrint.dpp ||
+                                selectedTrxForPrint.total -
+                                  (selectedTrxForPrint.ppn || 0) -
+                                  (selectedTrxForPrint.shippingFee || 0);
+                              const totalDisc = Number(selectedTrxForPrint.discount) || 0;
+                              return (
+                                <>
+                                  {totalDisc > 0 && (
+                                    <>
+                                      <div className="flex justify-between">
+                                        <span>Subtotal:</span>
+                                        <span className="font-mono">
+                                          Rp {(resolvedDpp + totalDisc).toLocaleString('id-ID')}
+                                        </span>
+                                      </div>
+                                      <div className="flex justify-between text-rose-700">
+                                        <span>Total Diskon:</span>
+                                        <span className="font-mono">
+                                          - Rp {totalDisc.toLocaleString('id-ID')}
+                                        </span>
+                                      </div>
+                                    </>
+                                  )}
+                                  <div className="flex justify-between">
+                                    <span>Dasar Pengenaan Pajak (DPP):</span>
+                                    <span className="font-mono">Rp {resolvedDpp.toLocaleString('id-ID')}</span>
+                                  </div>
+                                </>
+                              );
+                            })()}
                             {selectedTrxForPrint.ppn ? (
                               <div className="flex justify-between">
                                 <span>PPN 11%:</span>

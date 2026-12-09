@@ -772,18 +772,83 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     );
   }, [prescriptions, searchTerm]);
 
+  const parsePrescriptionDateTimeMs = (raw?: string): number => {
+    if (!raw) return 0;
+    const str = String(raw).trim();
+    if (!str) return 0;
+
+    // 1. Format ISO / YYYY-MM-DD dengan atau tanpa jam (mendukung pemisah ":" maupun ".")
+    const isoMatch = str.match(
+      /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s]+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/i
+    );
+    if (isoMatch) {
+      if (isoMatch[7]) {
+        const parsedUtc = Date.parse(str);
+        if (!Number.isNaN(parsedUtc)) return parsedUtc;
+      }
+      const year = Number(isoMatch[1]);
+      const month = Number(isoMatch[2]) - 1;
+      const day = Number(isoMatch[3]);
+      const hour = Number(isoMatch[4] || 0);
+      const min = Number(isoMatch[5] || 0);
+      const sec = Number(isoMatch[6] || 0);
+      return new Date(year, month, day, hour, min, sec).getTime();
+    }
+
+    // 2. Format Indonesia D/M/YYYY(, HH.mm.ss atau HH:mm:ss) atau D-M-YYYY
+    const idMatch = str.match(
+      /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[\s,]+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?/
+    );
+    if (idMatch) {
+      const day = Number(idMatch[1]);
+      const month = Number(idMatch[2]) - 1;
+      const year = Number(idMatch[3]);
+      const hour = Number(idMatch[4] || 0);
+      const min = Number(idMatch[5] || 0);
+      const sec = Number(idMatch[6] || 0);
+      return new Date(year, month, day, hour, min, sec).getTime();
+    }
+
+    // 3. Fallback ISO / Date.parse hanya bila string memuat tahun 4 digit (hindari jam saja seperti "09.28")
+    if (/\d{4}/.test(str)) {
+      const fallbackMs = Date.parse(str);
+      if (!Number.isNaN(fallbackMs)) return fallbackMs;
+    }
+
+    return 0;
+  };
+
+  const getHistorySortTimeMs = (rx: EPrescription): number => {
+    const screenedMs = parsePrescriptionDateTimeMs(rx.screenedAt);
+    if (screenedMs > 0) return screenedMs;
+    const createdMs = parsePrescriptionDateTimeMs(rx.createdAt);
+    if (createdMs > 0) return createdMs;
+    const tsMs = parsePrescriptionDateTimeMs(rx.timestamp);
+    if (tsMs > 0) return tsMs;
+    return 0;
+  };
+
   const historyList = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return prescriptions.filter(
-      (p) =>
-        p.status !== 'Pending Skrining' &&
-        (!q ||
-          p.id.toLowerCase().includes(q) ||
-          p.patientName.toLowerCase().includes(q) ||
-          p.rmId.toLowerCase().includes(q) ||
-          p.doctorName.toLowerCase().includes(q) ||
-          (p.originFacility || '').toLowerCase().includes(q))
-    );
+    return prescriptions
+      .filter(
+        (p) =>
+          p.status !== 'Pending Skrining' &&
+          (!q ||
+            p.id.toLowerCase().includes(q) ||
+            p.patientName.toLowerCase().includes(q) ||
+            p.rmId.toLowerCase().includes(q) ||
+            p.doctorName.toLowerCase().includes(q) ||
+            (p.originFacility || '').toLowerCase().includes(q))
+      )
+      .sort((a, b) => {
+        const diff = getHistorySortTimeMs(b) - getHistorySortTimeMs(a);
+        if (diff !== 0) return diff;
+        const createdDiff =
+          parsePrescriptionDateTimeMs(b.createdAt) - parsePrescriptionDateTimeMs(a.createdAt);
+        if (createdDiff !== 0) return createdDiff;
+        return String(b.id || '').localeCompare(String(a.id || ''));
+      });
   }, [prescriptions, searchTerm]);
 
   const [historyPage, setHistoryPage] = useState(1);
