@@ -51,6 +51,8 @@ interface ActiveStaffSession {
   connectedAt: number;
   lastActivityAt: number;
   originHost?: string;
+  deviceId?: string;
+  deviceInfo?: string;
   supabaseStats: StaffPresenceSupabaseStats;
 }
 
@@ -3330,6 +3332,8 @@ ${contextLines.join('\n')}`;
             connectedAt: prev?.connectedAt || now,
             lastActivityAt: now,
             originHost: event.originHost ? String(event.originHost).trim().slice(0, 60) : prev?.originHost,
+            deviceId: event.deviceId ? String(event.deviceId).trim().slice(0, 32) : prev?.deviceId,
+            deviceInfo: event.deviceInfo ? String(event.deviceInfo).trim().slice(0, 64) : prev?.deviceInfo,
             supabaseStats: normalizeStats(event.supabaseStats || prev?.supabaseStats)
           };
           activeStaffSessions.set(sid, session);
@@ -3348,6 +3352,27 @@ ${contextLines.join('\n')}`;
           if (meta?.isOwnerAdmin) {
             const snapshot = buildPresenceSnapshot();
             ws.send(JSON.stringify({ type: 'presence:snapshot', ...snapshot }));
+          }
+          return;
+        }
+
+        if (event.type === 'presence:force_logout') {
+          const meta = presenceWsClients.get(ws);
+          const targetSessionId = String(event.targetSessionId || '').trim();
+          if (meta?.isOwnerAdmin && targetSessionId) {
+            const payload = JSON.stringify({
+              type: 'presence:force_logout',
+              targetSessionId,
+              issuedBy: String(event.issuedBy || meta.staffName || 'APJ / Owner'),
+              reason: String(event.reason || 'Sesi dihentikan oleh APJ / Owner.')
+            });
+            for (const [clientWs, clientMeta] of presenceWsClients.entries()) {
+              if (clientMeta.sessionId === targetSessionId && clientWs.readyState === WebSocket.OPEN) {
+                try {
+                  clientWs.send(payload);
+                } catch {}
+              }
+            }
           }
           return;
         }

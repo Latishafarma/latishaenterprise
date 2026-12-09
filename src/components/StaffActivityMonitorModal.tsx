@@ -16,7 +16,9 @@ import {
   Users,
   X,
   EyeOff,
-  Eye
+  Eye,
+  LogOut,
+  Laptop
 } from 'lucide-react';
 import {
   ActiveStaffSession,
@@ -32,6 +34,8 @@ interface StaffActivityMonitorModalProps {
   snapshot: StaffPresenceSnapshot;
   activeAlert: StaffBroadcastAlert | null;
   staffList: Staff[];
+  currentSessionId?: string;
+  currentDeviceId?: string;
   onRefresh: () => void;
   onPublishAlert: (payload: {
     message: string;
@@ -39,6 +43,11 @@ interface StaffActivityMonitorModalProps {
     targetStaffName: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   onClearAlert: () => Promise<{ ok: boolean; error?: string }>;
+  onForceLogoutSession?: (
+    targetSessionId: string,
+    staffName: string,
+    isLegacyClient?: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function formatWibClock(isoOrMs: string | number): string {
@@ -73,9 +82,12 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
   snapshot,
   activeAlert,
   staffList,
+  currentSessionId,
+  currentDeviceId,
   onRefresh,
   onPublishAlert,
-  onClearAlert
+  onClearAlert,
+  onForceLogoutSession
 }) => {
   const [messageInput, setMessageInput] = useState<string>(activeAlert?.message || '');
   const [severity, setSeverity] = useState<'warning' | 'danger' | 'info'>(
@@ -85,6 +97,8 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
     activeAlert?.targetStaffName || ''
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [kickingSessionId, setKickingSessionId] = useState<string | null>(null);
+  const [kickConfirmSessionId, setKickConfirmSessionId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -118,10 +132,66 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
     return Array.from(names).sort((a, b) => a.localeCompare(b));
   }, [snapshot.sessions, staffList]);
 
+  const extraApjSessions = useMemo(() => {
+    return snapshot.sessions.filter(
+      (s) => s.isOwnerAdmin && (!currentSessionId || s.sessionId !== currentSessionId)
+    );
+  }, [snapshot.sessions, currentSessionId]);
+
   if (!isOpen) return null;
 
   const { diagnostics } = snapshot;
   const nowMs = snapshot.serverTime || Date.now();
+
+  const classifyDeviceRelation = (s: ActiveStaffSession) => {
+    if (currentSessionId && s.sessionId === currentSessionId) {
+      return {
+        kind: 'self' as const,
+        label: 'Tab Ini (Anda)',
+        badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300'
+      };
+    }
+    if (!s.deviceId) {
+      return {
+        kind: 'legacy' as const,
+        label: 'Versi Sebelumnya (Belum Kirim ID Perangkat)',
+        badgeClass: 'bg-amber-100 text-amber-900 border-amber-300'
+      };
+    }
+    if (currentDeviceId && s.deviceId === currentDeviceId) {
+      return {
+        kind: 'same_device' as const,
+        label: 'Perangkat Ini (Tab/Jendela Lain)',
+        badgeClass: 'bg-sky-100 text-sky-800 border-sky-300'
+      };
+    }
+    return {
+      kind: 'other_device' as const,
+      label: 'Perangkat / Browser Lain!',
+      badgeClass: 'bg-rose-100 text-rose-800 border-rose-300'
+    };
+  };
+
+  const handleForceLogout = async (session: ActiveStaffSession) => {
+    if (!onForceLogoutSession) return;
+    setKickingSessionId(session.sessionId);
+    setFeedback(null);
+    const isLegacyClient = !session.deviceId;
+    const res = await onForceLogoutSession(session.sessionId, session.staffName, isLegacyClient);
+    setKickingSessionId(null);
+    setKickConfirmSessionId(null);
+    if (res.ok) {
+      setFeedback({
+        type: 'success',
+        text: isLegacyClient
+          ? `Perintah keluarkan sesi dikirim ke ${session.sessionId}. Catatan: tab ini masih menjalankan versi sebelum fitur remote-logout; jika tetap muncul dalam 10 detik, tutup tab tersebut di komputer apotek atau ganti PIN/ID login APJ.`
+          : `Perintah keluarkan sesi otomatis berhasil dikirim ke ${session.staffName} (${session.activeTabLabel} · ${session.sessionId}).`
+      });
+      window.setTimeout(() => onRefresh(), 1200);
+    } else {
+      setFeedback({ type: 'error', text: res.error || 'Gagal mengirim perintah keluarkan sesi.' });
+    }
+  };
 
   const handleSendAlert = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -350,6 +420,132 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
             </div>
           </div>
 
+          {feedback && (
+            <div
+              className={`p-3 rounded-2xl border text-xs font-bold flex items-start justify-between gap-3 ${
+                feedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-rose-50 border-rose-200 text-rose-900'
+              }`}
+            >
+              <span>{feedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setFeedback(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
+                aria-label="Tutup notifikasi"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* APJ MULTI-SESSION SECURITY PANEL */}
+          {(activeSection === 'all' || activeSection === 'staff') && extraApjSessions.length > 0 && (
+            <section className="bg-rose-50/90 rounded-2xl border border-rose-300 shadow-2xs overflow-hidden">
+              <div className="px-4 py-3 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 bg-rose-100/70">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-rose-700 shrink-0" />
+                  <div>
+                    <h4 className="font-extrabold text-xs sm:text-sm text-rose-950">
+                      Deteksi {extraApjSessions.length} Sesi Tambahan Akun APJ / Owner Sedang Aktif
+                    </h4>
+                    <p className="text-[11px] text-rose-800">
+                      Periksa perangkat, domain, dan menu di bawah ini. Jika bukan tab Anda yang lain, klik &ldquo;Keluarkan Sesi&rdquo; atau ganti PIN/ID login APJ.
+                    </p>
+                  </div>
+                </div>
+                {currentDeviceId && (
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-[10px] font-mono font-bold text-rose-900">
+                    ID Perangkat Anda: {currentDeviceId}
+                  </span>
+                )}
+              </div>
+              <div className="p-3.5 space-y-2.5">
+                {extraApjSessions.map((s) => {
+                  const relation = classifyDeviceRelation(s);
+                  const isConfirming = kickConfirmSessionId === s.sessionId;
+                  const isKicking = kickingSessionId === s.sessionId;
+                  return (
+                    <div
+                      key={`apj-sec-${s.sessionId}`}
+                      className="bg-white rounded-xl border border-rose-200 p-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Laptop className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                          <span className="font-extrabold text-slate-900">{s.staffName}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-black ${relation.badgeClass}`}
+                          >
+                            {relation.label}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold">
+                            {s.pageVisibility === 'visible' ? 'Sedang Dilihat' : 'Latar Belakang'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-700 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          <span>
+                            Menu: <strong className="text-slate-900">{s.activeTabLabel}</strong>
+                          </span>
+                          <span>
+                            Domain: <strong className="font-mono">{s.originHost || '-'}</strong>
+                          </span>
+                          <span>
+                            Perangkat:{' '}
+                            <strong>{s.deviceInfo || s.deviceMode}</strong>
+                            {s.deviceId ? ` (${s.deviceId})` : ''}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono">
+                          <span>Sesi: {s.sessionId}</span>
+                          <span>Masuk: {formatWibClock(s.connectedAt)} WIB ({formatDurationSince(s.connectedAt, nowMs)})</span>
+                          <span>Aktivitas terakhir: {formatWibClock(s.lastActivityAt)} WIB</span>
+                          <span>Total DB sesi: {s.supabaseStats.totalRequestsSession} req</span>
+                        </div>
+                      </div>
+
+                      {onForceLogoutSession && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isConfirming ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isKicking}
+                                onClick={() => handleForceLogout(s)}
+                                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <LogOut className="w-3 h-3" />
+                                <span>{isKicking ? 'Mengeluarkan...' : 'Yakin Keluarkan'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isKicking}
+                                onClick={() => setKickConfirmSessionId(null)}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setKickConfirmSessionId(s.sessionId)}
+                              className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 font-extrabold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition"
+                            >
+                              <LogOut className="w-3.5 h-3.5" />
+                              <span>Keluarkan Sesi</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {/* SECTION 1: ACTIVE STAFF LIST */}
           {(activeSection === 'all' || activeSection === 'staff') && (
             <section className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
@@ -375,7 +571,7 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
                     <thead>
                       <tr className="bg-slate-50 text-[10px] font-extrabold uppercase tracking-wider text-slate-500 border-b border-slate-200">
                         <th className="px-4 py-2.5">Petugas &amp; Role</th>
-                        <th className="px-3 py-2.5">Mode &amp; Menu Aktif</th>
+                        <th className="px-3 py-2.5">Perangkat &amp; Menu Aktif</th>
                         <th className="px-3 py-2.5">Status Tab</th>
                         <th className="px-3 py-2.5">Durasi Aktif</th>
                         <th className="px-3 py-2.5">Akses Supabase (5 Mnt)</th>
@@ -387,10 +583,14 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
                         const accKey = (s.staffId || s.staffName || '').trim().toLowerCase();
                         const dupCount = sessionCountByAccount.get(accKey) || 1;
                         const isHighReq = s.supabaseStats.requestsLast5Min >= 25;
+                        const isSelfSession = Boolean(currentSessionId && s.sessionId === currentSessionId);
+                        const relation = classifyDeviceRelation(s);
+                        const isConfirmingKick = kickConfirmSessionId === s.sessionId;
+                        const isKickingThis = kickingSessionId === s.sessionId;
                         return (
-                          <tr key={s.sessionId} className="hover:bg-slate-50/80">
+                          <tr key={s.sessionId} className={`hover:bg-slate-50/80 ${isSelfSession ? 'bg-emerald-50/30' : ''}`}>
                             <td className="px-4 py-3">
-                              <div className="flex items-center gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
                                 <span className="font-extrabold text-slate-900">{s.staffName}</span>
                                 {s.isOwnerAdmin && (
@@ -398,13 +598,23 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
                                     APJ / Owner
                                   </span>
                                 )}
-                                {dupCount > 1 && (
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-black">
-                                    {dupCount} Tab Ganda
+                                {isSelfSession ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[9px] font-black">
+                                    Tab Ini
                                   </span>
-                                )}
+                                ) : dupCount > 1 ? (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-black ${relation.badgeClass}`}
+                                  >
+                                    {relation.kind === 'other_device'
+                                      ? 'Perangkat Lain!'
+                                      : relation.kind === 'same_device'
+                                      ? 'Perangkat Ini'
+                                      : `${dupCount} Tab Ganda`}
+                                  </span>
+                                ) : null}
                               </div>
-                              <div className="text-[10px] text-slate-500 mt-0.5 pl-4">
+                              <div className="text-[10px] text-slate-500 mt-0.5 pl-3.5">
                                 {s.role} · {s.branchName}
                               </div>
                             </td>
@@ -417,9 +627,13 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
                                 )}
                                 <span>{s.activeTabLabel}</span>
                               </div>
-                              <div className="text-[10px] text-slate-400 mt-0.5 truncate max-w-[200px]">
-                                {s.deviceMode}
+                              <div className="text-[10px] text-slate-500 mt-0.5 truncate max-w-[230px]">
+                                {s.deviceInfo || s.deviceMode}
                                 {s.originHost ? ` · ${s.originHost}` : ''}
+                              </div>
+                              <div className="text-[9px] font-mono text-slate-400 truncate max-w-[230px]">
+                                {s.deviceId ? `${s.deviceId} · ` : 'Versi lama · '}
+                                {s.sessionId}
                               </div>
                             </td>
                             <td className="px-3 py-3 whitespace-nowrap">
@@ -463,25 +677,62 @@ export const StaffActivityMonitorModal: React.FC<StaffActivityMonitorModalProps>
                               </div>
                             </td>
                             <td className="px-4 py-3 text-right whitespace-nowrap">
-                              {!s.isOwnerAdmin ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handlePrefillWarning(
-                                      dupCount > 1
-                                        ? `Halo ${s.staffName}, mohon tutup tab ganda Latisha Enterprise agar aplikasi lancar dan kuota database tetap hemat.`
-                                        : `Halo ${s.staffName}, mohon perhatikan penggunaan menu ${s.activeTabLabel} dan hindari refresh berulang kali.`,
-                                      s.staffName,
-                                      dupCount > 1 || isHighReq ? 'warning' : 'info'
-                                    )
-                                  }
-                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer transition"
-                                >
-                                  <Megaphone className="w-3 h-3" />
-                                  <span>Peringatkan</span>
-                                </button>
+                              {isSelfSession ? (
+                                <span className="text-[10px] text-emerald-700 font-bold">Tab Aktif Anda</span>
                               ) : (
-                                <span className="text-[10px] text-slate-400 italic">Akun Anda</span>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {!s.isOwnerAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handlePrefillWarning(
+                                          dupCount > 1
+                                            ? `Halo ${s.staffName}, mohon tutup tab ganda Latisha Enterprise agar aplikasi lancar dan kuota database tetap hemat.`
+                                            : `Halo ${s.staffName}, mohon perhatikan penggunaan menu ${s.activeTabLabel} dan hindari refresh berulang kali.`,
+                                          s.staffName,
+                                          dupCount > 1 || isHighReq ? 'warning' : 'info'
+                                        )
+                                      }
+                                      className="px-2 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer transition"
+                                    >
+                                      <Megaphone className="w-3 h-3" />
+                                      <span>Peringatkan</span>
+                                    </button>
+                                  )}
+                                  {onForceLogoutSession && (
+                                    isConfirmingKick ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={isKickingThis}
+                                          onClick={() => handleForceLogout(s)}
+                                          className="px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                        >
+                                          <LogOut className="w-3 h-3" />
+                                          <span>{isKickingThis ? '...' : 'Yakin?'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isKickingThis}
+                                          onClick={() => setKickConfirmSessionId(null)}
+                                          className="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
+                                        >
+                                          Batal
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setKickConfirmSessionId(s.sessionId)}
+                                        className="px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer transition"
+                                        title="Paksa logout sesi ini dari jarak jauh"
+                                      >
+                                        <LogOut className="w-3 h-3" />
+                                        <span>Keluarkan</span>
+                                      </button>
+                                    )
+                                  )}
+                                </div>
                               )}
                             </td>
                           </tr>

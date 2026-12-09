@@ -22,6 +22,8 @@ export interface ActiveStaffSession {
   connectedAt: number;
   lastActivityAt: number;
   originHost?: string;
+  deviceId?: string;
+  deviceInfo?: string;
   supabaseStats: LocalSupabaseQuotaTelemetry;
 }
 
@@ -127,6 +129,43 @@ function getOrCreateTabSessionId(): string {
   }
 }
 
+function getOrCreateDeviceId(): string {
+  const storageKey = 'latisha_presence_device_id_v1';
+  try {
+    const existing = localStorage.getItem(storageKey);
+    if (existing && existing.length >= 6) return existing;
+    const created = `DEV-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    localStorage.setItem(storageKey, created);
+    return created;
+  } catch {
+    return `DEV-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  }
+}
+
+function getCompactDeviceInfo(): string {
+  if (typeof navigator === 'undefined') return '';
+  const ua = String(navigator.userAgent || '');
+  let os = 'Perangkat';
+  if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua)) browser = 'Opera';
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+  const screenRes =
+    typeof window !== 'undefined' && window.screen?.width && window.screen?.height
+      ? `${window.screen.width}×${window.screen.height}`
+      : '';
+  return [os, browser, screenRes].filter(Boolean).join(' · ').slice(0, 64);
+}
+
 function getCompactOriginHost(): string {
   if (typeof window === 'undefined') return '';
   const host = String(window.location?.host || '').trim();
@@ -185,6 +224,8 @@ function normalizeActiveSession(raw: any, fallbackNow = Date.now()): ActiveStaff
     lastActivityAt:
       Number.isFinite(lastActivityAt) && lastActivityAt > 0 ? lastActivityAt : fallbackNow,
     originHost: raw?.originHost ? String(raw.originHost).slice(0, 60) : undefined,
+    deviceId: raw?.deviceId ? String(raw.deviceId).slice(0, 32) : undefined,
+    deviceInfo: raw?.deviceInfo ? String(raw.deviceInfo).slice(0, 64) : undefined,
     supabaseStats: normalizeSupabaseStats(raw?.supabaseStats)
   };
 }
@@ -215,16 +256,29 @@ function buildQuotaDiagnostics(sessions: ActiveStaffSession[]): QuotaDiagnostics
 
   const alerts: QuotaDiagnosticAlert[] = [];
 
-  // 1. Deteksi Tab/Perangkat Ganda pada Akun yang Sama
+  // 1. Deteksi Tab/Perangkat Ganda pada Akun yang Sama (prioritas tinggi jika akun APJ / Owner)
   for (const [, list] of accountCounts.entries()) {
     if (list.length > 1) {
       const name = list[0].staffName;
-      const modes = list.map((x) => `${x.deviceMode} (${x.activeTabLabel})`).join(', ');
+      const isApjAccount = list.some((x) => x.isOwnerAdmin);
+      const distinctDeviceIds = new Set(
+        list.map((x) => (x.deviceId ? x.deviceId : `legacy-${x.sessionId}`))
+      );
+      const modes = list
+        .map(
+          (x) =>
+            `${x.deviceInfo || x.deviceMode}${x.originHost ? ` @ ${x.originHost}` : ''} -> ${x.activeTabLabel}`
+        )
+        .join(' | ');
       alerts.push({
         id: `dup-${name}`,
-        severity: list.length >= 3 ? 'high' : 'medium',
-        title: `Tab / Sesi Ganda Terdeteksi: ${name} (${list.length} tab aktif)`,
-        detail: `Membuka ${list.length} tab bersamaan (${modes}). Setiap tab menjalankan sinkronisasi terpisah sehingga menggandakan konsumsi kuota Supabase.`,
+        severity: isApjAccount || list.length >= 3 ? 'high' : 'medium',
+        title: isApjAccount
+          ? `Akses Ganda Akun APJ/Owner: ${name} (${list.length} tab · ${distinctDeviceIds.size} perangkat)`
+          : `Tab / Sesi Ganda Terdeteksi: ${name} (${list.length} tab aktif)`,
+        detail: isApjAccount
+          ? `Terdeteksi ${list.length} sesi APJ/Owner aktif bersamaan (${modes}). Gunakan tombol "Keluarkan Sesi" jika ada tab/perangkat lain yang tidak dikenal atau lupa logout.`
+          : `Membuka ${list.length} tab bersamaan (${modes}). Setiap tab menjalankan sinkronisasi terpisah sehingga menggandakan konsumsi kuota Supabase.`,
         suggestedWarning: `Halo ${name}, terdeteksi membuka ${list.length} tab aplikasi bersamaan. Mohon tutup tab ganda agar kuota database tetap hemat dan aplikasi lancar.`
       });
     }
@@ -347,6 +401,7 @@ export interface UseStaffPresenceMonitorParams {
   branchName: string;
   isMobileMode: boolean;
   activeTab: string;
+  onForcedLogout?: (info: { issuedBy: string; reason: string }) => void;
 }
 
 export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
@@ -358,12 +413,17 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
     isOwnerAdmin,
     branchName,
     isMobileMode,
-    activeTab
+    activeTab,
+    onForcedLogout
   } = params;
 
   const sessionIdRef = useRef<string>(getOrCreateTabSessionId());
+  const deviceIdRef = useRef<string>(getOrCreateDeviceId());
+  const deviceInfoRef = useRef<string>(getCompactDeviceInfo());
   const connectedAtRef = useRef<number>(Date.now());
   const originHostRef = useRef<string>(getCompactOriginHost());
+  const onForcedLogoutRef = useRef(onForcedLogout);
+  onForcedLogoutRef.current = onForcedLogout;
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -451,6 +511,8 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
       connectedAt: connectedAtRef.current,
       lastActivityAt: now,
       originHost: originHostRef.current || undefined,
+      deviceId: deviceIdRef.current || undefined,
+      deviceInfo: deviceInfoRef.current || undefined,
       supabaseStats: getLocalSupabaseQuotaTelemetry()
     };
   }, []);
@@ -471,6 +533,8 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
         activeTabLabel: self.activeTabLabel,
         pageVisibility: self.pageVisibility,
         originHost: self.originHost,
+        deviceId: self.deviceId,
+        deviceInfo: self.deviceInfo,
         supabaseStats: self.supabaseStats
       };
     },
@@ -503,7 +567,9 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
       bySession.set(incoming.sessionId, {
         ...newer,
         connectedAt: Math.min(existing.connectedAt, incoming.connectedAt),
-        originHost: newer.originHost || older.originHost
+        originHost: newer.originHost || older.originHost,
+        deviceId: newer.deviceId || older.deviceId,
+        deviceInfo: newer.deviceInfo || older.deviceInfo
       });
     };
 
@@ -815,6 +881,66 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
     return { ok: true };
   }, [applyAlertEnvelope, trackRealtimePresence]);
 
+  const forceLogoutSession = useCallback(
+    async (
+      targetSessionId: string,
+      reason = 'Sesi ditutup oleh APJ / Owner dari Panel Pemantauan.'
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!latestMetaRef.current.isOwnerAdmin) {
+        return { ok: false, error: 'Khusus akun APJ / Owner.' };
+      }
+      const cleanTarget = String(targetSessionId || '').trim();
+      if (!cleanTarget || cleanTarget === sessionIdRef.current) {
+        return { ok: false, error: 'Sesi target tidak valid atau merupakan tab yang sedang Anda pakai.' };
+      }
+
+      const issuedBy = latestMetaRef.current.staffName || 'APJ / Owner';
+      let sentRealtime = false;
+      const ch = realtimeChannelRef.current;
+      if (ch && realtimeSubscribedRef.current) {
+        try {
+          await ch.send({
+            type: 'broadcast',
+            event: 'force_logout_session',
+            payload: {
+              targetSessionId: cleanTarget,
+              issuedBy,
+              reason,
+              issuedAt: Date.now()
+            }
+          });
+          sentRealtime = true;
+        } catch {
+          // ignore
+        }
+      }
+
+      let sentWs = false;
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'presence:force_logout',
+              targetSessionId: cleanTarget,
+              issuedBy,
+              reason
+            })
+          );
+          sentWs = true;
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!sentRealtime && !sentWs) {
+        return { ok: false, error: 'Koneksi real-time belum tersambung.' };
+      }
+      return { ok: true };
+    },
+    []
+  );
+
   // 1. Cross-Origin Supabase Realtime Presence + Broadcast (0% Supabase DB Queries / Egress)
   useEffect(() => {
     const client = enabled && !isDemoMode() ? getSupabaseClient() : null;
@@ -906,6 +1032,20 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
         // Avoid spamming if just tracked < 2s ago
         if (Date.now() - lastTrackedAtRef.current < 2000) return;
         trackRealtimePresence(true);
+      })
+      .on('broadcast', { event: 'force_logout_session' }, ({ payload }) => {
+        if (disposed || !payload) return;
+        if (String(payload.targetSessionId || '').trim() === sessionIdRef.current) {
+          try {
+            channel.untrack().catch(() => {});
+          } catch {}
+          onForcedLogoutRef.current?.({
+            issuedBy: String(payload.issuedBy || 'APJ / Owner'),
+            reason: String(
+              payload.reason || 'Sesi ini telah dihentikan dari jarak jauh oleh APJ / Owner.'
+            )
+          });
+        }
       })
       .subscribe((status) => {
         if (disposed) return;
@@ -1041,6 +1181,19 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
                   updatedAt: Number(msg.activeAlert?.updatedAt || 0)
                 });
               }
+            } else if (
+              msg.type === 'presence:force_logout' &&
+              String(msg.targetSessionId || '').trim() === sessionIdRef.current
+            ) {
+              try {
+                ws.send(JSON.stringify({ type: 'presence:leave', sessionId: sessionIdRef.current }));
+              } catch {}
+              onForcedLogoutRef.current?.({
+                issuedBy: String(msg.issuedBy || 'APJ / Owner'),
+                reason: String(
+                  msg.reason || 'Sesi ini telah dihentikan dari jarak jauh oleh APJ / Owner.'
+                )
+              });
             }
           } catch {
             // ignore malformed message
@@ -1174,12 +1327,15 @@ export function useStaffPresenceMonitor(params: UseStaffPresenceMonitorParams) {
   }, [isOwnerAdmin, activeAlert, staffName]);
 
   return {
+    currentSessionId: sessionIdRef.current,
+    currentDeviceId: deviceIdRef.current,
     isWsConnected,
     snapshot,
     activeAlert,
     visibleSidebarAlertForNonApj,
     refreshSnapshot,
     publishAlert,
-    clearAlert
+    clearAlert,
+    forceLogoutSession
   };
 }

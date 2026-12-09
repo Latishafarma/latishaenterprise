@@ -19877,7 +19877,20 @@ function LatishaMainApp() {
     isOwnerAdmin: isEffectiveOwnerAdmin,
     branchName: currentBranch?.name || 'Pusat',
     isMobileMode,
-    activeTab
+    activeTab,
+    onForcedLogout: (info) => {
+      try {
+        window.sessionStorage.removeItem(MOBILE_DESKTOP_OVERRIDE_SESSION_KEY);
+      } catch {}
+      setIsLoggedIn(false);
+      setIsStaffMonitorOpen(false);
+      setIsMobileMode(detectSmartphoneBrowser());
+      setMobileInitialTab(undefined);
+      setLoginNameInput('');
+      setLoginIdInput('');
+      demoSetItem('latisha_is_logged_in', 'false');
+      setLoginErrorMessage(`${info.reason} (oleh ${info.issuedBy})`);
+    }
   });
 
   // While desktop access is locked by the Attendance Gate, periodically sync from Supabase (60s, delta-synced, visible tab only)
@@ -21509,9 +21522,24 @@ function LatishaMainApp() {
           snapshot={staffPresence.snapshot}
           activeAlert={staffPresence.activeAlert}
           staffList={staffList}
+          currentSessionId={staffPresence.currentSessionId}
+          currentDeviceId={staffPresence.currentDeviceId}
           onRefresh={staffPresence.refreshSnapshot}
           onPublishAlert={staffPresence.publishAlert}
           onClearAlert={staffPresence.clearAlert}
+          onForceLogoutSession={async (targetSessionId, targetStaffName, isLegacyClient) => {
+            const res = await staffPresence.forceLogoutSession(
+              targetSessionId,
+              'Sesi Anda ditutup oleh APJ / Owner dari Pemantauan Petugas Aktif.'
+            );
+            if (res.ok) {
+              addAuditLog(
+                'Keamanan Sesi',
+                `APJ mengeluarkan sesi ${targetStaffName} (${targetSessionId})${isLegacyClient ? ' [klien versi sebelumnya]' : ''}`
+              );
+            }
+            return res;
+          }}
         />
       )}
 
