@@ -8721,6 +8721,35 @@ export function prescriptionToSupabaseRow(rx: EPrescription): Record<string, any
       : {})
   };
 
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const formatLocalYmd = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const extractYmdFromStr = (raw?: string): string => {
+    if (!raw) return '';
+    const str = String(raw).trim();
+    const iso = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (iso) {
+      if (str.includes('T') && /(Z|[+-]\d{2}:?\d{2})$/i.test(str)) {
+        const dt = new Date(str);
+        if (!Number.isNaN(dt.getTime())) return formatLocalYmd(dt);
+      }
+      return `${iso[1]}-${pad2(Number(iso[2]))}-${pad2(Number(iso[3]))}`;
+    }
+    const idm = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (idm) return `${idm[3]}-${pad2(Number(idm[2]))}-${pad2(Number(idm[1]))}`;
+    return '';
+  };
+  const rawRxTs = String(rx.timestamp || '').trim();
+  const normalizedRxTs = (() => {
+    if (rawRxTs && /\d{4}/.test(rawRxTs)) return rawRxTs;
+    const fallbackDate =
+      extractYmdFromStr(rx.screenedAt) ||
+      extractYmdFromStr(rx.createdAt) ||
+      formatLocalYmd(new Date());
+    if (rawRxTs) return `${fallbackDate} ${rawRxTs}`;
+    const now = new Date();
+    return `${fallbackDate} ${now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`;
+  })();
+
   return {
     id: rx.id,
     rme_record_id: rx.rmeRecordId || null,
@@ -8729,7 +8758,7 @@ export function prescriptionToSupabaseRow(rx: EPrescription): Record<string, any
     doctor_name: rx.doctorName || '',
     items: Array.isArray(rx.items) ? rx.items : [],
     status: rx.status || 'Pending Skrining',
-    rx_timestamp: rx.timestamp || new Date().toLocaleString('id-ID'),
+    rx_timestamp: normalizedRxTs,
     screening_notes: rx.screeningNotes || '',
     screening_checks: enrichedChecks,
     assigned_staff: Array.isArray(rx.assignedStaff) ? rx.assignedStaff : [],
@@ -8769,6 +8798,35 @@ export function supabaseRowToPrescription(row: Record<string, any>): EPrescripti
     Boolean(extMeta?.isExternalRx) ||
     resolvedId.startsWith('RXL-');
 
+  const rawCreatedAt = pick('created_at', 'createdAt') ? String(pick('created_at', 'createdAt')) : undefined;
+  const rawScreenedAt = pick('screened_at', 'waktu_skrining') ? String(pick('screened_at', 'waktu_skrining')) : undefined;
+  const rawTs = String(pick('rx_timestamp', 'timestamp', 'waktu') || '').trim();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const formatLocalYmd = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const extractYmd = (raw?: string): string => {
+    if (!raw) return '';
+    const str = String(raw).trim();
+    const iso = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (iso) {
+      if (str.includes('T') && /(Z|[+-]\d{2}:?\d{2})$/i.test(str)) {
+        const dt = new Date(str);
+        if (!Number.isNaN(dt.getTime())) return formatLocalYmd(dt);
+      }
+      return `${iso[1]}-${pad2(Number(iso[2]))}-${pad2(Number(iso[3]))}`;
+    }
+    const idm = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (idm) return `${idm[3]}-${pad2(Number(idm[2]))}-${pad2(Number(idm[1]))}`;
+    return '';
+  };
+  const resolvedTimestamp = (() => {
+    if (rawTs && /\d{4}/.test(rawTs)) return rawTs;
+    const inferredDate = extractYmd(rawScreenedAt) || extractYmd(rawCreatedAt);
+    if (rawTs && inferredDate) return `${inferredDate} ${rawTs}`;
+    if (rawTs) return rawTs;
+    if (inferredDate) return inferredDate;
+    return new Date().toLocaleString('id-ID');
+  })();
+
   return {
     id: resolvedId,
     rmeRecordId: pick('rme_record_id', 'rme_id') ? String(pick('rme_record_id', 'rme_id')) : undefined,
@@ -8790,11 +8848,11 @@ export function supabaseRowToPrescription(row: Record<string, any>): EPrescripti
     isExternalRx: isExternal,
     items: Array.isArray(parsedItems) ? parsedItems : [],
     status: resolvedStatus,
-    timestamp: String(pick('rx_timestamp', 'timestamp', 'waktu') || new Date().toLocaleString('id-ID')),
-    createdAt: pick('created_at', 'createdAt') ? String(pick('created_at', 'createdAt')) : undefined,
+    timestamp: resolvedTimestamp,
+    createdAt: rawCreatedAt,
     screeningNotes: String(pick('screening_notes', 'catatan_skrining') || ''),
     screenedBy: pick('screened_by', 'apoteker') ? String(pick('screened_by', 'apoteker')) : undefined,
-    screenedAt: pick('screened_at', 'waktu_skrining') ? String(pick('screened_at', 'waktu_skrining')) : undefined,
+    screenedAt: rawScreenedAt,
     assignedStaff: Array.isArray(parsedAssigned) ? parsedAssigned : [],
     screeningChecks: parsedChecks || {
       admin: { namaDokter: true, sip: true, tglResep: true, paraf: true },

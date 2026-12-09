@@ -818,13 +818,45 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     return 0;
   };
 
+  const extractYmdFromRawDate = (raw?: string): string => {
+    if (!raw) return '';
+    const str = String(raw).trim();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const iso = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (iso) {
+      if (str.includes('T') && /(Z|[+-]\d{2}:?\d{2})$/i.test(str)) {
+        const dt = new Date(str);
+        if (!Number.isNaN(dt.getTime())) {
+          return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+        }
+      }
+      return `${iso[1]}-${pad2(Number(iso[2]))}-${pad2(Number(iso[3]))}`;
+    }
+    const idm = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (idm) {
+      return `${idm[3]}-${pad2(Number(idm[2]))}-${pad2(Number(idm[1]))}`;
+    }
+    return '';
+  };
+
+  const formatPrescriptionDisplayTimestamp = (rx: EPrescription): string => {
+    const rawTs = String(rx.timestamp || '').trim();
+    if (rawTs && /\d{4}/.test(rawTs)) return rawTs;
+    const inferredYmd =
+      extractYmdFromRawDate(rx.screenedAt) || extractYmdFromRawDate(rx.createdAt);
+    if (rawTs && inferredYmd) return `${inferredYmd} ${rawTs}`;
+    if (rawTs) return rawTs;
+    if (rx.screenedAt) return rx.screenedAt;
+    return inferredYmd || '-';
+  };
+
   const getHistorySortTimeMs = (rx: EPrescription): number => {
+    const displayTsMs = parsePrescriptionDateTimeMs(formatPrescriptionDisplayTimestamp(rx));
+    if (displayTsMs > 0) return displayTsMs;
     const screenedMs = parsePrescriptionDateTimeMs(rx.screenedAt);
     if (screenedMs > 0) return screenedMs;
     const createdMs = parsePrescriptionDateTimeMs(rx.createdAt);
     if (createdMs > 0) return createdMs;
-    const tsMs = parsePrescriptionDateTimeMs(rx.timestamp);
-    if (tsMs > 0) return tsMs;
     return 0;
   };
 
@@ -844,6 +876,9 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       .sort((a, b) => {
         const diff = getHistorySortTimeMs(b) - getHistorySortTimeMs(a);
         if (diff !== 0) return diff;
+        const screenedDiff =
+          parsePrescriptionDateTimeMs(b.screenedAt) - parsePrescriptionDateTimeMs(a.screenedAt);
+        if (screenedDiff !== 0) return screenedDiff;
         const createdDiff =
           parsePrescriptionDateTimeMs(b.createdAt) - parsePrescriptionDateTimeMs(a.createdAt);
         if (createdDiff !== 0) return createdDiff;
@@ -1838,7 +1873,9 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-mono font-black text-sky-800 text-base">{rx.id}</span>
-                        <span className="text-[11px] text-slate-400 font-mono">Pukul {rx.timestamp} WIB</span>
+                        <span className="text-[11px] text-slate-400 font-mono">
+                          {formatPrescriptionDisplayTimestamp(rx)} WIB
+                        </span>
                         <span className="px-2 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-black rounded-full border border-amber-300">
                           Menunggu Skrining Apoteker
                         </span>
@@ -2442,7 +2479,9 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                               </span>
                             )}
                           </div>
-                          <span className="text-[10px] text-slate-400 block mt-0.5">{item.timestamp} WIB</span>
+                          <span className="text-[10px] text-slate-400 block mt-0.5">
+                            {formatPrescriptionDisplayTimestamp(item)} WIB
+                          </span>
                         </td>
                         <td className="p-3.5">
                           <strong className="text-slate-900 block">{item.patientName}</strong>
@@ -3869,7 +3908,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
                         </div>
                         <div>
                           <span className="text-slate-500 font-semibold">Tanggal: </span>
-                          <span className="font-mono">{previewPrintRx.timestamp}</span>
+                          <span className="font-mono">{formatPrescriptionDisplayTimestamp(previewPrintRx)}</span>
                         </div>
                         <div>
                           <span className="text-slate-500 font-semibold">Dokter/Petugas Peresep: </span>

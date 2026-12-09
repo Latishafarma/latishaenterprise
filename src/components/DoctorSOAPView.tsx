@@ -988,8 +988,10 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     const existingDraft = rmeDraftsMap[key];
     const recordId = existingDraft?.draftRmeId || `RME-${Date.now().toString().slice(-6)}`;
     const rxId = `RX-${Math.floor(1000 + Math.random() * 9000)}`;
-    const today = new Date().toISOString().split('T')[0];
-    const timeNow = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const now = new Date();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const today = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+    const timeNow = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
 
     const effectiveIcds: ICD10Item[] =
       selectedIcds.length > 0
@@ -1059,7 +1061,8 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
         doctorName: resolvedExaminer.name,
         items: presItems,
         status: 'Pending Skrining',
-        timestamp: timeNow,
+        timestamp: `${today} ${timeNow}`,
+        createdAt: now.toISOString(),
         assignedStaff: finalStaff,
         screeningChecks: {
           admin: { namaDokter: true, sip: true, tglResep: true, paraf: true },
