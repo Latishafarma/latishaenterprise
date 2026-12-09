@@ -1624,17 +1624,25 @@ async function startServer() {
   app.get('/api/facility-logo', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const logoUrl = memoryFacilityData?.pharmacy?.logoUrl;
-    if (!logoUrl || typeof logoUrl !== 'string') {
-      return res.status(404).end();
+    if (logoUrl && typeof logoUrl === 'string') {
+      const match = logoUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (match) {
+        const mimeType = match[1];
+        const base64Data = match[2];
+        const buffer = Buffer.from(base64Data, 'base64');
+        res.setHeader('Content-Type', mimeType);
+        return res.send(buffer);
+      }
+      if (/^https?:\/\//i.test(logoUrl)) {
+        return res.redirect(logoUrl);
+      }
     }
-    const match = logoUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-    if (match) {
-      const mimeType = match[1];
-      const base64Data = match[2];
-      const buffer = Buffer.from(base64Data, 'base64');
-      res.setHeader('Content-Type', mimeType);
-      return res.send(buffer);
-    }
+    const fallbackLogoPath = path.resolve(__dirname, 'public', 'assets', 'aistudio', 'logo_resmi_apotek_673c56f0.png');
+    return res.sendFile(fallbackLogoPath, (err) => {
+      if (err && !res.headersSent) {
+        res.status(204).end();
+      }
+    });
   });
 
 

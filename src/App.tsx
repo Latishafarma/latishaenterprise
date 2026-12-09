@@ -10878,12 +10878,15 @@ function LatishaMainApp() {
   };
 
   const handleSyncConsignmentSupabase = async () => {
-    const res = await syncAllConsignmentWithSupabase({
-      receipts: consignmentReceiptsRef.current,
-      salesLedger: consignmentSalesLedgerRef.current,
-      settlements: consignmentSettlementsRef.current,
-      returns: consignmentReturnsRef.current
-    });
+    const res = await syncAllConsignmentWithSupabase(
+      {
+        receipts: consignmentReceiptsRef.current,
+        salesLedger: consignmentSalesLedgerRef.current,
+        settlements: consignmentSettlementsRef.current,
+        returns: consignmentReturnsRef.current
+      },
+      { forceRefresh: true }
+    );
     if (res.isDemo) {
       return {
         success: true,

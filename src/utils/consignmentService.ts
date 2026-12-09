@@ -550,6 +550,41 @@ export function computeConsignmentReconciliation(params: {
 // SUPABASE 2-WAY SYNC ADAPTERS (100% NON-DESTRUCTIVE & MISSING-TABLE SAFE)
 // ============================================================================
 
+const MISSING_CONSIGNMENT_TABLES_KEY = 'latisha_missing_consignment_tables_v1';
+const missingConsignmentTablesCache = new Set<string>();
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    const savedMissing = JSON.parse(sessionStorage.getItem(MISSING_CONSIGNMENT_TABLES_KEY) || '[]');
+    if (Array.isArray(savedMissing)) {
+      savedMissing.forEach((t) => {
+        if (typeof t === 'string' && t) missingConsignmentTablesCache.add(t);
+      });
+    }
+  }
+} catch {}
+
+function markConsignmentTableMissing(table: string): void {
+  if (!table) return;
+  missingConsignmentTablesCache.add(table);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(
+        MISSING_CONSIGNMENT_TABLES_KEY,
+        JSON.stringify(Array.from(missingConsignmentTablesCache))
+      );
+    }
+  } catch {}
+}
+
+function clearMissingConsignmentTablesCache(): void {
+  missingConsignmentTablesCache.clear();
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(MISSING_CONSIGNMENT_TABLES_KEY);
+    }
+  } catch {}
+}
+
 function isMissingTableError(error: any): boolean {
   if (!error) return false;
   const code = String(error.code || '');
@@ -800,12 +835,16 @@ async function upsertGenericRows(
   rows: Record<string, any>[]
 ): Promise<{ success: boolean; needsTableSetup?: boolean; error?: string }> {
   if (isDemoMode() || rows.length === 0) return { success: true };
+  if (missingConsignmentTablesCache.has(table)) {
+    return { success: false, needsTableSetup: true, error: `Tabel ${table} belum tersedia di Supabase.` };
+  }
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
   try {
     const { error } = await client.from(table).upsert(rows, { onConflict: 'id' });
     if (error) {
       if (isMissingTableError(error)) {
+        markConsignmentTableMissing(table);
         return { success: false, needsTableSetup: true, error: `Tabel ${table} belum tersedia di Supabase.` };
       }
       return { success: false, error: error.message };
@@ -822,6 +861,9 @@ async function fetchGenericRows<T extends { id?: string }>(
   orderByCol = 'created_at'
 ): Promise<{ data: T[] | null; needsTableSetup?: boolean; error?: string }> {
   if (isDemoMode()) return { data: null };
+  if (missingConsignmentTablesCache.has(table)) {
+    return { data: null, needsTableSetup: true, error: `Tabel ${table} belum tersedia di Supabase.` };
+  }
   const client = getSupabaseClient();
   if (!client) return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
   const chunkSize = 1000;
@@ -837,6 +879,7 @@ async function fetchGenericRows<T extends { id?: string }>(
         .range(offset, offset + chunkSize - 1);
       if (error) {
         if (isMissingTableError(error)) {
+          markConsignmentTableMissing(table);
           return { data: null, needsTableSetup: true, error: `Tabel ${table} belum tersedia di Supabase.` };
         }
         if (collected.length > 0) break;
@@ -904,12 +947,15 @@ function mergeById<T extends { id: string; updatedAt?: string; createdAt?: strin
   );
 }
 
-export async function syncAllConsignmentWithSupabase(localState: {
-  receipts: ConsignmentReceipt[];
-  salesLedger: ConsignmentSaleLedgerEntry[];
-  settlements: ConsignmentSettlementRecord[];
-  returns: ConsignmentReturnRecord[];
-}): Promise<{
+export async function syncAllConsignmentWithSupabase(
+  localState: {
+    receipts: ConsignmentReceipt[];
+    salesLedger: ConsignmentSaleLedgerEntry[];
+    settlements: ConsignmentSettlementRecord[];
+    returns: ConsignmentReturnRecord[];
+  },
+  options?: { forceRefresh?: boolean }
+): Promise<{
   success: boolean;
   needsTableSetup?: boolean;
   isDemo?: boolean;
@@ -925,6 +971,9 @@ export async function syncAllConsignmentWithSupabase(localState: {
       isDemo: true,
       ...localState
     };
+  }
+  if (options?.forceRefresh) {
+    clearMissingConsignmentTablesCache();
   }
 
   // Push local records first (non-destructive upsert), then pull remote and merge

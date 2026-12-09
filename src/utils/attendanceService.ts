@@ -117,16 +117,11 @@ CREATE POLICY "allow_all_staff_attendance"
 // ==================== DATE & TIME HELPERS ====================
 
 export const getTodayIsoLocal = (date: Date = new Date()): string => {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getWibDateTimeSnapshot(date).isoDate;
 };
 
 export const getCurrentTimeHHMM = (date: Date = new Date()): string => {
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
+  return getWibDateTimeSnapshot(date).hhmm;
 };
 
 export const parseLocalIso = (iso: string): Date | null => {
@@ -568,12 +563,7 @@ export const syncAttendanceRecordToSupabase = async (
 ): Promise<{ success: boolean; needsTableSetup?: boolean; isDemo?: boolean; error?: string }> => {
   if (isDemoMode()) return { success: false, isDemo: true };
   if (hasLocalServerBackend()) {
-    const srvRes = await saveAttendanceToServer(rec);
-    if (srvRes.success) {
-      upsertCachedTableItem<StaffAttendanceRecord>(getAttendanceTableName(), rec.id, rec);
-      return { success: true };
-    }
-    return { success: false, error: srvRes.error || 'Server absensi internal belum merespons.' };
+    void saveAttendanceToServer(rec).catch(() => {});
   }
   const cfg = getSupabaseConfig();
   if (!cfg.url || !cfg.key) return { success: false, error: 'Supabase belum dikonfigurasi' };
@@ -610,12 +600,7 @@ export const deleteAttendanceRecordFromSupabase = async (
 ): Promise<{ success: boolean; needsTableSetup?: boolean; isDemo?: boolean; error?: string }> => {
   if (isDemoMode()) return { success: false, isDemo: true };
   if (hasLocalServerBackend()) {
-    const srvRes = await deleteAttendanceFromServer(id);
-    if (srvRes.success) {
-      deleteCachedTableIds(getAttendanceTableName(), [id]);
-      return { success: true };
-    }
-    return { success: false, error: srvRes.error || 'Gagal menghapus absensi pada server internal.' };
+    void deleteAttendanceFromServer(id).catch(() => {});
   }
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Klien Supabase belum siap' };
@@ -663,85 +648,35 @@ export const syncAllAttendanceWithSupabase = async (options?: {
     };
   }
 
-  // Jalur Utama 0% Kuota Supabase: Gunakan Server Internal (/api/portal-store/attendance)
-  if (hasLocalServerBackend()) {
-    const pendingOps = readPendingAttendanceOps();
-    const localById = new Map<string, StaffAttendanceRecord>(localRecords.map((r) => [r.id, r]));
-
-    const remainingDeletes: string[] = [];
-    for (const delId of pendingOps.deletes) {
-      const dRes = await deleteAttendanceFromServer(delId);
-      if (!dRes.success) remainingDeletes.push(delId);
-    }
-
-    const remainingUpserts: string[] = [];
-    for (const upId of pendingOps.upserts) {
-      const rec = localById.get(upId);
-      if (!rec) continue;
-      const uRes = await saveAttendanceToServer(rec);
-      if (!uRes.success) remainingUpserts.push(upId);
-    }
-    writePendingAttendanceOps({ upserts: remainingUpserts, deletes: remainingDeletes });
-
-    const srvRes = await fetchAttendanceFromServer();
-    if (!srvRes.data) {
-      return {
-        success: false,
-        records: localRecords,
-        error: srvRes.error || 'Server absensi internal belum merespons.'
-      };
-    }
-
-    const pendingDeleteSet = new Set(remainingDeletes);
-    const pendingUpsertSet = new Set(remainingUpserts);
-    const localClean = localRecords.filter((r) => r.id && !pendingDeleteSet.has(r.id));
-
-    // Bootstrap sekali jika penyimpanan server internal masih kosong tetapi perangkat sudah punya riwayat absensi lokal
-    if (srvRes.data.length === 0 && localClean.length > 0) {
-      void pushBulkAttendanceToServer(localClean);
-    }
-
-    const mergedMap = new Map<string, StaffAttendanceRecord>();
-    for (const r of localClean) {
-      mergedMap.set(r.id, r);
-    }
-    for (const rawRemote of srvRes.data) {
-      const rec = normalizeAttendanceRecord(rawRemote);
-      if (!rec.id || pendingDeleteSet.has(rec.id)) continue;
-      const prev = mergedMap.get(rec.id);
-      if (!prev) {
-        mergedMap.set(rec.id, rec);
-      } else {
-        const prevTs = new Date(prev.updatedAt || 0).getTime();
-        const remTs = new Date(rec.updatedAt || 0).getTime();
-        if (remTs >= prevTs && !pendingUpsertSet.has(rec.id)) {
-          mergedMap.set(rec.id, rec);
-        }
-      }
-    }
-    for (const upId of pendingUpsertSet) {
-      const localItem = localById.get(upId);
-      if (localItem && !pendingDeleteSet.has(upId)) {
-        mergedMap.set(upId, localItem);
-      }
-    }
-
-    const finalList = Array.from(mergedMap.values());
-    saveLocalAttendanceRecords(finalList);
-    return { success: true, records: finalList };
-  }
-
+  // Jika Supabase belum siap, fallback ke server internal jika tersedia
   const cfg = getSupabaseConfig();
-  if (!cfg.url || !cfg.key) {
+  const client = cfg.url && cfg.key ? getSupabaseClient() : null;
+  if (!client) {
+    if (hasLocalServerBackend()) {
+      const srvRes = await fetchAttendanceFromServer();
+      if (srvRes.data) {
+        const mergedMap = new Map<string, StaffAttendanceRecord>();
+        for (const r of localRecords) mergedMap.set(r.id, r);
+        for (const rawRemote of srvRes.data) {
+          const rec = normalizeAttendanceRecord(rawRemote);
+          if (!rec.id) continue;
+          const prev = mergedMap.get(rec.id);
+          if (!prev || new Date(rec.updatedAt || 0).getTime() >= new Date(prev.updatedAt || 0).getTime()) {
+            mergedMap.set(rec.id, rec);
+          }
+        }
+        const finalList = Array.from(mergedMap.values());
+        saveLocalAttendanceRecords(finalList);
+        return { success: true, records: finalList };
+      }
+    }
     return {
       success: false,
       records: localRecords,
-      error: 'Supabase belum dikonfigurasi — data kehadiran tersimpan lokal.'
+      error: !cfg.url || !cfg.key
+        ? 'Supabase belum dikonfigurasi — data kehadiran tersimpan lokal.'
+        : 'Klien Supabase belum tersedia.'
     };
-  }
-  const client = getSupabaseClient();
-  if (!client) {
-    return { success: false, records: localRecords, error: 'Klien Supabase belum tersedia.' };
   }
 
   const tableName = getAttendanceTableName();
@@ -910,6 +845,9 @@ export const syncAllAttendanceWithSupabase = async (options?: {
         }
         const finalList = Array.from(mergedMap.values());
         saveLocalAttendanceRecords(finalList);
+        if (hasLocalServerBackend() && finalList.length > 0) {
+          void pushBulkAttendanceToServer(finalList).catch(() => {});
+        }
         return { success: true, records: finalList };
       }
     }
@@ -977,6 +915,9 @@ export const syncAllAttendanceWithSupabase = async (options?: {
 
     const finalList = Array.from(mergedMap.values());
     saveLocalAttendanceRecords(finalList);
+    if (hasLocalServerBackend() && finalList.length > 0) {
+      void pushBulkAttendanceToServer(finalList).catch(() => {});
+    }
     return { success: true, records: finalList };
   } catch (err: any) {
     return {

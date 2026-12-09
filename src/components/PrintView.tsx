@@ -2066,9 +2066,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     }
                     onError={(e) => {
                       e.currentTarget.onerror = null;
-                      e.currentTarget.src = hasLocalServerBackend()
-                        ? '/api/facility-logo'
-                        : `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`;
+                      e.currentTarget.src = `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`;
                     }}
                     alt="Logo Faskes"
                     className="w-16 h-16 object-contain"
@@ -2659,9 +2657,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     }
                     onError={(e) => {
                       e.currentTarget.onerror = null;
-                      e.currentTarget.src = hasLocalServerBackend()
-                        ? '/api/facility-logo'
-                        : `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`;
+                      e.currentTarget.src = `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`;
                     }}
                     alt="Logo Faskes"
                     className="w-14 h-14 object-contain"
@@ -3348,9 +3344,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     }
                     onError={(e) => {
                       e.currentTarget.onerror = null;
-                      e.currentTarget.src = hasLocalServerBackend()
-                        ? '/api/facility-logo'
-                        : `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`;
+                      e.currentTarget.src = `${import.meta.env.BASE_URL}assets/aistudio/logo_resmi_apotek_673c56f0.png`;
                     }}
                     alt="Logo Faskes"
                     className="w-14 h-14 object-contain"

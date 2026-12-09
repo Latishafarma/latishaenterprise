@@ -1,3 +1,5 @@
+import { hasLocalServerBackend, safeBackendFetch } from './serverBridgeHelper';
+
 export interface ProcessedMitraLicenseFile {
   dataUrl: string;
   fileName: string;
@@ -40,6 +42,9 @@ export const createLicensePreviewObjectUrl = (
   fileName?: string
 ): { url: string; revoke: () => void } => {
   if (!dataUrl) {
+    return { url: '', revoke: () => {} };
+  }
+  if (dataUrl.startsWith('/api/') && !hasLocalServerBackend()) {
     return { url: '', revoke: () => {} };
   }
   if (!dataUrl.startsWith('data:')) {
@@ -251,16 +256,22 @@ export const saveMitraToServerBridge = async (
   if (typeof window === 'undefined' || !mitra?.id) {
     return { ok: false, error: 'Invalid mitra payload' };
   }
+  if (!hasLocalServerBackend()) {
+    return { ok: false, error: 'Server bridge tidak tersedia pada hosting statis.' };
+  }
   try {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? window.setTimeout(() => controller.abort(), 20000) : undefined;
-    const res = await fetch('/api/mitra-registrations', {
+    const res = await safeBackendFetch('/api/mitra-registrations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mitra }),
       signal: controller?.signal
     });
     if (timer) window.clearTimeout(timer);
+    if (!res) {
+      return { ok: false, error: 'Server bridge tidak tersedia.' };
+    }
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       return { ok: false, error: errData?.error || `HTTP ${res.status}` };
@@ -276,17 +287,17 @@ export const saveMitraToServerBridge = async (
 };
 
 export const fetchMitraFromServerBridge = async (): Promise<any[]> => {
-  if (typeof window === 'undefined') return [];
+  if (typeof window === 'undefined' || !hasLocalServerBackend()) return [];
   try {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? window.setTimeout(() => controller.abort(), 8000) : undefined;
-    const res = await fetch('/api/mitra-registrations', {
+    const res = await safeBackendFetch('/api/mitra-registrations', {
       method: 'GET',
       cache: 'no-store',
       signal: controller?.signal
     });
     if (timer) window.clearTimeout(timer);
-    if (!res.ok) return [];
+    if (!res || !res.ok) return [];
     const data = await res.json().catch(() => ({}));
     return Array.isArray(data?.items) ? data.items : [];
   } catch {
@@ -295,9 +306,9 @@ export const fetchMitraFromServerBridge = async (): Promise<any[]> => {
 };
 
 export const deleteMitraFromServerBridge = async (id: string): Promise<void> => {
-  if (typeof window === 'undefined' || !id) return;
+  if (typeof window === 'undefined' || !id || !hasLocalServerBackend()) return;
   try {
-    await fetch(`/api/mitra-registrations/${encodeURIComponent(id.trim())}`, {
+    await safeBackendFetch(`/api/mitra-registrations/${encodeURIComponent(id.trim())}`, {
       method: 'DELETE'
     });
   } catch {}

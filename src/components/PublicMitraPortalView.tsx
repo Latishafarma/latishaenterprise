@@ -136,7 +136,7 @@ interface PortalCartEntry {
   qtyBox: number; // Represents satuanKecil qty in REGULER room, satuanBesar qty in MITRA room
 }
 
-const QRIS_PRIMARY_PATH = '/assets/aistudio/QRIS_GOPAY_cb0eb6e7.jpeg';
+const QRIS_PRIMARY_PATH = `${import.meta.env.BASE_URL}assets/aistudio/QRIS_GOPAY_cb0eb6e7.jpeg`;
 const QRIS_FALLBACK_PATH = './assets/aistudio/QRIS_GOPAY_cb0eb6e7.jpeg';
 const QRIS_PAYMENT_TARGET_LABEL = 'QRIS - APOTEK LATISHA FARMA (NMID: ID1026634857274)';
 
