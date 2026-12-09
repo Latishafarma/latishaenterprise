@@ -72,6 +72,7 @@ import {
 import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
 import { hasLocalServerBackend, safeBackendFetch } from '../utils/serverBridgeHelper';
 import { resolveExaminerCredentials } from '../utils/examinerHelper';
+import { setPrintDocumentTitle } from '../utils/printHelper';
 
 interface PrintViewProps {
   mode: string;
@@ -131,9 +132,18 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     null
   );
 
+  const targetDocTitleRef = React.useRef<string>('');
+  const applyPrintTitle = (rawTitle: string) => {
+    const sanitized = setPrintDocumentTitle(rawTitle);
+    targetDocTitleRef.current = sanitized;
+  };
+
   const safePrint = () => {
     if (typeof window !== 'undefined' && window.self === window.top) {
       try {
+        if (targetDocTitleRef.current) {
+          setPrintDocumentTitle(targetDocTitleRef.current);
+        }
         window.focus();
         window.print();
       } catch (err) {
@@ -552,6 +562,18 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
     const currentMeta = spMeta[spType] || spMeta.REG;
 
+    const spFilePrefixMap: Record<string, string> = {
+      ALL: 'Surat Pesanan Gabungan',
+      REG: 'SP Reguler',
+      ALK: 'SP Alkes',
+      PRE: 'SP Prekursor',
+      OOT: 'SP OOT',
+      PSI: 'SP Psikotropika',
+      NAR: 'SP Narkotika'
+    };
+    const spDocLabel = spFilePrefixMap[spType] || `SP ${spType}`;
+    applyPrintTitle(`${spDocLabel} - ${spNumber} - ${currentSupplier}`);
+
     const isRegOrAlk = spType === 'REG' || spType === 'ALK';
 
     return (
@@ -804,6 +826,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     }
 
     const docSummary = summarizeTransactionForDocument(selectedTrx);
+    applyPrintTitle(
+      `Struk Kasir - ${selectedTrx.id} - ${selectedTrx.customerName || 'Pelanggan Umum'}`
+    );
 
     return (
       <div className="bg-slate-100 min-h-screen text-slate-900 p-4 font-mono text-xs flex flex-col items-center">
@@ -1133,6 +1158,12 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
     const totalIn = filteredMutations.reduce((acc, m) => acc + (Number(m.inQty) || 0), 0);
     const totalOut = filteredMutations.reduce((acc, m) => acc + (Number(m.outQty) || 0), 0);
+    const periodLabel = startDate || endDate ? ` - ${startDate || 'awal'} sd ${endDate || 'akhir'}` : '';
+    applyPrintTitle(
+      isAllMode
+        ? `${isKartuMode ? 'Kartu Stok Semua Obat' : 'Laporan Mutasi Stok'}${periodLabel}`
+        : `${isKartuMode ? 'Kartu Stok' : 'Mutasi Stok'} - ${selectedMed?.name || medId}${periodLabel}`
+    );
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-5xl mx-auto font-sans text-xs">
@@ -1418,6 +1449,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         : paramKeterangan !== null
         ? paramKeterangan
         : getDefaultKwitansiKeterangan(selectedTrx);
+    applyPrintTitle(
+      `${activeInvoicePrintType === 'kwitansi' ? 'Kwitansi Pembayaran' : 'Faktur Penjualan'} - ${selectedTrx.id} - ${resolvedCustomer}`
+    );
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-4xl mx-auto font-sans text-xs">
@@ -2062,6 +2096,15 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const patientPhone = patientInfo?.phone || '-';
     const patientAllergy = patientInfo?.allergy || 'Tidak ada riwayat alergi obat';
     const rmeExaminerCreds = resolveExaminerCredentials(record.doctorName, { dpjProfile });
+    const rmeDocPrefix =
+      mode === 'rme'
+        ? 'Resume RME'
+        : mode === 'copy-resep'
+        ? 'Salinan Resep'
+        : 'Surat Keterangan Sakit';
+    applyPrintTitle(
+      `${rmeDocPrefix} - ${record.patientName || 'Pasien'} - ${record.rmId || record.id} - ${record.date || ''}`
+    );
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-4xl mx-auto font-sans text-xs">
@@ -2650,6 +2693,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
           className="h-5 border-b border-dotted border-slate-400 print:border-slate-500"
         />
       ));
+    applyPrintTitle(
+      `Form RME Manual - ${pInfo.name || 'Pasien'} - ${payload.queueNomor || pInfo.rmId} - ${payload.printedDate || ''}`
+    );
 
     return (
       <div className="bg-white min-h-screen text-slate-900 p-4 sm:p-6 max-w-4xl mx-auto font-sans text-xs">
@@ -3338,6 +3384,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       { no: 9, label: 'Alternatif Tindakan & Risikonya' },
       { no: 10, label: 'Perkiraan Biaya / Informasi Tambahan' }
     ];
+    applyPrintTitle(
+      `Informed Consent - ${pInfo.name || 'Pasien'} - ${pInfo.rmId || payload.queueNomor} - ${payload.printedDate || ''}`
+    );
 
     return (
       <div className="bg-white min-h-screen text-slate-900 p-4 sm:p-6 max-w-4xl mx-auto font-sans text-xs">
@@ -3718,6 +3767,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         </div>
       );
     }
+    applyPrintTitle(`Kartu Pasien - ${patient.name} - ${patient.noRm || patient.id}`);
 
     return (
       <div className="bg-slate-100 min-h-screen text-slate-900 p-6 flex flex-col items-center justify-center font-sans text-xs">
@@ -4305,6 +4355,20 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         : tabParam === 'hutang-pbf'
         ? 'DAFTAR HUTANG FAKTUR PEMBELIAN SUPPLIER (PBF)'
         : 'LAPORAN LABA RUGI OPERASIONAL, HASIL STOKOPNAME & BEBAN PEMUSNAHAN';
+
+    const reportFilePrefix =
+      tabParam === 'fee-medis'
+        ? 'Laporan Fee Medis & Penggajian'
+        : tabParam === 'hasil-stokopname'
+        ? 'Laporan Hasil Stok Opname'
+        : tabParam === 'kerugian-pemusnahan'
+        ? 'Laporan Kerugian Pemusnahan'
+        : tabParam === 'valuasi-aset'
+        ? 'Laporan Valuasi Aset Obat'
+        : tabParam === 'hutang-pbf'
+        ? 'Laporan Hutang PBF'
+        : 'Laporan Laba Rugi';
+    applyPrintTitle(`${reportFilePrefix} - ${startDate} sd ${endDate}`);
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-4xl mx-auto font-sans text-xs">
@@ -5211,6 +5275,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     });
 
     const totalRetur = (returInv.items || []).reduce((acc: number, it: any) => acc + (it.subtotal || (it.qty * it.price) || 0), 0);
+    applyPrintTitle(
+      `Surat Retur Pembelian - ${returInv.id || returInv.invoiceNo || 'Retur'} - ${returInv.pbfName || 'Distributor'}`
+    );
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-4xl mx-auto font-sans text-xs">
@@ -5427,6 +5494,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const drpExaminerCreds = resolveExaminerCredentials(
       drpIsExtRx ? rx?.doctorName : (rx?.doctorName || rme?.doctorName),
       { dpjProfile }
+    );
+    applyPrintTitle(
+      `Telaah DRP - ${patient?.name || rx?.patientName || 'Pasien'} - ${rx?.id || ''}`
     );
 
     return (
@@ -5755,6 +5825,13 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       (sum, rec) => sum + (Number(rec.cost) || 0),
       0
     );
+    const morbidFilePrefix =
+      reportType === 'KUNJUNGAN_LAB'
+        ? 'Laporan Kunjungan Lab'
+        : reportType === 'KASUS'
+        ? 'Laporan Morbiditas Kasus ICD-10'
+        : 'Laporan Kunjungan Medis';
+    applyPrintTitle(`${morbidFilePrefix} - ${startDate} sd ${endDate}`);
 
     return (
       <div className="bg-white min-h-screen text-slate-800 p-6 max-w-4xl mx-auto font-sans text-xs">
@@ -5970,6 +6047,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const labExaminerCreds = labRecord
       ? resolveExaminerCredentials(labRecord.doctorName, { dpjProfile })
       : null;
+    applyPrintTitle(
+      `Hasil Lab - ${labRecord?.patientName || 'Pasien'} - ${labRecord?.id || ''}`
+    );
 
     return (
       <div className="p-8 bg-white min-h-screen text-slate-900 font-sans max-w-3xl mx-auto">
@@ -6201,6 +6281,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       farmasetik: { bentukSediaan: true, dosis: true, stabilitas: true, kompatibilitas: true },
       klinis: { tepatDosis: true, tepatWaktu: true, kontraIndikasi: true, interaksi: true, duplikasi: true }
     };
+    applyPrintTitle(
+      `${isExtRx ? 'Salinan Resep Luar & Skrining' : 'Salinan Resep & Skrining'} - ${rx?.patientName || patient?.name || 'Pasien'} - ${rx?.id || ''}`
+    );
 
     return (
       <div className="min-h-screen bg-slate-100 p-4 sm:p-8 flex flex-col items-center">
@@ -6452,6 +6535,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       : is80mm
       ? '@page { size: 80mm auto; margin: 2mm 3mm; }'
       : '@page { size: A4 portrait; margin: 10mm; }';
+    applyPrintTitle(`Etiket Obat - ${patientNameDisplay} - ${rxIdDisplay}`);
 
     return (
       <div className="min-h-screen bg-slate-100 p-4 sm:p-8 flex flex-col items-center">

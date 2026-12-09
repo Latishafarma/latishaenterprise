@@ -46,6 +46,7 @@ import {
   resolvePharmacyOperationalHours
 } from '../utils/facilityProfileHelper';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
+import { printWithDocumentTitle } from '../utils/printHelper';
 import { StaffAttendancePanel } from './StaffAttendancePanel';
 import {
   ATTENDANCE_UPDATED_EVENT,
@@ -828,7 +829,11 @@ export const DutyScheduleView: React.FC<DutyScheduleViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() =>
+                  printWithDocumentTitle(
+                    `Jadwal Shift Kerja Pegawai - ${new Date().toISOString().split('T')[0]}`
+                  )
+                }
                 className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center gap-1.5 transition border border-white/10 cursor-pointer"
                 title="Cetak Jadwal Mingguan"
               >

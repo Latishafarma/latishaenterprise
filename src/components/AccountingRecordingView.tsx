@@ -104,6 +104,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     initialBiayaSubView || 'catatan'
   );
   const [ackRevision, setAckRevision] = useState(0);
+  const [dismissedProcurementIds, setDismissedProcurementIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (activeSubTab === 'biaya-lain' && !canAccessBiayaLain && canAccessPendapatanNonModal) {
@@ -369,10 +370,12 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     return entries.filter((e) => e.entryType === 'PENGAJUAN_PENGADAAN');
   }, [entries]);
 
-  const unackedApprovedForMe = useMemo(
-    () => getUnacknowledgedApprovedProcurements(entries, activeStaffName),
-    [entries, activeStaffName, ackRevision]
-  );
+  const unackedApprovedForMe = useMemo(() => {
+    const base = getUnacknowledgedApprovedProcurements(entries, activeStaffName);
+    if (dismissedProcurementIds.length === 0) return base;
+    const dismissedSet = new Set(dismissedProcurementIds);
+    return base.filter((item) => !dismissedSet.has(item.id));
+  }, [entries, activeStaffName, ackRevision, dismissedProcurementIds]);
 
   const procurementRequestDateLookup = useMemo(() => {
     const byExpenseId = new Map<string, string>();
@@ -1888,11 +1891,17 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                   )}
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const idsToDismiss = unackedApprovedForMe.map((item) => item.id);
+                      setDismissedProcurementIds((prev) =>
+                        Array.from(new Set([...prev, ...idsToDismiss]))
+                      );
                       acknowledgeApprovedProcurementsForStaff(unackedApprovedForMe, activeStaffName);
                       setAckRevision((r) => r + 1);
                     }}
-                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+                    className="relative z-10 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>Tandai Sudah Dibaca</span>

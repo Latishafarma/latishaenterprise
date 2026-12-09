@@ -47,6 +47,24 @@ const getSPGroupDocumentLabel = (spType: SPGroupType): string => {
   }
 };
 
+const getSPGroupShortFileLabel = (spType: SPGroupType): string => {
+  switch (spType) {
+    case 'NAR':
+      return 'Narkotika';
+    case 'PSI':
+      return 'Psikotropika';
+    case 'PRE':
+      return 'Prekursor';
+    case 'OOT':
+      return 'OOT';
+    case 'ALK':
+      return 'Alkes';
+    case 'REG':
+    default:
+      return 'Reguler';
+  }
+};
+
 export const getActiveSPGroupsForPO = (po: PurchaseOrder): SPGroupType[] => {
   const distinct = Array.from(new Set((po.items || []).map((it) => it.spType))) as SPGroupType[];
   return distinct.sort((a, b) => {
@@ -399,10 +417,15 @@ export const generatePurchaseOrderPdfFile = async (
       ? 'ALL-SP'
       : resolvedSpGroups.join('-');
 
-  const fileName = `PO-${slugifySegment(po.poNumber, po.id)}-${spTag}-${slugifySegment(
-    po.supplierName || 'PBF',
-    'PBF'
-  )}.pdf`;
+  const singleSpGroup = resolvedSpGroups.length === 1 ? resolvedSpGroups[0] : null;
+  const singleSpNo = singleSpGroup ? po.spNumbers?.[singleSpGroup] : '';
+  const supplierSlug = slugifySegment(po.supplierName || 'PBF', 'PBF');
+  const fileName = singleSpGroup
+    ? `SP-${getSPGroupShortFileLabel(singleSpGroup)}-${slugifySegment(
+        singleSpNo || po.poNumber,
+        po.id
+      )}-${supplierSlug}.pdf`
+    : `PO-${slugifySegment(po.poNumber, po.id)}-${spTag}-${supplierSlug}.pdf`;
 
   const blob = doc.output('blob');
   const file = new File([blob], fileName, { type: 'application/pdf' });

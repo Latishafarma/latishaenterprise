@@ -185,3 +185,52 @@ export function openPrintWindow(mode: string, params: Record<string, string> = {
     }
   }
 }
+
+/**
+ * Normalizes a document title into a safe, clean PDF download filename
+ * (replaces slashes with dashes and strips OS-illegal characters).
+ */
+export function sanitizeDownloadFileName(raw: string, fallback = 'Dokumen-Apotek'): string {
+  const cleaned = String(raw || '')
+    .replace(/[\/\\]+/g, '-')
+    .replace(/[:*?"<>|\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*-\s*-\s*/g, ' - ')
+    .replace(/^[.\s-]+|[.\s-]+$/g, '')
+    .trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > 140 ? cleaned.slice(0, 140).trim() : cleaned;
+}
+
+export function setPrintDocumentTitle(title: string): string {
+  const sanitized = sanitizeDownloadFileName(title);
+  if (typeof document !== 'undefined' && sanitized && document.title !== sanitized) {
+    document.title = sanitized;
+  }
+  return sanitized;
+}
+
+export function printWithDocumentTitle(title: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const previousTitle = document.title;
+  const sanitized = sanitizeDownloadFileName(title);
+  let restored = false;
+
+  const restoreTitle = () => {
+    if (restored) return;
+    restored = true;
+    window.removeEventListener('afterprint', restoreTitle);
+    try {
+      document.title = previousTitle;
+    } catch {}
+  };
+
+  try {
+    if (sanitized) document.title = sanitized;
+    window.addEventListener('afterprint', restoreTitle, { once: true });
+    window.print();
+  } finally {
+    window.setTimeout(restoreTitle, 1500);
+  }
+}
+

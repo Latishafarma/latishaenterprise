@@ -19559,6 +19559,7 @@ function LatishaMainApp() {
     loadLocalAccountingEntries()
   );
   const [procurementAckRevision, setProcurementAckRevision] = useState<number>(0);
+  const [dismissedProcurementIds, setDismissedProcurementIds] = useState<string[]>([]);
 
   useEffect(() => {
     const refreshEntries = () => setAccountingEntriesForNotif(loadLocalAccountingEntries());
@@ -19592,8 +19593,11 @@ function LatishaMainApp() {
 
   const unackedApprovedProcurements = useMemo(() => {
     if (!isLoggedIn || !userName) return [];
-    return getUnacknowledgedApprovedProcurements(accountingEntriesForNotif, userName);
-  }, [isLoggedIn, accountingEntriesForNotif, userName, procurementAckRevision]);
+    const base = getUnacknowledgedApprovedProcurements(accountingEntriesForNotif, userName);
+    if (dismissedProcurementIds.length === 0) return base;
+    const dismissedSet = new Set(dismissedProcurementIds);
+    return base.filter((item) => !dismissedSet.has(item.id));
+  }, [isLoggedIn, accountingEntriesForNotif, userName, procurementAckRevision, dismissedProcurementIds]);
 
   // One-time light fetch of PENGAJUAN_PENGADAAN on login so approvals done from other devices appear immediately
   useEffect(() => {
@@ -22189,14 +22193,20 @@ function LatishaMainApp() {
                   )}
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const idsToDismiss = unackedApprovedProcurements.map((item) => item.id);
+                      setDismissedProcurementIds((prev) =>
+                        Array.from(new Set([...prev, ...idsToDismiss]))
+                      );
                       acknowledgeApprovedProcurementsForStaff(unackedApprovedProcurements, userName);
                       setProcurementAckRevision((r) => r + 1);
                     }}
-                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-[11px] flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+                    className="relative z-10 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl font-extrabold text-[11px] flex items-center gap-1.5 shadow-xs cursor-pointer transition"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>Tandai Dibaca</span>
+                    <span>Tandai Sudah Dibaca</span>
                   </button>
                 </div>
               </div>

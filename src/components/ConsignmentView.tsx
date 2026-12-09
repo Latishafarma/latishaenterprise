@@ -56,6 +56,7 @@ import {
 } from '../utils/consignmentService';
 import { MasterMedicineFormModal } from './MasterMedicineFormModal';
 import { ConsignorSearchInput } from './ConsignorSearchInput';
+import { printWithDocumentTitle } from '../utils/printHelper';
 
 export interface ConsignmentSettlementPayload {
   consignorId: string;
@@ -1976,7 +1977,11 @@ export const ConsignmentView: React.FC<ConsignmentViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() =>
+                  printWithDocumentTitle(
+                    `Rekonsiliasi Konsinyasi Obat - ${new Date().toISOString().split('T')[0]}`
+                  )
+                }
                 className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" /> Cetak

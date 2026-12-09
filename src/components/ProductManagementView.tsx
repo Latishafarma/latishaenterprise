@@ -48,6 +48,7 @@ import {
   SUPABASE_KELOLA_PRODUK_SQL_SCHEMA
 } from '../utils/supabaseClient';
 import { demoGetItem, demoSetItem, isDemoMode } from '../utils/demoSandbox';
+import { printWithDocumentTitle } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
 
 export interface ProductExpiryRow {
@@ -2947,7 +2948,13 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    const docTitle =
+                      printPreviewDoc.kind === 'list'
+                        ? `Daftar Produk ED & Mendekati ED - ${new Date().toISOString().split('T')[0]}`
+                        : `Berita Acara Pemusnahan Obat - ${printPreviewDoc.record.baNumber || 'BA'} - ${printPreviewDoc.record.date || ''}`;
+                    printWithDocumentTitle(docTitle);
+                  }}
                   className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
                 >
                   <Printer className="w-3.5 h-3.5" />

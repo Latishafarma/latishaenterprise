@@ -37,6 +37,7 @@ import {
   SundayOvertimeType,
   normalizeStaffRole
 } from '../types';
+import { printWithDocumentTitle } from '../utils/printHelper';
 import {
   ATTENDANCE_UPDATED_EVENT,
   DEFAULT_ATTENDANCE_TABLE,
@@ -1603,7 +1604,11 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    printWithDocumentTitle(
+                      `Rekap Absensi & Lembur Pegawai - ${new Date().toISOString().split('T')[0]}`
+                    )
+                  }
                   className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />

@@ -414,18 +414,59 @@ export const doesProcurementRequesterMatch = (
 };
 
 export const buildProcurementApprovalAckKey = (entry: AccountingEntry): string => {
-  return `${entry.id}::${entry.procurementReviewedAt || entry.updatedAt || 'APPROVED'}`;
+  return `${entry.id}::${entry.procurementReviewedAt || 'APPROVED'}`;
 };
 
-const loadAckApprovedProcurementMap = (): Record<string, string[]> => {
+// In-memory & sessionStorage fallback so "Tandai Sudah Dibaca" always works immediately
+// even if localStorage is full (QuotaExceededError) or restricted in browser/iframe.
+const inMemoryAckMapByScope: Record<string, Record<string, string[]>> = {};
+
+const getAckStorageScopeKey = (): string => {
   try {
-    const raw = demoGetItem(PROCUREMENT_APPROVED_ACK_STORAGE_KEY);
-    if (!raw) return {};
+    return isDemoMode()
+      ? `latisha_demo_${PROCUREMENT_APPROVED_ACK_STORAGE_KEY.replace(/^latisha_/, '')}`
+      : PROCUREMENT_APPROVED_ACK_STORAGE_KEY;
+  } catch {
+    return PROCUREMENT_APPROVED_ACK_STORAGE_KEY;
+  }
+};
+
+const mergeAckMaps = (
+  ...maps: Array<Record<string, string[]> | null | undefined>
+): Record<string, string[]> => {
+  const merged: Record<string, string[]> = {};
+  maps.forEach((m) => {
+    if (!m || typeof m !== 'object') return;
+    Object.entries(m).forEach(([staffKey, list]) => {
+      if (!Array.isArray(list)) return;
+      const set = new Set<string>([...(merged[staffKey] || []), ...list.map(String)]);
+      merged[staffKey] = Array.from(set).slice(-150);
+    });
+  });
+  return merged;
+};
+
+const safeParseAckMap = (raw: string | null): Record<string, string[]> => {
+  if (!raw) return {};
+  try {
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
   } catch {
     return {};
   }
+};
+
+const loadAckApprovedProcurementMap = (): Record<string, string[]> => {
+  const scopeKey = getAckStorageScopeKey();
+  const fromLocal = safeParseAckMap(demoGetItem(PROCUREMENT_APPROVED_ACK_STORAGE_KEY));
+  let fromSession: Record<string, string[]> = {};
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      fromSession = safeParseAckMap(window.sessionStorage.getItem(scopeKey));
+    }
+  } catch {}
+  const fromMemory = inMemoryAckMapByScope[scopeKey] || {};
+  return mergeAckMaps(fromLocal, fromSession, fromMemory);
 };
 
 export const getUnacknowledgedApprovedProcurements = (
@@ -436,11 +477,11 @@ export const getUnacknowledgedApprovedProcurements = (
   if (!cleanStaff) return [];
   const ackMap = loadAckApprovedProcurementMap();
   const userKey = cleanStaff.toLowerCase();
+  const normKey = normalizeStaffNameForMatch(cleanStaff);
   const ackSet = new Set<string>([
     ...(Array.isArray(ackMap[userKey]) ? ackMap[userKey] : []),
-    ...(Array.isArray(ackMap[normalizeStaffNameForMatch(cleanStaff)])
-      ? ackMap[normalizeStaffNameForMatch(cleanStaff)]
-      : [])
+    ...(normKey && Array.isArray(ackMap[normKey]) ? ackMap[normKey] : []),
+    ...(Array.isArray(ackMap['*']) ? ackMap['*'] : [])
   ]);
 
   return entries
@@ -449,7 +490,8 @@ export const getUnacknowledgedApprovedProcurements = (
         e.entryType === 'PENGAJUAN_PENGADAAN' &&
         e.procurementStatus === 'APPROVED' &&
         doesProcurementRequesterMatch(e.petugas, cleanStaff) &&
-        !ackSet.has(buildProcurementApprovalAckKey(e))
+        !ackSet.has(buildProcurementApprovalAckKey(e)) &&
+        !ackSet.has(e.id)
     )
     .sort((a, b) => (b.updatedAt || b.date).localeCompare(a.updatedAt || a.date));
 };
@@ -458,21 +500,40 @@ export const acknowledgeApprovedProcurementsForStaff = (
   entriesToAck: AccountingEntry[],
   staffName: string
 ): void => {
+  if (entriesToAck.length === 0) return;
   const cleanStaff = String(staffName || '').trim();
-  if (!cleanStaff || entriesToAck.length === 0) return;
+  const scopeKey = getAckStorageScopeKey();
   try {
     const ackMap = loadAckApprovedProcurementMap();
-    const userKey = cleanStaff.toLowerCase();
-    const normKey = normalizeStaffNameForMatch(cleanStaff) || userKey;
+    const userKey = cleanStaff ? cleanStaff.toLowerCase() : '*';
+    const normKey = cleanStaff ? normalizeStaffNameForMatch(cleanStaff) || userKey : '*';
     const existing = new Set<string>([
       ...(Array.isArray(ackMap[userKey]) ? ackMap[userKey] : []),
       ...(Array.isArray(ackMap[normKey]) ? ackMap[normKey] : [])
     ]);
-    entriesToAck.forEach((e) => existing.add(buildProcurementApprovalAckKey(e)));
+    entriesToAck.forEach((e) => {
+      existing.add(buildProcurementApprovalAckKey(e));
+      existing.add(e.id);
+    });
     const nextList = Array.from(existing).slice(-150);
     ackMap[userKey] = nextList;
     if (normKey !== userKey) ackMap[normKey] = nextList;
-    demoSetItem(PROCUREMENT_APPROVED_ACK_STORAGE_KEY, JSON.stringify(ackMap));
+
+    // 1. Always update in-memory cache immediately so UI hides notification synchronously
+    inMemoryAckMapByScope[scopeKey] = mergeAckMaps(inMemoryAckMapByScope[scopeKey], ackMap);
+
+    const serialized = JSON.stringify(ackMap);
+
+    // 2. Write to sessionStorage backup (survives reload even if localStorage is full)
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.setItem(scopeKey, serialized);
+      }
+    } catch {}
+
+    // 3. Write to localStorage (persistent across sessions/tabs)
+    demoSetItem(PROCUREMENT_APPROVED_ACK_STORAGE_KEY, serialized);
+
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(PROCUREMENT_ACK_UPDATED_EVENT));
     }
