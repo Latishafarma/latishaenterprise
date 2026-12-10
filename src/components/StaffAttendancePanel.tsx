@@ -61,7 +61,9 @@ import {
   verifyAttendanceLocationWithinRadius,
   evaluateCheckOutAvailability,
   getWibDateTimeSnapshot,
-  isAttendanceRecordCheckedOutNow
+  isAttendanceRecordCheckedOutNow,
+  approveAttendanceRecordDecision,
+  approveAllPendingAttendanceDecisions
 } from '../utils/attendanceService';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 
@@ -124,6 +126,8 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [isVerifyingLocation, setIsVerifyingLocation] = useState(false);
   const [needsTableSetup, setNeedsTableSetup] = useState(false);
+  const [processingApprovalIds, setProcessingApprovalIds] = useState<Record<string, boolean>>({});
+  const [isApprovingAll, setIsApprovingAll] = useState(false);
   const [toast, setToast] = useState<{
     type: 'success' | 'warning' | 'error';
     message: string;
@@ -376,29 +380,71 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
   };
 
   // Approval actions (APJ / Owner only)
-  const handleApprovalAction = (
+  const handleApprovalAction = async (
     rec: StaffAttendanceRecord,
     decision: 'Disetujui' | 'Ditolak'
   ) => {
-    if (!isOwnerAdmin) return;
-    const nowIso = new Date().toISOString();
-    const updated: StaffAttendanceRecord = {
-      ...rec,
-      approvalStatus: decision,
-      approvedBy: currentUserName,
-      approvedAt: nowIso,
-      updatedAt: nowIso
-    };
-    const next = upsertAttendanceRecord(updated);
-    setRecords(next);
-    onAuditLog?.(
-      'Persetujuan Absensi',
-      `${decision} pengajuan ${rec.status}${rec.overtimeType ? ` (${rec.overtimeType})` : ''} untuk ${rec.staffName} tanggal ${rec.date} oleh ${currentUserName}.`
-    );
-    showNotice(
-      decision === 'Disetujui' ? 'success' : 'warning',
-      `Pengajuan ${rec.status} untuk ${rec.staffName} (${formatIsoToIdDate(rec.date)}) telah ${decision.toLowerCase()}.`
-    );
+    if (!isOwnerAdmin || processingApprovalIds[rec.id] || isApprovingAll) return;
+    setProcessingApprovalIds((prev) => ({ ...prev, [rec.id]: true }));
+    try {
+      const res = await approveAttendanceRecordDecision({
+        record: rec,
+        decision,
+        approverName: currentUserName
+      });
+      setRecords(res.records);
+      onAuditLog?.(
+        'Persetujuan Absensi',
+        `${decision} pengajuan ${rec.status}${rec.overtimeType ? ` (${rec.overtimeType})` : ''} untuk ${rec.staffName} tanggal ${rec.date} oleh ${currentUserName}.`
+      );
+      if (!res.syncedToCloud) {
+        showNotice(
+          'warning',
+          `Pengajuan ${rec.staffName} (${formatIsoToIdDate(rec.date)}) ${decision.toLowerCase()} secara lokal, namun sinkronisasi Supabase tertunda (${res.error || 'gangguan koneksi'}).`
+        );
+      } else {
+        showNotice(
+          decision === 'Disetujui' ? 'success' : 'warning',
+          `Pengajuan ${rec.status} untuk ${rec.staffName} (${formatIsoToIdDate(rec.date)}) telah ${decision.toLowerCase()}.`
+        );
+      }
+    } finally {
+      setProcessingApprovalIds((prev) => {
+        const next = { ...prev };
+        delete next[rec.id];
+        return next;
+      });
+    }
+  };
+
+  const handleApproveAllPending = async () => {
+    if (!isOwnerAdmin || isApprovingAll || pendingApprovalRecords.length === 0) return;
+    setIsApprovingAll(true);
+    try {
+      const targetList = [...pendingApprovalRecords];
+      const res = await approveAllPendingAttendanceDecisions({
+        pendingRecords: targetList,
+        approverName: currentUserName
+      });
+      setRecords(res.records);
+      onAuditLog?.(
+        'Persetujuan Absensi',
+        `Menyetujui sekaligus ${res.approvedCount} pengajuan Cuti/Lembur oleh ${currentUserName}.`
+      );
+      if (res.failedCount > 0) {
+        showNotice(
+          'warning',
+          `${res.approvedCount} pengajuan disetujui lokal (${res.failedCount} belum tersinkron ke Supabase: ${res.lastError || 'gangguan koneksi'}).`
+        );
+      } else {
+        showNotice(
+          'success',
+          `${res.approvedCount} pengajuan Cuti & Lembur Minggu berhasil disetujui.`
+        );
+      }
+    } finally {
+      setIsApprovingAll(false);
+    }
   };
 
   // Cancel / reopen accidental or premature Check-Out (APJ / Owner only)
@@ -546,7 +592,11 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     );
 
     const approvalStatus = existing
-      ? isOwnerAdmin || (coreFieldsUnchanged && existing.approvalStatus !== 'Menunggu Persetujuan')
+      ? isOwnerAdmin
+        ? existing.approvalStatus === 'Menunggu Persetujuan'
+          ? 'Disetujui'
+          : existing.approvalStatus
+        : coreFieldsUnchanged && existing.approvalStatus !== 'Menunggu Persetujuan'
         ? existing.approvalStatus
         : requiresApproval
         ? 'Menunggu Persetujuan'
@@ -1203,21 +1253,35 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
           {/* Pending Approvals Queue (APJ / Owner Approval Box) */}
           {pendingApprovalRecords.length > 0 && (
             <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-black text-amber-950 uppercase tracking-wide flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-amber-700" />
                   <span>
                     Antrean Persetujuan Cuti &amp; Lembur Minggu ({pendingApprovalRecords.length})
                   </span>
                 </h4>
-                {!isOwnerAdmin && (
+                {isOwnerAdmin ? (
+                  pendingApprovalRecords.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={isApprovingAll}
+                      onClick={() => void handleApproveAllPending()}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{isApprovingAll ? 'Menyimpan...' : `Setujui Semua (${pendingApprovalRecords.length})`}</span>
+                    </button>
+                  )
+                ) : (
                   <span className="text-[10px] font-bold text-amber-800 bg-white px-2.5 py-1 rounded-lg border border-amber-200">
                     Hanya APJ / Owner yang dapat menyetujui
                   </span>
                 )}
               </div>
               <div className="space-y-2">
-                {pendingApprovalRecords.map((rec) => (
+                {pendingApprovalRecords.map((rec) => {
+                  const isBusy = Boolean(processingApprovalIds[rec.id]) || isApprovingAll;
+                  return (
                   <div
                     key={rec.id}
                     className="bg-white border border-amber-200/80 rounded-xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
@@ -1252,16 +1316,18 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => handleApprovalAction(rec, 'Disetujui')}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          disabled={isBusy}
+                          onClick={() => void handleApprovalAction(rec, 'Disetujui')}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          <span>Setujui</span>
+                          <span>{isBusy ? 'Menyimpan...' : 'Setujui'}</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleApprovalAction(rec, 'Ditolak')}
-                          className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          disabled={isBusy}
+                          onClick={() => void handleApprovalAction(rec, 'Ditolak')}
+                          className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 border border-rose-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                           <span>Tolak</span>
@@ -1269,7 +1335,8 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1524,16 +1591,18 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => handleApprovalAction(rec, 'Disetujui')}
-                                  className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                                  disabled={Boolean(processingApprovalIds[rec.id]) || isApprovingAll}
+                                  onClick={() => void handleApprovalAction(rec, 'Disetujui')}
+                                  className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-700 cursor-pointer"
                                   title="Setujui"
                                 >
                                   <Check className="w-3.5 h-3.5" />
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleApprovalAction(rec, 'Ditolak')}
-                                  className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                                  disabled={Boolean(processingApprovalIds[rec.id]) || isApprovingAll}
+                                  onClick={() => void handleApprovalAction(rec, 'Ditolak')}
+                                  className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 cursor-pointer"
                                   title="Tolak"
                                 >
                                   <XCircle className="w-3.5 h-3.5" />

@@ -34,6 +34,14 @@ export const ATTENDANCE_UPDATED_EVENT = 'latisha_attendance_updated';
 
 const missingAttendanceTables = new Set<string>();
 let initialAttendanceCloudSyncCompleted = false;
+let inFlightAttendanceSyncPromise: Promise<{
+  success: boolean;
+  records: StaffAttendanceRecord[];
+  needsTableSetup?: boolean;
+  isDemo?: boolean;
+  error?: string;
+}> | null = null;
+let inFlightAttendanceSyncForceFull = false;
 
 export const hasCompletedInitialAttendanceCloudSync = (): boolean =>
   initialAttendanceCloudSyncCompleted;
@@ -42,7 +50,19 @@ export const markInitialAttendanceCloudSyncCompleted = (): void => {
   initialAttendanceCloudSyncCompleted = true;
 };
 
-const isExplicitApjApprovalDecision = (
+const getMonotonicIsoTimestamp = (...existingIsos: Array<string | undefined | null>): string => {
+  let maxMs = Date.now();
+  for (const iso of existingIsos) {
+    if (!iso) continue;
+    const parsed = Date.parse(iso);
+    if (!Number.isNaN(parsed) && parsed >= maxMs) {
+      maxMs = parsed + 1000;
+    }
+  }
+  return new Date(maxMs).toISOString();
+};
+
+export const isExplicitApjApprovalDecision = (
   rec?: Pick<StaffAttendanceRecord, 'approvalStatus' | 'approvedBy' | 'status'> | null
 ): boolean => {
   if (!rec) return false;
@@ -50,6 +70,51 @@ const isExplicitApjApprovalDecision = (
   if (rec.approvalStatus !== 'Disetujui') return false;
   if (rec.status === 'Lembur' || rec.status === 'Cuti') return true;
   return Boolean(rec.approvedBy && rec.approvedBy !== 'Otomatis (Shift)');
+};
+
+export const mergeAttendanceRecordVersion = (
+  currentRec: StaffAttendanceRecord | undefined,
+  incomingRec: StaffAttendanceRecord
+): StaffAttendanceRecord => {
+  if (!currentRec) return incomingRec;
+
+  const currentExplicit = isExplicitApjApprovalDecision(currentRec);
+  const incomingExplicit = isExplicitApjApprovalDecision(incomingRec);
+
+  // Explicit APJ/Owner decision ('Disetujui' non-auto-shift / 'Ditolak') MUST NEVER revert to 'Menunggu Persetujuan'
+  // even when another device's clock was slightly ahead.
+  if (currentExplicit && incomingRec.approvalStatus === 'Menunggu Persetujuan') {
+    return {
+      ...incomingRec,
+      checkOutTime: incomingRec.checkOutTime || currentRec.checkOutTime,
+      workDurationMinutes: Math.max(
+        Number(incomingRec.workDurationMinutes || 0),
+        Number(currentRec.workDurationMinutes || 0)
+      ),
+      overtimeMinutes: Math.max(
+        Number(incomingRec.overtimeMinutes || 0),
+        Number(currentRec.overtimeMinutes || 0)
+      ),
+      approvalStatus: currentRec.approvalStatus,
+      approvedBy: currentRec.approvedBy,
+      approvedAt: currentRec.approvedAt,
+      updatedAt: getMonotonicIsoTimestamp(currentRec.updatedAt, incomingRec.updatedAt)
+    };
+  }
+
+  if (incomingExplicit && currentRec.approvalStatus === 'Menunggu Persetujuan') {
+    return incomingRec;
+  }
+
+  const currentTs = Date.parse(currentRec.updatedAt || currentRec.createdAt || '') || 0;
+  const incomingTs = Date.parse(incomingRec.updatedAt || incomingRec.createdAt || '') || 0;
+  if (currentExplicit && incomingExplicit) {
+    const currentApprovedTs = Date.parse(currentRec.approvedAt || '') || currentTs;
+    const incomingApprovedTs = Date.parse(incomingRec.approvedAt || '') || incomingTs;
+    return incomingApprovedTs >= currentApprovedTs ? incomingRec : currentRec;
+  }
+
+  return incomingTs >= currentTs ? incomingRec : currentRec;
 };
 
 export const getAttendanceTableName = (): string => {
@@ -528,9 +593,9 @@ export const attendanceToSupabaseRow = (rec: StaffAttendanceRecord): Record<stri
     service_unit: clean.serviceUnit || null,
     check_in_time: clean.checkInTime || null,
     check_out_time: clean.checkOutTime || null,
-    work_duration_minutes: clean.workDurationMinutes || 0,
+    work_duration_minutes: Math.max(0, Math.round(Number(clean.workDurationMinutes || 0))),
     is_sunday: clean.isSunday,
-    overtime_minutes: clean.isSunday ? clean.overtimeMinutes || 0 : 0,
+    overtime_minutes: clean.isSunday ? Math.max(0, Math.round(Number(clean.overtimeMinutes || 0))) : 0,
     overtime_type: clean.isSunday ? clean.overtimeType || null : null,
     overtime_source: clean.isSunday ? clean.overtimeSource || null : null,
     leave_reason: clean.leaveReason || null,
@@ -646,7 +711,7 @@ export const deleteAttendanceRecordFromSupabase = async (
   }
 };
 
-export const syncAllAttendanceWithSupabase = async (options?: {
+const runSyncAllAttendanceWithSupabaseInternal = async (options?: {
   forceRefresh?: boolean;
   forceFull?: boolean;
 }): Promise<{
@@ -666,27 +731,32 @@ export const syncAllAttendanceWithSupabase = async (options?: {
     };
   }
 
+  const syncWithLocalServerFallback = async (
+    currentLocal: StaffAttendanceRecord[]
+  ): Promise<StaffAttendanceRecord[] | null> => {
+    if (!hasLocalServerBackend()) return null;
+    const srvRes = await fetchAttendanceFromServer();
+    if (!srvRes.data) return null;
+    const mergedMap = new Map<string, StaffAttendanceRecord>();
+    for (const r of currentLocal) mergedMap.set(r.id, r);
+    for (const rawRemote of srvRes.data) {
+      const rec = normalizeAttendanceRecord(rawRemote);
+      if (!rec.id) continue;
+      mergedMap.set(rec.id, mergeAttendanceRecordVersion(mergedMap.get(rec.id), rec));
+    }
+    const finalList = Array.from(mergedMap.values());
+    saveLocalAttendanceRecords(finalList);
+    return finalList;
+  };
+
   // Jika Supabase belum siap, fallback ke server internal jika tersedia
   const cfg = getSupabaseConfig();
   const client = cfg.url && cfg.key ? getSupabaseClient() : null;
   if (!client) {
-    if (hasLocalServerBackend()) {
-      const srvRes = await fetchAttendanceFromServer();
-      if (srvRes.data) {
-        const mergedMap = new Map<string, StaffAttendanceRecord>();
-        for (const r of localRecords) mergedMap.set(r.id, r);
-        for (const rawRemote of srvRes.data) {
-          const rec = normalizeAttendanceRecord(rawRemote);
-          if (!rec.id) continue;
-          const prev = mergedMap.get(rec.id);
-          if (!prev || new Date(rec.updatedAt || 0).getTime() >= new Date(prev.updatedAt || 0).getTime()) {
-            mergedMap.set(rec.id, rec);
-          }
-        }
-        const finalList = Array.from(mergedMap.values());
-        saveLocalAttendanceRecords(finalList);
-        return { success: true, records: finalList };
-      }
+    const serverMerged = await syncWithLocalServerFallback(localRecords);
+    if (serverMerged) {
+      markInitialAttendanceCloudSyncCompleted();
+      return { success: true, records: serverMerged };
     }
     return {
       success: false,
@@ -702,9 +772,10 @@ export const syncAllAttendanceWithSupabase = async (options?: {
     missingAttendanceTables.delete(tableName);
   }
   if (missingAttendanceTables.has(tableName)) {
+    const serverMerged = await syncWithLocalServerFallback(localRecords);
     return {
       success: false,
-      records: localRecords,
+      records: serverMerged || localRecords,
       needsTableSetup: true,
       error: `Tabel "${tableName}" belum dibuat di Supabase.`
     };
@@ -756,20 +827,29 @@ export const syncAllAttendanceWithSupabase = async (options?: {
 
       const remoteRec = remoteExistingMap.get(upId);
       if (remoteRec) {
-        const localTs = Date.parse(rec.updatedAt || rec.createdAt || '') || 0;
-        const remoteTs = Date.parse(remoteRec.updatedAt || remoteRec.createdAt || '') || 0;
-        const remoteAlreadyDecidedWhileLocalPending =
-          rec.approvalStatus === 'Menunggu Persetujuan' &&
-          isExplicitApjApprovalDecision(remoteRec);
+        const resolved = mergeAttendanceRecordVersion(rec, remoteRec);
+        const recExplicit = isExplicitApjApprovalDecision(rec);
+        const remoteExplicit = isExplicitApjApprovalDecision(remoteRec);
 
-        if (remoteAlreadyDecidedWhileLocalPending || remoteTs > localTs) {
+        // If remote had an explicit APJ decision while local was still pending, adopt remote and stop pushing pending.
+        if (remoteExplicit && !recExplicit) {
+          localById.set(upId, resolved);
+          upsertCachedTableItem<StaffAttendanceRecord>(tableName, upId, resolved);
+          continue;
+        }
+
+        // If local lost (remote won on equal tier and same approval status), adopt remote without overwriting Supabase.
+        if (resolved === remoteRec && resolved.approvalStatus === remoteRec.approvalStatus) {
           localById.set(upId, remoteRec);
           upsertCachedTableItem<StaffAttendanceRecord>(tableName, upId, remoteRec);
           continue;
         }
+
+        localById.set(upId, resolved);
       }
 
-      const res = await syncAttendanceRecordToSupabase(rec);
+      const toUpload = localById.get(upId) || rec;
+      const res = await syncAttendanceRecordToSupabase(toUpload);
       if (res.needsTableSetup) {
         hitTableSetup = true;
         remainingUpserts.push(upId);
@@ -782,16 +862,74 @@ export const syncAllAttendanceWithSupabase = async (options?: {
     remainingUpserts.push(...pendingOps.upserts);
   }
 
-  writePendingAttendanceOps({ upserts: remainingUpserts, deletes: remainingDeletes });
+  // Re-read pending ops in case user mutated local records while Step 1/2 were in flight
+  const latestOpsAfterFlush = readPendingAttendanceOps();
+  const mergedRemainingUpserts = Array.from(
+    new Set([
+      ...remainingUpserts,
+      ...latestOpsAfterFlush.upserts.filter((id) => !pendingOps.upserts.includes(id))
+    ])
+  );
+  const mergedRemainingDeletes = Array.from(
+    new Set([
+      ...remainingDeletes,
+      ...latestOpsAfterFlush.deletes.filter((id) => !pendingOps.deletes.includes(id))
+    ])
+  );
+  writePendingAttendanceOps({ upserts: mergedRemainingUpserts, deletes: mergedRemainingDeletes });
 
   if (hitTableSetup) {
+    const serverMerged = await syncWithLocalServerFallback(loadLocalAttendanceRecords());
     return {
       success: false,
-      records: localRecords,
+      records: serverMerged || loadLocalAttendanceRecords(),
       needsTableSetup: true,
       error: `Tabel "${tableName}" belum dibuat di Supabase.`
     };
   }
+
+  const reconcileWithFreshLocalState = (
+    incomingMerged: StaffAttendanceRecord[]
+  ): StaffAttendanceRecord[] => {
+    const freshLocal = loadLocalAttendanceRecords();
+    const freshOps = readPendingAttendanceOps();
+    const freshDeleteSet = new Set(freshOps.deletes);
+    const freshPendingUpsertSet = new Set(freshOps.upserts);
+    const freshLocalMap = new Map<string, StaffAttendanceRecord>(
+      freshLocal.map((r) => [r.id, r])
+    );
+
+    const mergedMap = new Map<string, StaffAttendanceRecord>();
+    for (const remoteRec of incomingMerged) {
+      if (!remoteRec?.id || freshDeleteSet.has(remoteRec.id)) continue;
+      const localMatch = freshLocalMap.get(remoteRec.id);
+      if (localMatch) {
+        // Protect explicit local APJ/Owner decisions and in-flight local pending writes
+        const resolved = mergeAttendanceRecordVersion(localMatch, remoteRec);
+        mergedMap.set(remoteRec.id, resolved);
+      } else {
+        mergedMap.set(remoteRec.id, remoteRec);
+      }
+    }
+
+    for (const upId of freshPendingUpsertSet) {
+      if (freshDeleteSet.has(upId)) continue;
+      const localItem = freshLocalMap.get(upId);
+      if (localItem) {
+        const existing = mergedMap.get(upId);
+        mergedMap.set(
+          upId,
+          existing ? mergeAttendanceRecordVersion(localItem, existing) : localItem
+        );
+      }
+    }
+
+    const finalList = Array.from(mergedMap.values());
+    for (const item of finalList) {
+      upsertCachedTableItem<StaffAttendanceRecord>(tableName, item.id, item);
+    }
+    return finalList;
+  };
 
   // 3. Pull via incremental delta-sync cursor (rehydrates from localStorage; avoids full-table egress on routine polls)
   try {
@@ -802,8 +940,8 @@ export const syncAllAttendanceWithSupabase = async (options?: {
     );
 
     const chunkSize = 1000;
-    const pendingDeleteSet = new Set(remainingDeletes);
-    const pendingUpsertSet = new Set(remainingUpserts);
+    const pendingDeleteSet = new Set(mergedRemainingDeletes);
+    const pendingUpsertSet = new Set(mergedRemainingUpserts);
 
     const deltaState = getDeltaSyncState<StaffAttendanceRecord>(tableName, {
       forceFull: options?.forceFull
@@ -911,9 +1049,11 @@ export const syncAllAttendanceWithSupabase = async (options?: {
               idOffset += batch.length;
             }
             if (idFetchOk) {
+              const currentOps = readPendingAttendanceOps();
+              const activePendingUpsertSet = new Set(currentOps.upserts);
               const removedIds = merged
                 .map((r) => r.id)
-                .filter((rid) => rid && !remoteIdSet.has(rid) && !pendingUpsertSet.has(rid));
+                .filter((rid) => rid && !remoteIdSet.has(rid) && !activePendingUpsertSet.has(rid));
               if (removedIds.length > 0) {
                 deleteCachedTableIds(tableName, removedIds);
                 const removedSet = new Set(removedIds);
@@ -925,17 +1065,7 @@ export const syncAllAttendanceWithSupabase = async (options?: {
           // Non-fatal
         }
 
-        const mergedMap = new Map<string, StaffAttendanceRecord>();
-        for (const rec of merged) {
-          if (!pendingDeleteSet.has(rec.id)) mergedMap.set(rec.id, rec);
-        }
-        for (const upId of pendingUpsertSet) {
-          const localItem = localById.get(upId);
-          if (localItem && !pendingDeleteSet.has(upId)) {
-            mergedMap.set(upId, localItem);
-          }
-        }
-        const finalList = Array.from(mergedMap.values());
+        const finalList = reconcileWithFreshLocalState(merged);
         saveLocalAttendanceRecords(finalList);
         markInitialAttendanceCloudSyncCompleted();
         if (hasLocalServerBackend() && finalList.length > 0) {
@@ -961,9 +1091,12 @@ export const syncAllAttendanceWithSupabase = async (options?: {
         const needsTableSetup = isMissingTableError(error.message, error.code);
         if (needsTableSetup) missingAttendanceTables.add(tableName);
         if (remoteRecords.length > 0) break;
+        const fallbackRecords = needsTableSetup
+          ? (await syncWithLocalServerFallback(loadLocalAttendanceRecords())) || loadLocalAttendanceRecords()
+          : loadLocalAttendanceRecords();
         return {
           success: false,
-          records: localRecords,
+          records: fallbackRecords,
           needsTableSetup,
           error: error.message
         };
@@ -993,20 +1126,7 @@ export const syncAllAttendanceWithSupabase = async (options?: {
       );
     }
 
-    const mergedMap = new Map<string, StaffAttendanceRecord>();
-    for (const rec of remoteRecords) {
-      if (!pendingDeleteSet.has(rec.id)) {
-        mergedMap.set(rec.id, rec);
-      }
-    }
-    for (const upId of pendingUpsertSet) {
-      const localItem = localById.get(upId);
-      if (localItem && !pendingDeleteSet.has(upId)) {
-        mergedMap.set(upId, localItem);
-      }
-    }
-
-    const finalList = Array.from(mergedMap.values());
+    const finalList = reconcileWithFreshLocalState(remoteRecords);
     saveLocalAttendanceRecords(finalList);
     markInitialAttendanceCloudSyncCompleted();
     if (hasLocalServerBackend() && finalList.length > 0) {
@@ -1016,23 +1136,55 @@ export const syncAllAttendanceWithSupabase = async (options?: {
   } catch (err: any) {
     return {
       success: false,
-      records: localRecords,
+      records: loadLocalAttendanceRecords(),
       error: err?.message || String(err)
     };
   }
 };
 
+export const syncAllAttendanceWithSupabase = async (options?: {
+  forceRefresh?: boolean;
+  forceFull?: boolean;
+}): Promise<{
+  success: boolean;
+  records: StaffAttendanceRecord[];
+  needsTableSetup?: boolean;
+  isDemo?: boolean;
+  error?: string;
+}> => {
+  const wantsForce = Boolean(options?.forceRefresh || options?.forceFull);
+  if (inFlightAttendanceSyncPromise) {
+    if (wantsForce && !inFlightAttendanceSyncForceFull) {
+      await inFlightAttendanceSyncPromise.catch(() => null);
+    } else {
+      return inFlightAttendanceSyncPromise;
+    }
+  }
+
+  inFlightAttendanceSyncForceFull = wantsForce;
+  const currentPromise = runSyncAllAttendanceWithSupabaseInternal(options).finally(() => {
+    if (inFlightAttendanceSyncPromise === currentPromise) {
+      inFlightAttendanceSyncPromise = null;
+      inFlightAttendanceSyncForceFull = false;
+    }
+  });
+  inFlightAttendanceSyncPromise = currentPromise;
+  return currentPromise;
+};
+
 // ==================== HIGH-LEVEL MUTATION HELPERS ====================
 
 export const upsertAttendanceRecord = (record: StaffAttendanceRecord): StaffAttendanceRecord[] => {
+  const prev = loadLocalAttendanceRecords();
+  const prevMatch = prev.find((r) => r.id === record.id);
   const clean = normalizeAttendanceRecord({
     ...record,
-    updatedAt: new Date().toISOString()
+    updatedAt: getMonotonicIsoTimestamp(record.updatedAt, prevMatch?.updatedAt)
   });
-  const prev = loadLocalAttendanceRecords();
-  const exists = prev.some((r) => r.id === clean.id);
+  const exists = Boolean(prevMatch);
   const next = exists ? prev.map((r) => (r.id === clean.id ? clean : r)) : [clean, ...prev];
   saveLocalAttendanceRecords(next);
+  upsertCachedTableItem<StaffAttendanceRecord>(getAttendanceTableName(), clean.id, clean);
 
   if (!isDemoMode()) {
     enqueueAttendanceUpsert(clean.id);
@@ -1045,10 +1197,122 @@ export const upsertAttendanceRecord = (record: StaffAttendanceRecord): StaffAtte
   return next;
 };
 
+export const approveAttendanceRecordDecision = async (params: {
+  record: StaffAttendanceRecord;
+  decision: 'Disetujui' | 'Ditolak';
+  approverName: string;
+}): Promise<{
+  records: StaffAttendanceRecord[];
+  updatedRecord: StaffAttendanceRecord;
+  syncedToCloud: boolean;
+  error?: string;
+}> => {
+  const { record, decision, approverName } = params;
+  const prev = loadLocalAttendanceRecords();
+  const prevMatch = prev.find((r) => r.id === record.id);
+  const nowIso = getMonotonicIsoTimestamp(record.updatedAt, prevMatch?.updatedAt);
+  const updatedRecord = normalizeAttendanceRecord({
+    ...(prevMatch || record),
+    ...record,
+    approvalStatus: decision,
+    approvedBy: approverName,
+    approvedAt: nowIso,
+    updatedAt: nowIso
+  });
+
+  const next = prevMatch
+    ? prev.map((r) => (r.id === updatedRecord.id ? updatedRecord : r))
+    : [updatedRecord, ...prev];
+  saveLocalAttendanceRecords(next);
+  upsertCachedTableItem<StaffAttendanceRecord>(getAttendanceTableName(), updatedRecord.id, updatedRecord);
+
+  if (isDemoMode()) {
+    return { records: next, updatedRecord, syncedToCloud: true };
+  }
+
+  enqueueAttendanceUpsert(updatedRecord.id);
+  const res = await syncAttendanceRecordToSupabase(updatedRecord);
+  if (res.success) {
+    dequeueAttendanceUpsert(updatedRecord.id);
+    return { records: loadLocalAttendanceRecords(), updatedRecord, syncedToCloud: true };
+  }
+
+  // If Supabase is not configured or table isn't created yet, local server / localStorage still succeeded cleanly
+  const cfg = getSupabaseConfig();
+  const hasSupabaseConfigured = Boolean(cfg.url && cfg.key);
+  if (!hasSupabaseConfigured || res.needsTableSetup) {
+    return {
+      records: loadLocalAttendanceRecords(),
+      updatedRecord,
+      syncedToCloud: true
+    };
+  }
+
+  return {
+    records: loadLocalAttendanceRecords(),
+    updatedRecord,
+    syncedToCloud: false,
+    error: res.error || 'Gagal menyimpan persetujuan ke Supabase.'
+  };
+};
+
+export const approveAllPendingAttendanceDecisions = async (params: {
+  pendingRecords: StaffAttendanceRecord[];
+  approverName: string;
+}): Promise<{
+  records: StaffAttendanceRecord[];
+  approvedCount: number;
+  failedCount: number;
+  lastError?: string;
+}> => {
+  let approvedCount = 0;
+  let failedCount = 0;
+  let lastError: string | undefined;
+
+  for (const rec of params.pendingRecords) {
+    const res = await approveAttendanceRecordDecision({
+      record: rec,
+      decision: 'Disetujui',
+      approverName: params.approverName
+    });
+    approvedCount++;
+    if (!res.syncedToCloud) {
+      failedCount++;
+      if (res.error) lastError = res.error;
+    }
+  }
+
+  return {
+    records: loadLocalAttendanceRecords(),
+    approvedCount,
+    failedCount,
+    lastError
+  };
+};
+
+export const mergeIncomingAttendanceRecord = (
+  incoming: StaffAttendanceRecord
+): StaffAttendanceRecord[] => {
+  if (!incoming?.id) return loadLocalAttendanceRecords();
+  const normalizedIncoming = normalizeAttendanceRecord(incoming);
+  const prev = loadLocalAttendanceRecords();
+  const existing = prev.find((r) => r.id === normalizedIncoming.id);
+  const merged = existing
+    ? mergeAttendanceRecordVersion(existing, normalizedIncoming)
+    : normalizedIncoming;
+  const next = existing
+    ? prev.map((r) => (r.id === merged.id ? merged : r))
+    : [merged, ...prev];
+  saveLocalAttendanceRecords(next);
+  upsertCachedTableItem<StaffAttendanceRecord>(getAttendanceTableName(), merged.id, merged);
+  return next;
+};
+
 export const removeAttendanceRecord = (id: string): StaffAttendanceRecord[] => {
   const prev = loadLocalAttendanceRecords();
   const next = prev.filter((r) => r.id !== id);
   saveLocalAttendanceRecords(next);
+  deleteCachedTableIds(getAttendanceTableName(), [id]);
 
   if (!isDemoMode()) {
     enqueueAttendanceDelete(id);
@@ -1503,6 +1767,7 @@ export const autoCheckOutExpiredAttendanceRecords = (params: {
   let changed = false;
 
   const updatedList = params.records.map((rec) => {
+    if (rec.approvalStatus === 'Ditolak') return rec;
     const check = isAttendanceRecordExpiredForAutoCheckOut(rec, params.schedules, wibNow);
     if (!check.expired || !check.scheduledEndTime) return rec;
 
@@ -1528,8 +1793,12 @@ export const autoCheckOutExpiredAttendanceRecords = (params: {
       isOwnerAdmin: false,
       approverName: 'Otomatis (Akhir Shift)'
     });
-    autoCheckedOutRecords.push(checkedOut);
-    return checkedOut;
+    const finalCheckedOut: StaffAttendanceRecord = {
+      ...checkedOut,
+      updatedAt: getMonotonicIsoTimestamp(rec.updatedAt, checkedOut.updatedAt)
+    };
+    autoCheckedOutRecords.push(finalCheckedOut);
+    return finalCheckedOut;
   });
 
   if (!changed) {
@@ -1537,16 +1806,46 @@ export const autoCheckOutExpiredAttendanceRecords = (params: {
   }
 
   saveLocalAttendanceRecords(updatedList);
+  const tableName = getAttendanceTableName();
+  for (const closedRec of autoCheckedOutRecords) {
+    upsertCachedTableItem<StaffAttendanceRecord>(tableName, closedRec.id, closedRec);
+  }
 
   if (!isDemoMode()) {
     for (const closedRec of autoCheckedOutRecords) {
       enqueueAttendanceUpsert(closedRec.id);
       if (!params.skipRemoteSync) {
-        syncAttendanceRecordToSupabase(closedRec)
-          .then((res) => {
+        (async () => {
+          try {
+            const client = getSupabaseClient();
+            if (client && !missingAttendanceTables.has(tableName)) {
+              const { data: remoteRow } = await client
+                .from(tableName)
+                .select('*')
+                .eq('id', closedRec.id)
+                .maybeSingle();
+              if (remoteRow) {
+                const remoteRec = supabaseRowToAttendance(remoteRow);
+                if (remoteRec.checkOutTime || isExplicitApjApprovalDecision(remoteRec)) {
+                  const reconciled = mergeAttendanceRecordVersion(closedRec, remoteRec);
+                  const latestList = loadLocalAttendanceRecords().map((r) =>
+                    r.id === reconciled.id ? reconciled : r
+                  );
+                  saveLocalAttendanceRecords(latestList);
+                  upsertCachedTableItem<StaffAttendanceRecord>(tableName, reconciled.id, reconciled);
+                  if (remoteRec.checkOutTime && reconciled.approvalStatus === remoteRec.approvalStatus) {
+                    dequeueAttendanceUpsert(closedRec.id);
+                    return;
+                  }
+                }
+              }
+            }
+            const res = await syncAttendanceRecordToSupabase(closedRec);
             if (res.success) dequeueAttendanceUpsert(closedRec.id);
-          })
-          .catch(() => {});
+          } catch {
+            // keep pending upsert for next sync
+          }
+        })();
       }
     }
   }

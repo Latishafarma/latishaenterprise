@@ -588,7 +588,8 @@ import {
   autoCheckOutExpiredAttendanceRecords,
   getWibDateTimeSnapshot,
   hasCompletedInitialAttendanceCloudSync,
-  markInitialAttendanceCloudSyncCompleted
+  markInitialAttendanceCloudSyncCompleted,
+  mergeIncomingAttendanceRecord
 } from './utils/attendanceService';
 import { getMergedPrintSearchParams } from './utils/printHelper';
 import { buildRestrictedSaleAlarm, RestrictedSaleAlarm } from './utils/medicineRegulation';
@@ -4699,14 +4700,8 @@ function LatishaMainApp() {
         },
         onAttendanceUpdated: (incomingAtt) => {
           if (!incomingAtt?.id) return;
-          setGlobalAttendanceRecords((prev) => {
-            const existing = prev.find((r) => r.id === incomingAtt.id);
-            if (!existing) return [incomingAtt, ...prev];
-            const prevTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
-            const incTs = Date.parse(incomingAtt.updatedAt || incomingAtt.createdAt || '') || 0;
-            if (prevTs > incTs) return prev;
-            return prev.map((r) => (r.id === incomingAtt.id ? incomingAtt : r));
-          });
+          const updatedList = mergeIncomingAttendanceRecord(incomingAtt);
+          setGlobalAttendanceRecords(updatedList);
         }
       });
     };
@@ -19724,11 +19719,11 @@ function LatishaMainApp() {
       syncAllAttendanceWithSupabase()
         .then((res) => {
           if (res.records) setGlobalAttendanceRecords(res.records);
+          if (res.success || res.isDemo || res.needsTableSetup) {
+            markInitialAttendanceCloudSyncCompleted();
+          }
         })
-        .catch(() => {})
-        .finally(() => {
-          markInitialAttendanceCloudSyncCompleted();
-        });
+        .catch(() => {});
     } else {
       markInitialAttendanceCloudSyncCompleted();
     }
