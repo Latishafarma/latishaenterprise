@@ -108,7 +108,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     canAccess('rme-jadwal');
 
   const hasPOS =
-    canAccess('pos-kasir') ||
     canAccess('pos-resep') ||
     canAccess('pos-mitra-orders') ||
     canAccess('pos-riwayat');
@@ -157,7 +156,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'rme-riwayat', title: 'Arsip e-RME & Riwayat Medis', group: 'Pelayanan Dokter & RME', perm: 'rme-riwayat', icon: FolderOpen },
     { id: 'rme-laporan', title: 'Laporan Medis & Morbiditas', group: 'Pelayanan Dokter & RME', perm: 'rme-laporan', icon: FileSpreadsheet },
     { id: 'rme-jadwal', title: 'Jadwal Dokter & Petugas Shift', group: 'Pelayanan Dokter & RME', perm: 'rme-jadwal', icon: CalendarClock },
-    { id: 'pos-kasir', title: 'Form POS Kasir Multi-Tier', group: 'Farmasi & Kasir POS', perm: 'pos-kasir', icon: Receipt },
+    { id: 'pos-kasir', title: 'Form POS Kasir Multi-Tier', group: 'Menu Utama', perm: 'pos-kasir', icon: Receipt },
     { id: 'pos-resep', title: 'Antrean E-Resep & Skrining Apoteker', group: 'Farmasi & Kasir POS', perm: 'pos-resep', icon: FileCheck2 },
     { id: 'pos-mitra-orders', title: 'Pesanan Penjualan', group: 'Farmasi & Kasir POS', perm: 'pos-mitra-orders', icon: ShoppingBag },
     { id: 'pos-riwayat', title: 'Penjualan', group: 'Farmasi & Kasir POS', perm: 'pos-riwayat', icon: FileText },
@@ -346,20 +345,44 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           )}
         </div>
 
-        {/* Main Tab Links */}
-        {canAccess('dashboard') && (
-          <div className="p-3 border-b border-slate-800">
-            <button
-              onClick={() => handleSelectTab('dashboard')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl font-bold text-xs transition-colors ${
-                activeTab === 'dashboard'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
-              }`}
-            >
-              <LayoutDashboard className="w-4 h-4 text-sky-400" />
-              <span>Dashboard Eksekutif</span>
-            </button>
+        {/* Main Tab Links (Tetap tampil di atas daftar submenu) */}
+        {(canAccess('dashboard') || canAccess('pos-kasir')) && (
+          <div className="p-3 border-b border-slate-800 space-y-1.5 shrink-0">
+            {canAccess('dashboard') && (
+              <button
+                onClick={() => handleSelectTab('dashboard')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl font-bold text-xs transition-colors ${
+                  activeTab === 'dashboard'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <LayoutDashboard
+                  className={`w-4 h-4 shrink-0 ${
+                    activeTab === 'dashboard' ? 'text-white' : 'text-sky-400'
+                  }`}
+                />
+                <span>Dashboard Eksekutif</span>
+              </button>
+            )}
+
+            {canAccess('pos-kasir') && (
+              <button
+                onClick={() => handleSelectTab('pos-kasir')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl font-bold text-xs transition-colors ${
+                  activeTab === 'pos-kasir'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Receipt
+                  className={`w-4 h-4 shrink-0 ${
+                    activeTab === 'pos-kasir' ? 'text-white' : 'text-emerald-400'
+                  }`}
+                />
+                <span>Form POS Kasir Multi-Tier</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -539,20 +562,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 3. Farmasi & Kasir POS
               </p>
               <div className="space-y-0.5">
-                {canAccess('pos-kasir') && (
-                  <button
-                    onClick={() => handleSelectTab('pos-kasir')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors ${
-                      activeTab === 'pos-kasir'
-                        ? 'bg-slate-800 text-white font-bold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <Receipt className="w-4 h-4 text-emerald-400" />
-                    <span>Form POS Kasir Multi-Tier</span>
-                  </button>
-                )}
-
                 {canAccess('pos-resep') && (
                   <button
                     onClick={() => handleSelectTab('pos-resep')}
