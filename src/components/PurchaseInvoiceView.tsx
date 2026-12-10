@@ -14,7 +14,6 @@ import {
   Building,
   Phone,
   MapPin,
-  Percent,
   Tag,
   ChevronDown,
   ChevronUp,
@@ -253,6 +252,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     dueDate: calculateDueDate(initialDate, '30 Hari'),
     salesman: '',
     usePpn: true,
+    diskonTotalType: 'percent' as 'percent' | 'nominal',
     diskonTotalNominal: 0,
     diskonTotalPersen: 0
   });
@@ -404,23 +404,44 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       : Math.max(0, Math.min(grossTotal, Math.round(manualItemDiscountValue)))
     : totalItemDiscount;
   const subtotalAfterItemDisc = Math.max(0, grossTotal - effectiveItemDiscount);
-  const diskonTotalFaktur = Math.min(
-    subtotalAfterItemDisc,
-    Math.max(0, Math.round((subtotalAfterItemDisc * Math.max(0, Math.min(100, form.diskonTotalPersen || 0))) / 100))
-  );
+  const diskonTotalFaktur =
+    form.diskonTotalType === 'nominal'
+      ? Math.min(subtotalAfterItemDisc, Math.max(0, Math.round(form.diskonTotalNominal || 0)))
+      : Math.min(
+          subtotalAfterItemDisc,
+          Math.max(
+            0,
+            Math.round(
+              (subtotalAfterItemDisc * Math.max(0, Math.min(100, form.diskonTotalPersen || 0))) / 100
+            )
+          )
+        );
   const dpp = Math.max(0, subtotalAfterItemDisc - diskonTotalFaktur);
   const ppn = form.usePpn ? Math.round(dpp * 0.11) : 0;
   const totalTagihan = dpp + ppn;
   const totalDiscountAmount = effectiveItemDiscount + diskonTotalFaktur;
 
-  // Handle Diskon Total Persen change
+  // Handle Diskon Total Persen change (di luar diskon per item)
   const handleDiskonTotalPersenChange = (persen: number) => {
-    const validPersen = Math.max(0, Math.min(100, persen));
-    const calculatedNominal = Math.round((subtotalAfterItemDisc * validPersen) / 100);
+    const validPersen = Number.isFinite(persen) ? Math.max(0, Math.min(100, persen)) : 0;
     setForm((prev) => ({
       ...prev,
+      diskonTotalType: 'percent',
       diskonTotalPersen: validPersen,
-      diskonTotalNominal: calculatedNominal
+      diskonTotalNominal: 0
+    }));
+  };
+
+  // Handle Diskon Total Nominal change (di luar diskon per item)
+  const handleDiskonTotalNominalChange = (nominal: number) => {
+    const validNominal = Number.isFinite(nominal)
+      ? Math.max(0, Math.min(subtotalAfterItemDisc, Math.round(nominal)))
+      : 0;
+    setForm((prev) => ({
+      ...prev,
+      diskonTotalType: 'nominal',
+      diskonTotalNominal: validNominal,
+      diskonTotalPersen: 0
     }));
   };
 
@@ -533,12 +554,11 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     const leftoverGlobal = Math.max(0, savedTotalDisc - Math.round(hydratedItemDisc));
     const inferredGlobalPct =
       itemSubAfterDisc > 0 ? parseFloat(((leftoverGlobal / itemSubAfterDisc) * 100).toFixed(2)) : 0;
-    const matchesItemDiscOnly = Math.abs(savedTotalDisc - hydratedItemDisc) <= 1;
-    const matchesGlobalPct =
-      !matchesItemDiscOnly &&
-      savedTotalDisc > hydratedItemDisc &&
+    const isCleanPct =
+      Math.abs(inferredGlobalPct * 10 - Math.round(inferredGlobalPct * 10)) < 0.001 &&
       itemSubAfterDisc > 0 &&
       Math.abs(Math.round((itemSubAfterDisc * inferredGlobalPct) / 100) - leftoverGlobal) <= 1;
+    const matchesItemDiscOnly = Math.abs(savedTotalDisc - hydratedItemDisc) <= 1;
 
     if (matchesItemDiscOnly || savedTotalDisc === 0) {
       setManualItemDiscountMode(false);
@@ -552,10 +572,11 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         dueDate: inv.dueDate,
         salesman: inv.salesman,
         usePpn: inv.usePpn,
+        diskonTotalType: 'percent',
         diskonTotalNominal: 0,
         diskonTotalPersen: 0
       });
-    } else if (matchesGlobalPct) {
+    } else if (savedTotalDisc > hydratedItemDisc) {
       setManualItemDiscountMode(false);
       setManualItemDiscountType('nominal');
       setManualItemDiscountValue(0);
@@ -567,8 +588,9 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         dueDate: inv.dueDate,
         salesman: inv.salesman,
         usePpn: inv.usePpn,
-        diskonTotalNominal: leftoverGlobal,
-        diskonTotalPersen: inferredGlobalPct
+        diskonTotalType: isCleanPct ? 'percent' : 'nominal',
+        diskonTotalNominal: isCleanPct ? 0 : leftoverGlobal,
+        diskonTotalPersen: isCleanPct ? inferredGlobalPct : 0
       });
     } else {
       setManualItemDiscountMode(true);
@@ -582,6 +604,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         dueDate: inv.dueDate,
         salesman: inv.salesman,
         usePpn: inv.usePpn,
+        diskonTotalType: 'percent',
         diskonTotalNominal: 0,
         diskonTotalPersen: 0
       });
@@ -766,6 +789,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     receivedBy: userName || 'Petugas Gudang',
     notes: '',
     usePpn: true,
+    diskonTotalType: 'percent' as 'percent' | 'nominal',
     diskonTotalNominal: 0,
     diskonTotalPersen: 0
   });
@@ -1456,6 +1480,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       receivedBy: defaultStaff.join('; '),
       notes: '',
       usePpn: true,
+      diskonTotalType: 'percent',
       diskonTotalNominal: 0,
       diskonTotalPersen: 0
     });
@@ -1492,6 +1517,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       receivedBy: defaultStaff.join('; '),
       notes: po.notes ? `Penerimaan dari ${po.poNumber} - ${po.notes}` : `Penerimaan dari ${po.poNumber}`,
       usePpn: true,
+      diskonTotalType: 'percent',
       diskonTotalNominal: 0,
       diskonTotalPersen: 0
     });
@@ -1533,12 +1559,11 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     const globalDiscNominal = Math.max(0, savedTotalDisc - Math.round(recItemDisc));
     const inferredPct =
       itemSubAfterDisc > 0 ? parseFloat(((globalDiscNominal / itemSubAfterDisc) * 100).toFixed(2)) : 0;
-    const matchesItemOnly = Math.abs(savedTotalDisc - recItemDisc) <= 1;
-    const matchesPct =
-      !matchesItemOnly &&
-      savedTotalDisc > recItemDisc &&
+    const isCleanPct =
+      Math.abs(inferredPct * 10 - Math.round(inferredPct * 10)) < 0.001 &&
       itemSubAfterDisc > 0 &&
       Math.abs(Math.round((itemSubAfterDisc * inferredPct) / 100) - globalDiscNominal) <= 1;
+    const matchesItemOnly = Math.abs(savedTotalDisc - recItemDisc) <= 1;
 
     const resolvedInvoiceDate = inv.invoiceDate || inv.date || now;
     if (matchesItemOnly || savedTotalDisc === 0) {
@@ -1556,10 +1581,11 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         receivedBy: initialStaff.join('; '),
         notes: inv.notes || '',
         usePpn: inv.usePpn ?? true,
+        diskonTotalType: 'percent',
         diskonTotalNominal: 0,
         diskonTotalPersen: 0
       });
-    } else if (matchesPct) {
+    } else if (savedTotalDisc > recItemDisc) {
       setReceiveManualItemDiscMode(false);
       setReceiveManualItemDiscType('nominal');
       setReceiveManualItemDiscValue(0);
@@ -1574,8 +1600,9 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         receivedBy: initialStaff.join('; '),
         notes: inv.notes || '',
         usePpn: inv.usePpn ?? true,
-        diskonTotalNominal: globalDiscNominal,
-        diskonTotalPersen: inferredPct
+        diskonTotalType: isCleanPct ? 'percent' : 'nominal',
+        diskonTotalNominal: isCleanPct ? 0 : globalDiscNominal,
+        diskonTotalPersen: isCleanPct ? inferredPct : 0
       });
     } else {
       setReceiveManualItemDiscMode(true);
@@ -1592,6 +1619,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         receivedBy: initialStaff.join('; '),
         notes: inv.notes || '',
         usePpn: inv.usePpn ?? true,
+        diskonTotalType: 'percent',
         diskonTotalNominal: 0,
         diskonTotalPersen: 0
       });
@@ -1719,15 +1747,19 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       : Math.max(0, Math.min(receiveGrossTotal, Math.round(receiveManualItemDiscValue)))
     : receiveItemDiscount;
   const receiveSubAfterItemDisc = Math.max(0, receiveGrossTotal - effectiveReceiveItemDiscount);
-  const receiveGlobalDisc = Math.min(
-    receiveSubAfterItemDisc,
-    Math.max(
-      0,
-      Math.round(
-        (receiveSubAfterItemDisc * Math.max(0, Math.min(100, receiveForm.diskonTotalPersen || 0))) / 100
-      )
-    )
-  );
+  const receiveGlobalDisc =
+    receiveForm.diskonTotalType === 'nominal'
+      ? Math.min(receiveSubAfterItemDisc, Math.max(0, Math.round(receiveForm.diskonTotalNominal || 0)))
+      : Math.min(
+          receiveSubAfterItemDisc,
+          Math.max(
+            0,
+            Math.round(
+              (receiveSubAfterItemDisc * Math.max(0, Math.min(100, receiveForm.diskonTotalPersen || 0))) /
+                100
+            )
+          )
+        );
   const receiveDpp = Math.max(0, receiveSubAfterItemDisc - receiveGlobalDisc);
   const receivePpn = receiveForm.usePpn ? Math.round(receiveDpp * 0.11) : 0;
   const receiveTotalTagihan = receiveDpp + receivePpn;
@@ -1892,6 +1924,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       dueDate: calculateDueDate(now, '30 Hari'),
       salesman: '',
       usePpn: true,
+      diskonTotalType: 'percent',
       diskonTotalNominal: 0,
       diskonTotalPersen: 0
     });
@@ -3737,19 +3770,54 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                      Diskon Total (%)
+                      Diskon Total (Di Luar Diskon Item)
                     </label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        value={form.diskonTotalPersen}
-                        onChange={(e) => handleDiskonTotalPersenChange(parseFloat(e.target.value) || 0)}
-                        className="w-full p-2 border rounded-xl font-bold bg-white text-center pr-7 text-xs"
-                      />
-                      <Percent className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-2.5" />
+                    <div className="inline-flex w-full items-center border border-slate-300 rounded-xl overflow-hidden bg-white focus-within:ring-2 focus-within:ring-teal-500">
+                      <select
+                        value={form.diskonTotalType}
+                        onChange={(e) => {
+                          const nextType = e.target.value as 'percent' | 'nominal';
+                          setForm((prev) => ({
+                            ...prev,
+                            diskonTotalType: nextType,
+                            diskonTotalPersen: 0,
+                            diskonTotalNominal: 0
+                          }));
+                        }}
+                        className="px-2.5 py-2 bg-slate-100 text-xs font-black text-slate-700 border-r border-slate-300 focus:outline-none cursor-pointer shrink-0"
+                        title="Pilih satuan diskon total (% atau Rp)"
+                      >
+                        <option value="percent">%</option>
+                        <option value="nominal">Rp</option>
+                      </select>
+                      {form.diskonTotalType === 'percent' ? (
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.1}
+                          value={form.diskonTotalPersen || ''}
+                          placeholder="0"
+                          onChange={(e) => handleDiskonTotalPersenChange(parseFloat(e.target.value) || 0)}
+                          className="w-full p-2 font-mono font-bold bg-white text-right text-xs text-slate-900 focus:outline-none"
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={
+                            form.diskonTotalNominal > 0
+                              ? Math.round(form.diskonTotalNominal).toLocaleString('id-ID')
+                              : ''
+                          }
+                          placeholder="0"
+                          onChange={(e) => {
+                            const rawVal = parseInt(e.target.value.replace(/\D/g, ''), 10) || 0;
+                            handleDiskonTotalNominalChange(rawVal);
+                          }}
+                          className="w-full p-2 font-mono font-bold bg-white text-right text-xs text-slate-900 focus:outline-none"
+                        />
+                      )}
                     </div>
                   </div>
 
@@ -3848,7 +3916,10 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
 
                   {diskonTotalFaktur > 0 && (
                     <div className="flex justify-between text-rose-600 font-semibold">
-                      <span>Diskon Total Faktur ({form.diskonTotalPersen}%):</span>
+                      <span>
+                        Diskon Total Faktur (
+                        {form.diskonTotalType === 'nominal' ? 'Rp' : `${form.diskonTotalPersen}%`}):
+                      </span>
                       <span>- Rp {diskonTotalFaktur.toLocaleString('id-ID')}</span>
                     </div>
                   )}
@@ -4807,26 +4878,73 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                      Diskon Total (%)
+                      Diskon Total (Di Luar Diskon Item)
                     </label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        value={receiveForm.diskonTotalPersen}
+                    <div className="inline-flex w-full items-center border border-slate-300 rounded-xl overflow-hidden bg-white focus-within:ring-2 focus-within:ring-emerald-500">
+                      <select
+                        value={receiveForm.diskonTotalType}
                         onChange={(e) => {
-                          const p = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0));
+                          const nextType = e.target.value as 'percent' | 'nominal';
                           setReceiveForm((prev) => ({
                             ...prev,
-                            diskonTotalPersen: p,
-                            diskonTotalNominal: Math.round((receiveSubAfterItemDisc * p) / 100)
+                            diskonTotalType: nextType,
+                            diskonTotalPersen: 0,
+                            diskonTotalNominal: 0
                           }));
                         }}
-                        className="w-full p-2 border rounded-xl font-bold bg-white text-center pr-7 text-xs"
-                      />
-                      <Percent className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-2.5" />
+                        className="px-2.5 py-2 bg-slate-100 text-xs font-black text-slate-700 border-r border-slate-300 focus:outline-none cursor-pointer shrink-0"
+                        title="Pilih satuan diskon total (% atau Rp)"
+                      >
+                        <option value="percent">%</option>
+                        <option value="nominal">Rp</option>
+                      </select>
+                      {receiveForm.diskonTotalType === 'percent' ? (
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.1}
+                          value={receiveForm.diskonTotalPersen || ''}
+                          placeholder="0"
+                          onChange={(e) => {
+                            const p = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0));
+                            setReceiveForm((prev) => ({
+                              ...prev,
+                              diskonTotalType: 'percent',
+                              diskonTotalPersen: p,
+                              diskonTotalNominal: 0
+                            }));
+                          }}
+                          className="w-full p-2 font-mono font-bold bg-white text-right text-xs text-slate-900 focus:outline-none"
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={
+                            receiveForm.diskonTotalNominal > 0
+                              ? Math.round(receiveForm.diskonTotalNominal).toLocaleString('id-ID')
+                              : ''
+                          }
+                          placeholder="0"
+                          onChange={(e) => {
+                            const nom = Math.max(
+                              0,
+                              Math.min(
+                                receiveSubAfterItemDisc,
+                                parseInt(e.target.value.replace(/\D/g, ''), 10) || 0
+                              )
+                            );
+                            setReceiveForm((prev) => ({
+                              ...prev,
+                              diskonTotalType: 'nominal',
+                              diskonTotalNominal: nom,
+                              diskonTotalPersen: 0
+                            }));
+                          }}
+                          className="w-full p-2 font-mono font-bold bg-white text-right text-xs text-slate-900 focus:outline-none"
+                        />
+                      )}
                     </div>
                   </div>
                   <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700 select-none pt-1">
@@ -4921,7 +5039,13 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                   </div>
                   {receiveGlobalDisc > 0 && (
                     <div className="flex justify-between text-rose-600 font-semibold">
-                      <span>Diskon Total Faktur ({receiveForm.diskonTotalPersen}%):</span>
+                      <span>
+                        Diskon Total Faktur (
+                        {receiveForm.diskonTotalType === 'nominal'
+                          ? 'Rp'
+                          : `${receiveForm.diskonTotalPersen}%`}
+                        ):
+                      </span>
                       <span>- Rp {Math.round(receiveGlobalDisc).toLocaleString('id-ID')}</span>
                     </div>
                   )}
