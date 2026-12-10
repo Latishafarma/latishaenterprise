@@ -2723,28 +2723,44 @@ export async function fetchICD10FromSupabase(options?: {
   }
 }
 
+// In-memory session cache for ICD-10 cloud searches so repeated keywords use zero Supabase egress
+const icd10SearchSessionCache = new Map<string, ICD10Item[]>();
+
 // Dynamic real-time query / autocomplete search for ICD-10 from Supabase table `icd10`
 export async function searchICD10InSupabase(term: string): Promise<ICD10Item[]> {
   if (isDemoMode()) return [];
+  const q = sanitizePostgrestSearchTerm(term);
+  if (q.length < 2) return [];
+
+  const cacheKey = q.toLowerCase();
+  const cached = icd10SearchSessionCache.get(cacheKey);
+  if (cached) return cached;
+
   const client = getSupabaseClient();
   if (!client) return [];
 
   const { icd10Table } = getSupabaseConfig();
-  const q = sanitizePostgrestSearchTerm(term);
 
   try {
-    let queryBuilder = client.from(icd10Table).select('*');
-    if (q) {
-      queryBuilder = queryBuilder.or(`code.ilike.%${q}%,name.ilike.%${q}%`);
-    }
-    const { data, error } = await queryBuilder.order('code', { ascending: true }).limit(30);
+    const { data, error } = await client
+      .from(icd10Table)
+      .select('code,name,category')
+      .or(`code.ilike.%${q}%,name.ilike.%${q}%`)
+      .order('code', { ascending: true })
+      .limit(20);
 
     if (error) {
       console.warn('[Supabase ICD-10 Search Error]:', error.message);
       return [];
     }
 
-    return (data || []).map(supabaseRowToICD10);
+    const results = (data || []).map(supabaseRowToICD10);
+    if (icd10SearchSessionCache.size >= 120) {
+      const oldestKey = icd10SearchSessionCache.keys().next().value;
+      if (oldestKey !== undefined) icd10SearchSessionCache.delete(oldestKey);
+    }
+    icd10SearchSessionCache.set(cacheKey, results);
+    return results;
   } catch (err) {
     console.warn('[Supabase ICD-10 Search Exception]:', err);
     return [];

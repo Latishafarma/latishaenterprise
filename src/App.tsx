@@ -59,7 +59,8 @@ import {
   INITIAL_AUDIT_LOGS,
   INITIAL_MITRA,
   INITIAL_SUPPLIERS,
-  INITIAL_DUTY_SCHEDULES
+  INITIAL_DUTY_SCHEDULES,
+  mergeIcd10Catalog
 } from './data/initialData';
 import {
   mergeLiveQueues,
@@ -1323,7 +1324,9 @@ function LatishaMainApp() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return mergeIcd10Catalog(parsed);
+        }
       } catch (e) {}
     }
     return INITIAL_ICD10_LIST;
@@ -3632,8 +3635,9 @@ function LatishaMainApp() {
       if (effectDisposed || isDemoMode()) return;
       fetchICD10FromSupabase().then((res) => {
         if (effectDisposed) return;
-        if (res.data && res.data.length > 0) {
-          setIcd10List(res.data);
+        const fetchedIcds = res.data;
+        if (fetchedIcds && fetchedIcds.length > 0) {
+          setIcd10List((prev) => mergeIcd10Catalog(fetchedIcds, undefined, prev));
         }
       });
     };
@@ -19214,7 +19218,7 @@ function LatishaMainApp() {
         feePerPatient: nextFee.doctorFee || 25000
       }
     ]);
-    setIcd10List(readJson('latisha_icd10_list', bundle.icd10List));
+    setIcd10List(mergeIcd10Catalog(readJson('latisha_icd10_list', bundle.icd10List)));
     setQueue(readJson('latisha_queue', bundle.queue));
     setOnlineRegistrations(readJson('latisha_online_registrations', bundle.onlineRegistrations));
     const deletedRmeSet = getDeletedIdsSet('rme_records');
@@ -22621,8 +22625,9 @@ function LatishaMainApp() {
                   onReloadIcd10FromSupabase={async () => {
                     const res = await fetchICD10FromSupabase();
                     if (res.data && res.data.length > 0) {
-                      setIcd10List(res.data);
-                      return { success: true, count: res.data.length };
+                      const merged = mergeIcd10Catalog(res.data, rmeRecords);
+                      setIcd10List(merged);
+                      return { success: true, count: merged.length };
                     }
                     return { success: false, error: res.error || 'Gagal memuat data ICD-10 dari Supabase' };
                   }}
@@ -22667,6 +22672,15 @@ function LatishaMainApp() {
                   onDeleteRecord={handleDeleteRME}
                   onBulkDeleteRecords={handleBulkDeleteRME}
                   onSyncRmeSupabase={handleSyncRmeSupabase}
+                  onAddIcd10={(newItem) => {
+                    setIcd10List((prev) => {
+                      if (!prev.some((i) => i.code.toLowerCase() === newItem.code.toLowerCase())) {
+                        return [...prev, newItem];
+                      }
+                      return prev;
+                    });
+                    syncICD10ToSupabase(newItem).catch((err) => console.warn('Supabase ICD10 sync error:', err));
+                  }}
                   needsTableSetup={rmeNeedsTableSetup}
                   isDemoSandbox={isDemoActive}
                   onSyncRmeFromSupabase={(newRecs) => {

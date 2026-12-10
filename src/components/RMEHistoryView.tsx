@@ -27,7 +27,7 @@ import {
   ChevronDown,
   Tag
 } from 'lucide-react';
-import { INITIAL_PATIENTS, INITIAL_ICD10_LIST } from '../data/initialData';
+import { INITIAL_PATIENTS, INITIAL_ICD10_LIST, mergeIcd10Catalog } from '../data/initialData';
 import {
   RMERecord,
   EPrescription,
@@ -51,6 +51,7 @@ import {
   fetchRmeFromSupabase,
   isDemoRmeId,
   checkPatientInSupabase,
+  searchICD10InSupabase,
   getSupabaseConfig,
   deduplicatePatients
 } from '../utils/supabaseClient';
@@ -198,6 +199,7 @@ interface RMEHistoryViewProps {
   onBulkDeleteRecords?: (ids: string[]) => void | Promise<RmeCloudResult | void>;
   onSyncRmeFromSupabase?: (records: RMERecord[]) => void;
   onSyncRmeSupabase?: () => Promise<RmeCloudResult>;
+  onAddIcd10?: (item: ICD10Item) => void;
   needsTableSetup?: boolean;
   isDemoSandbox?: boolean;
 }
@@ -218,6 +220,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
   onBulkDeleteRecords,
   onSyncRmeFromSupabase,
   onSyncRmeSupabase,
+  onAddIcd10,
   needsTableSetup = false,
   isDemoSandbox = false
 }) => {
@@ -320,13 +323,19 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
   const [editIcdQuery, setEditIcdQuery] = useState('');
   const [isEditIcdDropdownOpen, setIsEditIcdDropdownOpen] = useState(false);
   const [highlightedEditIcdIdx, setHighlightedEditIcdIdx] = useState(0);
+  const [remoteEditIcds, setRemoteEditIcds] = useState<ICD10Item[]>([]);
+  const [isSearchingRemoteIcd, setIsSearchingRemoteIcd] = useState(false);
+  const [forceRemoteIcdQuery, setForceRemoteIcdQuery] = useState('');
   const editIcdDropdownRef = useRef<HTMLDivElement | null>(null);
   const deferredEditIcdQuery = useDeferredValue(editIcdQuery);
+
+  // Gabungkan master Supabase/lokal + ICD-10 bawaan (termasuk Kontrasepsi & Neuropati) + diagnosa arsip RME
   const effectiveIcd10Pool = useMemo(
-    () => (icd10List && icd10List.length > 0 ? icd10List : INITIAL_ICD10_LIST),
-    [icd10List]
+    () => mergeIcd10Catalog(icd10List, rmeRecords),
+    [icd10List, rmeRecords]
   );
-  const filteredEditIcds = useMemo(() => {
+
+  const localFilteredEditIcds = useMemo(() => {
     const q = deferredEditIcdQuery.trim().toLowerCase();
     if (!q) return effectiveIcd10Pool.slice(0, 35);
     const matches: ICD10Item[] = [];
@@ -343,6 +352,66 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     }
     return matches;
   }, [effectiveIcd10Pool, deferredEditIcdQuery]);
+
+  // Low-egress cloud fallback: hanya query Supabase jika minimal 3 huruf DAN hasil lokal kosong (atau diminta manual)
+  useEffect(() => {
+    if (!editingRecord || !isEditIcdDropdownOpen) return;
+    const term = deferredEditIcdQuery.trim();
+    const termLower = term.toLowerCase();
+    if (term.length < 3 || isDemoSandbox || isDemoMode()) {
+      setRemoteEditIcds([]);
+      setIsSearchingRemoteIcd(false);
+      return;
+    }
+    const shouldQueryCloud =
+      localFilteredEditIcds.length === 0 || forceRemoteIcdQuery === termLower;
+    if (!shouldQueryCloud) {
+      setRemoteEditIcds([]);
+      setIsSearchingRemoteIcd(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsSearchingRemoteIcd(true);
+    const timer = setTimeout(() => {
+      searchICD10InSupabase(term)
+        .then((results) => {
+          if (!cancelled) {
+            setRemoteEditIcds(results);
+            setIsSearchingRemoteIcd(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setRemoteEditIcds([]);
+            setIsSearchingRemoteIcd(false);
+          }
+        });
+    }, 380);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    editingRecord,
+    isEditIcdDropdownOpen,
+    deferredEditIcdQuery,
+    localFilteredEditIcds.length,
+    forceRemoteIcdQuery,
+    isDemoSandbox
+  ]);
+
+  const filteredEditIcds = useMemo(() => {
+    if (remoteEditIcds.length === 0) return localFilteredEditIcds;
+    const map = new Map<string, ICD10Item>();
+    localFilteredEditIcds.forEach((item) => map.set(item.code.toUpperCase(), item));
+    remoteEditIcds.forEach((item) => {
+      const code = String(item.code || '').trim().toUpperCase();
+      if (code && !map.has(code)) map.set(code, item);
+    });
+    return Array.from(map.values()).slice(0, 35);
+  }, [localFilteredEditIcds, remoteEditIcds]);
   const [editAssignedStaff, setEditAssignedStaff] = useState<StaffFeeItem[]>([]);
   const [editPrescription, setEditPrescription] = useState<PrescriptionItem[]>([]);
   const [isEditRxModalOpen, setIsEditRxModalOpen] = useState(false);
@@ -791,6 +860,19 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     setEditSelectedIcds([]);
     setEditSoapA('');
     setEditIcdQuery('');
+    setForceRemoteIcdQuery('');
+  };
+
+  const handleAddCustomEditIcdFromSearch = () => {
+    const raw = editIcdQuery.trim();
+    if (!raw) return;
+    const parts = raw.split(/\s*-\s*/);
+    const customItem: ICD10Item =
+      parts.length >= 2
+        ? { code: parts[0].trim().toUpperCase(), name: parts.slice(1).join(' - ').trim(), category: 'Kustom' }
+        : { code: `DIAG-${editSelectedIcds.length + 1}`, name: raw, category: 'Kustom' };
+    handleAddEditIcd(customItem);
+    onAddIcd10?.(customItem);
   };
 
   // Staff checklist toggle in edit form (tidak mengubah Dokter Pemeriksa)
@@ -2208,10 +2290,18 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                         className="w-full pl-9 pr-3 py-2 border border-emerald-300 rounded-xl bg-white text-slate-800 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
                       />
                       {isEditIcdDropdownOpen && (
-                        <div className="absolute left-0 right-0 mt-1 bg-white border border-emerald-300 rounded-xl shadow-xl z-50 max-h-52 overflow-y-auto divide-y divide-slate-100">
+                        <div className="absolute left-0 right-0 mt-1 bg-white border border-emerald-300 rounded-xl shadow-xl z-50 max-h-60 overflow-y-auto divide-y divide-slate-100">
+                          {isSearchingRemoteIcd && (
+                            <div className="px-3 py-2 bg-emerald-50 text-[11px] font-bold text-emerald-800 flex items-center gap-1.5">
+                              <RefreshCw className="w-3 h-3 animate-spin" />
+                              <span>Mencari diagnosa ICD-10 di Supabase...</span>
+                            </div>
+                          )}
                           {filteredEditIcds.length === 0 ? (
                             <div className="p-2.5 text-center text-[11px] text-slate-400 italic">
-                              Kode ICD-10 tidak ditemukan — Anda tetap dapat mengetik diagnosis langsung di kolom teks di bawah.
+                              {isSearchingRemoteIcd
+                                ? 'Memeriksa katalog ICD-10 Supabase...'
+                                : 'Kode ICD-10 tidak ditemukan di katalog.'}
                             </div>
                           ) : (
                             filteredEditIcds.map((item, idx) => {
@@ -2253,6 +2343,44 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                                 </button>
                               );
                             })
+                          )}
+                          {editIcdQuery.trim().length >= 3 &&
+                            !isSearchingRemoteIcd &&
+                            localFilteredEditIcds.length > 0 &&
+                            forceRemoteIcdQuery !== editIcdQuery.trim().toLowerCase() &&
+                            !isDemoSandbox &&
+                            !isDemoMode() && (
+                              <button
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  setForceRemoteIcdQuery(editIcdQuery.trim().toLowerCase());
+                                }}
+                                className="w-full px-3 py-1.5 bg-slate-50 hover:bg-sky-50 text-[11px] font-bold text-sky-700 text-left flex items-center justify-between cursor-pointer"
+                              >
+                                <span>Cari kode lain untuk &ldquo;{editIcdQuery.trim()}&rdquo; di Supabase</span>
+                                <span className="text-[10px] text-sky-600">Hemat Kuota</span>
+                              </button>
+                            )}
+                          {editIcdQuery.trim() !== '' && (
+                            <button
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                handleAddCustomEditIcdFromSearch();
+                              }}
+                              className="w-full px-3 py-2 bg-emerald-50/80 hover:bg-emerald-100 text-xs font-bold text-emerald-900 flex items-center justify-between cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5 truncate">
+                                <Plus className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                <span className="truncate">
+                                  Tambahkan diagnosa manual: &ldquo;{editIcdQuery.trim()}&rdquo;
+                                </span>
+                              </span>
+                              <span className="text-[10px] bg-emerald-600 text-white px-2 py-0.5 rounded font-extrabold shrink-0">
+                                + Tambah
+                              </span>
+                            </button>
                           )}
                         </div>
                       )}
@@ -3089,6 +3217,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
           currentBranchId={currentBranchId}
           feeConfig={feeConfig}
           onToggleStaffFeeEnabled={onToggleStaffFeeEnabled}
+          onAddIcd10={onAddIcd10}
           onSubmit={async (newRecord, optionalPrescription) => {
             if (!onAddRecord) {
               return { success: false, error: 'Handler Input RME belum tersedia.' };

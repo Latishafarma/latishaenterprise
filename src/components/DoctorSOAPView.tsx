@@ -55,7 +55,8 @@ import {
   SUPABASE_ICD10_SQL_SCHEMA
 } from '../utils/supabaseClient';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
-import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
+import { demoGetItem, demoSetItem, isDemoMode } from '../utils/demoSandbox';
+import { mergeIcd10Catalog } from '../data/initialData';
 import { openPrintWindow } from '../utils/printHelper';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { RacikanBuilderModal } from './RacikanBuilderModal';
@@ -747,14 +748,39 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
     }
   };
 
-  // Dynamic Supabase ICD-10 Search & Autocomplete
+  // Dynamic Supabase ICD-10 Search & Autocomplete (Ultra-Low Egress)
   const [supabaseIcdResults, setSupabaseIcdResults] = useState<ICD10Item[]>([]);
   const [isSearchingSupabaseIcd, setIsSearchingSupabaseIcd] = useState(false);
+  const [forceSupabaseIcdQuery, setForceSupabaseIcdQuery] = useState('');
+
+  const effectiveIcd10Pool = useMemo(() => mergeIcd10Catalog(icd10List), [icd10List]);
+
+  const localFilteredIcd = useMemo(() => {
+    const q = icdSearch.trim().toLowerCase();
+    if (!q) return effectiveIcd10Pool.slice(0, 15);
+    return effectiveIcd10Pool
+      .filter(
+        (item) =>
+          item.code.toLowerCase().includes(q) ||
+          item.name.toLowerCase().includes(q) ||
+          (item.category || '').toLowerCase().includes(q)
+      )
+      .slice(0, 50);
+  }, [effectiveIcd10Pool, icdSearch]);
 
   useEffect(() => {
     let isSubscribed = true;
     const term = icdSearch.trim();
-    if (!term) {
+    const termLower = term.toLowerCase();
+    if (term.length < 3 || isDemoMode()) {
+      setSupabaseIcdResults([]);
+      setIsSearchingSupabaseIcd(false);
+      return;
+    }
+
+    const shouldQueryCloud =
+      localFilteredIcd.length === 0 || forceSupabaseIcdQuery === termLower;
+    if (!shouldQueryCloud) {
       setSupabaseIcdResults([]);
       setIsSearchingSupabaseIcd(false);
       return;
@@ -770,33 +796,32 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
           }
         })
         .catch(() => {
-          if (isSubscribed) setIsSearchingSupabaseIcd(false);
+          if (isSubscribed) {
+            setSupabaseIcdResults([]);
+            setIsSearchingSupabaseIcd(false);
+          }
         });
-    }, 180);
+    }, 380);
 
     return () => {
       isSubscribed = false;
       clearTimeout(timer);
     };
-  }, [icdSearch]);
+  }, [icdSearch, localFilteredIcd.length, forceSupabaseIcdQuery]);
 
-  // Combined Filtered ICD List (Supabase dynamic search + cached list)
+  // Combined Filtered ICD List (Local + Conditional Supabase fallback)
   const filteredIcd = useMemo(() => {
-    const q = icdSearch.trim().toLowerCase();
-    if (!q) return icd10List.slice(0, 15);
-
+    if (supabaseIcdResults.length === 0) return localFilteredIcd;
     const map = new Map<string, ICD10Item>();
-    supabaseIcdResults.forEach((item) => map.set(item.code.toUpperCase(), item));
-    icd10List.forEach((item) => {
-      if (item.code.toLowerCase().includes(q) || item.name.toLowerCase().includes(q)) {
-        if (!map.has(item.code.toUpperCase())) {
-          map.set(item.code.toUpperCase(), item);
-        }
+    localFilteredIcd.forEach((item) => map.set(item.code.toUpperCase(), item));
+    supabaseIcdResults.forEach((item) => {
+      const code = String(item.code || '').trim().toUpperCase();
+      if (code && !map.has(code)) {
+        map.set(code, item);
       }
     });
-
     return Array.from(map.values()).slice(0, 50);
-  }, [icd10List, icdSearch, supabaseIcdResults]);
+  }, [localFilteredIcd, supabaseIcdResults]);
 
   // Filter Medicines for Prescription (capped at 50 for instant dropdown render)
   const filteredMeds = useMemo(() => {
@@ -2097,6 +2122,24 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
                         </div>
                       );
                     })}
+
+                    {icdSearch.trim().length >= 3 &&
+                      !isSearchingSupabaseIcd &&
+                      localFilteredIcd.length > 0 &&
+                      forceSupabaseIcdQuery !== icdSearch.trim().toLowerCase() &&
+                      !isDemoMode() && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setForceSupabaseIcdQuery(icdSearch.trim().toLowerCase());
+                          }}
+                          className="w-full px-3 py-1.5 bg-slate-50 hover:bg-sky-50 text-[11px] font-bold text-sky-700 text-left flex items-center justify-between cursor-pointer border-t border-slate-100"
+                        >
+                          <span>Cari kode lain untuk &ldquo;{icdSearch.trim()}&rdquo; di Supabase</span>
+                          <span className="text-[10px] text-sky-600">Hemat Kuota</span>
+                        </button>
+                      )}
 
                     {icdSearch.trim() !== '' && (
                       <div

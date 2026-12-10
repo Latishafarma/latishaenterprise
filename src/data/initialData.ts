@@ -52,8 +52,14 @@ export const INITIAL_ICD10_LIST: ICD10Item[] = [
   { code: 'I11.9', name: 'Penyakit Jantung Hipertensi', category: 'Kardiovaskular' },
   { code: 'E11.9', name: 'Diabetes Melitus Tipe 2 Tanpa Komplikasi (Kencing Manis)', category: 'Endokrin' },
   { code: 'E11.65', name: 'Diabetes Melitus Tipe 2 dengan Hiperglikemia', category: 'Endokrin' },
+  { code: 'E11.42', name: 'Diabetes Melitus Tipe 2 dengan Polineuropati Diabetikum', category: 'Endokrin' },
   { code: 'E78.5', name: 'Hiperlipidemia (Kolesterol Tinggi)', category: 'Endokrin' },
   { code: 'E79.0', name: 'Hiperurisemia (Asam Urat Tinggi)', category: 'Endokrin' },
+  { code: 'G62.9', name: 'Polineuropati / Neuropati Perifer Non-Spesifik (Kebas / Kesemutan)', category: 'Saraf' },
+  { code: 'G60.9', name: 'Neuropati Herediter dan Idiopatik', category: 'Saraf' },
+  { code: 'G63.2', name: 'Polineuropati Diabetikum / Neuropati Diabetes', category: 'Saraf' },
+  { code: 'G56.0', name: 'Carpal Tunnel Syndrome / Neuropati Pergelangan Tangan', category: 'Saraf' },
+  { code: 'M79.2', name: 'Neuralgia dan Neuritis / Nyeri Saraf', category: 'Saraf' },
   { code: 'R50.9', name: 'Demam Tanpa Spesifikasi (Febris)', category: 'Gejala Umum' },
   { code: 'R51', name: 'Sefalgia / Sakit Kepala / Nyeri Kepala', category: 'Gejala Umum' },
   { code: 'R10.4', name: 'Nyeri Perut / Abdominal Pain', category: 'Gejala Umum' },
@@ -68,8 +74,71 @@ export const INITIAL_ICD10_LIST: ICD10Item[] = [
   { code: 'H10.9', name: 'Konjungtivitis / Sakit Mata', category: 'Mata' },
   { code: 'N39.0', name: 'Infeksi Saluran Kemih (ISK)', category: 'Urologi' },
   { code: 'K04.0', name: 'Pulpitis / Sakit Gigi', category: 'Gigi & Mulut' },
-  { code: 'K02.9', name: 'Karies Gigi / Gigi Berlubang', category: 'Gigi & Mulut' }
+  { code: 'K02.9', name: 'Karies Gigi / Gigi Berlubang', category: 'Gigi & Mulut' },
+  { code: 'Z30.0', name: 'Konseling dan Nasihat Umum Kontrasepsi (KB)', category: 'KB & Kontrasepsi' },
+  { code: 'Z30.1', name: 'Pemasangan Alat Kontrasepsi Dalam Rahim (IUD / AKDR)', category: 'KB & Kontrasepsi' },
+  { code: 'Z30.4', name: 'Pengawasan Obat / Suntik / Implan Kontrasepsi (KB)', category: 'KB & Kontrasepsi' },
+  { code: 'Z30.5', name: 'Pengawasan Alat Kontrasepsi Dalam Rahim (Kontrol IUD)', category: 'KB & Kontrasepsi' },
+  { code: 'Z30.8', name: 'Manajemen Kontrasepsi Lainnya (Pil / Suntik / KB Ulang)', category: 'KB & Kontrasepsi' },
+  { code: 'Z30.9', name: 'Manajemen Kontrasepsi Tanpa Spesifikasi (Layanan KB)', category: 'KB & Kontrasepsi' }
 ];
+
+export function mergeIcd10Catalog(
+  primaryList: ICD10Item[] = [],
+  rmeRecords: RMERecord[] = [],
+  extraList: ICD10Item[] = []
+): ICD10Item[] {
+  const map = new Map<string, ICD10Item>();
+  const addItem = (item?: Partial<ICD10Item> | null) => {
+    const code = String(item?.code || '').trim().toUpperCase();
+    const name = String(item?.name || '').trim();
+    if (!code || !name) return;
+    if (!map.has(code)) {
+      map.set(code, {
+        code,
+        name,
+        category: String(item?.category || 'Umum').trim() || 'Umum'
+      });
+    }
+  };
+
+  primaryList.forEach(addItem);
+  INITIAL_ICD10_LIST.forEach(addItem);
+  extraList.forEach(addItem);
+
+  for (let i = 0; i < rmeRecords.length; i++) {
+    const rec = rmeRecords[i];
+    if (!rec) continue;
+    if (Array.isArray(rec.icdList)) {
+      rec.icdList.forEach(addItem);
+    }
+    if (rec.icdCode && rec.icdCode.trim() && rec.icdCode.trim() !== '-') {
+      const codes = rec.icdCode.split(/[,;]+/).map((c) => c.trim()).filter(Boolean);
+      const names = (rec.icdName || '').split(/[;]+/).map((n) => n.trim()).filter(Boolean);
+      codes.forEach((code, idx) => {
+        const cleanCode = code.toUpperCase();
+        const fallbackName = names[idx] || (codes.length === 1 ? rec.icdName || rec.soapA || '' : '');
+        if (cleanCode && fallbackName) {
+          addItem({ code: cleanCode, name: fallbackName, category: 'Arsip RME' });
+        }
+      });
+    }
+    if (rec.soapA && rec.soapA.trim()) {
+      rec.soapA
+        .split(';')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((seg) => {
+          const match = seg.match(/^([A-Za-z]\d{2}(?:\.\d{1,2})?|DIAG-\d+)\s*[-–:]\s*(.+)$/);
+          if (match) {
+            addItem({ code: match[1].toUpperCase(), name: match[2].trim(), category: 'Arsip RME' });
+          }
+        });
+    }
+  }
+
+  return Array.from(map.values());
+}
 
 export const INITIAL_MEDICINES: Medicine[] = [
   {

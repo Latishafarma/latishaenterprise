@@ -33,6 +33,9 @@ import { useFacilityProfiles } from '../utils/facilityProfileHelper';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 import { buildRmeExaminerOptions } from '../utils/examinerHelper';
+import { mergeIcd10Catalog } from '../data/initialData';
+import { searchICD10InSupabase } from '../utils/supabaseClient';
+import { isDemoMode } from '../utils/demoSandbox';
 
 export interface ManualRmeSubmitResult {
   success: boolean;
@@ -54,6 +57,7 @@ interface ManualRMEModalProps {
   currentBranchId?: string;
   feeConfig?: FeeConfig;
   onToggleStaffFeeEnabled?: (enabled: boolean) => void | Promise<any>;
+  onAddIcd10?: (item: ICD10Item) => void;
   onSubmit: (record: RMERecord, prescription?: EPrescription) => Promise<ManualRmeSubmitResult>;
 }
 
@@ -69,6 +73,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
   currentBranchId = 'BR-01',
   feeConfig,
   onToggleStaffFeeEnabled,
+  onAddIcd10,
   onSubmit
 }) => {
   const { dpjProfile, apjProfile } = useFacilityProfiles();
@@ -150,6 +155,9 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
   const [icdQuery, setIcdQuery] = useState('');
   const deferredIcdQuery = useDeferredValue(icdQuery);
   const [isIcdDropdownOpen, setIsIcdDropdownOpen] = useState(false);
+  const [remoteIcds, setRemoteIcds] = useState<ICD10Item[]>([]);
+  const [isSearchingRemoteIcd, setIsSearchingRemoteIcd] = useState(false);
+  const [forceRemoteIcdQuery, setForceRemoteIcdQuery] = useState('');
   const icdDropdownRef = useRef<HTMLDivElement | null>(null);
 
   // Prescription
@@ -238,24 +246,89 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
     return matches;
   }, [patients, deferredPatientQuery]);
 
-  // Performance: Capped ICD-10 suggestions (max 30 rows)
-  const filteredIcds = useMemo(() => {
+  // Gabungkan katalog ICD-10 bawaan + master lokal/Supabase + diagnosa yang sudah tersimpan di arsip RME
+  const effectiveIcd10Pool = useMemo(
+    () => mergeIcd10Catalog(icd10List, rmeRecords || []),
+    [icd10List, rmeRecords]
+  );
+
+  // Performance: Capped local ICD-10 suggestions (max 35 rows)
+  const localFilteredIcds = useMemo(() => {
     const q = deferredIcdQuery.trim().toLowerCase();
-    if (!q) return icd10List.slice(0, 30);
+    if (!q) return effectiveIcd10Pool.slice(0, 35);
     const matches: ICD10Item[] = [];
-    for (let i = 0; i < icd10List.length; i++) {
-      const item = icd10List[i];
+    for (let i = 0; i < effectiveIcd10Pool.length; i++) {
+      const item = effectiveIcd10Pool[i];
       if (
         item.code.toLowerCase().includes(q) ||
         item.name.toLowerCase().includes(q) ||
         (item.category || '').toLowerCase().includes(q)
       ) {
         matches.push(item);
-        if (matches.length >= 30) break;
+        if (matches.length >= 35) break;
       }
     }
     return matches;
-  }, [icd10List, deferredIcdQuery]);
+  }, [effectiveIcd10Pool, deferredIcdQuery]);
+
+  // Low-egress cloud fallback: hanya query Supabase jika minimal 3 huruf DAN hasil lokal kosong (atau diminta manual)
+  useEffect(() => {
+    if (!isOpen || !isIcdDropdownOpen) return;
+    const term = deferredIcdQuery.trim();
+    const termLower = term.toLowerCase();
+    if (term.length < 3 || isDemoMode()) {
+      setRemoteIcds([]);
+      setIsSearchingRemoteIcd(false);
+      return;
+    }
+    const shouldQueryCloud =
+      localFilteredIcds.length === 0 || forceRemoteIcdQuery === termLower;
+    if (!shouldQueryCloud) {
+      setRemoteIcds([]);
+      setIsSearchingRemoteIcd(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsSearchingRemoteIcd(true);
+    const timer = setTimeout(() => {
+      searchICD10InSupabase(term)
+        .then((results) => {
+          if (!cancelled) {
+            setRemoteIcds(results);
+            setIsSearchingRemoteIcd(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setRemoteIcds([]);
+            setIsSearchingRemoteIcd(false);
+          }
+        });
+    }, 380);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    isOpen,
+    isIcdDropdownOpen,
+    deferredIcdQuery,
+    localFilteredIcds.length,
+    forceRemoteIcdQuery
+  ]);
+
+  const filteredIcds = useMemo(() => {
+    if (remoteIcds.length === 0) return localFilteredIcds;
+    const map = new Map<string, ICD10Item>();
+    localFilteredIcds.forEach((item) => map.set(item.code.toUpperCase(), item));
+    remoteIcds.forEach((item) => {
+      const code = String(item.code || '').trim().toUpperCase();
+      if (code && !map.has(code)) map.set(code, item);
+    });
+    return Array.from(map.values()).slice(0, 35);
+  }, [localFilteredIcds, remoteIcds]);
 
   // Performance: Capped Medicine suggestions (max 40 rows)
   const selectedMedObj = useMemo(
@@ -337,7 +410,9 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
   };
 
   const handleAddIcd = (item: ICD10Item) => {
-    if (!selectedIcds.some((i) => i.code === item.code)) {
+    const cleanCode = String(item.code || '').trim().toUpperCase();
+    if (!cleanCode) return;
+    if (!selectedIcds.some((i) => i.code.toUpperCase() === cleanCode)) {
       const next = [...selectedIcds, item];
       setSelectedIcds(next);
       const formatted = next.map((i) => `${i.code} - ${i.name}`).join('; ');
@@ -348,11 +423,24 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
   };
 
   const handleRemoveIcd = (code: string) => {
-    const next = selectedIcds.filter((i) => i.code !== code);
+    const target = code.toUpperCase();
+    const next = selectedIcds.filter((i) => i.code.toUpperCase() !== target);
     setSelectedIcds(next);
     if (next.length > 0) {
       setSoapA(next.map((i) => `${i.code} - ${i.name}`).join('; '));
     }
+  };
+
+  const handleAddCustomIcdFromSearch = () => {
+    const raw = icdQuery.trim();
+    if (!raw) return;
+    const parts = raw.split(/\s*-\s*/);
+    const customItem: ICD10Item =
+      parts.length >= 2
+        ? { code: parts[0].trim().toUpperCase(), name: parts.slice(1).join(' - ').trim(), category: 'Kustom' }
+        : { code: `DIAG-${selectedIcds.length + 1}`, name: raw, category: 'Kustom' };
+    handleAddIcd(customItem);
+    onAddIcd10?.(customItem);
   };
 
   const handleAddMed = () => {
@@ -1123,7 +1211,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
                 <label className="block text-[10px] font-bold text-emerald-800 uppercase">
                   A - Assessment (Diagnosis ICD-10)
                 </label>
-                {icd10List.length > 0 && (
+                {effectiveIcd10Pool.length > 0 && (
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
@@ -1134,14 +1222,22 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
                         setIcdQuery(e.target.value);
                         setIsIcdDropdownOpen(true);
                       }}
-                      placeholder="Cari kode/nama penyakit ICD-10 (contoh: J00, I10, demam)..."
+                      placeholder="Cari kode/nama penyakit ICD-10 (contoh: J00, I10, kontrasepsi, neuropati)..."
                       className="w-full pl-9 pr-3 py-1.5 border border-emerald-300 rounded-xl bg-white text-slate-800 text-xs font-medium"
                     />
                     {isIcdDropdownOpen && (
-                      <div className="absolute left-0 right-0 mt-1 bg-white border border-emerald-300 rounded-xl shadow-xl z-40 max-h-48 overflow-y-auto divide-y divide-slate-100">
+                      <div className="absolute left-0 right-0 mt-1 bg-white border border-emerald-300 rounded-xl shadow-xl z-40 max-h-56 overflow-y-auto divide-y divide-slate-100">
+                        {isSearchingRemoteIcd && (
+                          <div className="px-3 py-2 bg-emerald-50 text-[11px] font-bold text-emerald-800 flex items-center gap-1.5">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>Mencari diagnosa ICD-10 di Supabase...</span>
+                          </div>
+                        )}
                         {filteredIcds.length === 0 ? (
                           <div className="p-2.5 text-center text-[11px] text-slate-400 italic">
-                            Kode ICD-10 tidak ditemukan — isi diagnosis langsung di kolom teks di bawah.
+                            {isSearchingRemoteIcd
+                              ? 'Memeriksa katalog ICD-10 Supabase...'
+                              : 'Kode ICD-10 tidak ditemukan di katalog.'}
                           </div>
                         ) : (
                           filteredIcds.map((item) => (
@@ -1163,6 +1259,43 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
                               <span className="text-[10px] text-slate-400 shrink-0">{item.category}</span>
                             </button>
                           ))
+                        )}
+                        {icdQuery.trim().length >= 3 &&
+                          !isSearchingRemoteIcd &&
+                          localFilteredIcds.length > 0 &&
+                          forceRemoteIcdQuery !== icdQuery.trim().toLowerCase() &&
+                          !isDemoMode() && (
+                            <button
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setForceRemoteIcdQuery(icdQuery.trim().toLowerCase());
+                              }}
+                              className="w-full px-3 py-1.5 bg-slate-50 hover:bg-sky-50 text-[11px] font-bold text-sky-700 text-left flex items-center justify-between cursor-pointer"
+                            >
+                              <span>Cari kode lain untuk &ldquo;{icdQuery.trim()}&rdquo; di Supabase</span>
+                              <span className="text-[10px] text-sky-600">Hemat Kuota</span>
+                            </button>
+                          )}
+                        {icdQuery.trim() !== '' && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleAddCustomIcdFromSearch();
+                            }}
+                            className="w-full px-3 py-2 bg-emerald-50/80 hover:bg-emerald-100 text-xs font-bold text-emerald-900 flex items-center justify-between cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1.5 truncate">
+                              <Plus className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                              <span className="truncate">
+                                Tambahkan diagnosa manual: &ldquo;{icdQuery.trim()}&rdquo;
+                              </span>
+                            </span>
+                            <span className="text-[10px] bg-emerald-600 text-white px-2 py-0.5 rounded font-extrabold shrink-0">
+                              + Tambah
+                            </span>
+                          </button>
                         )}
                       </div>
                     )}
