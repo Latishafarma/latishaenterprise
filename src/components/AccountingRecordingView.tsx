@@ -23,12 +23,14 @@ import {
   X,
   XCircle,
   AlertCircle,
+  AlertTriangle,
   Info,
   ArrowRight
 } from 'lucide-react';
 import {
   AccountingEntry,
   AccountingEntryType,
+  ProcurementCorrectionData,
   ProcurementRequestStatus,
   ProcurementUrgency,
   StaffFeeLedgerEntry,
@@ -74,6 +76,7 @@ interface AccountingRecordingViewProps {
   onNavigateToLabaRugi?: () => void;
   initialBiayaSubView?: 'catatan' | 'pengajuan';
   initialBiayaSubViewTrigger?: number;
+  initialProcurementFilter?: 'ALL' | ProcurementRequestStatus | 'CORRECTION_PENDING';
 }
 
 const toLocalYMD = (d: Date) => {
@@ -96,7 +99,8 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   canAccessPendapatanNonModal = true,
   onNavigateToLabaRugi,
   initialBiayaSubView,
-  initialBiayaSubViewTrigger
+  initialBiayaSubViewTrigger,
+  initialProcurementFilter
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'biaya-lain' | 'pendapatan-non-modal'>(() =>
     canAccessBiayaLain ? 'biaya-lain' : 'pendapatan-non-modal'
@@ -125,11 +129,11 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
         setActiveSubTab('biaya-lain');
         setBiayaSubView(initialBiayaSubView);
         if (initialBiayaSubView === 'pengajuan') {
-          setProcurementStatusFilter('APPROVED');
+          setProcurementStatusFilter(initialProcurementFilter || 'APPROVED');
         }
       }
     }
-  }, [initialBiayaSubViewTrigger, initialBiayaSubView, canAccessBiayaLain]);
+  }, [initialBiayaSubViewTrigger, initialBiayaSubView, initialProcurementFilter, canAccessBiayaLain]);
 
   // Default range: current month
   const [startDate, setStartDate] = useState<string>(() => {
@@ -158,7 +162,9 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   const [nonModalSearch, setNonModalSearch] = useState('');
   const [nonModalSourceFilter, setNonModalSourceFilter] = useState<'ALL' | 'AUTO' | 'MANUAL'>('ALL');
   const [procurementSearch, setProcurementSearch] = useState('');
-  const [procurementStatusFilter, setProcurementStatusFilter] = useState<'ALL' | ProcurementRequestStatus>('ALL');
+  const [procurementStatusFilter, setProcurementStatusFilter] = useState<
+    'ALL' | ProcurementRequestStatus | 'CORRECTION_PENDING'
+  >('ALL');
 
   // Input / Edit Modal (Khusus Pendapatan Non Modal Manual)
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -212,6 +218,30 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   const [reviewAutoRecordExpense, setReviewAutoRecordExpense] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [isSubmittingReview, setIsSubmittingReview] = useState(false);
+
+  // Petugas Post-Purchase Correction Modal
+  const [correctingProcurement, setCorrectingProcurement] = useState<AccountingEntry | null>(null);
+  const [corrDescription, setCorrDescription] = useState('');
+  const [corrCategory, setCorrCategory] = useState('');
+  const [corrQty, setCorrQty] = useState('1');
+  const [corrUnit, setCorrUnit] = useState('Unit');
+  const [corrUnitPrice, setCorrUnitPrice] = useState('');
+  const [corrAmount, setCorrAmount] = useState('');
+  const [corrPaymentMethod, setCorrPaymentMethod] = useState<string>(ACCOUNTING_PAYMENT_METHODS[0]);
+  const [corrVendor, setCorrVendor] = useState('');
+  const [corrReferenceNo, setCorrReferenceNo] = useState('');
+  const [corrReason, setCorrReason] = useState('');
+  const [corrError, setCorrError] = useState<string | null>(null);
+  const [isSavingCorrection, setIsSavingCorrection] = useState(false);
+
+  // APJ / Owner Correction Validation Modal
+  const [validatingCorrection, setValidatingCorrection] = useState<AccountingEntry | null>(null);
+  const [corrReviewMode, setCorrReviewMode] = useState<'APPROVE' | 'REJECT'>('APPROVE');
+  const [corrReviewFinalAmount, setCorrReviewFinalAmount] = useState('');
+  const [corrReviewNote, setCorrReviewNote] = useState('');
+  const [corrReviewSyncExpense, setCorrReviewSyncExpense] = useState(true);
+  const [corrReviewError, setCorrReviewError] = useState<string | null>(null);
+  const [isSubmittingCorrReview, setIsSubmittingCorrReview] = useState(false);
 
   // Delete confirmation modal
   const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<AccountingEntry | null>(null);
@@ -414,10 +444,20 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     [allProcurementRequests]
   );
 
+  const pendingCorrectionRequests = useMemo(
+    () =>
+      allProcurementRequests.filter(
+        (e) =>
+          e.procurementStatus === 'APPROVED' &&
+          e.procurementCorrectionStatus === 'PENDING_VALIDATION'
+      ),
+    [allProcurementRequests]
+  );
+
   const visibleProcurementRequests = useMemo(() => {
     return allProcurementRequests.filter((e) => {
       const status = e.procurementStatus || 'PENDING';
-      if (status === 'PENDING') return true;
+      if (status === 'PENDING' || e.procurementCorrectionStatus === 'PENDING_VALIDATION') return true;
       return (!startDate || e.date >= startDate) && (!endDate || e.date <= endDate);
     });
   }, [allProcurementRequests, startDate, endDate]);
@@ -427,6 +467,9 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     const approved = visibleProcurementRequests.filter((e) => e.procurementStatus === 'APPROVED');
     const rejected = visibleProcurementRequests.filter((e) => e.procurementStatus === 'REJECTED');
     const realized = approved.filter((e) => Boolean(e.procurementRealizedExpenseId));
+    const pendingCorrection = approved.filter(
+      (e) => e.procurementCorrectionStatus === 'PENDING_VALIDATION'
+    );
     return {
       pendingCount: pending.length,
       pendingTotal: pending.reduce((sum, e) => sum + e.amount, 0),
@@ -440,7 +483,8 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
         (sum, e) => sum + (e.procurementApprovedAmount ?? e.amount),
         0
       ),
-      rejectedCount: rejected.length
+      rejectedCount: rejected.length,
+      pendingCorrectionCount: pendingCorrection.length
     };
   }, [visibleProcurementRequests]);
 
@@ -449,7 +493,13 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     return visibleProcurementRequests
       .filter((e) => {
         const status = e.procurementStatus || 'PENDING';
-        if (procurementStatusFilter !== 'ALL' && status !== procurementStatusFilter) return false;
+        if (procurementStatusFilter === 'CORRECTION_PENDING') {
+          if (status !== 'APPROVED' || e.procurementCorrectionStatus !== 'PENDING_VALIDATION') {
+            return false;
+          }
+        } else if (procurementStatusFilter !== 'ALL' && status !== procurementStatusFilter) {
+          return false;
+        }
         if (!q) return true;
         return (
           e.description.toLowerCase().includes(q) ||
@@ -458,12 +508,24 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
           (e.referenceNo || '').toLowerCase().includes(q) ||
           (e.notes || '').toLowerCase().includes(q) ||
           (e.procurementReviewNote || '').toLowerCase().includes(q) ||
+          (e.procurementCorrectionData?.description || '').toLowerCase().includes(q) ||
+          (e.procurementCorrectionData?.vendor || '').toLowerCase().includes(q) ||
+          (e.procurementCorrectionData?.reason || '').toLowerCase().includes(q) ||
+          (e.procurementCorrectionData?.requestedBy || '').toLowerCase().includes(q) ||
+          (e.procurementCorrectionData?.referenceNo || '').toLowerCase().includes(q) ||
+          (e.procurementCorrectionReviewNote || '').toLowerCase().includes(q) ||
           e.petugas.toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
-        const rank = (s?: ProcurementRequestStatus) => (s === 'PENDING' || !s ? 0 : s === 'APPROVED' ? 1 : 2);
-        const rDiff = rank(a.procurementStatus) - rank(b.procurementStatus);
+        const rank = (e: AccountingEntry) => {
+          const s = e.procurementStatus || 'PENDING';
+          if (s === 'PENDING') return 0;
+          if (s === 'APPROVED' && e.procurementCorrectionStatus === 'PENDING_VALIDATION') return 1;
+          if (s === 'APPROVED') return 2;
+          return 3;
+        };
+        const rDiff = rank(a) - rank(b);
         if (rDiff !== 0) return rDiff;
         return b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt);
       });
@@ -785,13 +847,24 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     // Otomatis ubah nama kategori pada seluruh data Biaya Lain-Lain & Pengajuan Pengadaan sebelumnya
     const changedEntries: AccountingEntry[] = [];
     const nextEntries = entries.map((entry) => {
-      if (
+      const matchMain =
         (entry.entryType === 'BIAYA_LAIN' || entry.entryType === 'PENGAJUAN_PENGADAAN') &&
-        entry.category.trim().toLowerCase() === oldLow
-      ) {
+        entry.category.trim().toLowerCase() === oldLow;
+      const matchCorr =
+        entry.entryType === 'PENGAJUAN_PENGADAAN' &&
+        (entry.procurementCorrectionData?.category || '').trim().toLowerCase() === oldLow;
+      if (matchMain || matchCorr) {
         const updatedEntry: AccountingEntry = {
           ...entry,
-          category: newName,
+          category: matchMain ? newName : entry.category,
+          ...(matchCorr && entry.procurementCorrectionData
+            ? {
+                procurementCorrectionData: {
+                  ...entry.procurementCorrectionData,
+                  category: newName
+                }
+              }
+            : {}),
           updatedAt: nowIso
         };
         changedEntries.push(updatedEntry);
@@ -978,10 +1051,22 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     // Perbarui otomatis data pencatatan sebelumnya yang memakai metode pembayaran lama
     const changedEntries: AccountingEntry[] = [];
     const nextEntries = entries.map((entry) => {
-      if ((entry.paymentMethod || '').trim().toLowerCase() === oldLow) {
+      const matchMain = (entry.paymentMethod || '').trim().toLowerCase() === oldLow;
+      const matchCorr =
+        entry.entryType === 'PENGAJUAN_PENGADAAN' &&
+        (entry.procurementCorrectionData?.paymentMethod || '').trim().toLowerCase() === oldLow;
+      if (matchMain || matchCorr) {
         const updatedEntry: AccountingEntry = {
           ...entry,
-          paymentMethod: newName,
+          paymentMethod: matchMain ? newName : entry.paymentMethod,
+          ...(matchCorr && entry.procurementCorrectionData
+            ? {
+                procurementCorrectionData: {
+                  ...entry.procurementCorrectionData,
+                  paymentMethod: newName
+                }
+              }
+            : {}),
           updatedAt: nowIso
         };
         changedEntries.push(updatedEntry);
@@ -1495,6 +1580,380 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     );
   };
 
+  // =========================================================================
+  // FITUR KOREKSI PASCA-PEMBELIAN (PETUGAS) & VALIDASI KOREKSI (APJ / OWNER)
+  // =========================================================================
+  const openCorrectionModal = (req: AccountingEntry) => {
+    if (req.procurementStatus !== 'APPROVED') return;
+    setCorrError(null);
+    const pendingDraft =
+      req.procurementCorrectionStatus === 'PENDING_VALIDATION' ? req.procurementCorrectionData : undefined;
+    const baseCategory = pendingDraft?.category || req.category || expenseCategoryOptions[0];
+    const matchedCat = expenseCategoryOptions.find(
+      (c) => c.toLowerCase() === String(baseCategory).trim().toLowerCase()
+    );
+    const basePay =
+      pendingDraft?.paymentMethod || req.paymentMethod || paymentMethodOptions[0] || ACCOUNTING_PAYMENT_METHODS[0];
+    const matchedPay = paymentMethodOptions.find(
+      (m) => m.toLowerCase() === String(basePay).trim().toLowerCase()
+    );
+    const baseQty = Math.max(1, Number(pendingDraft?.qty ?? req.procurementQty) || 1);
+    const baseAmt = Math.max(
+      0,
+      Math.round(Number(pendingDraft?.amount ?? req.procurementApprovedAmount ?? req.amount) || 0)
+    );
+    const baseUnitPrice = Math.max(
+      0,
+      Math.round(
+        Number(pendingDraft?.unitPrice ?? req.procurementUnitPrice) ||
+          (baseQty > 0 ? baseAmt / baseQty : baseAmt)
+      )
+    );
+
+    setCorrectingProcurement(req);
+    setCorrDescription(pendingDraft?.description || req.description || '');
+    setCorrCategory(matchedCat || baseCategory);
+    setCorrQty(String(baseQty));
+    setCorrUnit(pendingDraft?.unit || req.procurementUnit || 'Unit');
+    setCorrUnitPrice(baseUnitPrice > 0 ? String(baseUnitPrice) : '');
+    setCorrAmount(baseAmt > 0 ? String(baseAmt) : '');
+    setCorrPaymentMethod(matchedPay || basePay);
+    setCorrVendor(pendingDraft?.vendor ?? req.procurementVendor ?? '');
+    setCorrReferenceNo(pendingDraft?.referenceNo ?? req.referenceNo ?? '');
+    setCorrReason(pendingDraft?.reason || '');
+  };
+
+  const handleCorrQtyOrPriceChange = (nextQtyStr: string, nextUnitPriceStr: string) => {
+    setCorrQty(nextQtyStr);
+    setCorrUnitPrice(nextUnitPriceStr);
+    const q = Math.max(0, Number(nextQtyStr) || 0);
+    const up = Math.max(
+      0,
+      Math.round(Number(String(nextUnitPriceStr).replace(/[^0-9.-]/g, '')) || 0)
+    );
+    if (q > 0 && up > 0) {
+      setCorrAmount(String(Math.round(q * up)));
+    }
+  };
+
+  const handleSaveProcurementCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correctingProcurement || isSavingCorrection) return;
+    setCorrError(null);
+
+    const parsedQty = Math.max(1, Math.round(Number(corrQty) || 1));
+    const parsedUnitPrice = Math.max(
+      0,
+      Math.round(Number(String(corrUnitPrice).replace(/[^0-9.-]/g, '')) || 0)
+    );
+    const parsedAmount = Math.max(
+      0,
+      Math.round(Number(String(corrAmount).replace(/[^0-9.-]/g, '')) || 0) ||
+        parsedQty * parsedUnitPrice
+    );
+
+    if (!corrDescription.trim()) {
+      setCorrError('Nama barang / kebutuhan aktual wajib diisi.');
+      return;
+    }
+    if (parsedAmount <= 0) {
+      setCorrError('Total nominal aktual pembelian harus lebih dari Rp 0.');
+      return;
+    }
+    if (!corrReason.trim()) {
+      setCorrError('Alasan / keterangan penyesuaian koreksi wajib diisi agar APJ dapat memvalidasi.');
+      return;
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const requestedAtLabel = `${toLocalYMD(now)} ${now.toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit'
+    })} WIB`;
+
+    const correctionData: ProcurementCorrectionData = {
+      description: corrDescription.trim(),
+      category: corrCategory || correctingProcurement.category,
+      qty: parsedQty,
+      unit: corrUnit.trim() || 'Unit',
+      unitPrice: parsedUnitPrice > 0 ? parsedUnitPrice : Math.round(parsedAmount / parsedQty),
+      amount: parsedAmount,
+      paymentMethod:
+        corrPaymentMethod || correctingProcurement.paymentMethod || ACCOUNTING_PAYMENT_METHODS[0],
+      ...(corrVendor.trim() ? { vendor: corrVendor.trim() } : {}),
+      ...(corrReferenceNo.trim() ? { referenceNo: corrReferenceNo.trim() } : {}),
+      reason: corrReason.trim(),
+      requestedBy: activeStaffName || 'Petugas',
+      requestedAt: requestedAtLabel
+    };
+
+    const updatedReq: AccountingEntry = {
+      ...correctingProcurement,
+      updatedAt: nowIso,
+      procurementCorrectionStatus: 'PENDING_VALIDATION',
+      procurementCorrectionData: correctionData,
+      procurementCorrectionReviewedBy: undefined,
+      procurementCorrectionReviewedAt: undefined,
+      procurementCorrectionReviewNote: undefined
+    };
+
+    setIsSavingCorrection(true);
+    try {
+      const nextEntries = entries.map((x) => (x.id === updatedReq.id ? updatedReq : x));
+      markIdsPendingSync('accounting_entries', [updatedReq.id]);
+      setEntries(nextEntries);
+      saveLocalAccountingEntries(nextEntries);
+      setCorrectingProcurement(null);
+
+      onAddAuditLog?.(
+        'Koreksi Pengajuan Pengadaan (Pasca-Pembelian)',
+        `${activeStaffName || 'Petugas'} mengajukan koreksi untuk "${updatedReq.description}" menjadi ${parsedQty} ${correctionData.unit} · ${formatRp(parsedAmount)} (Alasan: ${correctionData.reason}) — menunggu validasi APJ/Owner.`
+      );
+
+      upsertAccountingEntryToSupabase(updatedReq)
+        .then((res) => {
+          if (res.needsTableSetup) setNeedsTableSetup(true);
+        })
+        .catch(() => {});
+
+      showBanner(
+        'success',
+        `Koreksi pasca-pembelian "${updatedReq.description}" (${formatRp(parsedAmount)}) dikirim ke antrean validasi APJ / Owner.`
+      );
+    } finally {
+      setIsSavingCorrection(false);
+    }
+  };
+
+  const openCorrectionValidationModal = (req: AccountingEntry, mode: 'APPROVE' | 'REJECT') => {
+    if (!isOwnerAdmin || !req.procurementCorrectionData) return;
+    setValidatingCorrection(req);
+    setCorrReviewMode(mode);
+    setCorrReviewFinalAmount(String(req.procurementCorrectionData.amount));
+    setCorrReviewNote('');
+    setCorrReviewSyncExpense(true);
+    setCorrReviewError(null);
+  };
+
+  const handleSubmitCorrectionValidation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !isOwnerAdmin ||
+      !validatingCorrection ||
+      !validatingCorrection.procurementCorrectionData ||
+      isSubmittingCorrReview
+    ) {
+      return;
+    }
+    setCorrReviewError(null);
+
+    const corr = validatingCorrection.procurementCorrectionData;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const reviewedAtLabel = `${toLocalYMD(now)} ${now.toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit'
+    })} WIB`;
+    const reviewerName = activeStaffName || 'APJ / Owner';
+
+    if (corrReviewMode === 'REJECT') {
+      if (!corrReviewNote.trim()) {
+        setCorrReviewError(
+          'Harap isi alasan penolakan koreksi agar petugas pengaju mengetahui pertimbangannya.'
+        );
+        return;
+      }
+      setIsSubmittingCorrReview(true);
+      try {
+        const updatedReq: AccountingEntry = {
+          ...validatingCorrection,
+          updatedAt: nowIso,
+          procurementCorrectionStatus: 'REJECTED',
+          procurementCorrectionReviewedBy: reviewerName,
+          procurementCorrectionReviewedAt: reviewedAtLabel,
+          procurementCorrectionReviewNote: corrReviewNote.trim()
+        };
+        const nextEntries = entries.map((x) => (x.id === updatedReq.id ? updatedReq : x));
+        markIdsPendingSync('accounting_entries', [updatedReq.id]);
+        setEntries(nextEntries);
+        saveLocalAccountingEntries(nextEntries);
+        setValidatingCorrection(null);
+
+        onAddAuditLog?.(
+          'Validasi Koreksi Pengadaan (Ditolak)',
+          `APJ/Owner (${reviewerName}) MENOLAK koreksi pengadaan "${validatingCorrection.description}" (${formatRp(corr.amount)}). Alasan: ${corrReviewNote.trim()}`
+        );
+
+        upsertAccountingEntryToSupabase(updatedReq).catch(() => {});
+        showBanner(
+          'warning',
+          `Usulan koreksi untuk "${validatingCorrection.description}" ditolak. Nilai awal tetap dipertahankan.`
+        );
+      } finally {
+        setIsSubmittingCorrReview(false);
+      }
+      return;
+    }
+
+    // APPROVE correction validation
+    const finalAmount = Math.round(
+      Number(String(corrReviewFinalAmount).replace(/[^0-9.-]/g, '')) || 0
+    );
+    if (finalAmount <= 0) {
+      setCorrReviewError('Nominal final hasil validasi harus lebih dari Rp 0.');
+      return;
+    }
+
+    setIsSubmittingCorrReview(true);
+    try {
+      const finalDescription = (corr.description || validatingCorrection.description).trim();
+      const finalCategory = (corr.category || validatingCorrection.category).trim();
+      const finalQty = Math.max(1, Number(corr.qty) || 1);
+      const finalUnit = corr.unit || validatingCorrection.procurementUnit || 'Unit';
+      const finalUnitPrice =
+        finalAmount === corr.amount && corr.unitPrice > 0
+          ? corr.unitPrice
+          : Math.round(finalAmount / finalQty);
+      const finalVendor = corr.vendor !== undefined ? corr.vendor : validatingCorrection.procurementVendor;
+      const finalPaymentMethod =
+        corr.paymentMethod || validatingCorrection.paymentMethod || ACCOUNTING_PAYMENT_METHODS[0];
+      const finalReferenceNo = corr.referenceNo || validatingCorrection.referenceNo;
+
+      const existingLinkedExpense = validatingCorrection.procurementRealizedExpenseId
+        ? entries.find(
+            (x) =>
+              x.id === validatingCorrection.procurementRealizedExpenseId &&
+              x.entryType === 'BIAYA_LAIN'
+          )
+        : undefined;
+
+      let syncedExpenseRecord: AccountingEntry | null = null;
+      let nextRealizedId = validatingCorrection.procurementRealizedExpenseId;
+
+      if (corrReviewSyncExpense) {
+        const qtyLabel = finalQty > 1 ? ` (${finalQty} ${finalUnit})` : '';
+        const noteParts = [
+          finalVendor ? `Vendor: ${finalVendor}` : '',
+          validatingCorrection.procurementReviewedBy
+            ? `Disetujui APJ/Owner: ${validatingCorrection.procurementReviewedBy}`
+            : '',
+          `Koreksi divalidasi APJ: ${reviewerName} (${corr.reason})`,
+          corrReviewNote.trim() ? `Catatan Validasi: ${corrReviewNote.trim()}` : '',
+          validatingCorrection.notes || ''
+        ].filter(Boolean);
+
+        if (existingLinkedExpense) {
+          syncedExpenseRecord = {
+            ...existingLinkedExpense,
+            category: finalCategory,
+            description: `[Pengadaan] ${finalDescription}${qtyLabel}`,
+            amount: finalAmount,
+            paymentMethod: finalPaymentMethod,
+            referenceNo: finalReferenceNo || existingLinkedExpense.referenceNo || validatingCorrection.id,
+            procurementRequestDate:
+              existingLinkedExpense.procurementRequestDate || validatingCorrection.date,
+            notes: noteParts.join(' · ') || undefined,
+            updatedAt: nowIso
+          };
+          nextRealizedId = existingLinkedExpense.id;
+        } else {
+          syncedExpenseRecord = {
+            id: `BYL-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+            entryType: 'BIAYA_LAIN',
+            date: toLocalYMD(now),
+            procurementRequestDate: validatingCorrection.date,
+            category: finalCategory,
+            description: `[Pengadaan] ${finalDescription}${qtyLabel}`,
+            amount: finalAmount,
+            paymentMethod: finalPaymentMethod,
+            referenceNo: finalReferenceNo || validatingCorrection.id,
+            notes: noteParts.join(' · ') || undefined,
+            petugas: validatingCorrection.petugas || activeStaffName || 'Apoteker',
+            branchId: validatingCorrection.branchId || branchId || 'BR-01',
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          nextRealizedId = syncedExpenseRecord.id;
+        }
+      }
+
+      const validatedCorrectionData: ProcurementCorrectionData = {
+        ...corr,
+        description: finalDescription,
+        category: finalCategory,
+        qty: finalQty,
+        unit: finalUnit,
+        unitPrice: finalUnitPrice,
+        amount: finalAmount,
+        paymentMethod: finalPaymentMethod,
+        ...(finalVendor ? { vendor: finalVendor } : {}),
+        ...(finalReferenceNo ? { referenceNo: finalReferenceNo } : {})
+      };
+
+      const updatedReq: AccountingEntry = {
+        ...validatingCorrection,
+        updatedAt: nowIso,
+        category: finalCategory,
+        description: finalDescription,
+        paymentMethod: finalPaymentMethod,
+        ...(finalReferenceNo ? { referenceNo: finalReferenceNo } : {}),
+        procurementQty: finalQty,
+        procurementUnit: finalUnit,
+        procurementUnitPrice: finalUnitPrice,
+        procurementVendor: finalVendor || undefined,
+        procurementApprovedAmount: finalAmount,
+        procurementRealizedExpenseId: nextRealizedId,
+        procurementCorrectionStatus: 'APPROVED',
+        procurementCorrectionData: validatedCorrectionData,
+        procurementCorrectionReviewedBy: reviewerName,
+        procurementCorrectionReviewedAt: reviewedAtLabel,
+        procurementCorrectionReviewNote: corrReviewNote.trim() || undefined
+      };
+
+      const mappedEntries = entries.map((x) => {
+        if (x.id === updatedReq.id) return updatedReq;
+        if (existingLinkedExpense && syncedExpenseRecord && x.id === existingLinkedExpense.id) {
+          return syncedExpenseRecord;
+        }
+        return x;
+      });
+      const nextEntries =
+        syncedExpenseRecord && !existingLinkedExpense
+          ? [syncedExpenseRecord, ...mappedEntries]
+          : mappedEntries;
+
+      markIdsPendingSync(
+        'accounting_entries',
+        syncedExpenseRecord ? [updatedReq.id, syncedExpenseRecord.id] : [updatedReq.id]
+      );
+      setEntries(nextEntries);
+      saveLocalAccountingEntries(nextEntries);
+      setValidatingCorrection(null);
+
+      onAddAuditLog?.(
+        'Validasi Koreksi Pengadaan (Disetujui)',
+        `APJ/Owner (${reviewerName}) MEMVALIDASI koreksi pengadaan "${finalDescription}" menjadi ${finalQty} ${finalUnit} · ${formatRp(finalAmount)} (Alasan: ${corr.reason})${
+          syncedExpenseRecord ? ' & memperbarui catatan Biaya Lain-Lain.' : '.'
+        }`
+      );
+
+      upsertAccountingEntryToSupabase(updatedReq).catch(() => {});
+      if (syncedExpenseRecord) {
+        upsertAccountingEntryToSupabase(syncedExpenseRecord).catch(() => {});
+      }
+
+      showBanner(
+        'success',
+        syncedExpenseRecord
+          ? `Koreksi "${finalDescription}" (${formatRp(finalAmount)}) divalidasi APJ & Biaya Lain-Lain ikut diperbarui.`
+          : `Koreksi "${finalDescription}" (${formatRp(finalAmount)}) berhasil divalidasi APJ / Owner.`
+      );
+    } finally {
+      setIsSubmittingCorrReview(false);
+    }
+  };
+
   // Simpan entri manual HANYA untuk Pendapatan Non Modal
   const handleSaveEntry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1674,12 +2133,16 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                 >
                   {periodExpenses.length}
                 </span>
-                {pendingProcurementRequests.length > 0 && (
+                {(pendingProcurementRequests.length > 0 || pendingCorrectionRequests.length > 0) && (
                   <span
                     className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black bg-amber-400 text-slate-950"
-                    title="Pengajuan pengadaan/pembelian menunggu persetujuan APJ/Owner"
+                    title="Pengajuan & koreksi pengadaan menunggu persetujuan/validasi APJ/Owner"
                   >
-                    {pendingProcurementRequests.length} Ajuan
+                    {pendingProcurementRequests.length > 0 && pendingCorrectionRequests.length > 0
+                      ? `${pendingProcurementRequests.length} Ajuan · ${pendingCorrectionRequests.length} Koreksi`
+                      : pendingProcurementRequests.length > 0
+                      ? `${pendingProcurementRequests.length} Ajuan`
+                      : `${pendingCorrectionRequests.length} Koreksi`}
                   </span>
                 )}
               </button>
@@ -1832,13 +2295,17 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                   className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black ${
                     biayaSubView === 'pengajuan'
                       ? 'bg-amber-800 text-amber-100'
-                      : pendingProcurementRequests.length > 0
+                      : pendingProcurementRequests.length > 0 || pendingCorrectionRequests.length > 0
                       ? 'bg-amber-500 text-white'
                       : 'bg-white text-slate-600'
                   }`}
                 >
-                  {pendingProcurementRequests.length > 0
+                  {pendingProcurementRequests.length > 0 && pendingCorrectionRequests.length > 0
+                    ? `${pendingProcurementRequests.length} Ajuan · ${pendingCorrectionRequests.length} Koreksi`
+                    : pendingProcurementRequests.length > 0
                     ? `${pendingProcurementRequests.length} Menunggu`
+                    : pendingCorrectionRequests.length > 0
+                    ? `${pendingCorrectionRequests.length} Koreksi`
                     : visibleProcurementRequests.length}
                 </span>
               </button>
@@ -1966,6 +2433,38 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                 className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
               >
                 <span>{isOwnerAdmin ? 'Tinjau & Setujui' : 'Lihat Pengajuan'}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Pending Correction Validation Banner when viewing Catatan Biaya Lain-Lain */}
+          {biayaSubView === 'catatan' && pendingCorrectionRequests.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-violet-50 via-fuchsia-50 to-violet-50 border border-violet-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-violet-600 text-white shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-black text-violet-950">
+                    {isOwnerAdmin
+                      ? `Ada ${pendingCorrectionRequests.length} Koreksi Pasca-Pembelian Menunggu Validasi Anda`
+                      : `Ada ${pendingCorrectionRequests.length} Koreksi Pasca-Pembelian Menunggu Validasi APJ / Owner`}
+                  </p>
+                  <p className="text-[11px] text-violet-800">
+                    Petugas telah melakukan penyesuaian harga/jumlah aktual setelah pembelian barang dan menunggu validasi APJ / Owner agar catatan Biaya Lain-Lain diperbarui.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBiayaSubView('pengajuan');
+                  setProcurementStatusFilter('CORRECTION_PENDING');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+              >
+                <span>{isOwnerAdmin ? 'Validasi Koreksi' : 'Lihat Koreksi'}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -2213,13 +2712,44 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                 <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   <p className="font-bold text-slate-900">
-                    Alur Pengajuan Pengadaan / Pembelian Operasional (Persetujuan APJ / Owner)
+                    Alur Pengajuan Pengadaan / Pembelian Operasional (Persetujuan &amp; Validasi Koreksi APJ / Owner)
                   </p>
                   <p className="text-[11px] text-slate-600">
-                    Petugas dapat mengajukan kebutuhan pembelian/pengadaan operasional (ATK, perlengkapan, servis, aset, dll.). Persetujuan atau penolakan hanya dapat dilakukan oleh akun <strong>APJ / Owner</strong>. Setelah disetujui, pengadaan dapat langsung dicatat ke <strong>Biaya Lain-Lain</strong> agar masuk Laporan Laba Rugi tanpa input ulang.
+                    Petugas dapat mengajukan kebutuhan pembelian operasional sebelum transaksi, lalu menggunakan tombol <strong>Koreksi</strong> apabila harga, jumlah, atau toko/nota aktual berubah setelah pembelian. Setiap koreksi wajib <strong>divalidasi oleh APJ / Owner</strong> dan otomatis menyelaraskan catatan di <strong>Biaya Lain-Lain</strong> &amp; <strong>Laporan Laba Rugi</strong>.
                   </p>
                 </div>
               </div>
+
+              {/* Pending Correction Validation Alert inside Pengajuan View */}
+              {pendingCorrectionRequests.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-gradient-to-r from-violet-50 via-fuchsia-50 to-violet-50 border border-violet-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start sm:items-center gap-2.5">
+                    <div className="p-2 rounded-xl bg-violet-600 text-white shrink-0">
+                      <AlertTriangle className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-black text-violet-950">
+                        {isOwnerAdmin
+                          ? `${pendingCorrectionRequests.length} Koreksi Pasca-Pembelian Menunggu Validasi Anda`
+                          : `${pendingCorrectionRequests.length} Koreksi Pasca-Pembelian Menunggu Validasi APJ / Owner`}
+                      </p>
+                      <p className="text-[11px] text-violet-800">
+                        Klik tombol di sebelah kanan atau tombol <strong>Validasi Koreksi</strong> pada baris tabel untuk meninjau selisih sebelum dan sesudah pembelian.
+                      </p>
+                    </div>
+                  </div>
+                  {procurementStatusFilter !== 'CORRECTION_PENDING' && (
+                    <button
+                      type="button"
+                      onClick={() => setProcurementStatusFilter('CORRECTION_PENDING')}
+                      className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+                    >
+                      <span>Lihat Koreksi Menunggu ({pendingCorrectionRequests.length})</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Filter & Table Pengajuan */}
               <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
@@ -2231,7 +2761,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                         type="text"
                         value={procurementSearch}
                         onChange={(e) => setProcurementSearch(e.target.value)}
-                        placeholder="Cari kebutuhan, vendor, pengaju..."
+                        placeholder="Cari kebutuhan, vendor, koreksi, pengaju..."
                         className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-xs font-medium bg-slate-50 focus:bg-white focus:ring-2 focus:ring-amber-500 outline-none"
                       />
                     </div>
@@ -2239,6 +2769,10 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                       {([
                         { id: 'ALL', label: `Semua (${visibleProcurementRequests.length})` },
                         { id: 'PENDING', label: `Menunggu (${procurementStats.pendingCount})` },
+                        {
+                          id: 'CORRECTION_PENDING',
+                          label: `Validasi Koreksi (${procurementStats.pendingCorrectionCount})`
+                        },
                         { id: 'APPROVED', label: `Disetujui (${procurementStats.approvedCount})` },
                         { id: 'REJECTED', label: `Ditolak (${procurementStats.rejectedCount})` }
                       ] as const).map((opt) => (
@@ -2248,8 +2782,13 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                           onClick={() => setProcurementStatusFilter(opt.id)}
                           className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
                             procurementStatusFilter === opt.id
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
+                              ? opt.id === 'CORRECTION_PENDING'
+                                ? 'bg-violet-600 text-white shadow-xs'
+                                : 'bg-white text-slate-900 shadow-xs'
+                              : opt.id === 'CORRECTION_PENDING' &&
+                                  procurementStats.pendingCorrectionCount > 0
+                                ? 'text-violet-700 hover:text-violet-900'
+                                : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
                           {opt.label}
@@ -2277,7 +2816,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                         <th className="px-4 py-3">Pengaju &amp; Rencana Bayar</th>
                         <th className="px-4 py-3 text-right">Estimasi / Disetujui</th>
                         <th className="px-4 py-3">Status Persetujuan APJ/Owner</th>
-                        <th className="px-4 py-3 text-center w-48">Aksi</th>
+                        <th className="px-4 py-3 text-center w-52">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2296,13 +2835,21 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                           const canEditPending =
                             status === 'PENDING' &&
                             (isOwnerAdmin ||
-                              req.petugas.toLowerCase() === (activeStaffName || '').toLowerCase());
+                              doesProcurementRequesterMatch(req.petugas, activeStaffName || ''));
+                          const corrStatus = req.procurementCorrectionStatus;
+                          const corrData = req.procurementCorrectionData;
+                          const isPendingCorr =
+                            status === 'APPROVED' && corrStatus === 'PENDING_VALIDATION' && Boolean(corrData);
+                          const baselineApprovedAmt = req.procurementApprovedAmount ?? req.amount;
+                          const corrDiff = corrData ? corrData.amount - baselineApprovedAmt : 0;
 
                           return (
                             <tr
                               key={req.id}
                               className={
-                                status === 'PENDING'
+                                isPendingCorr
+                                  ? 'bg-violet-50/40 hover:bg-violet-50/70'
+                                  : status === 'PENDING'
                                   ? 'bg-amber-50/25 hover:bg-amber-50/50'
                                   : 'hover:bg-slate-50/70'
                               }
@@ -2354,6 +2901,83 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                                     Keterangan: {req.notes}
                                   </div>
                                 )}
+
+                                {/* Post-Purchase Correction Details Card */}
+                                {status === 'APPROVED' && corrData && corrStatus === 'PENDING_VALIDATION' && (
+                                  <div className="mt-2 p-2.5 rounded-xl bg-violet-50 border border-violet-300 space-y-1">
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                      <span className="text-[10px] font-black uppercase text-violet-900 flex items-center gap-1">
+                                        <AlertTriangle className="w-3 h-3 text-violet-700" />
+                                        Usulan Koreksi Pasca-Pembelian
+                                      </span>
+                                      <span className="text-[10px] text-violet-700 font-mono">
+                                        {corrData.requestedBy} · {corrData.requestedAt}
+                                      </span>
+                                    </div>
+                                    {corrData.description &&
+                                      corrData.description.toLowerCase() !==
+                                        req.description.toLowerCase() && (
+                                        <div className="text-[11px] font-bold text-violet-950">
+                                          Barang Aktual: {corrData.description}
+                                        </div>
+                                      )}
+                                    <div className="text-[11px] text-violet-900 font-mono">
+                                      Aktual: <strong>{corrData.qty} {corrData.unit}</strong> ×{' '}
+                                      {formatRp(corrData.unitPrice)} ={' '}
+                                      <strong className="text-violet-950">
+                                        {formatRp(corrData.amount)}
+                                      </strong>
+                                      {corrDiff !== 0 && (
+                                        <span
+                                          className={`ml-1.5 font-extrabold ${
+                                            corrDiff > 0 ? 'text-rose-700' : 'text-emerald-700'
+                                          }`}
+                                        >
+                                          ({corrDiff > 0 ? '+' : ''}
+                                          {formatRp(corrDiff)})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-violet-800 flex flex-wrap gap-x-3 gap-y-0.5">
+                                      {corrData.vendor && <span>Vendor: {corrData.vendor}</span>}
+                                      <span>Bayar: {corrData.paymentMethod}</span>
+                                      {corrData.referenceNo && <span>Bukti: {corrData.referenceNo}</span>}
+                                    </div>
+                                    <div className="text-[11px] text-violet-950 bg-white/80 px-2 py-1 rounded-lg border border-violet-200">
+                                      Alasan: {corrData.reason}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {status === 'APPROVED' && corrData && corrStatus === 'APPROVED' && (
+                                  <div className="mt-2 p-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[10px] text-emerald-900 space-y-0.5">
+                                    <div className="font-bold">
+                                      Koreksi terakhir oleh {corrData.requestedBy} ({corrData.requestedAt}) — Alasan: {corrData.reason}
+                                    </div>
+                                    {req.procurementCorrectionReviewedBy && (
+                                      <div className="text-emerald-700">
+                                        Divalidasi APJ: <strong>{req.procurementCorrectionReviewedBy}</strong>
+                                        {req.procurementCorrectionReviewedAt
+                                          ? ` · ${req.procurementCorrectionReviewedAt}`
+                                          : ''}
+                                        {req.procurementCorrectionReviewNote
+                                          ? ` ("${req.procurementCorrectionReviewNote}")`
+                                          : ''}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {status === 'APPROVED' && corrData && corrStatus === 'REJECTED' && (
+                                  <div className="mt-2 p-2 rounded-xl bg-rose-50/80 border border-rose-200 text-[10px] text-rose-900 space-y-0.5">
+                                    <div className="font-bold">
+                                      Usulan koreksi ({corrData.qty} {corrData.unit} · {formatRp(corrData.amount)}) ditolak APJ ({req.procurementCorrectionReviewedBy || 'APJ/Owner'})
+                                    </div>
+                                    {req.procurementCorrectionReviewNote && (
+                                      <div>Alasan APJ: {req.procurementCorrectionReviewNote}</div>
+                                    )}
+                                  </div>
+                                )}
                               </td>
 
                               <td className="px-4 py-3 align-top text-slate-700">
@@ -2373,6 +2997,23 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                                       Disetujui: {formatRp(req.procurementApprovedAmount)}
                                     </div>
                                   )}
+                                {isPendingCorr && corrData && (
+                                  <div className="mt-1 pt-1 border-t border-violet-200">
+                                    <div className="text-[11px] font-mono font-black text-violet-800">
+                                      Koreksi: {formatRp(corrData.amount)}
+                                    </div>
+                                    {corrDiff !== 0 && (
+                                      <div
+                                        className={`text-[10px] font-mono font-bold ${
+                                          corrDiff > 0 ? 'text-rose-600' : 'text-emerald-600'
+                                        }`}
+                                      >
+                                        Selisih {corrDiff > 0 ? '+' : ''}
+                                        {formatRp(corrDiff)}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
                               </td>
 
                               <td className="px-4 py-3 align-top">
@@ -2391,6 +3032,24 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                                       {isRealized && (
                                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-extrabold">
                                           Tercatat di Biaya Lain
+                                        </span>
+                                      )}
+                                      {corrStatus === 'PENDING_VALIDATION' && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-violet-100 text-violet-900 border border-violet-300 text-[10px] font-extrabold uppercase">
+                                          <Clock className="w-3 h-3" />
+                                          Menunggu Validasi Koreksi
+                                        </span>
+                                      )}
+                                      {corrStatus === 'APPROVED' && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-100 text-teal-800 border border-teal-300 text-[10px] font-extrabold uppercase">
+                                          <CheckCircle2 className="w-3 h-3" />
+                                          Koreksi Divalidasi
+                                        </span>
+                                      )}
+                                      {corrStatus === 'REJECTED' && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-extrabold uppercase">
+                                          <XCircle className="w-3 h-3" />
+                                          Koreksi Ditolak
                                         </span>
                                       )}
                                     </div>
@@ -2450,6 +3109,45 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                                         <span>Tolak</span>
                                       </button>
                                     </>
+                                  )}
+
+                                  {isPendingCorr && isOwnerAdmin && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openCorrectionValidationModal(req, 'APPROVE')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition"
+                                        title="Tinjau & validasi koreksi pasca-pembelian ini"
+                                      >
+                                        <ShieldCheck className="w-3.5 h-3.5" />
+                                        <span>Validasi Koreksi</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openCorrectionValidationModal(req, 'REJECT')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition"
+                                        title="Tolak usulan koreksi ini"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                        <span>Tolak Koreksi</span>
+                                      </button>
+                                    </>
+                                  )}
+
+                                  {status === 'APPROVED' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openCorrectionModal(req)}
+                                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition border ${
+                                        isPendingCorr
+                                          ? 'bg-violet-50 hover:bg-violet-100 text-violet-800 border-violet-300'
+                                          : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                                      }`}
+                                      title="Ajukan penyesuaian harga, jumlah, atau toko/nota setelah pembelian barang (perlu validasi APJ)"
+                                    >
+                                      <Edit2 className="w-3.5 h-3.5" />
+                                      <span>{isPendingCorr ? 'Edit Koreksi' : 'Koreksi'}</span>
+                                    </button>
                                   )}
 
                                   {status === 'APPROVED' && !isRealized && isOwnerAdmin && (
@@ -3810,6 +4508,473 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                     : reviewActionMode === 'APPROVE'
                     ? 'Konfirmasi Setujui'
                     : 'Konfirmasi Tolak'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL KOREKSI PASCA-PEMBELIAN (PETUGAS)                               */}
+      {/* ===================================================================== */}
+      {correctingProcurement && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden my-auto">
+            <div className="px-5 py-4 bg-violet-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Edit2 className="w-4 h-4 text-violet-300" />
+                <h4 className="font-black text-sm">
+                  Koreksi Pasca-Pembelian Pengadaan Operasional
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCorrectingProcurement(null)}
+                className="p-1.5 rounded-lg text-violet-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProcurementCorrection} className="p-5 space-y-3.5 text-xs">
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold text-slate-500 uppercase">
+                  <span>Data Disetujui Sebelumnya ({correctingProcurement.referenceNo || correctingProcurement.id})</span>
+                  <span>Tgl Ajuan: {correctingProcurement.date}</span>
+                </div>
+                <div className="font-extrabold text-slate-900">{correctingProcurement.description}</div>
+                <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                  <span>
+                    Qty:{' '}
+                    <strong className="font-mono">
+                      {correctingProcurement.procurementQty || 1}{' '}
+                      {correctingProcurement.procurementUnit || 'Unit'}
+                    </strong>
+                  </span>
+                  <span>
+                    Nominal Disetujui:{' '}
+                    <strong className="font-mono text-emerald-700">
+                      {formatRp(
+                        correctingProcurement.procurementApprovedAmount ??
+                          correctingProcurement.amount
+                      )}
+                    </strong>
+                  </span>
+                  {correctingProcurement.procurementVendor && (
+                    <span>Vendor: {correctingProcurement.procurementVendor}</span>
+                  )}
+                </div>
+              </div>
+
+              {corrError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold">
+                  {corrError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Nama Barang / Kebutuhan Aktual *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={corrDescription}
+                    onChange={(e) => setCorrDescription(e.target.value)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Kategori Biaya *</label>
+                  <select
+                    value={corrCategory}
+                    onChange={(e) => setCorrCategory(e.target.value)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                  >
+                    {expenseCategoryOptions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Jumlah Aktual *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={corrQty}
+                    onChange={(e) => handleCorrQtyOrPriceChange(e.target.value, corrUnitPrice)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-mono font-bold bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Satuan</label>
+                  <input
+                    type="text"
+                    value={corrUnit}
+                    onChange={(e) => setCorrUnit(e.target.value)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Harga Satuan Aktual (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={corrUnitPrice}
+                    onChange={(e) => handleCorrQtyOrPriceChange(corrQty, e.target.value)}
+                    placeholder="Otomatis hitung total"
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-mono font-bold bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Total Nominal Aktual (Rp) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={corrAmount}
+                    onChange={(e) => setCorrAmount(e.target.value)}
+                    className="w-full p-2.5 border border-violet-300 rounded-xl font-mono font-black text-sm bg-violet-50/40 focus:bg-white outline-none focus:ring-2 focus:ring-violet-500"
+                  />
+                  {(() => {
+                    const nextNum = Math.round(Number(corrAmount) || 0);
+                    const baseNum =
+                      correctingProcurement.procurementApprovedAmount ??
+                      correctingProcurement.amount;
+                    const diff = nextNum - baseNum;
+                    if (!nextNum || diff === 0) return null;
+                    return (
+                      <p
+                        className={`text-[10px] font-mono font-extrabold mt-1 ${
+                          diff > 0 ? 'text-rose-600' : 'text-emerald-600'
+                        }`}
+                      >
+                        Selisih dari disetujui awal: {diff > 0 ? '+' : ''}
+                        {formatRp(diff)}
+                      </p>
+                    );
+                  })()}
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Metode Pembayaran Aktual
+                  </label>
+                  <select
+                    value={corrPaymentMethod}
+                    onChange={(e) => setCorrPaymentMethod(e.target.value)}
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-bold bg-white"
+                  >
+                    {paymentMethodOptions.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Toko / Vendor Aktual
+                  </label>
+                  <input
+                    type="text"
+                    value={corrVendor}
+                    onChange={(e) => setCorrVendor(e.target.value)}
+                    placeholder="Contoh: Toko ATK Jaya / Marketplace"
+                    className="w-full p-2.5 border border-slate-200 rounded-xl bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    No. Nota / Bukti Pembelian
+                  </label>
+                  <input
+                    type="text"
+                    value={corrReferenceNo}
+                    onChange={(e) => setCorrReferenceNo(e.target.value)}
+                    placeholder="Contoh: INV-2026-089"
+                    className="w-full p-2.5 border border-slate-200 rounded-xl font-mono bg-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Alasan / Penjelasan Koreksi *
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={corrReason}
+                  onChange={(e) => setCorrReason(e.target.value)}
+                  placeholder="Contoh: Harga di toko berbeda dengan estimasi awal / jumlah unit disesuaikan / tambahan ongkir"
+                  className="w-full p-2.5 border border-slate-200 rounded-xl bg-white outline-none focus:ring-2 focus:ring-violet-500"
+                />
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-violet-50 border border-violet-200 text-[11px] text-violet-900">
+                Perubahan koreksi tidak langsung mengubah pencatatan keuangan sebelum <strong>divalidasi oleh APJ / Owner</strong>.
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCorrectingProcurement(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingCorrection}
+                  className="px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingCorrection ? 'Mengirim...' : 'Kirim Koreksi ke APJ / Owner'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL VALIDASI / PENOLAKAN KOREKSI (KHUSUS APJ / OWNER)               */}
+      {/* ===================================================================== */}
+      {isOwnerAdmin && validatingCorrection && validatingCorrection.procurementCorrectionData && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden my-auto">
+            <div className="px-5 py-4 bg-violet-950 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                <h4 className="font-black text-sm">
+                  Validasi Koreksi Pasca-Pembelian (APJ / Owner)
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setValidatingCorrection(null)}
+                className="p-1.5 rounded-lg text-violet-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCorrectionValidation} className="p-5 space-y-4 text-xs">
+              {(() => {
+                const corr = validatingCorrection.procurementCorrectionData!;
+                const beforeAmt =
+                  validatingCorrection.procurementApprovedAmount ?? validatingCorrection.amount;
+                const diffAmt = corr.amount - beforeAmt;
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
+                      <span className="text-[10px] font-black uppercase text-slate-500 block">
+                        Sebelum (Disetujui Awal)
+                      </span>
+                      <div className="font-bold text-slate-900">
+                        {validatingCorrection.description}
+                      </div>
+                      <div className="text-[11px] text-slate-600 font-mono">
+                        {validatingCorrection.procurementQty || 1}{' '}
+                        {validatingCorrection.procurementUnit || 'Unit'} ·{' '}
+                        <strong className="text-slate-900">{formatRp(beforeAmt)}</strong>
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {validatingCorrection.category} ·{' '}
+                        {validatingCorrection.paymentMethod || 'Kas Apotek (Tunai)'}
+                      </div>
+                      {validatingCorrection.procurementVendor && (
+                        <div className="text-[10px] text-slate-500">
+                          Vendor: {validatingCorrection.procurementVendor}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="p-3 rounded-2xl bg-violet-50 border border-violet-300 space-y-1">
+                      <span className="text-[10px] font-black uppercase text-violet-800 block">
+                        Sesudah (Usulan Koreksi Petugas)
+                      </span>
+                      <div className="font-bold text-violet-950">
+                        {corr.description || validatingCorrection.description}
+                      </div>
+                      <div className="text-[11px] text-violet-900 font-mono">
+                        {corr.qty} {corr.unit} ·{' '}
+                        <strong className="text-violet-950">{formatRp(corr.amount)}</strong>
+                        {diffAmt !== 0 && (
+                          <span
+                            className={`ml-1.5 font-extrabold ${
+                              diffAmt > 0 ? 'text-rose-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            ({diffAmt > 0 ? '+' : ''}
+                            {formatRp(diffAmt)})
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-violet-800">
+                        {corr.category || validatingCorrection.category} · {corr.paymentMethod}
+                      </div>
+                      <div className="text-[10px] text-violet-700">
+                        {corr.vendor ? `Vendor: ${corr.vendor} · ` : ''}
+                        {corr.referenceNo ? `Bukti: ${corr.referenceNo}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-2 p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-[11px] text-amber-950">
+                      <strong>Alasan Koreksi ({corr.requestedBy} · {corr.requestedAt}):</strong>{' '}
+                      {corr.reason}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Decision Toggle */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCorrReviewMode('APPROVE');
+                    setCorrReviewError(null);
+                  }}
+                  className={`py-2.5 rounded-xl font-extrabold flex items-center justify-center gap-1.5 border cursor-pointer transition ${
+                    corrReviewMode === 'APPROVE'
+                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Validasi &amp; Setujui Koreksi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCorrReviewMode('REJECT');
+                    setCorrReviewError(null);
+                  }}
+                  className={`py-2.5 rounded-xl font-extrabold flex items-center justify-center gap-1.5 border cursor-pointer transition ${
+                    corrReviewMode === 'REJECT'
+                      ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-rose-50'
+                  }`}
+                >
+                  <XCircle className="w-4 h-4" />
+                  <span>Tolak Koreksi</span>
+                </button>
+              </div>
+
+              {corrReviewError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold">
+                  {corrReviewError}
+                </div>
+              )}
+
+              {corrReviewMode === 'APPROVE' ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Nominal Final Divalidasi APJ (Rp) *
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={corrReviewFinalAmount}
+                      onChange={(e) => setCorrReviewFinalAmount(e.target.value)}
+                      className="w-full p-2.5 border border-emerald-300 rounded-xl font-mono font-black text-sm bg-emerald-50/40 focus:bg-white outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Catatan Validasi APJ / Owner (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={corrReviewNote}
+                      onChange={(e) => setCorrReviewNote(e.target.value)}
+                      placeholder="Contoh: Sesuai nota fisik pembelian"
+                      className="w-full p-2.5 border border-slate-200 rounded-xl bg-white"
+                    />
+                  </div>
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={corrReviewSyncExpense}
+                      onChange={(e) => setCorrReviewSyncExpense(e.target.checked)}
+                      className="mt-0.5 rounded border-indigo-400 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span className="text-[11px] text-indigo-950 leading-relaxed">
+                      {validatingCorrection.procurementRealizedExpenseId &&
+                      entries.some(
+                        (x) =>
+                          x.id === validatingCorrection.procurementRealizedExpenseId &&
+                          x.entryType === 'BIAYA_LAIN'
+                      ) ? (
+                        <>
+                          <strong>Otomatis perbarui catatan terkait di Biaya Lain-Lain</strong> agar nominal pengeluaran dan Laporan Laba Rugi langsung mengikuti hasil koreksi tervalidasi.
+                        </>
+                      ) : (
+                        <>
+                          <strong>Catat ke Biaya Lain-Lain sekarang</strong> menggunakan detail hasil koreksi yang sudah divalidasi ini.
+                        </>
+                      )}
+                    </span>
+                  </label>
+                </div>
+              ) : (
+                <div>
+                  <label className="block font-bold text-rose-800 mb-1">
+                    Alasan Penolakan Koreksi APJ / Owner *
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={corrReviewNote}
+                    onChange={(e) => setCorrReviewNote(e.target.value)}
+                    placeholder="Contoh: Nota bukti belum dilampirkan / selisih harga belum disetujui..."
+                    className="w-full p-2.5 border border-rose-300 rounded-xl bg-white outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setValidatingCorrection(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingCorrReview}
+                  className={`px-5 py-2 rounded-xl text-white font-extrabold cursor-pointer disabled:opacity-50 ${
+                    corrReviewMode === 'APPROVE'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
+                >
+                  {isSubmittingCorrReview
+                    ? 'Memproses...'
+                    : corrReviewMode === 'APPROVE'
+                    ? 'Konfirmasi Validasi Koreksi'
+                    : 'Konfirmasi Tolak Koreksi'}
                 </button>
               </div>
             </form>

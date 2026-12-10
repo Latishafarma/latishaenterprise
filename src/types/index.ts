@@ -2268,6 +2268,22 @@ export type AccountingEntryType = 'BIAYA_LAIN' | 'PENDAPATAN_NON_MODAL' | 'PENGA
 
 export type ProcurementRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 export type ProcurementUrgency = 'NORMAL' | 'PENTING' | 'MENDESAK';
+export type ProcurementCorrectionStatus = 'PENDING_VALIDATION' | 'APPROVED' | 'REJECTED';
+
+export interface ProcurementCorrectionData {
+  description?: string;
+  category?: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+  amount: number;
+  paymentMethod: string;
+  vendor?: string;
+  referenceNo?: string;
+  reason: string;
+  requestedBy: string;
+  requestedAt: string;
+}
 
 export interface AccountingEntry {
   id: string;
@@ -2297,4 +2313,10 @@ export interface AccountingEntry {
   procurementRealizedExpenseId?: string;
   procurementRequestDate?: string; // YYYY-MM-DD (tanggal pengajuan asal pada BIAYA_LAIN hasil realisasi pengadaan)
   procurementAckedBy?: string[]; // daftar petugas pengaju yang sudah menandai notifikasi persetujuan telah dibaca
+  // Post-purchase correction & APJ validation metadata
+  procurementCorrectionStatus?: ProcurementCorrectionStatus;
+  procurementCorrectionData?: ProcurementCorrectionData;
+  procurementCorrectionReviewedBy?: string;
+  procurementCorrectionReviewedAt?: string;
+  procurementCorrectionReviewNote?: string;
 }

@@ -940,6 +940,9 @@ function LatishaMainApp() {
   const [mobileInitialTab, setMobileInitialTab] = useState<'stokopname' | 'cekstok' | 'antrean' | 'absensi' | undefined>(undefined);
   const [accountingInitialBiayaSubView, setAccountingInitialBiayaSubView] = useState<'catatan' | 'pengajuan' | undefined>(undefined);
   const [accountingInitialBiayaSubViewTrigger, setAccountingInitialBiayaSubViewTrigger] = useState<number>(0);
+  const [accountingInitialProcurementFilter, setAccountingInitialProcurementFilter] = useState<
+    'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CORRECTION_PENDING' | undefined
+  >(undefined);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => {
     return demoGetItem('latisha_desktop_sidebar_collapsed') === 'true';
@@ -19603,6 +19606,16 @@ function LatishaMainApp() {
     return base.filter((item) => !dismissedSet.has(item.id));
   }, [isLoggedIn, accountingEntriesForNotif, userName, procurementAckRevision, dismissedProcurementIds]);
 
+  const pendingCorrectionProcurements = useMemo(() => {
+    if (!isLoggedIn || !isOwnerAdminRole(activeRole)) return [];
+    return accountingEntriesForNotif.filter(
+      (e) =>
+        e.entryType === 'PENGAJUAN_PENGADAAN' &&
+        e.procurementStatus === 'APPROVED' &&
+        e.procurementCorrectionStatus === 'PENDING_VALIDATION'
+    );
+  }, [isLoggedIn, activeRole, accountingEntriesForNotif]);
+
   // One-time light fetch of PENGAJUAN_PENGADAAN on login so approvals done from other devices appear immediately
   useEffect(() => {
     if (
@@ -22189,6 +22202,7 @@ function LatishaMainApp() {
                       type="button"
                       onClick={() => {
                         setAccountingInitialBiayaSubView('pengajuan');
+                        setAccountingInitialProcurementFilter('APPROVED');
                         setAccountingInitialBiayaSubViewTrigger((t) => t + 1);
                         handleNavigateTab('keuangan-pencatatan');
                       }}
@@ -22216,6 +22230,43 @@ function LatishaMainApp() {
                     <span>Tandai Sudah Dibaca</span>
                   </button>
                 </div>
+              </div>
+            )}
+
+          {/* Global Notification Banner for APJ / Owner: Pending Procurement Corrections */}
+          {!isMobileMode &&
+            attendanceGate.canAccessDesktop &&
+            pendingCorrectionProcurements.length > 0 &&
+            activeTab !== 'keuangan-pencatatan' && (
+              <div className="no-print print:hidden mb-4 p-3.5 rounded-2xl bg-gradient-to-r from-violet-50 via-fuchsia-50 to-violet-50 border border-violet-300 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-start sm:items-center gap-2.5">
+                  <span className="p-2 bg-violet-600 text-white rounded-xl shrink-0">
+                    <AlertTriangle className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <p className="font-black text-violet-950 text-xs sm:text-sm">
+                      {pendingCorrectionProcurements.length === 1
+                        ? `1 Koreksi Pengadaan Pasca-Pembelian Menunggu Validasi APJ (${pendingCorrectionProcurements[0].description})`
+                        : `${pendingCorrectionProcurements.length} Koreksi Pengadaan Pasca-Pembelian Menunggu Validasi APJ`}
+                    </p>
+                    <p className="text-[11px] text-violet-900 mt-0.5">
+                      Petugas telah mengirim penyesuaian harga/jumlah aktual setelah pembelian barang. Segera validasi agar catatan Biaya Lain-Lain akurat.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountingInitialBiayaSubView('pengajuan');
+                    setAccountingInitialProcurementFilter('CORRECTION_PENDING');
+                    setAccountingInitialBiayaSubViewTrigger((t) => t + 1);
+                    handleNavigateTab('keuangan-pencatatan');
+                  }}
+                  className="px-3.5 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl font-extrabold text-[11px] flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer transition"
+                >
+                  <span>Validasi Koreksi</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
 
@@ -23247,6 +23298,7 @@ function LatishaMainApp() {
                   }
                   initialBiayaSubView={accountingInitialBiayaSubView}
                   initialBiayaSubViewTrigger={accountingInitialBiayaSubViewTrigger}
+                  initialProcurementFilter={accountingInitialProcurementFilter}
                 />
               )}
 

@@ -1,6 +1,8 @@
 import {
   AccountingEntry,
   AccountingEntryType,
+  ProcurementCorrectionData,
+  ProcurementCorrectionStatus,
   ProcurementRequestStatus,
   ProcurementUrgency,
   StaffFeeLedgerEntry,
@@ -273,6 +275,11 @@ interface EncodedProcurementMeta {
   re?: string;
   rd?: string;
   ak?: string[];
+  cs?: ProcurementCorrectionStatus;
+  cd?: ProcurementCorrectionData;
+  crb?: string;
+  cra?: string;
+  crn?: string;
 }
 
 const stripAndDecodeProcurementMeta = (
@@ -321,7 +328,12 @@ const encodeProcurementNotes = (e: AccountingEntry): string => {
     ...(e.procurementRealizedExpenseId ? { re: e.procurementRealizedExpenseId } : {}),
     ...(Array.isArray(e.procurementAckedBy) && e.procurementAckedBy.length > 0
       ? { ak: e.procurementAckedBy }
-      : {})
+      : {}),
+    ...(e.procurementCorrectionStatus ? { cs: e.procurementCorrectionStatus } : {}),
+    ...(e.procurementCorrectionData ? { cd: e.procurementCorrectionData } : {}),
+    ...(e.procurementCorrectionReviewedBy ? { crb: e.procurementCorrectionReviewedBy } : {}),
+    ...(e.procurementCorrectionReviewedAt ? { cra: e.procurementCorrectionReviewedAt } : {}),
+    ...(e.procurementCorrectionReviewNote ? { crn: e.procurementCorrectionReviewNote } : {})
   };
   const encoded = `${PROC_META_PREFIX}${JSON.stringify(meta)}${PROC_META_SUFFIX}`;
   return baseNotes ? `${baseNotes}\n${encoded}` : encoded;
@@ -411,6 +423,62 @@ const normalizeEntry = (raw: any): AccountingEntry | null => {
       new Set<string>(rawAckedBy.map((s: unknown) => String(s || '').trim()).filter(Boolean))
     );
     if (ackedBy.length > 0) baseEntry.procurementAckedBy = ackedBy;
+
+    const rawCorrStatus = String(raw.procurementCorrectionStatus || meta?.cs || '')
+      .trim()
+      .toUpperCase();
+    if (
+      rawCorrStatus === 'PENDING_VALIDATION' ||
+      rawCorrStatus === 'APPROVED' ||
+      rawCorrStatus === 'REJECTED'
+    ) {
+      baseEntry.procurementCorrectionStatus = rawCorrStatus;
+    }
+
+    const rawCorrData =
+      raw.procurementCorrectionData && typeof raw.procurementCorrectionData === 'object'
+        ? raw.procurementCorrectionData
+        : meta?.cd && typeof meta.cd === 'object'
+        ? meta.cd
+        : null;
+    if (rawCorrData) {
+      const cleanQty = Math.max(1, Number(rawCorrData.qty) || 1);
+      const cleanAmt = Math.max(0, Math.round(Number(rawCorrData.amount) || 0));
+      const cleanUnitPrice = Math.max(
+        0,
+        Math.round(Number(rawCorrData.unitPrice) || (cleanAmt > 0 ? cleanAmt / cleanQty : 0))
+      );
+      baseEntry.procurementCorrectionData = {
+        ...(String(rawCorrData.description || '').trim()
+          ? { description: String(rawCorrData.description).trim() }
+          : {}),
+        ...(String(rawCorrData.category || '').trim()
+          ? { category: String(rawCorrData.category).trim() }
+          : {}),
+        qty: cleanQty,
+        unit: String(rawCorrData.unit || 'Unit').trim() || 'Unit',
+        unitPrice: cleanUnitPrice,
+        amount: cleanAmt,
+        paymentMethod:
+          String(rawCorrData.paymentMethod || baseEntry.paymentMethod || 'Kas Apotek (Tunai)').trim(),
+        ...(String(rawCorrData.vendor || '').trim()
+          ? { vendor: String(rawCorrData.vendor).trim() }
+          : {}),
+        ...(String(rawCorrData.referenceNo || '').trim()
+          ? { referenceNo: String(rawCorrData.referenceNo).trim() }
+          : {}),
+        reason: String(rawCorrData.reason || '').trim(),
+        requestedBy: String(rawCorrData.requestedBy || baseEntry.petugas || 'Petugas').trim(),
+        requestedAt: String(rawCorrData.requestedAt || '').trim()
+      };
+    }
+
+    const corrRevBy = String(raw.procurementCorrectionReviewedBy || meta?.crb || '').trim();
+    if (corrRevBy) baseEntry.procurementCorrectionReviewedBy = corrRevBy;
+    const corrRevAt = String(raw.procurementCorrectionReviewedAt || meta?.cra || '').trim();
+    if (corrRevAt) baseEntry.procurementCorrectionReviewedAt = corrRevAt;
+    const corrRevNote = String(raw.procurementCorrectionReviewNote || meta?.crn || '').trim();
+    if (corrRevNote) baseEntry.procurementCorrectionReviewNote = corrRevNote;
   }
 
   return baseEntry;
@@ -697,7 +765,7 @@ const buildAccountingEntriesFingerprint = (list: AccountingEntry[]): string =>
   list
     .map(
       (e) =>
-        `${e.id}|${e.entryType}|${e.date}|${e.category}|${e.description}|${e.amount}|${e.paymentMethod || ''}|${e.referenceNo || ''}|${e.notes || ''}|${e.updatedAt || e.createdAt}|${e.procurementStatus || ''}|${e.procurementApprovedAmount ?? ''}|${e.procurementReviewNote || ''}|${e.procurementRealizedExpenseId || ''}|${(e.procurementAckedBy || []).join(',')}`
+        `${e.id}|${e.entryType}|${e.date}|${e.category}|${e.description}|${e.amount}|${e.paymentMethod || ''}|${e.referenceNo || ''}|${e.notes || ''}|${e.updatedAt || e.createdAt}|${e.procurementStatus || ''}|${e.procurementApprovedAmount ?? ''}|${e.procurementReviewNote || ''}|${e.procurementRealizedExpenseId || ''}|${(e.procurementAckedBy || []).join(',')}|${e.procurementCorrectionStatus || ''}|${e.procurementCorrectionData ? JSON.stringify(e.procurementCorrectionData) : ''}|${e.procurementCorrectionReviewedAt || ''}|${e.procurementCorrectionReviewNote || ''}`
     )
     .join(';');
 
