@@ -164,6 +164,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
   const [presItems, setPresItems] = useState<PrescriptionItem[]>([]);
   const [isRxInputModalOpen, setIsRxInputModalOpen] = useState(false);
   const [openRacikanInRxModal, setOpenRacikanInRxModal] = useState(false);
+  const [openAlkesInRxModal, setOpenAlkesInRxModal] = useState(false);
   const [medQuery, setMedQuery] = useState('');
   const deferredMedQuery = useDeferredValue(medQuery);
   const [selectedMedId, setSelectedMedId] = useState('');
@@ -1368,15 +1369,22 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
               feeConfig={feeConfig}
               onOpenRxModal={() => {
                 setOpenRacikanInRxModal(false);
+                setOpenAlkesInRxModal(false);
                 setIsRxInputModalOpen(true);
               }}
               onOpenRacikanModal={() => {
+                setOpenAlkesInRxModal(false);
                 setOpenRacikanInRxModal(true);
+                setIsRxInputModalOpen(true);
+              }}
+              onOpenAlkesModal={() => {
+                setOpenRacikanInRxModal(false);
+                setOpenAlkesInRxModal(true);
                 setIsRxInputModalOpen(true);
               }}
               onRemoveItem={handleRemovePresItem}
               title="5. Terapi Obat / Resep (Opsional)"
-              subtitle="Klik tombol Input Rx untuk membuka form input resep tampilan luas (Nama Obat, QTY, Signa, Waktu Minum)"
+              subtitle="Klik tombol Input Rx untuk resep obat atau Input ALK/BMHP untuk alat kesehatan/bahan medis habis pakai"
             />
 
             {presItems.length > 0 && (
@@ -1397,6 +1405,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
             onClose={() => {
               setIsRxInputModalOpen(false);
               setOpenRacikanInRxModal(false);
+              setOpenAlkesInRxModal(false);
             }}
             items={presItems}
             onSave={(updatedItems) => setPresItems(updatedItems)}
@@ -1406,6 +1415,7 @@ export const ManualRMEModal: React.FC<ManualRMEModalProps> = ({
             doctorName={doctorName}
             feeConfig={feeConfig}
             openRacikanOnMount={openRacikanInRxModal}
+            openAlkesOnMount={openAlkesInRxModal}
           />
 
           {/* Modal Footer */}

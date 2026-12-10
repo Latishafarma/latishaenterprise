@@ -69,7 +69,10 @@ export function resolvePrescriptionItemFees(
       (item.medicineId && String(item.medicineId).startsWith('RACIKAN-')) ||
       (Array.isArray(item.racikanIngredients) && item.racikanIngredients.length > 0)
   );
-  const defaults = getDefaultFeesForRxType(isRacikan, feeConfig);
+  const isAlkesBmhp = Boolean(item.isAlkesBmhp);
+  const defaults = isAlkesBmhp
+    ? { tuslah: 0, embalase: 0 }
+    : getDefaultFeesForRxType(isRacikan, feeConfig);
 
   const hasExplicitTuslah =
     typeof item.tuslah === 'number' && Number.isFinite(item.tuslah) && item.tuslah >= 0;

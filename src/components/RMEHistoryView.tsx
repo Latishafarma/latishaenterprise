@@ -416,6 +416,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
   const [editPrescription, setEditPrescription] = useState<PrescriptionItem[]>([]);
   const [isEditRxModalOpen, setIsEditRxModalOpen] = useState(false);
   const [openRacikanInEditRxModal, setOpenRacikanInEditRxModal] = useState(false);
+  const [openAlkesInEditRxModal, setOpenAlkesInEditRxModal] = useState(false);
   const [editDoctorFee, setEditDoctorFee] = useState<number>(20000);
   const [editMedicalSupportFee, setEditMedicalSupportFee] = useState<number>(5000);
   const [editAdminFee, setEditAdminFee] = useState<number>(1000);
@@ -2441,15 +2442,22 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                   feeConfig={feeConfig}
                   onOpenRxModal={() => {
                     setOpenRacikanInEditRxModal(false);
+                    setOpenAlkesInEditRxModal(false);
                     setIsEditRxModalOpen(true);
                   }}
                   onOpenRacikanModal={() => {
+                    setOpenAlkesInEditRxModal(false);
                     setOpenRacikanInEditRxModal(true);
+                    setIsEditRxModalOpen(true);
+                  }}
+                  onOpenAlkesModal={() => {
+                    setOpenRacikanInEditRxModal(false);
+                    setOpenAlkesInEditRxModal(true);
                     setIsEditRxModalOpen(true);
                   }}
                   onRemoveItem={handleRemoveMedFromEditPrescription}
                   title="5. Terapi Obat (Resep Dokter)"
-                  subtitle="Klik tombol Input Rx untuk membuka form input resep tampilan luas (Nama Obat, QTY, Signa, Waktu Minum)"
+                  subtitle="Klik tombol Input Rx untuk resep obat atau Input ALK/BMHP untuk alat kesehatan/bahan medis habis pakai"
                   badgeText="Auto-Update Etiket"
                 />
               </div>
@@ -2459,6 +2467,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                 onClose={() => {
                   setIsEditRxModalOpen(false);
                   setOpenRacikanInEditRxModal(false);
+                  setOpenAlkesInEditRxModal(false);
                 }}
                 items={editPrescription}
                 onSave={(updatedItems) => setEditPrescription(updatedItems)}
@@ -2468,6 +2477,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                 doctorName={editDoctorName}
                 feeConfig={feeConfig}
                 openRacikanOnMount={openRacikanInEditRxModal}
+                openAlkesOnMount={openAlkesInEditRxModal}
               />
 
               {/* Action Buttons */}
@@ -2748,7 +2758,11 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                                   )}
                                 </td>
                                 <td className="p-2 border text-center font-mono font-bold">{item.qty} {item.unit}</td>
-                                <td className="p-2 border italic">{formatPrescriptionSignaAndWaktu(item)}</td>
+                                <td className="p-2 border italic">
+                                  {item.isAlkesBmhp
+                                    ? item.dosage?.trim() || 'Pemakaian ALK / BMHP'
+                                    : formatPrescriptionSignaAndWaktu(item)}
+                                </td>
                               </tr>
                             );
                           })
@@ -2845,7 +2859,14 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                               const combinedSignaInput = `${item.dosage || ''}${
                                 item.waktuMinum ? ' ' + item.waktuMinum : ''
                               }`.trim();
-                              const signa = formatStandardSigna(combinedSignaInput, item.unit);
+                              const signa = item.isAlkesBmhp
+                                ? {
+                                    latin: 'S. u. c (Pemakaian ALK / BMHP)',
+                                    clearText:
+                                      item.dosage?.trim() ||
+                                      'Digunakan sesuai kebutuhan tindakan / ALK-BMHP'
+                                  }
+                                : formatStandardSigna(combinedSignaInput, item.unit);
                               return (
                                 <div key={idx} className="pb-3 border-b border-dashed border-slate-300 last:border-b-0">
                                   <div className="flex items-start justify-between gap-3">

@@ -398,7 +398,7 @@ export function buildMedicationLabelItems(
       budDate: isRacikan ? resolvedBud || undefined : undefined,
       isRacikan,
       racikanType: item.racikanType,
-      selected: true,
+      selected: !rawItem.isAlkesBmhp,
       copies: 1
     };
   });

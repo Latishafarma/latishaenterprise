@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -10,12 +10,14 @@ import {
   Plus,
   Search,
   Sparkles,
+  Stethoscope,
   Trash2,
   X
 } from 'lucide-react';
 import { FeeConfig, Medicine, PrescriptionItem } from '../types';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { RacikanBuilderModal } from './RacikanBuilderModal';
+import { AlkesBmhpInputModal, isAlkesOrBmhpMedicine } from './AlkesBmhpInputModal';
 import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
 import {
   getRacikanIngredientBulletLines,
@@ -65,11 +67,20 @@ interface RmeRxInputModalProps {
   doctorName?: string;
   patientAllergy?: string;
   openRacikanOnMount?: boolean;
+  openAlkesOnMount?: boolean;
   requireAtLeastOneItem?: boolean;
   priceTier?: 'Harga Jual 1' | 'Harga Jual 2' | 'Harga Jual 3';
   feeConfig?: FeeConfig;
   modalTitle?: string;
   saveButtonLabel?: string;
+}
+
+interface FloatingDropdownRect {
+  top: number;
+  bottom: number;
+  left: number;
+  width: number;
+  openUpward: boolean;
 }
 
 const resolveMedPriceByTier = (
@@ -114,6 +125,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   doctorName,
   patientAllergy,
   openRacikanOnMount = false,
+  openAlkesOnMount = false,
   requireAtLeastOneItem = false,
   priceTier = 'Harga Jual 2',
   feeConfig,
@@ -123,15 +135,53 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   const [draftRows, setDraftRows] = useState<PrescriptionItem[]>([]);
   const [activeSearchRowIdx, setActiveSearchRowIdx] = useState<number | null>(null);
   const [highlightedMedIdx, setHighlightedMedIdx] = useState<number>(0);
+  const [medDropdownRect, setMedDropdownRect] = useState<FloatingDropdownRect | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   // Racikan modal state inside Rx Modal
   const [isRacikanOpen, setIsRacikanOpen] = useState(false);
   const [editingRacikanIdx, setEditingRacikanIdx] = useState<number | null>(null);
 
+  // ALK / BMHP modal state inside Rx Modal
+  const [isAlkesOpen, setIsAlkesOpen] = useState(false);
+  const [editingAlkesIdx, setEditingAlkesIdx] = useState<number | null>(null);
+
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const nameInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const qtyInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+
+  // Master obat khusus selain Alat Kesehatan / BHP / BMHP (memori lokal — hemat kuota Supabase)
+  const nonAlkesMedicines = useMemo(
+    () => (medicines || []).filter((m) => !isAlkesOrBmhpMedicine(m)),
+    [medicines]
+  );
+
+  const updateMedDropdownPosition = useCallback((rowIdx: number | null) => {
+    if (rowIdx === null) {
+      setMedDropdownRect(null);
+      return;
+    }
+    const el = nameInputRefs.current[rowIdx];
+    if (!el) {
+      setMedDropdownRect(null);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const desiredWidth = Math.min(Math.max(rect.width, 620), viewportW - 24);
+    const clampedLeft = Math.max(12, Math.min(rect.left, viewportW - desiredWidth - 12));
+    const spaceBelow = viewportH - rect.bottom;
+    const openUpward = spaceBelow < 240 && rect.top > spaceBelow;
+
+    setMedDropdownRect({
+      top: rect.top,
+      bottom: rect.bottom,
+      left: clampedLeft,
+      width: desiredWidth,
+      openUpward
+    });
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -149,28 +199,56 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
       setActiveSearchRowIdx(null);
     } else {
       setDraftRows([createEmptyPrescriptionRow(feeConfig)]);
-      setActiveSearchRowIdx(0);
+      setActiveSearchRowIdx(openRacikanOnMount || openAlkesOnMount ? null : 0);
     }
     setHighlightedMedIdx(0);
     setValidationError(null);
+    setMedDropdownRect(null);
 
     if (openRacikanOnMount) {
       setEditingRacikanIdx(null);
       setIsRacikanOpen(true);
+      setIsAlkesOpen(false);
+    } else if (openAlkesOnMount) {
+      setEditingAlkesIdx(null);
+      setIsAlkesOpen(true);
+      setIsRacikanOpen(false);
     } else {
+      setIsRacikanOpen(false);
+      setIsAlkesOpen(false);
       setTimeout(() => {
         const targetIdx = normalized.length === 0 ? 0 : null;
         if (targetIdx !== null) {
           nameInputRefs.current[targetIdx]?.focus();
+          updateMedDropdownPosition(targetIdx);
         }
       }, 60);
     }
-  }, [isOpen, items, openRacikanOnMount]);
+  }, [isOpen, items, openRacikanOnMount, openAlkesOnMount, updateMedDropdownPosition]);
+
+  useEffect(() => {
+    if (!isOpen || activeSearchRowIdx === null) {
+      setMedDropdownRect(null);
+      return;
+    }
+    updateMedDropdownPosition(activeSearchRowIdx);
+    const handleReposition = () => updateMedDropdownPosition(activeSearchRowIdx);
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    return () => {
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+    };
+  }, [isOpen, activeSearchRowIdx, updateMedDropdownPosition]);
 
   // Close autocomplete dropdown on outside click
   useEffect(() => {
     if (!isOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('[data-rx-med-dropdown="true"]')) {
+        return;
+      }
       if (
         tableContainerRef.current &&
         !tableContainerRef.current.contains(e.target as Node)
@@ -184,9 +262,9 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
 
   const getFilteredMedicinesForRow = (rowQuery: string): Medicine[] => {
     const q = (rowQuery || '').trim().toLowerCase();
-    const list = medicines || [];
+    const list = nonAlkesMedicines;
     if (!q) {
-      return list.slice(0, 20);
+      return list.slice(0, 25);
     }
     return list
       .filter(
@@ -198,7 +276,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
           (m.barcode && m.barcode.toLowerCase().includes(q)) ||
           m.id.toLowerCase().includes(q)
       )
-      .slice(0, 25);
+      .slice(0, 35);
   };
 
   const handleAddRow = () => {
@@ -274,7 +352,8 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         prev.length === 1 &&
         !prev[0].name.trim() &&
         !prev[0].medicineId &&
-        !prev[0].isRacikan;
+        !prev[0].isRacikan &&
+        !prev[0].isAlkesBmhp;
 
       if (editingRacikanIdx !== null && editingRacikanIdx >= 0 && editingRacikanIdx < prev.length) {
         return prev.map((r, i) => (i === editingRacikanIdx ? normalizedRacikan : r));
@@ -286,6 +365,28 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
     });
     setEditingRacikanIdx(null);
     setIsRacikanOpen(false);
+  };
+
+  const handleSaveAlkesFromModal = (alkesItems: PrescriptionItem[]) => {
+    if (!alkesItems || alkesItems.length === 0) return;
+    setValidationError(null);
+    setDraftRows((prev) => {
+      if (editingAlkesIdx !== null && editingAlkesIdx >= 0 && editingAlkesIdx < prev.length) {
+        const next = [...prev];
+        next.splice(editingAlkesIdx, 1, ...alkesItems);
+        return next;
+      }
+      const cleanedPrev = prev.filter(
+        (r) =>
+          r.name.trim().length > 0 ||
+          Boolean(r.medicineId) ||
+          Boolean(r.isRacikan) ||
+          Boolean(r.isAlkesBmhp)
+      );
+      return [...cleanedPrev, ...alkesItems];
+    });
+    setEditingAlkesIdx(null);
+    setIsAlkesOpen(false);
   };
 
   const validRows = useMemo(
@@ -337,7 +438,12 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
               m.name.toLowerCase().trim() === trimmedName.toLowerCase()
           )
         : undefined;
-      const finalUnit = (r.unit || matchedMed?.satuanKecil || matchedMed?.unit || 'Tablet').trim();
+      const finalUnit = (
+        r.unit ||
+        matchedMed?.satuanKecil ||
+        matchedMed?.unit ||
+        (r.isAlkesBmhp ? 'Pcs' : 'Tablet')
+      ).trim();
       const resolvedFees = resolvePrescriptionItemFees(r, feeConfig);
 
       return {
@@ -345,7 +451,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         medicineId:
           r.medicineId ||
           matchedMed?.id ||
-          `CUSTOM-RX-${Date.now()}-${idx + 1}`,
+          `${r.isAlkesBmhp ? 'ALK-CUSTOM-' : 'CUSTOM-RX-'}${Date.now()}-${idx + 1}`,
         name: matchedMed ? matchedMed.name : trimmedName,
         qty: Math.max(1, Number(r.qty) || 1),
         unit: finalUnit,
@@ -353,7 +459,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
           ? resolveMedPriceByTier(matchedMed, priceTier, finalUnit)
           : Number(r.price) || 0,
         dosage: (r.dosage || '').trim(),
-        waktuMinum: (r.waktuMinum || '').trim(),
+        waktuMinum: r.isAlkesBmhp ? '' : (r.waktuMinum || '').trim(),
         tuslah: resolvedFees.tuslah,
         embalase: resolvedFees.embalase
       };
@@ -363,11 +469,24 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
     onClose();
   };
 
+  const activeSearchRow =
+    activeSearchRowIdx !== null &&
+    activeSearchRowIdx >= 0 &&
+    activeSearchRowIdx < draftRows.length &&
+    !draftRows[activeSearchRowIdx]?.isRacikan &&
+    !draftRows[activeSearchRowIdx]?.isAlkesBmhp
+      ? draftRows[activeSearchRowIdx]
+      : null;
+  const activeFloatingFilteredMeds = useMemo(
+    () => (activeSearchRow ? getFilteredMedicinesForRow(activeSearchRow.name) : []),
+    [activeSearchRow, nonAlkesMedicines]
+  );
+
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-[75] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-white w-full max-w-6xl min-w-[min(96vw,1060px)] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="bg-white w-full max-w-[96vw] xl:max-w-[1440px] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header Modal */}
         <div className="px-6 py-4 bg-gradient-to-r from-indigo-950 via-indigo-900 to-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3">
@@ -390,7 +509,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                     {rmId ? <span className="font-mono text-indigo-300"> ({rmId})</span> : null}
                   </>
                 ) : (
-                  'Ketik nama obat langsung pada kolom Nama Obat untuk mencari stok & harga secara otomatis'
+                  'Ketik nama obat langsung pada kolom Nama Obat (kecuali Alkes/BHP/BMHP) atau klik Input ALK/BMHP'
                 )}
                 {doctorName ? (
                   <span className="ml-2 text-indigo-300">· Pemeriksa: {doctorName}</span>
@@ -399,7 +518,17 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingAlkesIdx(null);
+                setIsAlkesOpen(true);
+              }}
+              className="px-3.5 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+            >
+              <Stethoscope className="w-3.5 h-3.5" /> + Input ALK / BMHP
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -464,29 +593,29 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         >
           <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-visible">
             <div className="overflow-x-auto overflow-y-visible">
-              <table className="w-full text-left border-collapse min-w-[960px]">
+              <table className="w-full text-left border-collapse min-w-[1140px]">
                 <thead>
                   <tr className="bg-slate-100/90 border-b border-slate-200 text-[11px] font-black uppercase tracking-wider text-slate-600">
                     <th className="py-3 px-3 w-11 text-center">No</th>
-                    <th className="py-3 px-3.5 min-w-[330px] w-[37%]">
+                    <th className="py-3 px-4 min-w-[420px] xl:min-w-[480px] w-[42%]">
                       <div className="flex items-center gap-1.5">
                         <Search className="w-3.5 h-3.5 text-indigo-600" />
                         <span>Nama Obat (Pencarian Otomatis)</span>
                       </div>
                     </th>
-                    <th className="py-3 px-3 min-w-[140px] w-[14%] text-center">
+                    <th className="py-3 px-3 min-w-[155px] w-[14%] text-center">
                       QTY &amp; Satuan
                     </th>
-                    <th className="py-3 px-3 min-w-[210px] w-[22%]">
-                      Signa (Aturan Pakai)
+                    <th className="py-3 px-3 min-w-[210px] w-[20%]">
+                      Signa / Keterangan
                     </th>
-                    <th className="py-3 px-3 min-w-[200px] w-[20%]">
+                    <th className="py-3 px-3 min-w-[200px] w-[18%]">
                       <div className="flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5 text-indigo-600" />
                         <span>Waktu Minum</span>
                       </div>
                     </th>
-                    <th className="py-3 px-3 min-w-[140px] w-[14%] text-right">
+                    <th className="py-3 px-3 min-w-[140px] w-[12%] text-right">
                       Tuslah &amp; Embalase
                     </th>
                     <th className="py-3 px-3 w-12 text-center">Aksi</th>
@@ -498,17 +627,19 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                       <td colSpan={7} className="py-12 text-center text-slate-400">
                         <Pill className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                         <p className="font-bold text-slate-600 text-sm">
-                          Belum ada baris obat pada resep ini
+                          Belum ada item pada resep ini
                         </p>
                         <p className="text-xs text-slate-400 mt-1">
-                          Klik tombol <strong>+ Tambah Baris Obat</strong> atau{' '}
-                          <strong>+ Puyer / Racikan</strong> untuk mulai menambahkan resep.
+                          Klik tombol <strong>+ Tambah Baris Obat</strong>,{' '}
+                          <strong>+ Puyer / Racikan</strong>, atau{' '}
+                          <strong>+ Input ALK / BMHP</strong> untuk mulai menambahkan.
                         </p>
                       </td>
                     </tr>
                   ) : (
                     draftRows.map((row, idx) => {
-                      const isSearchOpen = activeSearchRowIdx === idx && !row.isRacikan;
+                      const isSearchOpen =
+                        activeSearchRowIdx === idx && !row.isRacikan && !row.isAlkesBmhp;
                       const filteredMeds = isSearchOpen
                         ? getFilteredMedicinesForRow(row.name)
                         : [];
@@ -526,6 +657,8 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                           className={`align-top transition ${
                             row.isRacikan
                               ? 'bg-purple-50/40 hover:bg-purple-50/70'
+                              : row.isAlkesBmhp
+                              ? 'bg-teal-50/35 hover:bg-teal-50/60'
                               : 'hover:bg-indigo-50/30'
                           }`}
                         >
@@ -535,7 +668,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                           </td>
 
                           {/* Kolom Nama Obat dengan Pencarian Otomatis */}
-                          <td className="py-3 px-3.5 relative">
+                          <td className="py-3 px-4 relative">
                             {isRacikanPrescriptionItem(row) ? (
                               <div className="p-2.5 rounded-xl bg-white border border-purple-200 space-y-1.5">
                                 <div className="flex items-center justify-between gap-2">
@@ -575,6 +708,55 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                   ))}
                                 </div>
                               </div>
+                            ) : row.isAlkesBmhp ? (
+                              <div className="p-2.5 rounded-xl bg-white border border-teal-200 space-y-1.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="space-y-1 min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-teal-600 text-white">
+                                        ALK / BMHP
+                                      </span>
+                                      {matchedMed?.category && (
+                                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                                          {matchedMed.category}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="font-extrabold text-xs text-slate-900 whitespace-normal break-words leading-snug">
+                                      {row.name}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingAlkesIdx(idx);
+                                      setIsAlkesOpen(true);
+                                    }}
+                                    className="px-2.5 py-1 bg-teal-100 hover:bg-teal-200 text-teal-800 rounded-lg text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer shrink-0"
+                                  >
+                                    <Edit className="w-3 h-3" /> Edit ALK
+                                  </button>
+                                </div>
+                                {matchedMed && (
+                                  <div className="flex items-center gap-1.5 text-[10px] text-emerald-700 font-bold flex-wrap">
+                                    <MedicineCategorySymbol category={matchedMed.category} size="sm" />
+                                    <span>
+                                      Stok: <strong>{matchedMed.stock}</strong>{' '}
+                                      {matchedMed.satuanKecil || matchedMed.unit}
+                                    </span>
+                                    <span>·</span>
+                                    <span className="font-mono text-teal-700">
+                                      Rp{' '}
+                                      {resolveMedPriceByTier(
+                                        matchedMed,
+                                        priceTier,
+                                        row.unit || matchedMed.satuanKecil || matchedMed.unit
+                                      ).toLocaleString('id-ID')}
+                                      /{row.unit || matchedMed.satuanKecil || matchedMed.unit}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
                             ) : (
                               <div className="relative">
                                 <div className="relative flex items-center">
@@ -588,10 +770,11 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                     onFocus={() => {
                                       setActiveSearchRowIdx(idx);
                                       setHighlightedMedIdx(0);
+                                      updateMedDropdownPosition(idx);
                                     }}
                                     onChange={(e) => {
                                       const val = e.target.value;
-                                      const exactMed = medicines.find(
+                                      const exactMed = nonAlkesMedicines.find(
                                         (m) => m.name.toLowerCase() === val.trim().toLowerCase()
                                       );
                                       const nextUnit = exactMed
@@ -607,6 +790,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                       });
                                       setActiveSearchRowIdx(idx);
                                       setHighlightedMedIdx(0);
+                                      updateMedDropdownPosition(idx);
                                     }}
                                     onKeyDown={(e) => {
                                       if (!isSearchOpen || filteredMeds.length === 0) return;
@@ -645,6 +829,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                         });
                                         setActiveSearchRowIdx(idx);
                                         nameInputRefs.current[idx]?.focus();
+                                        updateMedDropdownPosition(idx);
                                       }}
                                       className="absolute right-2.5 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
                                       title="Bersihkan nama obat"
@@ -657,7 +842,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                 {/* Info obat terpilih di bawah kolom Nama Obat */}
                                 <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
                                   {matchedMed ? (
-                                    <div className="flex items-center gap-1.5 text-emerald-700 font-bold">
+                                    <div className="flex items-center gap-1.5 text-emerald-700 font-bold flex-wrap">
                                       <MedicineCategorySymbol
                                         category={matchedMed.category}
                                         size="sm"
@@ -683,78 +868,10 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                     </span>
                                   ) : (
                                     <span className="text-slate-400">
-                                      Pilih dari dropdown pencarian otomatis
+                                      Daftar obat non-Alkes/BHP dari Master Obat
                                     </span>
                                   )}
                                 </div>
-
-                                {/* Autocomplete Dropdown */}
-                                {isSearchOpen && (
-                                  <div className="absolute left-0 right-0 top-[44px] z-50 bg-white border border-indigo-200 rounded-2xl shadow-2xl max-h-64 overflow-y-auto divide-y divide-slate-100">
-                                    {filteredMeds.length === 0 ? (
-                                      <div className="p-3.5 text-xs text-slate-500 text-center">
-                                        Tidak ditemukan obat dengan kata kunci{' '}
-                                        <strong>&ldquo;{row.name}&rdquo;</strong>. Anda tetap
-                                        dapat melanjutkan sebagai obat manual.
-                                      </div>
-                                    ) : (
-                                      filteredMeds.map((m, mIdx) => {
-                                        const isHighlighted = mIdx === highlightedMedIdx;
-                                        const unitDisplay = m.satuanKecil || m.unit || 'Tablet';
-                                        const priceDisplay = resolveMedPriceByTier(m, priceTier, unitDisplay);
-                                        return (
-                                          <button
-                                            key={m.id}
-                                            type="button"
-                                            onMouseDown={(ev) => {
-                                              ev.preventDefault();
-                                              handleSelectMedicineForRow(idx, m);
-                                            }}
-                                            onMouseEnter={() => setHighlightedMedIdx(mIdx)}
-                                            className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition cursor-pointer ${
-                                              isHighlighted
-                                                ? 'bg-indigo-50 text-indigo-950'
-                                                : 'hover:bg-slate-50 text-slate-800'
-                                            }`}
-                                          >
-                                            <div className="min-w-0 flex-1">
-                                              <div className="flex items-center gap-1.5">
-                                                <MedicineCategorySymbol
-                                                  category={m.category}
-                                                  size="sm"
-                                                />
-                                                <p className="font-extrabold text-xs text-slate-900 truncate">
-                                                  {m.name}
-                                                </p>
-                                              </div>
-                                              <p className="text-[10px] text-slate-500 truncate mt-0.5">
-                                                {m.category}
-                                                {m.kelas ? ` · ${m.kelas}` : ''}
-                                                {m.kekuatan ? ` · ${m.kekuatan}` : ''}
-                                              </p>
-                                            </div>
-                                            <div className="text-right shrink-0">
-                                              <span
-                                                className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                                                  m.stock <= 0
-                                                    ? 'bg-rose-100 text-rose-700'
-                                                    : m.stock <= m.minStock
-                                                    ? 'bg-amber-100 text-amber-800'
-                                                    : 'bg-emerald-100 text-emerald-800'
-                                                }`}
-                                              >
-                                                Stok: {m.stock} {unitDisplay}
-                                              </span>
-                                              <p className="text-[11px] font-mono font-bold text-indigo-700 mt-0.5">
-                                                Rp {priceDisplay.toLocaleString('id-ID')}
-                                              </p>
-                                            </div>
-                                          </button>
-                                        );
-                                      })
-                                    )}
-                                  </div>
-                                )}
                               </div>
                             )}
                           </td>
@@ -830,86 +947,113 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                             )}
                           </td>
 
-                          {/* Kolom Signa (Aturan Pakai) */}
+                          {/* Kolom Signa (Aturan Pakai) / Keterangan ALK */}
                           <td className="py-3 px-3">
-                            <input
-                              type="text"
-                              list="rme-rx-signa-datalist"
-                              value={row.dosage}
-                              onChange={(e) =>
-                                handleUpdateRow(idx, { dosage: e.target.value })
-                              }
-                              placeholder="Contoh: 3x1 Tablet"
-                              className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                            />
-                            <div className="flex flex-wrap gap-1 mt-1.5">
-                              {['3x1', '2x1', '1x1'].map((quickSigna) => {
-                                const fullSigna = `${quickSigna} ${row.unit || 'Tablet'}`.trim();
-                                const isActive =
-                                  (row.dosage || '').trim().toLowerCase() ===
-                                  fullSigna.toLowerCase();
-                                return (
-                                  <button
-                                    key={quickSigna}
-                                    type="button"
-                                    onClick={() =>
-                                      handleUpdateRow(idx, { dosage: fullSigna })
-                                    }
-                                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition cursor-pointer ${
-                                      isActive
-                                        ? 'bg-indigo-600 text-white border-indigo-600'
-                                        : 'bg-slate-100 hover:bg-indigo-50 text-slate-700 border-slate-200'
-                                    }`}
-                                  >
-                                    {quickSigna}
-                                  </button>
-                                );
-                              })}
-                            </div>
+                            {row.isAlkesBmhp ? (
+                              <>
+                                <input
+                                  type="text"
+                                  value={row.dosage || ''}
+                                  onChange={(e) =>
+                                    handleUpdateRow(idx, { dosage: e.target.value })
+                                  }
+                                  placeholder="Keterangan pemakaian (opsional)"
+                                  className="w-full px-3 py-2.5 bg-white border border-teal-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                                />
+                                <p className="text-[10px] text-teal-700 font-semibold mt-1">
+                                  Tidak wajib Signa (ALK / BMHP)
+                                </p>
+                              </>
+                            ) : (
+                              <>
+                                <input
+                                  type="text"
+                                  list="rme-rx-signa-datalist"
+                                  value={row.dosage}
+                                  onChange={(e) =>
+                                    handleUpdateRow(idx, { dosage: e.target.value })
+                                  }
+                                  placeholder="Contoh: 3x1 Tablet"
+                                  className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                />
+                                <div className="flex flex-wrap gap-1 mt-1.5">
+                                  {['3x1', '2x1', '1x1'].map((quickSigna) => {
+                                    const fullSigna = `${quickSigna} ${row.unit || 'Tablet'}`.trim();
+                                    const isActive =
+                                      (row.dosage || '').trim().toLowerCase() ===
+                                      fullSigna.toLowerCase();
+                                    return (
+                                      <button
+                                        key={quickSigna}
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateRow(idx, { dosage: fullSigna })
+                                        }
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border transition cursor-pointer ${
+                                          isActive
+                                            ? 'bg-indigo-600 text-white border-indigo-600'
+                                            : 'bg-slate-100 hover:bg-indigo-50 text-slate-700 border-slate-200'
+                                        }`}
+                                      >
+                                        {quickSigna}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </>
+                            )}
                           </td>
 
                           {/* Kolom Waktu Minum */}
                           <td className="py-3 px-3">
-                            <input
-                              type="text"
-                              list="rme-rx-waktu-minum-datalist"
-                              value={row.waktuMinum || ''}
-                              onChange={(e) =>
-                                handleUpdateRow(idx, { waktuMinum: e.target.value })
-                              }
-                              placeholder="Pilih / ketik waktu minum..."
-                              className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                            />
-                            <div className="flex flex-wrap gap-1 mt-1.5">
-                              {[
-                                'Sesudah makan',
-                                'Sebelum makan',
-                                'Malam sebelum tidur',
-                                'Bila perlu'
-                              ].map((quickWaktu) => {
-                                const isActive =
-                                  (row.waktuMinum || '').trim().toLowerCase() ===
-                                  quickWaktu.toLowerCase();
-                                return (
-                                  <button
-                                    key={quickWaktu}
-                                    type="button"
-                                    onClick={() =>
-                                      handleUpdateRow(idx, {
-                                        waktuMinum: isActive ? '' : quickWaktu
-                                      })
-                                    }
-                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
-                                      isActive
-                                        ? 'bg-emerald-600 text-white border-emerald-600'
-                                        : 'bg-slate-100 hover:bg-emerald-50 text-slate-700 border-slate-200'
-                                    }`}
-                                  >
-                                    {quickWaktu}
-                                  </button>
-                                );
-                              })}
-                            </div>
+                            {row.isAlkesBmhp ? (
+                              <div className="px-3 py-2.5 bg-teal-50/60 border border-teal-200 rounded-xl text-[11px] font-semibold text-teal-800 text-center">
+                                - (ALK / BMHP)
+                              </div>
+                            ) : (
+                              <>
+                                <input
+                                  type="text"
+                                  list="rme-rx-waktu-minum-datalist"
+                                  value={row.waktuMinum || ''}
+                                  onChange={(e) =>
+                                    handleUpdateRow(idx, { waktuMinum: e.target.value })
+                                  }
+                                  placeholder="Pilih / ketik waktu minum..."
+                                  className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                />
+                                <div className="flex flex-wrap gap-1 mt-1.5">
+                                  {[
+                                    'Sesudah makan',
+                                    'Sebelum makan',
+                                    'Malam sebelum tidur',
+                                    'Bila perlu'
+                                  ].map((quickWaktu) => {
+                                    const isActive =
+                                      (row.waktuMinum || '').trim().toLowerCase() ===
+                                      quickWaktu.toLowerCase();
+                                    return (
+                                      <button
+                                        key={quickWaktu}
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateRow(idx, {
+                                            waktuMinum: isActive ? '' : quickWaktu
+                                          })
+                                        }
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
+                                          isActive
+                                            ? 'bg-emerald-600 text-white border-emerald-600'
+                                            : 'bg-slate-100 hover:bg-emerald-50 text-slate-700 border-slate-200'
+                                        }`}
+                                      >
+                                        {quickWaktu}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </>
+                            )}
                           </td>
 
                           {/* Kolom Tuslah & Embalase */}
@@ -977,7 +1121,7 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
 
             {/* Bottom bar inside table card */}
             <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 rounded-b-2xl">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handleAddRow}
@@ -994,6 +1138,16 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                   className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <FlaskConical className="w-3.5 h-3.5" /> + Puyer / Racikan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingAlkesIdx(null);
+                    setIsAlkesOpen(true);
+                  }}
+                  className="px-3.5 py-2 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Stethoscope className="w-3.5 h-3.5" /> + Input ALK / BMHP
                 </button>
               </div>
 
@@ -1074,6 +1228,88 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         </div>
       </div>
 
+      {/* Floating Wide Medicine Autocomplete Dropdown (Uncut Names, Never Clipped) */}
+      {activeSearchRowIdx !== null && activeSearchRow && medDropdownRect && (
+        <div
+          data-rx-med-dropdown="true"
+          style={{
+            position: 'fixed',
+            left: medDropdownRect.left,
+            width: medDropdownRect.width,
+            ...(medDropdownRect.openUpward
+              ? {
+                  bottom:
+                    (typeof window !== 'undefined' ? window.innerHeight : 800) -
+                    medDropdownRect.top +
+                    6
+                }
+              : { top: medDropdownRect.bottom + 6 }),
+            zIndex: 90
+          }}
+          className="bg-white border-2 border-indigo-300 rounded-2xl shadow-2xl max-h-72 overflow-y-auto divide-y divide-slate-100"
+        >
+          {activeFloatingFilteredMeds.length === 0 ? (
+            <div className="p-4 text-xs text-slate-500 text-center">
+              Tidak ditemukan obat non-Alkes/BHP dengan kata kunci{' '}
+              <strong>&ldquo;{activeSearchRow.name}&rdquo;</strong>. Gunakan tombol{' '}
+              <strong>+ Input ALK / BMHP</strong> jika ingin menginput alat kesehatan / BMHP.
+            </div>
+          ) : (
+            activeFloatingFilteredMeds.map((m, mIdx) => {
+              const isHighlighted = mIdx === highlightedMedIdx;
+              const unitDisplay = m.satuanKecil || m.unit || 'Tablet';
+              const priceDisplay = resolveMedPriceByTier(m, priceTier, unitDisplay);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onMouseDown={(ev) => {
+                    ev.preventDefault();
+                    handleSelectMedicineForRow(activeSearchRowIdx, m);
+                  }}
+                  onMouseEnter={() => setHighlightedMedIdx(mIdx)}
+                  className={`w-full text-left px-4 py-2.5 flex items-start justify-between gap-4 transition cursor-pointer ${
+                    isHighlighted
+                      ? 'bg-indigo-50 text-indigo-950'
+                      : 'hover:bg-slate-50 text-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start gap-2">
+                      <MedicineCategorySymbol category={m.category} size="sm" className="mt-0.5 shrink-0" />
+                      <p className="font-extrabold text-xs text-slate-900 whitespace-normal break-words leading-snug">
+                        {m.name}
+                      </p>
+                    </div>
+                    <p className="text-[10px] text-slate-500 whitespace-normal break-words mt-0.5 pl-5 leading-snug">
+                      {m.category}
+                      {m.kelas ? ` · ${m.kelas}` : ''}
+                      {m.kekuatan ? ` · ${m.kekuatan}` : ''}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        m.stock <= 0
+                          ? 'bg-rose-100 text-rose-700'
+                          : m.stock <= m.minStock
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      Stok: {m.stock} {unitDisplay}
+                    </span>
+                    <p className="text-[11px] font-mono font-bold text-indigo-700 mt-0.5">
+                      Rp {priceDisplay.toLocaleString('id-ID')}
+                    </p>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+
       {/* Modal Racikan Terintegrasi */}
       <RacikanBuilderModal
         isOpen={isRacikanOpen}
@@ -1089,6 +1325,19 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         }
         onSaveRacikan={handleSaveRacikanFromModal}
       />
+
+      {/* Modal Input ALK / BMHP Terintegrasi (Hemat Kuota - Data Master Lokal) */}
+      <AlkesBmhpInputModal
+        isOpen={isAlkesOpen}
+        onClose={() => {
+          setIsAlkesOpen(false);
+          setEditingAlkesIdx(null);
+        }}
+        medicines={medicines}
+        priceTier={priceTier}
+        initialItem={editingAlkesIdx !== null ? draftRows[editingAlkesIdx] || null : null}
+        onSaveAlkesItems={handleSaveAlkesFromModal}
+      />
     </div>
   );
 };
@@ -1097,6 +1346,7 @@ interface RmeRxSummarySectionProps {
   items: PrescriptionItem[];
   onOpenRxModal: () => void;
   onOpenRacikanModal?: () => void;
+  onOpenAlkesModal?: () => void;
   onRemoveItem: (index: number) => void;
   feeConfig?: FeeConfig;
   title?: string;
@@ -1108,6 +1358,7 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
   items,
   onOpenRxModal,
   onOpenRacikanModal,
+  onOpenAlkesModal,
   onRemoveItem,
   feeConfig,
   title = 'Resep & Terapi Obat (E-Prescription)',
@@ -1142,14 +1393,23 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
                 </span>
               )}
               <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">
-                {normalizedItems.length} Item Obat
+                {normalizedItems.length} Item
               </span>
             </div>
             <p className="text-[11px] text-slate-600 mt-0.5">{subtitle}</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenAlkesModal && (
+            <button
+              type="button"
+              onClick={onOpenAlkesModal}
+              className="px-3 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Stethoscope className="w-3.5 h-3.5" /> + Input ALK / BMHP
+            </button>
+          )}
           {onOpenRacikanModal && (
             <button
               type="button"
@@ -1167,7 +1427,7 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
             <Pill className="w-3.5 h-3.5" />
             <span>
               {normalizedItems.length > 0
-                ? `Input Rx (${normalizedItems.length} Obat)`
+                ? `Input Rx (${normalizedItems.length} Item)`
                 : 'Input Rx'}
             </span>
           </button>
@@ -1213,6 +1473,8 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
                     className={
                       item.isRacikan
                         ? 'bg-purple-50/40 hover:bg-purple-50/70'
+                        : item.isAlkesBmhp
+                        ? 'bg-teal-50/35 hover:bg-teal-50/60'
                         : 'hover:bg-slate-50'
                     }
                   >
@@ -1251,6 +1513,16 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
                             </div>
                           );
                         }
+                        if (item.isAlkesBmhp) {
+                          return (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-teal-600 text-white shrink-0">
+                                ALK / BMHP
+                              </span>
+                              <span className="font-extrabold text-slate-900">{item.name}</span>
+                            </div>
+                          );
+                        }
                         return <span className="font-extrabold text-slate-900">{item.name}</span>;
                       })()}
                     </td>
@@ -1258,7 +1530,11 @@ export const RmeRxSummarySection: React.FC<RmeRxSummarySectionProps> = ({
                       {item.qty} {item.unit}
                     </td>
                     <td className="py-2.5 px-3 font-bold text-slate-800">
-                      {item.dosage || <span className="text-slate-400 italic">-</span>}
+                      {item.dosage || (
+                        <span className="text-slate-400 italic">
+                          {item.isAlkesBmhp ? 'Pemakaian ALK/BMHP' : '-'}
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 px-3">
                       {item.waktuMinum ? (

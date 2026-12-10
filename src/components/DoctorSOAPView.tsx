@@ -440,6 +440,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   const [showTemplateModal, setShowTemplateModal] = useState(false);
   const [selectedIcds, setSelectedIcds] = useState<ICD10Item[]>([]);
   const [isRxInputModalOpen, setIsRxInputModalOpen] = useState(false);
+  const [openAlkesInRxModal, setOpenAlkesInRxModal] = useState(false);
 
   // Standard clinical presets for quick SOAP editing
   const SOAP_TEMPLATES = [
@@ -1002,7 +1003,9 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       return;
     }
 
-    const incompleteSignaItems = presItems.filter((it) => !String(it.dosage || '').trim());
+    const incompleteSignaItems = presItems.filter(
+      (it) => !it.isAlkesBmhp && !String(it.dosage || '').trim()
+    );
     if (incompleteSignaItems.length > 0) {
       showRmeToast(
         'warning',
@@ -2190,20 +2193,30 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
               <RmeRxSummarySection
                 items={presItems}
                 feeConfig={feeConfig}
-                onOpenRxModal={() => setIsRxInputModalOpen(true)}
+                onOpenRxModal={() => {
+                  setOpenAlkesInRxModal(false);
+                  setIsRxInputModalOpen(true);
+                }}
                 onOpenRacikanModal={() => {
                   setEditingRacikanIdx(null);
                   setShowRacikanModal(true);
                 }}
+                onOpenAlkesModal={() => {
+                  setOpenAlkesInRxModal(true);
+                  setIsRxInputModalOpen(true);
+                }}
                 onRemoveItem={handleRemovePresItem}
                 title="Resep Obat Elektronik (E-Prescription Terpadu)"
-                subtitle="Klik tombol Input Rx untuk membuka form input resep tampilan luas (Nama Obat, QTY, Signa, Waktu Minum)"
+                subtitle="Klik tombol Input Rx untuk resep obat atau Input ALK/BMHP untuk alat kesehatan/bahan medis habis pakai"
               />
             </div>
 
             <RmeRxInputModal
               isOpen={isRxInputModalOpen}
-              onClose={() => setIsRxInputModalOpen(false)}
+              onClose={() => {
+                setIsRxInputModalOpen(false);
+                setOpenAlkesInRxModal(false);
+              }}
               items={presItems}
               onSave={(updatedItems) => setPresItems(updatedItems)}
               medicines={medicines}
@@ -2212,6 +2225,7 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
               doctorName={resolvedExaminer.name}
               patientAllergy={patientAllergy}
               feeConfig={feeConfig}
+              openAlkesOnMount={openAlkesInRxModal}
             />
 
             {/* Action Buttons: Simpan RME (Sementara) & Terbitkan E-Resep (Selesai) */}

@@ -788,6 +788,7 @@ export interface PrescriptionItem {
   budDate?: string;
   tuslah?: number;
   embalase?: number;
+  isAlkesBmhp?: boolean;
 }
 
 export interface StaffFeeItem {
