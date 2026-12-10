@@ -307,9 +307,9 @@ export async function fetchPortalOrdersFromServer(): Promise<{
 
 export async function savePortalOrderToServer(
   order: MitraOrder
-): Promise<{ success: boolean; order?: MitraOrder; error?: string }> {
+): Promise<{ success: boolean; cloudSynced?: boolean; order?: MitraOrder; error?: string }> {
   if (isDemoMode()) {
-    return { success: true, order };
+    return { success: true, cloudSynced: true, order };
   }
   let localOk = false;
   let savedOrder: MitraOrder = order;
@@ -337,23 +337,34 @@ export async function savePortalOrderToServer(
     localErr = err?.message || 'Koneksi ke server internal terputus.';
   }
 
-  // Mirror/fallback to Supabase pesanan_mitra so static hosting (GitHub Pages) and local server stay in sync
+  // Mirror/fallback to Supabase pesanan_mitra so static hosting & multi-device stay strictly consistent
   if (localOk) {
-    void syncMitraOrderToSupabase(savedOrder).catch(() => {});
-    return { success: true, order: savedOrder };
+    let cloudSynced = false;
+    try {
+      const sbRes = await syncMitraOrderToSupabase(savedOrder);
+      cloudSynced = Boolean(sbRes.success);
+    } catch {
+      cloudSynced = false;
+    }
+    return { success: true, cloudSynced, order: savedOrder };
   }
 
   try {
     const sbRes = await syncMitraOrderToSupabase(order);
     if (sbRes.success) {
-      return { success: true, order };
+      return { success: true, cloudSynced: true, order };
     }
     return {
       success: false,
+      cloudSynced: false,
       error: sbRes.error || localErr || 'Gagal menyimpan pesanan.'
     };
   } catch (err: any) {
-    return { success: false, error: err?.message || localErr || 'Gagal menyimpan pesanan.' };
+    return {
+      success: false,
+      cloudSynced: false,
+      error: err?.message || localErr || 'Gagal menyimpan pesanan.'
+    };
   }
 }
 

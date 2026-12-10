@@ -1202,9 +1202,27 @@ async function startServer() {
           updatedAt: singleOrder.updatedAt || new Date(now).toISOString()
         };
 
+        const isTerminalOrdStatus = (st: any) => st === 'Selesai' || st === 'Dibatalkan';
+        const pickAuthoritativePortalOrder = (prevOrd: any, incOrd: any) => {
+          if (!prevOrd) return incOrd;
+          const prevTerm = isTerminalOrdStatus(prevOrd?.status);
+          const incTerm = isTerminalOrdStatus(incOrd?.status);
+          if (prevTerm && !incTerm) return prevOrd;
+          if (incTerm && !prevTerm) return incOrd;
+          if (prevOrd?.status === 'Selesai' && incOrd?.status === 'Selesai') {
+            if (prevOrd?.convertedTrxId && !incOrd?.convertedTrxId) return prevOrd;
+            if (incOrd?.convertedTrxId && !prevOrd?.convertedTrxId) return incOrd;
+          }
+          const prevTs = new Date(prevOrd.updatedAt || prevOrd.createdAt || 0).getTime();
+          const incTs = new Date(incOrd.updatedAt || incOrd.createdAt || 0).getTime();
+          return incTs >= prevTs ? incOrd : prevOrd;
+        };
+
         const existing = Array.isArray(memoryPortalOrders.items) ? memoryPortalOrders.items : [];
+        const existingMatch = existing.find((o: any) => String(o?.id || '').trim() === cleanId);
+        const authoritativeOrder = pickAuthoritativePortalOrder(existingMatch, savedOrder);
         const nextItems = [
-          savedOrder,
+          authoritativeOrder,
           ...existing.filter((o: any) => String(o?.id || '').trim() !== cleanId)
         ]
           .sort((a: any, b: any) => new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime())
@@ -1214,13 +1232,14 @@ async function startServer() {
         writeStoredPortalJson(PORTAL_ORDERS_FILE, 'portal-orders-store.json', memoryPortalOrders);
         broadcastPortalEvent({
           type: 'portal:order_updated',
-          order: savedOrder,
+          order: authoritativeOrder,
           updatedAt: now
         });
-        return res.json({ ok: true, order: savedOrder, updatedAt: now });
+        return res.json({ ok: true, order: authoritativeOrder, updatedAt: now });
       }
 
       if (Array.isArray(bulkOrders)) {
+        const isTerminalOrdStatus = (st: any) => st === 'Selesai' || st === 'Dibatalkan';
         const map = new Map<string, any>();
         for (const oldOrd of memoryPortalOrders.items || []) {
           const oid = String(oldOrd?.id || '').trim();
@@ -1233,6 +1252,13 @@ async function startServer() {
           if (!prev) {
             map.set(oid, ord);
           } else {
+            const prevTerm = isTerminalOrdStatus(prev?.status);
+            const incTerm = isTerminalOrdStatus(ord?.status);
+            if (prevTerm && !incTerm) continue;
+            if (incTerm && !prevTerm) {
+              map.set(oid, ord);
+              continue;
+            }
             const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime();
             const incTs = new Date(ord.updatedAt || ord.createdAt || 0).getTime();
             if (incTs >= prevTs) map.set(oid, ord);

@@ -230,7 +230,10 @@ import {
   addBatchStock,
   getMedicineHppBox,
   hasMedicinePricingChanged,
-  reconcilePendingOrdersWithMedicines
+  reconcilePendingOrdersWithMedicines,
+  mergeSingleMitraOrder,
+  mergeMitraOrdersMonotonic,
+  reconcileMitraOrdersWithTransactions
 } from './utils/batchHelper';
 import {
   getCancelledOrDeletedOpnameRefsSet,
@@ -2626,10 +2629,11 @@ function LatishaMainApp() {
       if (!msg) return;
       if (msg.type === 'ORDER_UPSERT' && msg.order) {
         setMitraOrders((prev) => {
-          const exists = prev.some((o) => o.id === msg.order.id);
+          const exists = prev.find((o) => o.id === msg.order.id);
+          const mergedOrd = exists ? mergeSingleMitraOrder(exists, msg.order) : msg.order;
           const next = exists
-            ? prev.map((o) => (o.id === msg.order.id ? msg.order : o))
-            : [msg.order, ...prev];
+            ? prev.map((o) => (o.id === msg.order.id ? mergedOrd : o))
+            : [mergedOrd, ...prev];
           persistMitraOrdersNow(next);
           return next;
         });
@@ -3889,6 +3893,28 @@ function LatishaMainApp() {
         markInitialCloudSyncCompleted('transactions');
         transactionsAuthoritativeRef.current = true;
         pruneFeeLedgerWithTransactions(authoritative, true);
+
+        // Auto-reconcile any Mitra/Reguler orders that already have a completed invoice in riwayat_penjualan
+        const trxRecon = reconcileMitraOrdersWithTransactions(mitraOrdersRef.current, authoritative);
+        if (trxRecon.reconciledOrders.length > 0) {
+          setMitraOrders(trxRecon.nextOrders);
+          persistMitraOrdersNow(trxRecon.nextOrders);
+          if (!isDemoMode()) {
+            markIdsPendingSync(
+              'mitra_orders',
+              trxRecon.reconciledOrders.map((o) => o.id)
+            );
+            trxRecon.reconciledOrders.forEach((repaired) => {
+              savePortalOrderToServer(repaired)
+                .then((sRes) => {
+                  if (sRes.success && sRes.cloudSynced !== false) {
+                    confirmCloudSync('mitra_orders', [repaired.id]);
+                  }
+                })
+                .catch(() => {});
+            });
+          }
+        }
       }
 
       if (!res.needsTableSetup && !cancelledTransactionEffect) {
@@ -4581,29 +4607,36 @@ function LatishaMainApp() {
               localPending.map((ord) =>
                 savePortalOrderToServer(ord)
                   .then((sRes) => {
-                    if (sRes.success) confirmCloudSync('mitra_orders', [ord.id]);
+                    if (sRes.success && sRes.cloudSynced !== false) {
+                      confirmCloudSync('mitra_orders', [ord.id]);
+                    }
                   })
                   .catch(() => {})
               )
             );
           }
 
-          const map = new Map<string, MitraOrder>();
-          localClean.forEach((o) => map.set(o.id, o));
-          remoteClean.forEach((o) => {
-            const prev = map.get(o.id);
-            if (!prev) {
-              map.set(o.id, o);
-            } else {
-              const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime();
-              const remTs = new Date(o.updatedAt || o.createdAt || 0).getTime();
-              if (remTs >= prevTs) map.set(o.id, o);
-            }
-          });
-          localPending.forEach((o) => map.set(o.id, o));
-          const authoritative = Array.from(map.values()).sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          const merged = mergeMitraOrdersMonotonic(
+            mergeMitraOrdersMonotonic(localClean, remoteClean),
+            localPending
           );
+          const trxRecon = reconcileMitraOrdersWithTransactions(merged, transactionsRef.current);
+          const authoritative = trxRecon.nextOrders;
+          if (trxRecon.reconciledOrders.length > 0 && !isDemoMode()) {
+            markIdsPendingSync(
+              'mitra_orders',
+              trxRecon.reconciledOrders.map((o) => o.id)
+            );
+            trxRecon.reconciledOrders.forEach((repaired) => {
+              savePortalOrderToServer(repaired)
+                .then((sRes) => {
+                  if (sRes.success && sRes.cloudSynced !== false) {
+                    confirmCloudSync('mitra_orders', [repaired.id]);
+                  }
+                })
+                .catch(() => {});
+            });
+          }
           setMitraOrders(authoritative);
           persistMitraOrdersNow(authoritative);
           markInitialCloudSyncCompleted('mitra_orders');
@@ -4623,11 +4656,13 @@ function LatishaMainApp() {
               const remoteTs = new Date(incomingOrd.updatedAt || incomingOrd.createdAt || 0).getTime();
               if (localTs >= remoteTs) return prev;
             }
+            const mergedOrd = exists ? mergeSingleMitraOrder(exists, incomingOrd) : incomingOrd;
             const next = exists
-              ? prev.map((o) => (o.id === incomingOrd.id ? incomingOrd : o))
-              : [incomingOrd, ...prev];
-            persistMitraOrdersNow(next);
-            return next;
+              ? prev.map((o) => (o.id === incomingOrd.id ? mergedOrd : o))
+              : [mergedOrd, ...prev];
+            const reconciled = reconcileMitraOrdersWithTransactions(next, transactionsRef.current).nextOrders;
+            persistMitraOrdersNow(reconciled);
+            return reconciled;
           });
         },
         onOrdersSynced: () => {
@@ -4636,14 +4671,10 @@ function LatishaMainApp() {
             const deletedSet = getDeletedIdsSet('mitra_orders');
             const remoteClean = res.data.filter((o) => o.id && !deletedSet.has(String(o.id).trim()));
             setMitraOrders((prev) => {
-              const map = new Map<string, MitraOrder>();
-              prev.forEach((o) => map.set(o.id, o));
-              remoteClean.forEach((o) => map.set(o.id, o));
-              const next = Array.from(map.values()).sort(
-                (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-              );
-              persistMitraOrdersNow(next);
-              return next;
+              const merged = mergeMitraOrdersMonotonic(prev, remoteClean);
+              const reconciled = reconcileMitraOrdersWithTransactions(merged, transactionsRef.current).nextOrders;
+              persistMitraOrdersNow(reconciled);
+              return reconciled;
             });
           });
         },
@@ -11182,37 +11213,47 @@ function LatishaMainApp() {
     sourceLabel: string = 'Master Data Obat'
   ): number => {
     if (!Array.isArray(sourceMeds) || sourceMeds.length === 0) return 0;
-    const { nextOrders, updatedOrders } = reconcilePendingOrdersWithMedicines(
+    const trxFirst = reconcileMitraOrdersWithTransactions(
       mitraOrdersRef.current,
+      transactionsRef.current
+    );
+    const { nextOrders, updatedOrders } = reconcilePendingOrdersWithMedicines(
+      trxFirst.nextOrders,
       sourceMeds,
       targetMedIds
     );
-    if (updatedOrders.length === 0) return 0;
+    const allChangedOrders = [
+      ...trxFirst.reconciledOrders.filter((r) => !updatedOrders.some((u) => u.id === r.id)),
+      ...updatedOrders
+    ];
+    if (allChangedOrders.length === 0) return 0;
 
     setMitraOrders(nextOrders);
     persistMitraOrdersNow(nextOrders);
 
-    const updatedIds = updatedOrders.map((o) => o.id).filter(Boolean);
+    const updatedIds = allChangedOrders.map((o) => o.id).filter(Boolean);
     if (!isDemoActive && !isDemoMode() && updatedIds.length > 0) {
       markIdsPendingSync('mitra_orders', updatedIds);
-      updatedOrders.forEach((ord) => {
+      allChangedOrders.forEach((ord) => {
         savePortalOrderToServer(ord)
           .then((res) => {
-            if (res.success) confirmCloudSync('mitra_orders', [ord.id]);
+            if (res.success && res.cloudSynced !== false) confirmCloudSync('mitra_orders', [ord.id]);
           })
           .catch((err) => console.warn('Portal server pending PO price sync error:', err));
       });
     }
 
-    updatedOrders.forEach((ord) => {
+    allChangedOrders.forEach((ord) => {
       broadcastMitraOrderEvent({ type: 'ORDER_UPSERT', order: ord });
     });
 
-    const codesSummary = updatedOrders.map((o) => o.orderCode || o.id).join(', ');
-    addAuditLog(
-      'Sinkronisasi Harga PO',
-      `Harga jual pada ${updatedOrders.length} PO berstatus Pending (${codesSummary}) otomatis diperbarui mengikuti perubahan ${sourceLabel}.`
-    );
+    if (updatedOrders.length > 0) {
+      const codesSummary = updatedOrders.map((o) => o.orderCode || o.id).join(', ');
+      addAuditLog(
+        'Sinkronisasi Harga PO',
+        `Harga jual pada ${updatedOrders.length} PO berstatus Pending (${codesSummary}) otomatis diperbarui mengikuti perubahan ${sourceLabel}.`
+      );
+    }
     return updatedOrders.length;
   };
 
@@ -11251,10 +11292,12 @@ function LatishaMainApp() {
 
     const syncRes = await savePortalOrderToServer(cleanOrder);
     if (syncRes.success) {
-      confirmCloudSync('mitra_orders', [cleanOrder.id]);
+      if (syncRes.cloudSynced !== false) {
+        confirmCloudSync('mitra_orders', [cleanOrder.id]);
+      }
       return {
         success: true,
-        syncedToCloud: true
+        syncedToCloud: syncRes.cloudSynced !== false
       };
     }
 
@@ -11292,7 +11335,7 @@ function LatishaMainApp() {
     if (!isDemoActive && !isDemoMode()) {
       savePortalOrderToServer(updatedOrder)
         .then((res) => {
-          if (res.success) confirmCloudSync('mitra_orders', [orderId]);
+          if (res.success && res.cloudSynced !== false) confirmCloudSync('mitra_orders', [orderId]);
         })
         .catch((err) => console.warn('Portal server mitra order status sync error:', err));
     }
@@ -11349,7 +11392,7 @@ function LatishaMainApp() {
     if (!isDemoActive && !isDemoMode()) {
       savePortalOrderToServer(updatedOrder)
         .then((res) => {
-          if (res.success) confirmCloudSync('mitra_orders', [orderId]);
+          if (res.success && res.cloudSynced !== false) confirmCloudSync('mitra_orders', [orderId]);
         })
         .catch((err) => console.warn('Portal server mitra payment validation sync error:', err));
     }
@@ -11425,7 +11468,7 @@ function LatishaMainApp() {
         markIdsPendingSync('mitra_orders', [order.id]);
         savePortalOrderToServer(reconciledOrder)
           .then((res) => {
-            if (res.success) confirmCloudSync('mitra_orders', [order.id]);
+            if (res.success && res.cloudSynced !== false) confirmCloudSync('mitra_orders', [order.id]);
           })
           .catch(() => {});
       }
@@ -11688,7 +11731,7 @@ function LatishaMainApp() {
     if (!isDemoActive && !isDemoMode()) {
       savePortalOrderToServer(completedOrder)
         .then((res) => {
-          if (res.success) confirmCloudSync('mitra_orders', [order.id]);
+          if (res.success && res.cloudSynced !== false) confirmCloudSync('mitra_orders', [order.id]);
         })
         .catch((err) => console.warn('Portal server mitra order complete sync error:', err));
     }
@@ -22882,7 +22925,7 @@ function LatishaMainApp() {
                               pendingLocalOrders.map((ord) =>
                                 savePortalOrderToServer(ord)
                                   .then((sRes) => {
-                                    if (sRes.success) confirmCloudSync('mitra_orders', [ord.id]);
+                                    if (sRes.success && sRes.cloudSynced !== false) confirmCloudSync('mitra_orders', [ord.id]);
                                   })
                                   .catch(() => {})
                               )
@@ -22908,14 +22951,40 @@ function LatishaMainApp() {
                             );
                           }
                           const remoteClean = res.data.filter((o) => o.id && !deletedSet.has(o.id));
-                          const map = new Map<string, MitraOrder>();
-                          remoteClean.forEach((o) => map.set(o.id, o));
-                          mitraOrdersRef.current
-                            .filter((o) => o.id && !deletedSet.has(o.id) && pendingSyncSet.has(o.id))
-                            .forEach((o) => map.set(o.id, o));
-                          const authoritative = Array.from(map.values()).sort(
-                            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+                          const localClean = mitraOrdersRef.current.filter(
+                            (o) => o.id && !deletedSet.has(o.id)
                           );
+                          const localPending = localClean.filter((o) => pendingSyncSet.has(o.id));
+                          const merged = mergeMitraOrdersMonotonic(
+                            mergeMitraOrdersMonotonic(localClean, remoteClean),
+                            localPending
+                          );
+                          const trxRecon = reconcileMitraOrdersWithTransactions(
+                            merged,
+                            transactionsRef.current
+                          );
+                          const authoritative = trxRecon.nextOrders;
+                          if (
+                            trxRecon.reconciledOrders.length > 0 &&
+                            !isDemoActive &&
+                            !isDemoMode()
+                          ) {
+                            markIdsPendingSync(
+                              'mitra_orders',
+                              trxRecon.reconciledOrders.map((o) => o.id)
+                            );
+                            await Promise.all(
+                              trxRecon.reconciledOrders.map((repaired) =>
+                                savePortalOrderToServer(repaired)
+                                  .then((sRes) => {
+                                    if (sRes.success && sRes.cloudSynced !== false) {
+                                      confirmCloudSync('mitra_orders', [repaired.id]);
+                                    }
+                                  })
+                                  .catch(() => {})
+                              )
+                            );
+                          }
                           setMitraOrders(authoritative);
                           persistMitraOrdersNow(authoritative);
                           return { success: true, count: authoritative.length };

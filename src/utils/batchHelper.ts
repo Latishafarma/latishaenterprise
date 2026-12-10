@@ -1,4 +1,4 @@
-import { Medicine, MedicineBatch, MitraOrder, MitraOrderItem, PortalOrderRoom } from '../types';
+import { Medicine, MedicineBatch, MitraOrder, MitraOrderItem, PortalOrderRoom, Transaction } from '../types';
 
 export function sortBatchesFEFO(batches: MedicineBatch[]): MedicineBatch[] {
   return [...batches].sort((a, b) => {
@@ -636,7 +636,7 @@ export function reconcilePendingOrdersWithMedicines(
   const nowIso = new Date().toISOString();
 
   const nextOrders = orders.map((order) => {
-    if (String(order.status || '').trim().toLowerCase() !== 'pending') {
+    if (String(order.status || '').trim().toLowerCase() !== 'pending' || Boolean(order.convertedTrxId)) {
       return order;
     }
     if (!Array.isArray(order.items) || order.items.length === 0) {
@@ -722,3 +722,117 @@ export function reconcilePendingOrdersWithMedicines(
   return { nextOrders, updatedOrders };
 }
 
+export function isTerminalMitraOrderStatus(status?: string): boolean {
+  const clean = String(status || '').trim();
+  return clean === 'Selesai' || clean === 'Dibatalkan';
+}
+
+export function mergeSingleMitraOrder(existing: MitraOrder, incoming: MitraOrder): MitraOrder {
+  const existingTerminal = isTerminalMitraOrderStatus(existing.status);
+  const incomingTerminal = isTerminalMitraOrderStatus(incoming.status);
+
+  // Never allow a non-terminal status (Pending/Dikonfirmasi/Diproses) to overwrite Selesai/Dibatalkan
+  if (existingTerminal && !incomingTerminal) {
+    return existing;
+  }
+  if (incomingTerminal && !existingTerminal) {
+    return incoming;
+  }
+
+  // If both are Selesai, prefer the one linked to a converted invoice or marked Lunas
+  if (existing.status === 'Selesai' && incoming.status === 'Selesai') {
+    const existingHasTrx = Boolean(existing.convertedTrxId);
+    const incomingHasTrx = Boolean(incoming.convertedTrxId);
+    if (existingHasTrx && !incomingHasTrx) return existing;
+    if (incomingHasTrx && !existingHasTrx) return incoming;
+  }
+
+  const prevTs = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+  const incTs = new Date(incoming.updatedAt || incoming.createdAt || 0).getTime();
+  return incTs >= prevTs ? incoming : existing;
+}
+
+export function mergeMitraOrdersMonotonic(
+  baseOrders: MitraOrder[],
+  incomingOrders: MitraOrder[]
+): MitraOrder[] {
+  const map = new Map<string, MitraOrder>();
+  for (const ord of baseOrders || []) {
+    if (!ord?.id) continue;
+    const prev = map.get(ord.id);
+    map.set(ord.id, prev ? mergeSingleMitraOrder(prev, ord) : ord);
+  }
+  for (const ord of incomingOrders || []) {
+    if (!ord?.id) continue;
+    const prev = map.get(ord.id);
+    map.set(ord.id, prev ? mergeSingleMitraOrder(prev, ord) : ord);
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+  );
+}
+
+export function reconcileMitraOrdersWithTransactions(
+  orders: MitraOrder[],
+  transactions: Transaction[]
+): { nextOrders: MitraOrder[]; reconciledOrders: MitraOrder[] } {
+  if (!Array.isArray(orders) || orders.length === 0 || !Array.isArray(transactions) || transactions.length === 0) {
+    return { nextOrders: orders || [], reconciledOrders: [] };
+  }
+
+  const activeTransactions = transactions.filter(
+    (t) => t?.id && t.status !== 'Draft' && t.status !== 'Dibatalkan' && t.status !== 'Diretur'
+  );
+  if (activeTransactions.length === 0) {
+    return { nextOrders: orders, reconciledOrders: [] };
+  }
+
+  const trxById = new Map<string, Transaction>();
+  for (const trx of activeTransactions) {
+    trxById.set(String(trx.id).trim(), trx);
+  }
+
+  const reconciledOrders: MitraOrder[] = [];
+  const nowIso = new Date().toISOString();
+
+  const nextOrders = orders.map((order) => {
+    if (!order || order.status === 'Selesai' || order.status === 'Dibatalkan') {
+      return order;
+    }
+
+    const cleanConvertedId = String(order.convertedTrxId || '').trim();
+    const cleanOrderCode = String(order.orderCode || '').trim().toLowerCase();
+
+    let linkedTrx = cleanConvertedId ? trxById.get(cleanConvertedId) : undefined;
+    if (!linkedTrx && cleanOrderCode.length >= 6) {
+      linkedTrx = activeTransactions.find((t) =>
+        String(t.description || '').toLowerCase().includes(cleanOrderCode)
+      );
+    }
+
+    if (!linkedTrx) {
+      return order;
+    }
+
+    const nextAdminNotes =
+      order.adminNotes && order.adminNotes.includes(linkedTrx.id)
+        ? order.adminNotes
+        : `${order.adminNotes ? `${order.adminNotes} | ` : ''}Faktur: ${linkedTrx.id}${
+            linkedTrx.paymentStatus === 'Lunas' ? ' (Lunas)' : ''
+          }`;
+
+    const repairedOrder: MitraOrder = {
+      ...order,
+      status: 'Selesai',
+      paymentStatus:
+        linkedTrx.paymentStatus === 'Lunas' ? 'Lunas' : order.paymentStatus || 'Lunas',
+      convertedTrxId: linkedTrx.id,
+      adminNotes: nextAdminNotes,
+      updatedAt: nowIso
+    };
+    reconciledOrders.push(repairedOrder);
+    return repairedOrder;
+  });
+
+  return { nextOrders, reconciledOrders };
+}
