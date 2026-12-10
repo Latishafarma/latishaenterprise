@@ -2296,4 +2296,5 @@ export interface AccountingEntry {
   procurementReviewNote?: string;
   procurementRealizedExpenseId?: string;
   procurementRequestDate?: string; // YYYY-MM-DD (tanggal pengajuan asal pada BIAYA_LAIN hasil realisasi pengadaan)
+  procurementAckedBy?: string[]; // daftar petugas pengaju yang sudah menandai notifikasi persetujuan telah dibaca
 }

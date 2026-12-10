@@ -47,6 +47,7 @@ import {
   acknowledgeApprovedProcurementsForStaff,
   computeAutoNonModalRevenues,
   deleteAccountingEntryFromSupabase,
+  doesProcurementRequesterMatch,
   getMergedAccountingCategories,
   getMergedAccountingPaymentMethods,
   getUnacknowledgedApprovedProcurements,
@@ -55,10 +56,10 @@ import {
   saveCustomAccountingCategories,
   saveLocalAccountingEntries,
   syncAllAccountingEntriesWithSupabase,
-  syncProcurementRequestsFromSupabase,
   upsertAccountingEntryToSupabase
 } from '../utils/accountingEntryService';
 import { getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
+import { markIdsPendingSync } from '../utils/deletionRegistry';
 import { loadLocalFeeLedger, reconcileFeeLedgerWithTransactions } from '../utils/serviceFeeHelper';
 
 interface AccountingRecordingViewProps {
@@ -215,7 +216,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   // Delete confirmation modal
   const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<AccountingEntry | null>(null);
 
-  // Background non-blocking sync on mount (skipped in Demo Mode)
+  // Live listeners + Supabase Realtime + focus auto-sync while AccountingRecordingView is open
   useEffect(() => {
     const handleExternalUpdate = () => setEntries(loadLocalAccountingEntries());
     const handleProfileMetaUpdate = () => setCustomCategories(loadCustomAccountingCategories());
@@ -229,27 +230,26 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
         setAckRevision((r) => r + 1);
       }
     };
+
     window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
     window.addEventListener('latisha_profile_updated', handleProfileMetaUpdate);
     window.addEventListener(PROCUREMENT_ACK_UPDATED_EVENT, handleAckUpdate);
     window.addEventListener('storage', handleStorageSync);
 
-    if (!isDemoMode()) {
-      let cancelled = false;
-      syncAllAccountingEntriesWithSupabase(false)
+    const handleFocusRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (isDemoMode()) return;
+      syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: true })
         .then((res) => {
-          if (cancelled) return;
           setEntries(res.entries);
           if (res.needsTableSetup) setNeedsTableSetup(true);
         })
         .catch(() => {});
-      return () => {
-        cancelled = true;
-        window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
-        window.removeEventListener('latisha_profile_updated', handleProfileMetaUpdate);
-        window.removeEventListener(PROCUREMENT_ACK_UPDATED_EVENT, handleAckUpdate);
-        window.removeEventListener('storage', handleStorageSync);
-      };
+    };
+
+    if (!isDemoMode()) {
+      window.addEventListener('focus', handleFocusRefresh);
+      document.addEventListener('visibilitychange', handleFocusRefresh);
     }
 
     return () => {
@@ -257,23 +257,28 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       window.removeEventListener('latisha_profile_updated', handleProfileMetaUpdate);
       window.removeEventListener(PROCUREMENT_ACK_UPDATED_EVENT, handleAckUpdate);
       window.removeEventListener('storage', handleStorageSync);
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleFocusRefresh);
     };
   }, []);
 
-  // Automatically fetch latest PENGAJUAN_PENGADAAN rows (lightweight targeted query, 5s cooldown)
-  // whenever opening the Pengajuan Pengadaan / Pembelian subtab so users never need to click Sinkron Supabase manually
+  // Automatically pull fresh authoritative data from Supabase whenever opening Pencatatan
+  // or switching between Biaya Lain-Lain / Catatan Biaya Lain-Lain / Pengajuan / Pendapatan Non Modal
   useEffect(() => {
-    if (activeSubTab !== 'biaya-lain' || biayaSubView !== 'pengajuan') return;
     setEntries(loadLocalAccountingEntries());
     if (isDemoMode()) return;
     let cancelled = false;
-    syncProcurementRequestsFromSupabase(false)
+    setIsSyncing(true);
+    syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: true })
       .then((res) => {
         if (cancelled) return;
         if (res.entries) setEntries(res.entries);
         if (res.needsTableSetup) setNeedsTableSetup(true);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsSyncing(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -796,6 +801,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     });
 
     if (changedEntries.length > 0) {
+      markIdsPendingSync('accounting_entries', changedEntries.map((c) => c.id));
       setEntries(nextEntries);
       saveLocalAccountingEntries(nextEntries);
       if (!isDemoMode()) {
@@ -985,6 +991,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
     });
 
     if (changedEntries.length > 0) {
+      markIdsPendingSync('accounting_entries', changedEntries.map((c) => c.id));
       setEntries(nextEntries);
       saveLocalAccountingEntries(nextEntries);
       if (!isDemoMode()) {
@@ -1232,6 +1239,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       const nextEntries = editingProcurementId
         ? entries.map((x) => (x.id === editingProcurementId ? record : x))
         : [record, ...entries];
+      markIdsPendingSync('accounting_entries', [record.id]);
       setEntries(nextEntries);
       saveLocalAccountingEntries(nextEntries);
       setIsProcurementModalOpen(false);
@@ -1301,6 +1309,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
           procurementReviewNote: reviewNote.trim()
         };
         const nextEntries = entries.map((x) => (x.id === updatedReq.id ? updatedReq : x));
+        markIdsPendingSync('accounting_entries', [updatedReq.id]);
         setEntries(nextEntries);
         saveLocalAccountingEntries(nextEntries);
         setReviewingProcurement(null);
@@ -1362,22 +1371,38 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
         };
       }
 
+      const reviewerName = activeStaffName || 'APJ / Owner';
+      const isSelfApproved = doesProcurementRequesterMatch(reviewingProcurement.petugas, reviewerName);
+      const updatedAcked = isSelfApproved
+        ? Array.from(
+            new Set([
+              ...(reviewingProcurement.procurementAckedBy || []),
+              reviewingProcurement.petugas
+            ].filter(Boolean))
+          )
+        : reviewingProcurement.procurementAckedBy;
+
       const updatedReq: AccountingEntry = {
         ...reviewingProcurement,
         updatedAt: nowIso,
         procurementStatus: 'APPROVED',
         procurementApprovedAmount: parsedApproved,
-        procurementReviewedBy: activeStaffName || 'APJ / Owner',
+        procurementReviewedBy: reviewerName,
         procurementReviewedAt: reviewedAtLabel,
         procurementReviewNote: reviewNote.trim() || undefined,
         procurementRealizedExpenseId:
-          realizedExpenseRecord?.id || reviewingProcurement.procurementRealizedExpenseId
+          realizedExpenseRecord?.id || reviewingProcurement.procurementRealizedExpenseId,
+        ...(updatedAcked && updatedAcked.length > 0 ? { procurementAckedBy: updatedAcked } : {})
       };
 
       const mappedEntries = entries.map((x) => (x.id === updatedReq.id ? updatedReq : x));
       const nextEntries = realizedExpenseRecord
         ? [realizedExpenseRecord, ...mappedEntries]
         : mappedEntries;
+      markIdsPendingSync(
+        'accounting_entries',
+        realizedExpenseRecord ? [updatedReq.id, realizedExpenseRecord.id] : [updatedReq.id]
+      );
       setEntries(nextEntries);
       saveLocalAccountingEntries(nextEntries);
       setReviewingProcurement(null);
@@ -1453,6 +1478,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       realizedExpenseRecord,
       ...entries.map((x) => (x.id === req.id ? updatedReq : x))
     ];
+    markIdsPendingSync('accounting_entries', [updatedReq.id, realizedExpenseRecord.id]);
     setEntries(nextEntries);
     saveLocalAccountingEntries(nextEntries);
 
@@ -1516,6 +1542,7 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       const nextEntries = editingEntryId
         ? entries.map((x) => (x.id === editingEntryId ? record : x))
         : [record, ...entries];
+      markIdsPendingSync('accounting_entries', [record.id]);
       setEntries(nextEntries);
       saveLocalAccountingEntries(nextEntries);
       setIsFormModalOpen(false);

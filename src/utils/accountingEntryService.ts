@@ -7,7 +7,18 @@ import {
   Transaction
 } from '../types';
 import { demoGetItem, demoSetItem, isDemoMode } from './demoSandbox';
-import { getDeletedIdsSet, markIdsDeleted, confirmCloudDeletes } from './deletionRegistry';
+import {
+  confirmCloudDeletes,
+  confirmCloudSync,
+  getDeletedIdsSet,
+  getPendingDeleteIds,
+  getPendingSyncIdsSet,
+  hasCompletedInitialCloudSync,
+  markIdsDeleted,
+  markIdsPendingSync,
+  markInitialCloudSyncCompleted,
+  recordRemoteDeletedId
+} from './deletionRegistry';
 import {
   buildMultiTenantRlsSqlBlock,
   getSupabaseClient,
@@ -261,6 +272,7 @@ interface EncodedProcurementMeta {
   rn?: string;
   re?: string;
   rd?: string;
+  ak?: string[];
 }
 
 const stripAndDecodeProcurementMeta = (
@@ -306,7 +318,10 @@ const encodeProcurementNotes = (e: AccountingEntry): string => {
     ...(e.procurementReviewedBy ? { rb: e.procurementReviewedBy } : {}),
     ...(e.procurementReviewedAt ? { ra: e.procurementReviewedAt } : {}),
     ...(e.procurementReviewNote ? { rn: e.procurementReviewNote } : {}),
-    ...(e.procurementRealizedExpenseId ? { re: e.procurementRealizedExpenseId } : {})
+    ...(e.procurementRealizedExpenseId ? { re: e.procurementRealizedExpenseId } : {}),
+    ...(Array.isArray(e.procurementAckedBy) && e.procurementAckedBy.length > 0
+      ? { ak: e.procurementAckedBy }
+      : {})
   };
   const encoded = `${PROC_META_PREFIX}${JSON.stringify(meta)}${PROC_META_SUFFIX}`;
   return baseNotes ? `${baseNotes}\n${encoded}` : encoded;
@@ -387,6 +402,15 @@ const normalizeEntry = (raw: any): AccountingEntry | null => {
     if (reviewNote) baseEntry.procurementReviewNote = reviewNote;
     const realizedExpenseId = String(raw.procurementRealizedExpenseId || meta?.re || '').trim();
     if (realizedExpenseId) baseEntry.procurementRealizedExpenseId = realizedExpenseId;
+    const rawAckedBy = Array.isArray(raw.procurementAckedBy)
+      ? raw.procurementAckedBy
+      : Array.isArray(meta?.ak)
+      ? meta!.ak
+      : [];
+    const ackedBy = Array.from(
+      new Set<string>(rawAckedBy.map((s: unknown) => String(s || '').trim()).filter(Boolean))
+    );
+    if (ackedBy.length > 0) baseEntry.procurementAckedBy = ackedBy;
   }
 
   return baseEntry;
@@ -469,6 +493,36 @@ const loadAckApprovedProcurementMap = (): Record<string, string[]> => {
   return mergeAckMaps(fromLocal, fromSession, fromMemory);
 };
 
+const isStaffInAckedList = (ackedList: string[] | undefined, cleanStaff: string): boolean => {
+  if (!Array.isArray(ackedList) || ackedList.length === 0) return false;
+  const userKey = cleanStaff.toLowerCase();
+  const normKey = normalizeStaffNameForMatch(cleanStaff);
+  return ackedList.some((entryName) => {
+    const clean = String(entryName || '').trim();
+    if (!clean) return false;
+    if (clean === '*') return true;
+    const low = clean.toLowerCase();
+    if (low === userKey || (normKey && low === normKey)) return true;
+    return doesProcurementRequesterMatch(clean, cleanStaff);
+  });
+};
+
+const mergeAckedByLists = (a?: string[], b?: string[]): string[] | undefined => {
+  const combined = [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean);
+  if (combined.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  combined.forEach((item) => {
+    const low = item.toLowerCase();
+    if (seen.has(low)) return;
+    seen.add(low);
+    out.push(item);
+  });
+  return out;
+};
+
 export const getUnacknowledgedApprovedProcurements = (
   entries: AccountingEntry[],
   staffName: string
@@ -485,14 +539,21 @@ export const getUnacknowledgedApprovedProcurements = (
   ]);
 
   return entries
-    .filter(
-      (e) =>
-        e.entryType === 'PENGAJUAN_PENGADAAN' &&
-        e.procurementStatus === 'APPROVED' &&
-        doesProcurementRequesterMatch(e.petugas, cleanStaff) &&
-        !ackSet.has(buildProcurementApprovalAckKey(e)) &&
-        !ackSet.has(e.id)
-    )
+    .filter((e) => {
+      if (e.entryType !== 'PENGAJUAN_PENGADAAN') return false;
+      if (e.procurementStatus !== 'APPROVED') return false;
+      if (!doesProcurementRequesterMatch(e.petugas, cleanStaff)) return false;
+      // If the APJ/Owner approved their own submission, do not spam them with an approval notification
+      if (
+        e.procurementReviewedBy &&
+        doesProcurementRequesterMatch(e.procurementReviewedBy, cleanStaff)
+      ) {
+        return false;
+      }
+      if (isStaffInAckedList(e.procurementAckedBy, cleanStaff)) return false;
+      if (ackSet.has(buildProcurementApprovalAckKey(e)) || ackSet.has(e.id)) return false;
+      return true;
+    })
     .sort((a, b) => (b.updatedAt || b.date).localeCompare(a.updatedAt || a.date));
 };
 
@@ -533,6 +594,39 @@ export const acknowledgeApprovedProcurementsForStaff = (
 
     // 3. Write to localStorage (persistent across sessions/tabs)
     demoSetItem(PROCUREMENT_APPROVED_ACK_STORAGE_KEY, serialized);
+
+    // 4. Stamp procurementAckedBy on the entries themselves & persist to Supabase
+    // so acknowledgment survives across devices, browser restarts, and localStorage quota evictions
+    const targetIds = new Set(entriesToAck.map((e) => e.id));
+    const ackToken = cleanStaff || '*';
+    const nowIso = new Date().toISOString();
+    const localEntries = loadLocalAccountingEntries();
+    const updatedToSync: AccountingEntry[] = [];
+    let localChanged = false;
+
+    const nextEntries = localEntries.map((item) => {
+      if (!targetIds.has(item.id)) return item;
+      if (isStaffInAckedList(item.procurementAckedBy, ackToken)) return item;
+      const mergedAcked = mergeAckedByLists(item.procurementAckedBy, [ackToken]);
+      const updatedItem: AccountingEntry = {
+        ...item,
+        procurementAckedBy: mergedAcked,
+        updatedAt: nowIso
+      };
+      localChanged = true;
+      updatedToSync.push(updatedItem);
+      return updatedItem;
+    });
+
+    if (localChanged) {
+      markIdsPendingSync('accounting_entries', updatedToSync.map((u) => u.id));
+      saveLocalAccountingEntries(nextEntries);
+      if (!isDemoMode()) {
+        Promise.allSettled(updatedToSync.map((u) => upsertAccountingEntryToSupabase(u))).catch(
+          () => {}
+        );
+      }
+    }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(PROCUREMENT_ACK_UPDATED_EVENT));
@@ -603,7 +697,7 @@ const buildAccountingEntriesFingerprint = (list: AccountingEntry[]): string =>
   list
     .map(
       (e) =>
-        `${e.id}|${e.entryType}|${e.date}|${e.amount}|${e.updatedAt || e.createdAt}|${e.procurementStatus || ''}|${e.procurementApprovedAmount ?? ''}|${e.procurementRealizedExpenseId || ''}`
+        `${e.id}|${e.entryType}|${e.date}|${e.category}|${e.description}|${e.amount}|${e.paymentMethod || ''}|${e.referenceNo || ''}|${e.notes || ''}|${e.updatedAt || e.createdAt}|${e.procurementStatus || ''}|${e.procurementApprovedAmount ?? ''}|${e.procurementReviewNote || ''}|${e.procurementRealizedExpenseId || ''}|${(e.procurementAckedBy || []).join(',')}`
     )
     .join(';');
 
@@ -697,6 +791,7 @@ export const upsertAccountingEntryToSupabase = async (
     ...entry,
     updatedAt: entry.updatedAt || new Date().toISOString()
   };
+  markIdsPendingSync('accounting_entries', [stampedEntry.id]);
   if (isDemoMode()) return { success: true };
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Supabase belum terhubung.' };
@@ -714,6 +809,7 @@ export const upsertAccountingEntryToSupabase = async (
       }
       return { success: false, error: error.message };
     }
+    confirmCloudSync('accounting_entries', [stampedEntry.id]);
     upsertCachedTableItem('accounting_entries', stampedEntry.id, stampedEntry);
     return { success: true };
   } catch (err: any) {
@@ -749,13 +845,30 @@ export const deleteAccountingEntryFromSupabase = async (
 };
 
 export const syncAllAccountingEntriesWithSupabase = async (
-  forceRecheckTable = false
+  forceOrOptions:
+    | boolean
+    | { forceRecheckTable?: boolean; bypassCooldown?: boolean; forceFull?: boolean } = false
 ): Promise<{
   success: boolean;
   entries: AccountingEntry[];
   needsTableSetup?: boolean;
   message: string;
 }> => {
+  const opts =
+    typeof forceOrOptions === 'boolean'
+      ? {
+          forceRecheckTable: forceOrOptions,
+          bypassCooldown: forceOrOptions,
+          forceFull: forceOrOptions
+        }
+      : {
+          forceRecheckTable: Boolean(forceOrOptions?.forceRecheckTable),
+          bypassCooldown: Boolean(
+            forceOrOptions?.bypassCooldown ?? forceOrOptions?.forceRecheckTable
+          ),
+          forceFull: Boolean(forceOrOptions?.forceFull ?? forceOrOptions?.forceRecheckTable)
+        };
+
   const local = loadLocalAccountingEntries();
   if (isDemoMode()) {
     return {
@@ -774,15 +887,20 @@ export const syncAllAccountingEntriesWithSupabase = async (
   }
 
   // Deduplicate simultaneous sync triggers (e.g. App tab sync + view mount effect)
-  if (!forceRecheckTable && inFlightAccountingSync) {
+  if (!opts.forceRecheckTable && inFlightAccountingSync) {
     return inFlightAccountingSync;
   }
 
-  // Respect 60s TTL cooldown on non-forced background syncs to save Supabase quota
+  const effectiveCooldownMs = opts.forceRecheckTable
+    ? 0
+    : opts.bypassCooldown
+    ? 2_000
+    : ACCOUNTING_SYNC_COOLDOWN_MS;
+
   if (
-    !forceRecheckTable &&
+    effectiveCooldownMs > 0 &&
     lastAccountingSyncAt > 0 &&
-    Date.now() - lastAccountingSyncAt < ACCOUNTING_SYNC_COOLDOWN_MS
+    Date.now() - lastAccountingSyncAt < effectiveCooldownMs
   ) {
     return {
       success: true,
@@ -791,13 +909,30 @@ export const syncAllAccountingEntriesWithSupabase = async (
     };
   }
 
-  if (forceRecheckTable) {
+  if (opts.forceRecheckTable) {
     missingAccountingTableInSession = false;
     invalidateTableDeltaCache('accounting_entries');
   }
 
   const runSync = async () => {
-    const fetched = await fetchAccountingEntriesFromSupabase({ forceFull: forceRecheckTable });
+    // 1. Push any pending offline deletes first so they are not re-fetched from cloud
+    const pendingDeleteIds = getPendingDeleteIds('accounting_entries');
+    if (pendingDeleteIds.length > 0) {
+      try {
+        const { error: delErr } = await client
+          .from(ACCOUNTING_ENTRIES_TABLE)
+          .delete()
+          .in('id', pendingDeleteIds);
+        if (!delErr) {
+          confirmCloudDeletes('accounting_entries', pendingDeleteIds);
+        }
+      } catch {}
+    }
+
+    // 2. Fetch authoritative rows from Supabase (use full fetch when opening/refreshing tab so cross-device edits & deletes never lag)
+    const fetched = await fetchAccountingEntriesFromSupabase({
+      forceFull: opts.forceFull || opts.forceRecheckTable
+    });
     const latestLocal = loadLocalAccountingEntries();
     if (!fetched.success) {
       return {
@@ -812,12 +947,14 @@ export const syncAllAccountingEntriesWithSupabase = async (
 
     const remote = fetched.data || [];
     const deletedIds = getDeletedIdsSet('accounting_entries');
+    const pendingSyncIds = getPendingSyncIdsSet('accounting_entries');
+    const syncedOnceBefore = hasCompletedInitialCloudSync('accounting_entries');
     const remoteMap = new Map<string, AccountingEntry>();
     remote.forEach((r) => {
       if (!deletedIds.has(r.id)) remoteMap.set(r.id, r);
     });
 
-    // Merge: local entries missing remotely get pushed; newest updatedAt wins
+    // Merge: preserve union of procurementAckedBy; respect remote deletes on already-synced items; push unsynced/newer local edits
     const toUpload: AccountingEntry[] = [];
     const mergedMap = new Map<string, AccountingEntry>(remoteMap);
 
@@ -825,14 +962,29 @@ export const syncAllAccountingEntriesWithSupabase = async (
       if (deletedIds.has(loc.id)) return;
       const rem = remoteMap.get(loc.id);
       if (!rem) {
-        mergedMap.set(loc.id, loc);
-        toUpload.push(loc);
+        if (!syncedOnceBefore || pendingSyncIds.has(loc.id)) {
+          mergedMap.set(loc.id, loc);
+          toUpload.push(loc);
+        } else {
+          // Item was previously synced and is now absent from authoritative remote snapshot -> deleted remotely
+          deleteCachedTableIds('accounting_entries', [loc.id]);
+        }
       } else {
         const locTs = loc.updatedAt || loc.createdAt || '';
         const remTs = rem.updatedAt || rem.createdAt || '';
-        if (locTs > remTs) {
-          mergedMap.set(loc.id, loc);
-          toUpload.push(loc);
+        const mergedAcked = mergeAckedByLists(loc.procurementAckedBy, rem.procurementAckedBy);
+        const ackAddedLocally =
+          (mergedAcked?.length || 0) > (rem.procurementAckedBy?.length || 0);
+        if (locTs > remTs || pendingSyncIds.has(loc.id)) {
+          const winner = mergedAcked ? { ...loc, procurementAckedBy: mergedAcked } : loc;
+          mergedMap.set(loc.id, winner);
+          toUpload.push(winner);
+        } else {
+          const winner = mergedAcked ? { ...rem, procurementAckedBy: mergedAcked } : rem;
+          mergedMap.set(rem.id, winner);
+          if (ackAddedLocally) {
+            toUpload.push(winner);
+          }
         }
       }
     });
@@ -841,13 +993,23 @@ export const syncAllAccountingEntriesWithSupabase = async (
       try {
         for (let i = 0; i < toUpload.length; i += 50) {
           const chunk = toUpload.slice(i, i + 50).map(entryToSupabaseRow);
-          await client.from(ACCOUNTING_ENTRIES_TABLE).upsert(chunk, { onConflict: 'id' });
+          const { error: upErr } = await client
+            .from(ACCOUNTING_ENTRIES_TABLE)
+            .upsert(chunk, { onConflict: 'id' });
+          if (!upErr) {
+            confirmCloudSync(
+              'accounting_entries',
+              toUpload.slice(i, i + 50).map((item) => item.id)
+            );
+          }
         }
         toUpload.forEach((item) => upsertCachedTableItem('accounting_entries', item.id, item));
       } catch (err) {
         console.warn('[AccountingEntryService] Partial upload warning:', err);
       }
     }
+
+    markInitialCloudSyncCompleted('accounting_entries');
 
     const merged = Array.from(mergedMap.values()).sort(
       (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
@@ -963,6 +1125,8 @@ export const syncProcurementRequestsFromSupabase = async (
       }
 
       const deletedIds = getDeletedIdsSet('accounting_entries');
+      const pendingSyncIds = getPendingSyncIdsSet('accounting_entries');
+      const syncedOnceBefore = hasCompletedInitialCloudSync('accounting_entries');
       const remoteProcList = (data || [])
         .map(normalizeEntry)
         .filter((e): e is AccountingEntry => Boolean(e) && !deletedIds.has(e!.id));
@@ -982,16 +1146,28 @@ export const syncProcurementRequestsFromSupabase = async (
         }
         const rem = remoteProcMap.get(loc.id);
         if (!rem) {
-          mergedMap.set(loc.id, loc);
-          toUpload.push(loc);
-        } else {
-          const locTs = loc.updatedAt || loc.createdAt || '';
-          const remTs = rem.updatedAt || rem.createdAt || '';
-          if (locTs > remTs) {
+          if (!syncedOnceBefore || pendingSyncIds.has(loc.id)) {
             mergedMap.set(loc.id, loc);
             toUpload.push(loc);
           } else {
-            mergedMap.set(rem.id, rem);
+            deleteCachedTableIds('accounting_entries', [loc.id]);
+          }
+        } else {
+          const locTs = loc.updatedAt || loc.createdAt || '';
+          const remTs = rem.updatedAt || rem.createdAt || '';
+          const mergedAcked = mergeAckedByLists(loc.procurementAckedBy, rem.procurementAckedBy);
+          const ackAddedLocally =
+            (mergedAcked?.length || 0) > (rem.procurementAckedBy?.length || 0);
+          if (locTs > remTs || pendingSyncIds.has(loc.id)) {
+            const winner = mergedAcked ? { ...loc, procurementAckedBy: mergedAcked } : loc;
+            mergedMap.set(loc.id, winner);
+            toUpload.push(winner);
+          } else {
+            const winner = mergedAcked ? { ...rem, procurementAckedBy: mergedAcked } : rem;
+            mergedMap.set(rem.id, winner);
+            if (ackAddedLocally) {
+              toUpload.push(winner);
+            }
           }
         }
       });
@@ -1001,14 +1177,22 @@ export const syncProcurementRequestsFromSupabase = async (
         if (!mergedMap.has(rem.id)) {
           mergedMap.set(rem.id, rem);
         }
-        upsertCachedTableItem('accounting_entries', rem.id, rem);
+        upsertCachedTableItem('accounting_entries', rem.id, mergedMap.get(rem.id) || rem);
       });
 
       if (toUpload.length > 0) {
         try {
           for (let i = 0; i < toUpload.length; i += 50) {
             const chunk = toUpload.slice(i, i + 50).map(entryToSupabaseRow);
-            await client.from(ACCOUNTING_ENTRIES_TABLE).upsert(chunk, { onConflict: 'id' });
+            const { error: upErr } = await client
+              .from(ACCOUNTING_ENTRIES_TABLE)
+              .upsert(chunk, { onConflict: 'id' });
+            if (!upErr) {
+              confirmCloudSync(
+                'accounting_entries',
+                toUpload.slice(i, i + 50).map((item) => item.id)
+              );
+            }
           }
           toUpload.forEach((item) => upsertCachedTableItem('accounting_entries', item.id, item));
         } catch (err) {
@@ -1046,6 +1230,71 @@ export const syncProcurementRequestsFromSupabase = async (
   });
   inFlightProcurementSync = promise;
   return promise;
+};
+
+/**
+ * Subscribe to Supabase Realtime changes on `pencatatan_keuangan` so Biaya Lain-Lain,
+ * Pengajuan Pengadaan, and Pendapatan Non Modal update automatically across devices.
+ */
+export const subscribeAccountingEntriesRealtime = (
+  onChange?: (entries: AccountingEntry[]) => void
+): (() => void) => {
+  if (typeof window === 'undefined' || isDemoMode()) return () => {};
+  const client = getSupabaseClient();
+  if (!client || missingAccountingTableInSession) return () => {};
+
+  const channelName = `realtime_pencatatan_keuangan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const channel = client
+    .channel(channelName)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: ACCOUNTING_ENTRIES_TABLE },
+      (payload: any) => {
+        if (isDemoMode()) return;
+        const evType = String(payload?.eventType || '').toUpperCase();
+        const currentLocal = loadLocalAccountingEntries();
+
+        if (evType === 'DELETE') {
+          const delId = String(payload?.old?.id || '').trim();
+          if (!delId) return;
+          recordRemoteDeletedId('accounting_entries', delId);
+          deleteCachedTableIds('accounting_entries', [delId]);
+          const next = currentLocal.filter((e) => e.id !== delId);
+          if (next.length !== currentLocal.length) {
+            saveLocalAccountingEntries(next);
+            onChange?.(next);
+          }
+          return;
+        }
+
+        const parsed = normalizeEntry(payload?.new);
+        if (!parsed) return;
+        if (getDeletedIdsSet('accounting_entries').has(parsed.id)) return;
+
+        const existing = currentLocal.find((e) => e.id === parsed.id);
+        const mergedAcked = mergeAckedByLists(existing?.procurementAckedBy, parsed.procurementAckedBy);
+        const resolvedEntry: AccountingEntry = mergedAcked
+          ? { ...parsed, procurementAckedBy: mergedAcked }
+          : parsed;
+
+        upsertCachedTableItem('accounting_entries', resolvedEntry.id, resolvedEntry);
+        const next = existing
+          ? currentLocal.map((e) => (e.id === resolvedEntry.id ? resolvedEntry : e))
+          : [resolvedEntry, ...currentLocal];
+
+        if (buildAccountingEntriesFingerprint(next) !== buildAccountingEntriesFingerprint(currentLocal)) {
+          saveLocalAccountingEntries(next);
+          onChange?.(next);
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    try {
+      client.removeChannel(channel);
+    } catch {}
+  };
 };
 
 // ============================================================================

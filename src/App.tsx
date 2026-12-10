@@ -252,6 +252,7 @@ import {
   emitAccountingEntriesUpdated,
   getUnacknowledgedApprovedProcurements,
   loadLocalAccountingEntries,
+  subscribeAccountingEntriesRealtime,
   syncAllAccountingEntriesWithSupabase,
   syncProcurementRequestsFromSupabase,
   doesProcurementRequesterMatch
@@ -3309,6 +3310,7 @@ function LatishaMainApp() {
     let marketingChannel: ReturnType<typeof subscribeMarketingCampaignsRealtime> = null;
     let prescriptionChannel: ReturnType<typeof subscribePrescriptionsRealtime> = null;
     let feeLedgerChannel: ReturnType<typeof subscribeFeeLedgerRealtime> = null;
+    let unsubscribeAccountingRealtime: (() => void) | null = null;
 
     // Helper sinkronisasi state aplikasi (Cabang, Dokter, APJ/DPJ Staff, UserName) dari profil terbaru
     const syncAppStatesFromProfiles = () => {
@@ -6489,6 +6491,9 @@ function LatishaMainApp() {
       scheduleWave(400, () => {
         startPromoDiscountSync();
         startTransactionsSync();
+        unsubscribeAccountingRealtime = subscribeAccountingEntriesRealtime(() => {
+          setAccountingEntriesForNotif(loadLocalAccountingEntries());
+        });
         void syncAllAttendanceWithSupabase()
           .then((attRes) => {
             if (attRes.records) setGlobalAttendanceRecords(attRes.records);
@@ -6585,6 +6590,10 @@ function LatishaMainApp() {
         marketingChannelRef.current = null;
         if (prescriptionChannel) activeClient.removeChannel(prescriptionChannel);
         if (feeLedgerChannel) activeClient.removeChannel(feeLedgerChannel);
+      }
+      if (unsubscribeAccountingRealtime) {
+        unsubscribeAccountingRealtime();
+        unsubscribeAccountingRealtime = null;
       }
     };
   }, [isDemoActive, isLoggedIn, isMobileMode, showMitraPortal, showPublicPortal, showStaffRegistration, isOperationalHoursLocked]);
@@ -20194,7 +20203,7 @@ function LatishaMainApp() {
         })
         .catch(() => {}),
     accountingEntries: () =>
-      syncAllAccountingEntriesWithSupabase()
+      syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: true })
         .then(() => emitAccountingEntriesUpdated())
         .catch(() => {}),
     attendance: () =>
@@ -20236,7 +20245,7 @@ function LatishaMainApp() {
         })
         .catch(() => {}),
     accountingEntries: () =>
-      syncAllAccountingEntriesWithSupabase()
+      syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: true })
         .then(() => emitAccountingEntriesUpdated())
         .catch(() => {}),
     attendance: () =>
@@ -20395,6 +20404,9 @@ function LatishaMainApp() {
     }
     const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
     runSilentDomainSync(domains, 300000);
+    if (!isMobileMode && activeTab === 'keuangan-pencatatan') {
+      runSilentDomainSync(['accountingEntries'], 2000);
+    }
     if (!isMobileMode && (activeTab === 'pos-kasir' || activeTab === 'rme-cek-lab' || activeTab === 'rme-dokter')) {
       runSilentDomainSync(['labRecords', 'prescriptions', 'rme'], 120000);
     }
