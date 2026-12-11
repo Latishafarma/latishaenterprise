@@ -101,7 +101,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         'telaah-drp': 'latisha_active_print_drp',
         'skrining-resep': 'latisha_active_print_skrining',
         'etiket-obat': MEDICATION_LABEL_PRINT_KEY,
-        'surat-pesanan': 'latisha_active_print_sp'
+        'surat-pesanan': 'latisha_active_print_sp',
+        'mutasi-stok': 'latisha_active_print_stock_card',
+        'kartu-stok': 'latisha_active_print_stock_card'
       };
       const storageKey = payloadKeyMap[mode];
       if (storageKey) {
@@ -174,7 +176,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       'telaah-drp': 'latisha_active_print_drp',
       'skrining-resep': 'latisha_active_print_skrining',
       'etiket-obat': MEDICATION_LABEL_PRINT_KEY,
-      'surat-pesanan': 'latisha_active_print_sp'
+      'surat-pesanan': 'latisha_active_print_sp',
+      'mutasi-stok': 'latisha_active_print_stock_card',
+      'kartu-stok': 'latisha_active_print_stock_card'
     };
     const storageKey = payloadKeyMap[mode];
     const demoActive = isDemoMode();
@@ -1078,6 +1082,58 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const searchQuery = (searchParams.get('searchQuery') || '').trim().toLowerCase();
     const isAllMode = medId === 'ALL' || !medId;
 
+    const paramMedName = searchParams.get('medName') || '';
+    const paramBatchNo = searchParams.get('batchNo') || '';
+    const paramExpDate = searchParams.get('expDate') || '';
+    const paramRack = searchParams.get('rack') || '';
+    const paramUnit = searchParams.get('unit') || '';
+    const paramStock = searchParams.get('stock');
+
+    type StockCardPrintRow = StockMutation & {
+      unitLabel?: string;
+      batchDetails?: { batchNo: string; expDate: string; qty: number }[];
+    };
+
+    interface ParsedStockCardPayload {
+      subView?: string;
+      medId?: string;
+      isAllMode?: boolean;
+      totalMedicinesCount?: number;
+      selectedMed?: Partial<Medicine>;
+      startDate?: string;
+      endDate?: string;
+      typeFilter?: string;
+      searchQuery?: string;
+      totalIn?: number;
+      totalOut?: number;
+      mutations?: StockCardPrintRow[];
+    }
+
+    let activePayload: ParsedStockCardPayload | null = null;
+    try {
+      const rawActive =
+        (typeof sessionStorage !== 'undefined'
+          ? sessionStorage.getItem('latisha_active_print_stock_card')
+          : null) || demoGetItem('latisha_active_print_stock_card');
+      if (rawActive) {
+        const parsed = JSON.parse(rawActive) as ParsedStockCardPayload;
+        const payloadMedMatches = isAllMode
+          ? Boolean(parsed.isAllMode || parsed.medId === 'ALL')
+          : parsed.medId === medId;
+        const payloadFilterMatches =
+          (!parsed.subView || parsed.subView === mode) &&
+          payloadMedMatches &&
+          (parsed.startDate || '') === startDate &&
+          (parsed.endDate || '') === endDate &&
+          (parsed.typeFilter || 'SEMUA') === typeFilter &&
+          (parsed.searchQuery || '').trim().toLowerCase() === searchQuery;
+
+        if (payloadFilterMatches && Array.isArray(parsed.mutations)) {
+          activePayload = parsed;
+        }
+      }
+    } catch {}
+
     let medicines: Medicine[] = INITIAL_MEDICINES;
     let mutations: StockMutation[] = INITIAL_STOCK_MUTATIONS;
     let transactionsList: Transaction[] = INITIAL_TRANSACTIONS;
@@ -1097,9 +1153,32 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       if (savedOpn) opnameList = JSON.parse(savedOpn);
     } catch (e) {}
 
-    const selectedMed = isAllMode
+    const matchingMedMutations = !isAllMode
+      ? (activePayload?.mutations || mutations).filter((m) => m.medicineId === medId)
+      : [];
+
+    const matchedMedFromStore = !isAllMode
+      ? medicines.find((m) => m.id === medId)
+      : undefined;
+
+    const selectedMed: Partial<Medicine> | undefined = isAllMode
       ? undefined
-      : medicines.find((m) => m.id === medId) || medicines[0];
+      : activePayload?.selectedMed ||
+        matchedMedFromStore ||
+        (paramMedName || matchingMedMutations.length > 0
+          ? {
+              id: medId,
+              name: paramMedName || matchingMedMutations[0]?.medicineName || medId,
+              batchNo: paramBatchNo || matchingMedMutations[0]?.batchNo || '-',
+              expDate: paramExpDate || matchingMedMutations[0]?.expDate || '-',
+              rack: paramRack || '-',
+              unit: paramUnit || (matchingMedMutations[0] as StockCardPrintRow | undefined)?.unitLabel || 'Unit',
+              stock:
+                paramStock !== null && paramStock !== ''
+                  ? Number(paramStock) || 0
+                  : matchingMedMutations[0]?.balance ?? 0
+            }
+          : undefined);
 
     if (!isAllMode && !selectedMed) {
       return (
@@ -1141,23 +1220,39 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       opnameByRefNo
     };
 
-    const filteredMutations = mutations.filter((m) => {
-      if (!isAllMode && m.medicineId !== (selectedMed?.id || medId)) return false;
-      if (startDate && m.date < startDate) return false;
-      if (endDate && m.date > endDate) return false;
-      if (typeFilter !== 'SEMUA' && m.type !== typeFilter) return false;
-      if (searchQuery) {
-        const med = medicineById.get(m.medicineId);
-        const bInfo = resolveMutationBatchDetails(m, batchCtx);
-        const bText = bInfo.details.map((d) => `${d.batchNo} ${d.expDate}`).join(' ');
-        const hay = `${m.refNo} ${m.medicineName} ${m.medicineId} ${med?.batchNo || ''} ${med?.barcode || ''} ${bText} ${m.ket} ${m.petugas} ${m.type}`.toLowerCase();
-        if (!hay.includes(searchQuery)) return false;
-      }
-      return true;
-    });
+    const filteredMutations: StockCardPrintRow[] = activePayload
+      ? activePayload.mutations || []
+      : mutations.filter((m) => {
+          if (!isAllMode && m.medicineId !== (selectedMed?.id || medId)) return false;
+          if (startDate && m.date < startDate) return false;
+          if (endDate && m.date > endDate) return false;
+          if (typeFilter !== 'SEMUA') {
+            if (typeFilter === 'STOK_OPNAME') {
+              const isStokAwalFromOpname =
+                m.type === 'STOK_AWAL' &&
+                (/^SO-/i.test(m.refNo || '') || /opname/i.test(m.ket || ''));
+              if (m.type !== 'STOK_OPNAME' && !isStokAwalFromOpname) return false;
+            } else if (m.type !== typeFilter) {
+              return false;
+            }
+          }
+          if (searchQuery) {
+            const med = medicineById.get(m.medicineId);
+            const bInfo = resolveMutationBatchDetails(m, batchCtx);
+            const bText = bInfo.details.map((d) => `${d.batchNo} ${d.expDate}`).join(' ');
+            const hay = `${m.refNo} ${m.medicineName} ${m.medicineId} ${med?.batchNo || ''} ${med?.barcode || ''} ${bText} ${m.ket} ${m.petugas} ${m.type}`.toLowerCase();
+            if (!hay.includes(searchQuery)) return false;
+          }
+          return true;
+        });
 
-    const totalIn = filteredMutations.reduce((acc, m) => acc + (Number(m.inQty) || 0), 0);
-    const totalOut = filteredMutations.reduce((acc, m) => acc + (Number(m.outQty) || 0), 0);
+    const totalMedicinesCount = activePayload?.totalMedicinesCount ?? medicines.length;
+    const totalIn =
+      activePayload?.totalIn ??
+      filteredMutations.reduce((acc, m) => acc + (Number(m.inQty) || 0), 0);
+    const totalOut =
+      activePayload?.totalOut ??
+      filteredMutations.reduce((acc, m) => acc + (Number(m.outQty) || 0), 0);
     const periodLabel = startDate || endDate ? ` - ${startDate || 'awal'} sd ${endDate || 'akhir'}` : '';
     applyPrintTitle(
       isAllMode
@@ -1203,7 +1298,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 </h3>
                 {isAllMode ? (
                   <p className="text-[10px] text-slate-500 font-semibold mt-1">
-                    Cakupan: <strong className="text-slate-900">Semua Produk ({medicines.length} Item Terdaftar)</strong> · Total Catatan:{' '}
+                    Cakupan: <strong className="text-slate-900">Semua Produk ({totalMedicinesCount} Item Terdaftar)</strong> · Total Catatan:{' '}
                     <strong className="text-slate-900">{filteredMutations.length}</strong>
                     {(startDate || endDate) && (
                       <span>
@@ -1253,7 +1348,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <thead className="bg-indigo-50 font-bold uppercase text-[10px] text-slate-700">
                 <tr>
                   <th className="p-2 border">Tanggal &amp; Jam</th>
-                  <th className="p-2 border">Nama Produk (Lengkap Batch &amp; ED)</th>
+                  {isAllMode && <th className="p-2 border">Nama Obat</th>}
+                  <th className="p-2 border">Batch &amp; ED</th>
                   <th className="p-2 border text-center w-20">Masuk</th>
                   <th className="p-2 border text-center w-20">Keluar</th>
                   <th className="p-2 border text-center w-24">Stok Akhir</th>
@@ -1263,31 +1359,32 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
               <tbody className="divide-y font-medium text-slate-700">
                 {filteredMutations.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-400 italic">
+                    <td colSpan={isAllMode ? 7 : 6} className="p-6 text-center text-slate-400 italic">
                       Belum ada rekaman Kartu Stok Digital untuk filter yang dipilih.
                     </td>
                   </tr>
                 ) : (
                   filteredMutations.map((m) => {
                     const med = medicineById.get(m.medicineId);
-                    const batchInfo = resolveMutationBatchDetails(m, batchCtx);
-                    const details = batchInfo.details;
+                    const details =
+                      Array.isArray(m.batchDetails) && m.batchDetails.length > 0
+                        ? m.batchDetails
+                        : resolveMutationBatchDetails(m, batchCtx).details;
                     const trxLabel = getTransactionTypeShortLabel(m.type, m.ket);
-                    const unitLabel = med?.satuanKecil || med?.unit || '';
+                    const unitLabel = m.unitLabel || med?.satuanKecil || med?.unit || '';
                     return (
                       <tr key={m.id} className="border-b align-top">
                         <td className="p-2 border font-mono whitespace-nowrap">
                           <div className="font-bold text-slate-900">{m.date}</div>
                           {m.time && <div className="text-[10px] text-slate-500">{m.time}</div>}
                         </td>
+                        {isAllMode && (
+                          <td className="p-2 border font-bold text-slate-800">
+                            {m.medicineName || med?.name || '-'}
+                          </td>
+                        )}
                         <td className="p-2 border">
-                          <div className="font-bold text-slate-900">
-                            {m.medicineName || med?.name || '-'}{' '}
-                            <span className="text-[10px] font-semibold text-slate-500">
-                              [{trxLabel}{m.refNo && m.refNo !== '-' ? ` #${m.refNo}` : ''}]
-                            </span>
-                          </div>
-                          <div className="mt-1 space-y-0.5 text-[10px] font-mono text-slate-700">
+                          <div className="space-y-0.5 text-[10px] font-mono text-slate-700">
                             {details.map((bd, idx) => (
                               <div key={`${m.id}-pbd-${idx}`}>
                                 Batch: <strong>{bd.batchNo || '-'}</strong> · ED:{' '}
@@ -1297,6 +1394,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                                   : ''}
                               </div>
                             ))}
+                          </div>
+                          <div className="mt-0.5 text-[10px] font-semibold text-slate-500">
+                            [{trxLabel}{m.refNo && m.refNo !== '-' ? ` #${m.refNo}` : ''}]
                           </div>
                         </td>
                         <td className="p-2 border text-center font-mono font-bold text-emerald-600 whitespace-nowrap">

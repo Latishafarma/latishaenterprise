@@ -211,6 +211,26 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
   const [ingredients, setIngredients] = useState<DraftIngredientItem[]>([]);
   const [ingredientSearch, setIngredientSearch] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
+  const ingredientSearchBoxRef = useRef<HTMLDivElement | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const pointerEnteredZoneRef = useRef<boolean>(false);
+
+  const clearHoverCloseTimer = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  const scheduleHoverClose = () => {
+    if (!pointerEnteredZoneRef.current) return;
+    clearHoverCloseTimer();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      pointerEnteredZoneRef.current = false;
+      setShowDropdown(false);
+    }, 180);
+  };
   const [allergyWarningMed, setAllergyWarningMed] = useState<Medicine | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [budEnabled, setBudEnabled] = useState<boolean>(true);
@@ -361,7 +381,31 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       setSirupStockBottleMl('60');
       syncCalculatorMetadataForIngredient(undefined, true);
     }
+    clearHoverCloseTimer();
+    pointerEnteredZoneRef.current = false;
   }, [isOpen, initialItem, feeConfig]);
+
+  // Auto-hide dropdown when clicking outside the ingredient search column
+  useEffect(() => {
+    if (!isOpen) {
+      clearHoverCloseTimer();
+      pointerEnteredZoneRef.current = false;
+      return;
+    }
+    const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (ingredientSearchBoxRef.current && target && !ingredientSearchBoxRef.current.contains(target)) {
+        clearHoverCloseTimer();
+        pointerEnteredZoneRef.current = false;
+        setShowDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      clearHoverCloseTimer();
+    };
+  }, [isOpen]);
 
   // Keep calcTargetIdx in bounds when ingredients are removed
   useEffect(() => {
@@ -478,6 +522,7 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       med.name.toLowerCase().includes(patientAllergy.toLowerCase())
     ) {
       setAllergyWarningMed(med);
+      setShowDropdown(false);
       return;
     }
 
@@ -1186,17 +1231,57 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
               </span>
             </div>
 
-            <div className="relative">
+            <div
+              ref={ingredientSearchBoxRef}
+              onMouseEnter={() => {
+                if (showDropdown) {
+                  pointerEnteredZoneRef.current = true;
+                  clearHoverCloseTimer();
+                }
+              }}
+              onMouseLeave={() => {
+                if (showDropdown) {
+                  scheduleHoverClose();
+                }
+              }}
+              className="relative"
+            >
               <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={ingredientSearch}
                   onChange={(e) => {
+                    clearHoverCloseTimer();
+                    pointerEnteredZoneRef.current = false;
                     setIngredientSearch(e.target.value);
                     setShowDropdown(true);
                   }}
-                  onFocus={() => setShowDropdown(true)}
+                  onFocus={() => {
+                    clearHoverCloseTimer();
+                    setShowDropdown(true);
+                  }}
+                  onBlur={(e) => {
+                    const related = e.relatedTarget as Node | null;
+                    if (related && ingredientSearchBoxRef.current?.contains(related)) {
+                      return;
+                    }
+                    window.setTimeout(() => {
+                      const activeEl = document.activeElement;
+                      if (!activeEl || !ingredientSearchBoxRef.current?.contains(activeEl)) {
+                        clearHoverCloseTimer();
+                        pointerEnteredZoneRef.current = false;
+                        setShowDropdown(false);
+                      }
+                    }, 80);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      clearHoverCloseTimer();
+                      pointerEnteredZoneRef.current = false;
+                      setShowDropdown(false);
+                    }
+                  }}
                   placeholder="Cari bahan obat dari stok (misal: Paracetamol, CTM, Ambroxol)..."
                   className="w-full pl-9 pr-3 py-2.5 border border-sky-300 rounded-xl bg-white font-bold text-slate-900 focus:ring-2 focus:ring-sky-500 outline-none"
                 />
@@ -1210,6 +1295,7 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
                       <button
                         key={med.id}
                         type="button"
+                        onMouseDown={(ev) => ev.preventDefault()}
                         onClick={() => addMedicineIngredient(med)}
                         className="w-full text-left p-2.5 hover:bg-sky-50 cursor-pointer flex items-center justify-between gap-2 transition"
                       >

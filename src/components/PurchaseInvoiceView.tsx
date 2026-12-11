@@ -779,6 +779,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   const [receivingDraftInvoiceId, setReceivingDraftInvoiceId] = useState<string | null>(null);
   const [receiveError, setReceiveError] = useState<string | null>(null);
   const [receiveForm, setReceiveForm] = useState({
+    transactionNo: `TRM-${Date.now().toString().slice(-6)}`,
     pbfName: '',
     invoiceNo: '',
     invoiceDate: initialDate,
@@ -1470,6 +1471,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     setReceiveStaffSearch('');
     setIsReceiveStaffOpen(false);
     setReceiveForm({
+      transactionNo: `TRM-${Date.now().toString().slice(-6)}`,
       pbfName: '',
       invoiceNo: '',
       invoiceDate: now,
@@ -1507,6 +1509,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     setReceiveStaffSearch('');
     setIsReceiveStaffOpen(false);
     setReceiveForm({
+      transactionNo: `TRM-${Date.now().toString().slice(-6)}`,
       pbfName: po.supplierName || '',
       invoiceNo: '',
       invoiceDate: now,
@@ -1566,11 +1569,13 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     const matchesItemOnly = Math.abs(savedTotalDisc - recItemDisc) <= 1;
 
     const resolvedInvoiceDate = inv.invoiceDate || inv.date || now;
+    const draftTrxNo = inv.transactionNo || inv.id || `TRM-${Date.now().toString().slice(-6)}`;
     if (matchesItemOnly || savedTotalDisc === 0) {
       setReceiveManualItemDiscMode(false);
       setReceiveManualItemDiscType('nominal');
       setReceiveManualItemDiscValue(0);
       setReceiveForm({
+        transactionNo: draftTrxNo,
         pbfName: inv.pbfName || '',
         invoiceNo: inv.invoiceNo || '',
         invoiceDate: resolvedInvoiceDate,
@@ -1590,6 +1595,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       setReceiveManualItemDiscType('nominal');
       setReceiveManualItemDiscValue(0);
       setReceiveForm({
+        transactionNo: draftTrxNo,
         pbfName: inv.pbfName || '',
         invoiceNo: inv.invoiceNo || '',
         invoiceDate: resolvedInvoiceDate,
@@ -1609,6 +1615,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       setReceiveManualItemDiscType('nominal');
       setReceiveManualItemDiscValue(Math.min(recGross, savedTotalDisc));
       setReceiveForm({
+        transactionNo: draftTrxNo,
         pbfName: inv.pbfName || '',
         invoiceNo: inv.invoiceNo || '',
         invoiceDate: resolvedInvoiceDate,
@@ -1827,17 +1834,23 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       };
     });
 
+    const isProcessed = mode === 'PROCESSED';
+    const finalTransactionNo =
+      receiveForm.transactionNo?.trim() ||
+      (receivingDraftInvoiceId
+        ? (existingDraft?.transactionNo || existingDraft?.id || `TRM-${Date.now().toString().slice(-6)}`)
+        : `TRM-${Date.now().toString().slice(-6)}`);
     const finalInvoiceNo =
-      receiveForm.invoiceNo.trim() || `DRAFT-TRM-${Date.now().toString().slice(-6)}`;
+      receiveForm.invoiceNo.trim() || (isProcessed ? '' : `DRAFT-TRM-${Date.now().toString().slice(-6)}`);
     const finalReceivedBy =
       selectedReceiveStaff.length > 0
         ? selectedReceiveStaff.join('; ')
         : receiveForm.receivedBy.trim() || userName || 'Petugas Gudang';
-    const isProcessed = mode === 'PROCESSED';
     const resolvedInvoiceDate = receiveForm.invoiceDate || receiveForm.date;
 
     const invoiceData: PurchaseInvoice = {
       id: receivingDraftInvoiceId || `INV-PBF-${Date.now().toString().slice(-6)}`,
+      transactionNo: finalTransactionNo,
       pbfName: receiveForm.pbfName.trim(),
       invoiceNo: finalInvoiceNo,
       invoiceDate: resolvedInvoiceDate,
@@ -2767,7 +2780,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                 <table className="w-full min-w-[820px] text-left text-xs">
                   <thead className="bg-slate-50 text-slate-600 font-black uppercase text-[10px] tracking-wider border-b border-slate-200">
                     <tr>
-                      <th className="p-3">No. Faktur / Ref PO</th>
+                      <th className="p-3">No. Transaksi & Faktur</th>
                       <th className="p-3">Supplier / PBF</th>
                       <th className="p-3">Tgl Terima & Tempo</th>
                       <th className="p-3">Penerima</th>
@@ -2797,10 +2810,14 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                               }`}
                             >
                               <td className="p-3 font-mono">
-                                <div className="font-extrabold text-teal-700 text-sm">{inv.invoiceNo}</div>
+                                <div className="font-extrabold text-teal-900 text-xs flex items-center gap-1.5">
+                                  <span>{inv.transactionNo || inv.id}</span>
+                                  <span className="text-[9px] px-1 py-0.2 bg-teal-100 text-teal-800 rounded font-bold">Trx</span>
+                                </div>
+                                <div className="font-bold text-slate-800 text-sm mt-0.5">Faktur: {inv.invoiceNo || '-'}</div>
                                 {inv.poNumber && (
                                   <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
-                                    Ref: {inv.poNumber}
+                                    Ref PO: {inv.poNumber}
                                   </span>
                                 )}
                               </td>
@@ -4132,19 +4149,30 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                   )}
                 </div>
 
-                {/* No. Faktur / Surat Jalan */}
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    No. Faktur / Surat Jalan PBF *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Cth: FK-PBF-2026-001"
-                    value={receiveForm.invoiceNo}
-                    onChange={(e) => setReceiveForm((prev) => ({ ...prev, invoiceNo: e.target.value }))}
-                    className="w-full p-2.5 border rounded-xl font-mono font-bold bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
+                {/* No. Transaksi (Otomatis) & No. Faktur PBF (Manual) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      No. Transaksi <span className="text-teal-700 text-[10px] font-mono">(Otomatis Sistem)</span>
+                    </label>
+                    <div className="w-full p-2.5 bg-slate-100 border border-slate-300 rounded-xl font-mono font-extrabold text-teal-900 flex items-center justify-between">
+                      <span className="truncate">{receiveForm.transactionNo || `TRM-${Date.now().toString().slice(-6)}`}</span>
+                      <span className="text-[9px] bg-teal-200 text-teal-900 px-1.5 py-0.5 rounded font-bold shrink-0">Auto</span>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      No. Faktur / Surat Jalan PBF *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Cth: FK-PBF-2026-001 (Diisi manual)"
+                      value={receiveForm.invoiceNo}
+                      onChange={(e) => setReceiveForm((prev) => ({ ...prev, invoiceNo: e.target.value }))}
+                      className="w-full p-2.5 border rounded-xl font-mono font-bold bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    />
+                  </div>
                 </div>
 
                 {/* Tanggal Faktur */}

@@ -30,6 +30,7 @@ import {
 } from '../types';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import { openPrintWindow } from '../utils/printHelper';
+import { demoSetItem } from '../utils/demoSandbox';
 import { PaginationControls } from './PaginationControls';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
 const CameraBarcodeScannerModal = lazy(() =>
@@ -598,12 +599,86 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
       return;
     }
     const printMode = activeSubView === 'kartu-stok' ? 'kartu-stok' : 'mutasi-stok';
+    const targetMedId = isAllMode ? 'ALL' : resolvedMedId || 'ALL';
+
+    try {
+      const payloadMutations = filteredMutations.map((m) => {
+        const med = medicineById.get(m.medicineId);
+        const batchInfo = resolvedBatchByMutId.get(m.id);
+        return {
+          id: m.id,
+          date: m.date,
+          time: m.time || '',
+          refNo: m.refNo || '',
+          medicineId: m.medicineId,
+          medicineName: m.medicineName || med?.name || '',
+          type: m.type,
+          inQty: Number(m.inQty) || 0,
+          outQty: Number(m.outQty) || 0,
+          balance: Number(m.balance) || 0,
+          ket: m.ket || '',
+          petugas: m.petugas || '',
+          unitLabel: med?.satuanKecil || med?.unit || '',
+          batchDetails: (batchInfo?.details || []).map((bd) => ({
+            batchNo: bd.batchNo || '',
+            expDate: bd.expDate || '',
+            qty: Number(bd.qty) || 0
+          }))
+        };
+      });
+
+      const activePayload = {
+        subView: printMode,
+        medId: targetMedId,
+        isAllMode,
+        totalMedicinesCount: medicines.length,
+        selectedMed:
+          !isAllMode && selectedMed
+            ? {
+                id: selectedMed.id,
+                name: selectedMed.name,
+                batchNo: selectedMed.batchNo || '',
+                expDate: selectedMed.expDate || '',
+                rack: selectedMed.rack || '',
+                unit: selectedMed.unit || '',
+                satuanKecil: selectedMed.satuanKecil || '',
+                stock: Number(selectedMed.stock) || 0
+              }
+            : undefined,
+        startDate,
+        endDate,
+        typeFilter,
+        searchQuery,
+        totalIn,
+        totalOut,
+        mutations: payloadMutations
+      };
+
+      const rawPayload = JSON.stringify(activePayload);
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('latisha_active_print_stock_card', rawPayload);
+        }
+      } catch {}
+      demoSetItem('latisha_active_print_stock_card', rawPayload);
+    } catch {}
+
     openPrintWindow(printMode, {
-      medId: isAllMode ? 'ALL' : resolvedMedId || 'ALL',
+      medId: targetMedId,
       startDate,
       endDate,
       typeFilter,
-      searchQuery
+      searchQuery,
+      ...(!isAllMode && selectedMed
+        ? {
+            medName: selectedMed.name,
+            batchNo: selectedMed.batchNo || '',
+            expDate: selectedMed.expDate || '',
+            rack: selectedMed.rack || '',
+            unit: selectedMed.unit || '',
+            stock: String(selectedMed.stock ?? 0)
+          }
+        : {})
     });
   };
 
@@ -1361,7 +1436,8 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
               <thead className="bg-indigo-50/80 font-bold uppercase text-[10px] text-slate-700">
                 <tr>
                   <th className="p-2.5 border">Tanggal &amp; Jam</th>
-                  <th className="p-2.5 border">Nama Produk (Lengkap Batch &amp; ED)</th>
+                  {isAllMode && <th className="p-2.5 border">Nama Obat</th>}
+                  <th className="p-2.5 border">Batch &amp; ED</th>
                   <th className="p-2.5 border text-center w-24">Masuk</th>
                   <th className="p-2.5 border text-center w-24">Keluar</th>
                   <th className="p-2.5 border text-center w-28">Stok Akhir</th>
@@ -1371,7 +1447,7 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
               <tbody className="divide-y font-medium text-slate-700">
                 {paginatedMutations.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-400 italic">
+                    <td colSpan={isAllMode ? 7 : 6} className="p-6 text-center text-slate-400 italic">
                       Belum ada rekaman Kartu Stok Digital untuk filter yang dipilih.
                     </td>
                   </tr>
@@ -1390,25 +1466,13 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
                             <div className="text-[10px] text-slate-400">{m.time}</div>
                           )}
                         </td>
+                        {isAllMode && (
+                          <td className="p-2.5 border font-bold text-slate-800">
+                            {m.medicineName || med?.name || '-'}
+                          </td>
+                        )}
                         <td className="p-2.5 border">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-extrabold text-slate-900">
-                              {m.medicineName || med?.name || '-'}
-                            </span>
-                            <span
-                              className={`inline-block px-1.5 py-0.5 rounded border font-bold text-[9px] uppercase ${getMutationBadgeClass(
-                                m.type
-                              )}`}
-                            >
-                              {trxSourceLabel}
-                            </span>
-                            {m.refNo && m.refNo !== '-' && (
-                              <span className="font-mono text-[10px] font-bold text-sky-700">
-                                #{m.refNo}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 flex flex-wrap gap-1.5">
+                          <div className="flex flex-wrap gap-1.5">
                             {details.map((bd, idx) => (
                               <span
                                 key={`${m.id}-bd-${idx}`}
@@ -1428,6 +1492,20 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
                                 )}
                               </span>
                             ))}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded border font-bold text-[9px] uppercase ${getMutationBadgeClass(
+                                m.type
+                              )}`}
+                            >
+                              {trxSourceLabel}
+                            </span>
+                            {m.refNo && m.refNo !== '-' && (
+                              <span className="font-mono text-[10px] font-bold text-sky-700">
+                                #{m.refNo}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="p-2.5 border text-center font-mono font-bold text-emerald-600 whitespace-nowrap">

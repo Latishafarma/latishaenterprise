@@ -15744,6 +15744,7 @@ export function purchaseInvoiceToSupabaseRow(
 
   const baseRow: Record<string, any> = {
     id: inv.id,
+    transaction_no: inv.transactionNo || inv.id || `TRM-${Date.now().toString().slice(-6)}`,
     pbf_name: inv.pbfName || '',
     invoice_no: inv.invoiceNo || '',
     date: inv.date || new Date().toISOString().split('T')[0],
@@ -15899,6 +15900,7 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
 
   return {
     id: idStr,
+    transactionNo: String(row.transaction_no ?? row.transactionNo ?? idStr),
     pbfName: String(row.pbf_name ?? row.pbfName ?? ''),
     invoiceNo: String(row.invoice_no ?? row.invoiceNo ?? ''),
     ...(invoiceDate ? { invoiceDate } : {}),

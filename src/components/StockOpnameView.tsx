@@ -68,7 +68,6 @@ import {
 import {
   OPNAME_SESSION_DURATION_MINUTES,
   OPNAME_SESSION_DURATION_MS,
-  OPNAME_MAX_ITEMS_PER_SESSION,
   OPNAME_COUNTS_STORAGE_KEY,
   OpnameSessionStatus,
   OfficerOpnameSession,
@@ -705,8 +704,6 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   const remainingMs =
     effectiveSessionStatus === 'ACTIVE' && rawOfficerSession.expiresAtMs !== null
       ? Math.max(0, rawOfficerSession.expiresAtMs - nowTickMs)
-      : effectiveSessionStatus === 'LOCKED_QUOTA'
-      ? Math.max(0, rawOfficerSession.frozenRemainingMs ?? 0)
       : effectiveSessionStatus === 'LOCKED_TIMEOUT'
       ? 0
       : OPNAME_SESSION_DURATION_MS;
@@ -1734,7 +1731,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     liveSalesMap
   ]);
 
-  // Distinct items counted/edited in this officer's active session (strictly capped at 10 items)
+  // Distinct items counted/edited in this officer's active session (no item quota cap)
   const countedSessionItemIds = useMemo(() => {
     const set = new Set<string>();
     countedReconciledItems.forEach((r) => {
@@ -1746,43 +1743,31 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   }, [countedReconciledItems]);
 
   const sessionItemCount = countedSessionItemIds.size;
-  const remainingQuota = Math.max(0, OPNAME_MAX_ITEMS_PER_SESSION - sessionItemCount);
 
   const lockCurrentOfficerSession = useCallback(
-    (reason: 'TIMEOUT' | 'QUOTA', silent?: boolean) => {
+    (reason: 'TIMEOUT', silent?: boolean) => {
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
       setSessionsByOfficer((prevAll) => {
         const cur = prevAll[activeOfficerKey];
         if (!cur || cur.status !== 'ACTIVE') return prevAll;
-        const frozenMs =
-          reason === 'TIMEOUT'
-            ? 0
-            : Math.max(0, (cur.expiresAtMs ?? now) - now);
         return {
           ...prevAll,
           [activeOfficerKey]: {
             ...cur,
-            status: reason === 'TIMEOUT' ? 'LOCKED_TIMEOUT' : 'LOCKED_QUOTA',
+            status: 'LOCKED_TIMEOUT',
             lockedAtIso: nowIso,
             lockedReason: reason,
-            frozenRemainingMs: frozenMs
+            frozenRemainingMs: 0
           }
         };
       });
       setFocusedMedicineId(null);
       if (!silent) {
-        if (reason === 'TIMEOUT') {
-          setSyncToast({
-            type: 'warning',
-            message: `Waktu sesi opname (${OPNAME_SESSION_DURATION_MINUTES} menit) untuk ${activeOfficerName} telah habis! Sesi dikunci otomatis. Silakan klik "Terapkan Hasil Opname" atau "Reset Sesi".`
-          });
-        } else {
-          setSyncToast({
-            type: 'warning',
-            message: `Kuota maksimal ${OPNAME_MAX_ITEMS_PER_SESSION} item per sesi untuk ${activeOfficerName} telah tercapai! Sesi dikunci otomatis meskipun timer masih tersisa. Silakan klik "Terapkan Hasil Opname" atau "Reset Sesi".`
-          });
-        }
+        setSyncToast({
+          type: 'warning',
+          message: `Waktu sesi opname (${OPNAME_SESSION_DURATION_MINUTES} menit) untuk ${activeOfficerName} telah habis! Sesi dikunci otomatis. Silakan klik "Terapkan Hasil Opname" atau "Reset Sesi".`
+        });
       }
     },
     [activeOfficerKey, activeOfficerName]
@@ -1798,7 +1783,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     return () => window.clearInterval(intervalId);
   }, [rawOfficerSession.status, rawOfficerSession.expiresAtMs, activeOfficerKey]);
 
-  // Rule 1: Auto-lock session immediately when timer reaches 00:00
+  // Auto-lock session immediately when timer reaches 00:00
   useEffect(() => {
     if (
       rawOfficerSession.status === 'ACTIVE' &&
@@ -1814,25 +1799,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     lockCurrentOfficerSession
   ]);
 
-  // Rule 2: Auto-lock session when 10 distinct items have been input (even if timer still has time left)
-  // Allows officer to finish typing multi-digit value on the 10th item while focused, then locks immediately on blur
-  useEffect(() => {
-    if (
-      effectiveSessionStatus === 'ACTIVE' &&
-      sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION &&
-      (!focusedMedicineId || !countedSessionItemIds.has(focusedMedicineId))
-    ) {
-      lockCurrentOfficerSession('QUOTA');
-    }
-  }, [
-    effectiveSessionStatus,
-    sessionItemCount,
-    focusedMedicineId,
-    countedSessionItemIds,
-    lockCurrentOfficerSession
-  ]);
-
-  // Start a new opname session (30-minute timer / max 10 items) using exact device clock
+  // Start a new opname session (30-minute timer, unlimited items) using exact device clock
   const handleStartOpnameSession = () => {
     const now = new Date();
     const startedAtIso = now.toISOString();
@@ -1855,11 +1822,11 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     setOverriddenLocks({});
     setSyncToast({
       type: 'success',
-      message: `Sesi opname dimulai untuk ${activeOfficerName} pukul ${formatDeviceTimeHMS(startedAtIso)} WIB. Timer ${OPNAME_SESSION_DURATION_MINUTES} menit aktif · Kuota maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item.`
+      message: `Sesi opname dimulai untuk ${activeOfficerName} pukul ${formatDeviceTimeHMS(startedAtIso)} WIB. Timer ${OPNAME_SESSION_DURATION_MINUTES} menit aktif (tanpa batas jumlah item).`
     });
   };
 
-  // Gate every input/mutation handler by session active status & 10-item quota (applies to ALL officers incl. APJ/Owner)
+  // Gate every input/mutation handler by session active status (applies to ALL officers incl. APJ/Owner)
   const canModifyMedicineInSession = (medId: string): boolean => {
     if (!effectiveCanVerify && pendingOpnameMedicineMap[medId]) {
       const pInfo = pendingOpnameMedicineMap[medId];
@@ -1872,7 +1839,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
     if (effectiveSessionStatus === 'IDLE') {
       setSyncToast({
         type: 'warning',
-        message: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (batas ${OPNAME_SESSION_DURATION_MINUTES} menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+        message: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (durasi timer ${OPNAME_SESSION_DURATION_MINUTES} menit).`
       });
       return false;
     }
@@ -1881,17 +1848,6 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         type: 'warning',
         message: `Sesi opname ${activeOfficerName} terkunci karena timer ${OPNAME_SESSION_DURATION_MINUTES} menit sudah habis. Klik "Terapkan Hasil Opname" atau "Reset Sesi".`
       });
-      return false;
-    }
-    if (effectiveSessionStatus === 'LOCKED_QUOTA') {
-      setSyncToast({
-        type: 'warning',
-        message: `Sesi opname ${activeOfficerName} terkunci karena sudah mencapai kuota maksimal ${OPNAME_MAX_ITEMS_PER_SESSION} item. Klik "Terapkan Hasil Opname" atau "Reset Sesi".`
-      });
-      return false;
-    }
-    if (!countedSessionItemIds.has(medId) && sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION) {
-      lockCurrentOfficerSession('QUOTA');
       return false;
     }
     return true;
@@ -2193,7 +2149,6 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
   // Quick action: Set physical stock = current LIVE system stock across all batches of the product
   const handleSetMatch = (medId: string, ratio: number = 1) => {
     if (!canModifyMedicineInSession(medId)) return;
-    const isNewSessionItem = !countedSessionItemIds.has(medId);
     const safeRatio = Math.max(1, ratio);
     const nowIso = new Date().toISOString();
     const nowTimeLabel = new Date().toLocaleTimeString('id-ID');
@@ -2221,17 +2176,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         }
       };
     });
-    if (isNewSessionItem && sessionItemCount + 1 >= OPNAME_MAX_ITEMS_PER_SESSION) {
-      lockCurrentOfficerSession('QUOTA');
-    }
   };
 
-  // Quick action: Set filtered uncounted items as match up to remaining 10-item session quota
+  // Quick action: Set all filtered uncounted items as match (no item quota cap)
   const handleSetAllFilteredMatch = () => {
     if (effectiveSessionStatus === 'IDLE') {
       setSyncToast({
         type: 'warning',
-        message: `Klik tombol "Mulai Opname" terlebih dahulu untuk mengaktifkan sesi ${activeOfficerName} (${OPNAME_SESSION_DURATION_MINUTES} menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+        message: `Klik tombol "Mulai Opname" terlebih dahulu untuk mengaktifkan sesi ${activeOfficerName} (durasi timer ${OPNAME_SESSION_DURATION_MINUTES} menit).`
       });
       return;
     }
@@ -2242,19 +2194,12 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       });
       return;
     }
-    if (effectiveSessionStatus === 'LOCKED_QUOTA' || remainingQuota <= 0) {
-      lockCurrentOfficerSession('QUOTA');
-      return;
-    }
 
     let skippedLockedCount = 0;
-    let addedCount = 0;
-    let cappedByQuota = false;
-    const maxToAdd = remainingQuota;
     const nowIso = new Date().toISOString();
     const nowTimeLabel = new Date().toLocaleTimeString('id-ID');
 
-    const candidates = filteredList.filter((item) => {
+    const itemsToApply = filteredList.filter((item) => {
       if (!effectiveCanVerify && item.hasPendingVerification) return false;
       const isLockedByOther =
         (remoteOpnameActivities[item.id]?.length || 0) > 0 && !overriddenLocks[item.id];
@@ -2265,11 +2210,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       return !item.hasCounted && !countedSessionItemIds.has(item.id);
     });
 
-    const itemsToApply = candidates.slice(0, maxToAdd);
-    addedCount = itemsToApply.length;
-    cappedByQuota = candidates.length > maxToAdd;
-
-    if (addedCount > 0) {
+    if (itemsToApply.length > 0) {
       setCounts((prev) => {
         const newCounts = { ...prev };
         itemsToApply.forEach((item) => {
@@ -2297,13 +2238,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
       });
     }
 
-    if (sessionItemCount + addedCount >= OPNAME_MAX_ITEMS_PER_SESSION) {
-      lockCurrentOfficerSession('QUOTA', true);
-      setSyncToast({
-        type: 'warning',
-        message: `${addedCount} produk diset cocok dan kuota maksimal ${OPNAME_MAX_ITEMS_PER_SESSION}/${OPNAME_MAX_ITEMS_PER_SESSION} item tercapai.${cappedByQuota ? ' Item selebihnya tidak dimasukkan.' : ''} Sesi dikunci otomatis — klik "Terapkan Hasil Opname" untuk menyimpan.`
-      });
-    } else if (skippedLockedCount > 0) {
+    if (skippedLockedCount > 0) {
       setSyncToast({
         type: 'warning',
         message: `${skippedLockedCount} produk dilewati otomatis karena sedang dalam proses hitung oleh petugas lain (mencegah double opname).`
@@ -2607,23 +2542,19 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
               className={`px-3.5 py-2 rounded-2xl border text-xs flex items-center gap-2.5 ${
                 effectiveSessionStatus === 'LOCKED_TIMEOUT'
                   ? 'bg-rose-500/25 border-rose-400/60 text-rose-100'
-                  : effectiveSessionStatus === 'LOCKED_QUOTA'
-                  ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
                   : remainingMs <= 30000
                   ? 'bg-rose-500/25 border-rose-400/60 text-rose-100 animate-pulse'
                   : remainingMs <= 120000
                   ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
                   : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
               }`}
-              title={`Batas waktu ${OPNAME_SESSION_DURATION_MINUTES} menit dan kuota maksimal ${OPNAME_MAX_ITEMS_PER_SESSION} item per sesi opname per petugas`}
+              title={`Batas waktu ${OPNAME_SESSION_DURATION_MINUTES} menit per sesi opname (tanpa batas jumlah item)`}
             >
               <Clock className="w-4 h-4 shrink-0" />
               <div className="leading-tight">
                 <span className="text-[9px] uppercase font-mono block opacity-85">
                   {effectiveSessionStatus === 'LOCKED_TIMEOUT'
                     ? 'Timer Habis · Terkunci'
-                    : effectiveSessionStatus === 'LOCKED_QUOTA'
-                    ? 'Kuota Penuh · Terkunci'
                     : 'Timer Opname'}
                 </span>
                 <span className="font-mono font-black text-sm">
@@ -2631,9 +2562,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                 </span>
               </div>
               <div className="pl-2.5 border-l border-white/20 leading-tight">
-                <span className="text-[9px] uppercase font-mono block opacity-85">Kuota Item</span>
+                <span className="text-[9px] uppercase font-mono block opacity-85">Item Sesi</span>
                 <span className="font-mono font-black text-sm">
-                  {sessionItemCount}/{OPNAME_MAX_ITEMS_PER_SESSION}
+                  {sessionItemCount} Item
                 </span>
               </div>
             </div>
@@ -2758,7 +2689,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                   type="button"
                   onClick={handleStartOpnameSession}
                   className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-lg shadow-emerald-900/40 cursor-pointer active:scale-95 border border-emerald-300"
-                  title={`Mulai sesi stok opname baru (timer otomatis ${OPNAME_SESSION_DURATION_MINUTES} menit, maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item)`}
+                  title={`Mulai sesi stok opname baru (timer otomatis ${OPNAME_SESSION_DURATION_MINUTES} menit, tanpa batas item)`}
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   <span>Mulai Opname</span>
@@ -3628,7 +3559,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
         </div>
       ) : (
         <>
-          {/* Per-Officer Opname Session Control, Countdown Timer (10 Min) & Quota Lock Banner (Max 10 Items) */}
+          {/* Per-Officer Opname Session Control & Countdown Timer (Unlimited Items) */}
           {effectiveSessionStatus === 'IDLE' ? (
             <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50 via-sky-50 to-emerald-50 border-2 border-indigo-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
@@ -3641,7 +3572,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                   </h3>
                   <p className="text-xs text-slate-600 leading-relaxed">
                     Klik tombol <strong>Mulai Opname</strong> untuk mencatat waktu mulai sesuai jam perangkat dan membuka kolom input hitung fisik.
-                    Setiap sesi dibatasi <strong>timer otomatis {OPNAME_SESSION_DURATION_MINUTES} menit</strong> dan <strong>kuota maksimal {OPNAME_MAX_ITEMS_PER_SESSION} item obat</strong> (sesi otomatis terkunci jika waktu habis atau {OPNAME_MAX_ITEMS_PER_SESSION} item tercapai — berlaku untuk semua petugas termasuk akun APJ/Owner).
+                    Setiap sesi berjalan dengan <strong>timer otomatis {OPNAME_SESSION_DURATION_MINUTES} menit</strong> tanpa pembatasan kuota jumlah item obat.
                   </p>
                 </div>
               </div>
@@ -3659,7 +3590,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
               className={`p-3.5 rounded-2xl border shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
                 remainingMs <= 30000
                   ? 'bg-rose-50 border-rose-300 text-rose-950'
-                  : remainingMs <= 120000 || sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION
+                  : remainingMs <= 120000
                   ? 'bg-amber-50 border-amber-300 text-amber-950'
                   : 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
               }`}
@@ -3684,9 +3615,7 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] opacity-85">
-                    {sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION
-                      ? 'Item ke-10 (batas kuota tercapai) sedang diisi — sesi akan dikunci otomatis begitu Anda selesai mengetik pada baris ini.'
-                      : `Sisa kuota sesi: ${remainingQuota} dari ${OPNAME_MAX_ITEMS_PER_SESSION} item. Sesi terkunci otomatis saat timer 00:00 atau 10 item tercapai.`}
+                    Total dihitung pada sesi ini: <strong>{sessionItemCount} item</strong> (tanpa batas kuota item). Sesi terkunci otomatis saat timer 00:00.
                   </p>
                 </div>
               </div>
@@ -3707,17 +3636,9 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-2xs">
-                  <span className="text-[10px] font-bold uppercase text-slate-500">Kuota Item</span>
-                  <span
-                    className={`font-mono font-black text-base ${
-                      sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION
-                        ? 'text-rose-600'
-                        : sessionItemCount >= 8
-                        ? 'text-amber-600'
-                        : 'text-indigo-700'
-                    }`}
-                  >
-                    {sessionItemCount} / {OPNAME_MAX_ITEMS_PER_SESSION}
+                  <span className="text-[10px] font-bold uppercase text-slate-500">Item Sesi</span>
+                  <span className="font-mono font-black text-base text-indigo-700">
+                    {sessionItemCount}
                   </span>
                 </div>
               </div>
@@ -3730,15 +3651,11 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                 </div>
                 <div className="space-y-1">
                   <h3 className="text-sm font-black text-rose-950">
-                    {effectiveSessionStatus === 'LOCKED_TIMEOUT'
-                      ? `Sesi Opname Dikunci Otomatis — Batas Waktu ${OPNAME_SESSION_DURATION_MINUTES} Menit Habis (${activeOfficerName})`
-                      : `Sesi Opname Dikunci Otomatis — Kuota Maksimal ${OPNAME_MAX_ITEMS_PER_SESSION}/${OPNAME_MAX_ITEMS_PER_SESSION} Item Tercapai (${activeOfficerName})`}
+                    {`Sesi Opname Dikunci Otomatis — Batas Waktu ${OPNAME_SESSION_DURATION_MINUTES} Menit Habis (${activeOfficerName})`}
                   </h3>
                   <p className="text-xs text-rose-900 leading-relaxed">
                     Dimulai pukul <strong className="font-mono">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</strong>
-                    {effectiveSessionStatus === 'LOCKED_QUOTA'
-                      ? ` · Sisa timer saat dikunci: ${formatCountdownMMSS(remainingMs)}. Meskipun waktu masih tersisa, sesi dikunci otomatis karena batas ${OPNAME_MAX_ITEMS_PER_SESSION} item per sesi telah terpenuhi.`
-                      : ` · Timer ${OPNAME_SESSION_DURATION_MINUTES} menit telah berakhir (00:00). Seluruh kolom input hitung fisik untuk petugas ini dikunci otomatis.`}
+                    {` · Timer ${OPNAME_SESSION_DURATION_MINUTES} menit telah berakhir (00:00). Seluruh kolom input hitung fisik untuk petugas ini dikunci otomatis.`}
                     {' '}
                     {stats.readyToApplyCount > 0
                       ? effectiveCanVerify
@@ -3955,13 +3872,13 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
             <button
               type="button"
               onClick={handleSetAllFilteredMatch}
-              disabled={effectiveSessionStatus !== 'ACTIVE' || remainingQuota <= 0}
+              disabled={effectiveSessionStatus !== 'ACTIVE'}
               title={
                 effectiveSessionStatus === 'IDLE'
                   ? 'Klik tombol "Mulai Opname" terlebih dahulu'
                   : effectiveSessionStatus !== 'ACTIVE'
                   ? 'Sesi opname sedang terkunci'
-                  : `Set obat pada halaman aktif menjadi sesuai stok sistem (maks. ${remainingQuota} item sisa kuota sesi)`
+                  : 'Set semua obat pada filter aktif menjadi sesuai stok sistem'
               }
               className="w-full py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 rounded-xl text-[11px] font-bold transition flex items-center justify-center cursor-pointer border border-slate-300"
             >
@@ -4230,17 +4147,12 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                   const remoteActivitiesForItem = remoteOpnameActivities[item.id] || [];
                   const isBeingCountedByOther = remoteActivitiesForItem.length > 0;
                   const isLockedByOther = isBeingCountedByOther && !overriddenLocks[item.id];
-                  const isItemInCurrentSession = countedSessionItemIds.has(item.id);
-                  const isLockedBySession =
-                    effectiveSessionStatus !== 'ACTIVE' ||
-                    (sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION && !isItemInCurrentSession);
+                  const isLockedBySession = effectiveSessionStatus !== 'ACTIVE';
                   const isInputDisabled = isLockedByOther || isLockedBySession;
                   const sessionLockTooltip =
                     effectiveSessionStatus === 'IDLE'
                       ? 'Klik tombol "Mulai Opname" terlebih dahulu untuk mulai menginput'
-                      : effectiveSessionStatus === 'LOCKED_TIMEOUT'
-                      ? `Sesi terkunci: batas waktu ${OPNAME_SESSION_DURATION_MINUTES} menit telah habis`
-                      : `Sesi terkunci: kuota maksimal ${OPNAME_MAX_ITEMS_PER_SESSION} item per sesi telah tercapai`;
+                      : `Sesi terkunci: batas waktu ${OPNAME_SESSION_DURATION_MINUTES} menit telah habis`;
 
                   const rowBgClass = isBeingCountedByOther
                     ? 'bg-amber-50/70'
@@ -5001,14 +4913,14 @@ export const StockOpnameView: React.FC<StockOpnameViewProps> = ({
                     Ringkasan Hasil Perhitungan Fisik:
                   </span>
                   <span className="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
-                    Mulai: {formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB · Kuota {sessionItemCount}/{OPNAME_MAX_ITEMS_PER_SESSION} Item
+                    Mulai: {formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB · {sessionItemCount} Item
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div>
                     <span className="text-slate-500">Total Item Diproses:</span>
                     <strong className="block text-slate-900 font-mono text-sm">
-                      {stats.readyToApplyCount} / {OPNAME_MAX_ITEMS_PER_SESSION} Produk
+                      {stats.readyToApplyCount} Produk
                     </strong>
                   </div>
                   <div>

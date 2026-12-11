@@ -24,7 +24,9 @@ const PRINT_PAYLOAD_KEY_MAP: Record<string, string> = {
   'telaah-drp': 'latisha_active_print_drp',
   'skrining-resep': 'latisha_active_print_skrining',
   'etiket-obat': 'latisha_active_print_etiket',
-  'surat-pesanan': 'latisha_active_print_sp'
+  'surat-pesanan': 'latisha_active_print_sp',
+  'mutasi-stok': 'latisha_active_print_stock_card',
+  'kartu-stok': 'latisha_active_print_stock_card'
 };
 
 // Keys that must NEVER be placed in the HTTP query string (to prevent 414 Request-URI Too Large)
@@ -146,7 +148,7 @@ export function openPrintWindow(mode: string, params: Record<string, string> = {
         }
 
         // Put inline fallback payload ONLY in the client-side hash fragment (#), never in ?query
-        if (rawPayload.length < 16000) {
+        if (rawPayload.length < 48000) {
           hashParams.set('_payload', rawPayload);
         }
       }

@@ -2,19 +2,18 @@ import { demoGetItem, demoSetItem } from './demoSandbox';
 
 export const OPNAME_SESSION_DURATION_MINUTES = 30;
 export const OPNAME_SESSION_DURATION_MS = OPNAME_SESSION_DURATION_MINUTES * 60 * 1000; // 30 menit per sesi
-export const OPNAME_MAX_ITEMS_PER_SESSION = 10; // Maksimal 10 item per sesi
 export const OPNAME_SESSIONS_STORAGE_KEY = 'latisha_opname_sessions_by_officer';
 export const OPNAME_COUNTS_STORAGE_KEY = 'latisha_opname_counts_by_officer';
 export const OPNAME_SESSION_UPDATED_EVENT = 'latisha:opname-session-updated';
 
-export type OpnameSessionStatus = 'IDLE' | 'ACTIVE' | 'LOCKED_TIMEOUT' | 'LOCKED_QUOTA';
+export type OpnameSessionStatus = 'IDLE' | 'ACTIVE' | 'LOCKED_TIMEOUT';
 
 export interface OfficerOpnameSession {
   status: OpnameSessionStatus;
   startedAtIso: string | null;
   expiresAtMs: number | null;
   lockedAtIso?: string | null;
-  lockedReason?: 'TIMEOUT' | 'QUOTA' | null;
+  lockedReason?: 'TIMEOUT' | null;
   frozenRemainingMs?: number | null;
 }
 
@@ -52,7 +51,37 @@ export const loadOfficerOpnameSessions = (): Record<string, OfficerOpnameSession
     const saved = demoGetItem(OPNAME_SESSIONS_STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (parsed && typeof parsed === 'object') return parsed;
+      if (parsed && typeof parsed === 'object') {
+        const now = Date.now();
+        const normalized: Record<string, OfficerOpnameSession> = {};
+        Object.entries(parsed).forEach(([key, rawVal]) => {
+          if (!rawVal || typeof rawVal !== 'object') return;
+          const sess = rawVal as Omit<OfficerOpnameSession, 'status' | 'lockedReason'> & {
+            status?: string;
+            lockedReason?: string | null;
+          };
+          if (sess.status === 'LOCKED_QUOTA' || sess.lockedReason === 'QUOTA') {
+            const expired = sess.expiresAtMs !== null && sess.expiresAtMs !== undefined && now >= sess.expiresAtMs;
+            normalized[key] = expired
+              ? {
+                  ...sess,
+                  status: 'LOCKED_TIMEOUT',
+                  lockedReason: 'TIMEOUT',
+                  frozenRemainingMs: 0
+                }
+              : {
+                  ...sess,
+                  status: 'ACTIVE',
+                  lockedAtIso: null,
+                  lockedReason: null,
+                  frozenRemainingMs: null
+                };
+          } else {
+            normalized[key] = sess as OfficerOpnameSession;
+          }
+        });
+        return normalized;
+      }
     }
   } catch {
     // ignore corrupted storage

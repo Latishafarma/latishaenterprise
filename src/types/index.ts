@@ -1059,6 +1059,7 @@ export interface PurchaseItem {
 
 export interface PurchaseInvoice {
   id: string;
+  transactionNo?: string;
   pbfName: string;
   invoiceNo: string;
   invoiceDate?: string;

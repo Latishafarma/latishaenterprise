@@ -78,7 +78,6 @@ import {
 import {
   OPNAME_SESSION_DURATION_MINUTES,
   OPNAME_SESSION_DURATION_MS,
-  OPNAME_MAX_ITEMS_PER_SESSION,
   OPNAME_COUNTS_STORAGE_KEY,
   OpnameSessionStatus,
   OfficerOpnameSession,
@@ -743,8 +742,6 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   const remainingMs =
     effectiveSessionStatus === 'ACTIVE' && rawOfficerSession.expiresAtMs !== null
       ? Math.max(0, rawOfficerSession.expiresAtMs - nowTickMs)
-      : effectiveSessionStatus === 'LOCKED_QUOTA'
-      ? Math.max(0, rawOfficerSession.frozenRemainingMs ?? 0)
       : effectiveSessionStatus === 'LOCKED_TIMEOUT'
       ? 0
       : OPNAME_SESSION_DURATION_MS;
@@ -892,25 +889,22 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   }, [mobileCounts]);
 
   const sessionItemCount = countedSessionItemIds.size;
-  const remainingQuota = Math.max(0, OPNAME_MAX_ITEMS_PER_SESSION - sessionItemCount);
 
   const lockCurrentOfficerSession = useCallback(
-    (reason: 'TIMEOUT' | 'QUOTA', silent?: boolean) => {
+    (reason: 'TIMEOUT', silent?: boolean) => {
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
       setSessionsByOfficer((prevAll) => {
         const cur = prevAll[activeOfficerKey];
         if (!cur || cur.status !== 'ACTIVE') return prevAll;
-        const frozenMs =
-          reason === 'TIMEOUT' ? 0 : Math.max(0, (cur.expiresAtMs ?? now) - now);
         return {
           ...prevAll,
           [activeOfficerKey]: {
             ...cur,
-            status: reason === 'TIMEOUT' ? 'LOCKED_TIMEOUT' : 'LOCKED_QUOTA',
+            status: 'LOCKED_TIMEOUT',
             lockedAtIso: nowIso,
             lockedReason: reason,
-            frozenRemainingMs: frozenMs
+            frozenRemainingMs: 0
           }
         };
       });
@@ -918,10 +912,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
       if (!silent) {
         setMobileScanBanner({
           type: 'warning',
-          text:
-            reason === 'TIMEOUT'
-              ? `Timer ${OPNAME_SESSION_DURATION_MINUTES} menit habis untuk ${activeOfficerName}! Sesi dikunci otomatis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
-              : `Kuota maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item tercapai untuk ${activeOfficerName}! Sesi dikunci otomatis meskipun waktu masih tersisa. Klik "Posting Hasil Opname" atau "Reset Sesi".`
+          text: `Timer ${OPNAME_SESSION_DURATION_MINUTES} menit habis untuk ${activeOfficerName}! Sesi dikunci otomatis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
         });
       }
     },
@@ -938,7 +929,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     return () => window.clearInterval(intervalId);
   }, [rawOfficerSession.status, rawOfficerSession.expiresAtMs, activeOfficerKey]);
 
-  // Rule 1: Auto-lock session immediately when timer reaches 00:00
+  // Auto-lock session immediately when timer reaches 00:00
   useEffect(() => {
     if (
       rawOfficerSession.status === 'ACTIVE' &&
@@ -954,24 +945,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     lockCurrentOfficerSession
   ]);
 
-  // Rule 2: Auto-lock session when 10 distinct items have been input (even if timer still has time left)
-  useEffect(() => {
-    if (
-      effectiveSessionStatus === 'ACTIVE' &&
-      sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION &&
-      (!focusedMedicineId || !countedSessionItemIds.has(focusedMedicineId))
-    ) {
-      lockCurrentOfficerSession('QUOTA');
-    }
-  }, [
-    effectiveSessionStatus,
-    sessionItemCount,
-    focusedMedicineId,
-    countedSessionItemIds,
-    lockCurrentOfficerSession
-  ]);
-
-  // Start a new opname session (30-minute timer / max 10 items) using exact device clock
+  // Start a new opname session (30-minute timer, unlimited items) using exact device clock
   const handleStartOpnameSession = () => {
     const now = new Date();
     const startedAtIso = now.toISOString();
@@ -994,7 +968,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     setOverriddenLocks({});
     setMobileScanBanner({
       type: 'success',
-      text: `Sesi opname ${activeOfficerName} dimulai pukul ${formatDeviceTimeHMS(startedAtIso)} WIB (Timer ${OPNAME_SESSION_DURATION_MINUTES} menit · Maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+      text: `Sesi opname ${activeOfficerName} dimulai pukul ${formatDeviceTimeHMS(startedAtIso)} WIB (Timer ${OPNAME_SESSION_DURATION_MINUTES} menit · Tanpa batas item).`
     });
   };
 
@@ -1014,7 +988,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     });
   };
 
-  // Gate every input/mutation handler by session active status & 10-item quota (applies to ALL officers incl. APJ/Owner)
+  // Gate every input/mutation handler by session active status (applies to ALL officers incl. APJ/Owner)
   const canModifyMedicineInSession = (medId: string): boolean => {
     if (!isOwnerAdmin && pendingOpnameMedicineMap[medId]) {
       const pInfo = pendingOpnameMedicineMap[medId];
@@ -1027,7 +1001,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
     if (effectiveSessionStatus === 'IDLE') {
       setMobileScanBanner({
         type: 'warning',
-        text: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (batas ${OPNAME_SESSION_DURATION_MINUTES} menit / maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item).`
+        text: `Klik tombol "Mulai Opname" terlebih dahulu untuk memulai sesi ${activeOfficerName} (durasi timer ${OPNAME_SESSION_DURATION_MINUTES} menit).`
       });
       return false;
     }
@@ -1036,17 +1010,6 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         type: 'warning',
         text: `Sesi opname ${activeOfficerName} terkunci karena timer ${OPNAME_SESSION_DURATION_MINUTES} menit habis. Klik "Posting Hasil Opname" atau "Reset Sesi".`
       });
-      return false;
-    }
-    if (effectiveSessionStatus === 'LOCKED_QUOTA') {
-      setMobileScanBanner({
-        type: 'warning',
-        text: `Sesi opname ${activeOfficerName} terkunci karena kuota maks. ${OPNAME_MAX_ITEMS_PER_SESSION} item tercapai. Klik "Posting Hasil Opname" atau "Reset Sesi".`
-      });
-      return false;
-    }
-    if (!countedSessionItemIds.has(medId) && sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION) {
-      lockCurrentOfficerSession('QUOTA');
       return false;
     }
     return true;
@@ -1369,9 +1332,6 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
   // Quick Match all batches with live system stock
   const handleMatchWithSystem = (med: Medicine) => {
     if (!canModifyMedicineInSession(med.id)) return;
-    const willReachQuotaNow =
-      !countedSessionItemIds.has(med.id) &&
-      sessionItemCount + 1 >= OPNAME_MAX_ITEMS_PER_SESSION;
 
     const ratio = Math.max(1, med.rasioKonversi || 1);
     const nowIso = new Date().toISOString();
@@ -1406,10 +1366,6 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
         }
       };
     });
-
-    if (willReachQuotaNow) {
-      lockCurrentOfficerSession('QUOTA');
-    }
   };
 
   // Reset count for single med
@@ -2137,14 +2093,14 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
           >
             <Clock className="w-3 h-3" />
             <span>
-              {formatCountdownMMSS(remainingMs)} · {sessionItemCount}/{OPNAME_MAX_ITEMS_PER_SESSION}
+              {formatCountdownMMSS(remainingMs)} · {sessionItemCount} Item
             </span>
           </span>
-        ) : effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA' ? (
+        ) : effectiveSessionStatus === 'LOCKED_TIMEOUT' ? (
           <span className="text-[9px] bg-rose-500/25 text-rose-200 font-mono px-2 py-0.5 rounded-full font-bold border border-rose-400/50 flex items-center gap-1 shrink-0">
             <Lock className="w-3 h-3" />
             <span>
-              Terkunci ({sessionItemCount}/{OPNAME_MAX_ITEMS_PER_SESSION})
+              Terkunci ({sessionItemCount} Item)
             </span>
           </span>
         ) : (
@@ -2498,21 +2454,21 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               </div>
             )}
 
-            {/* ================= KONTROL SESI OPNAME MOBILE (TIMER 30 MENIT & KUOTA MAKS 10 ITEM) ================= */}
+            {/* ================= KONTROL SESI OPNAME MOBILE (TIMER 30 MENIT · TANPA BATAS KUOTA ITEM) ================= */}
             <div
               className={`p-3 rounded-2xl border-2 shadow-sm space-y-2.5 ${
                 effectiveSessionStatus === 'ACTIVE'
                   ? remainingMs <= 120000
                     ? 'bg-gradient-to-br from-rose-950 via-slate-900 to-slate-900 text-white border-rose-500'
                     : 'bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-900 text-white border-emerald-500/70'
-                  : effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                  : effectiveSessionStatus === 'LOCKED_TIMEOUT'
                   ? 'bg-gradient-to-br from-rose-50 to-amber-50 text-rose-950 border-rose-400'
                   : 'bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 text-white border-sky-500/50'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 font-extrabold text-xs">
-                  {effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA' ? (
+                  {effectiveSessionStatus === 'LOCKED_TIMEOUT' ? (
                     <Lock className="w-4 h-4 text-rose-600 shrink-0" />
                   ) : effectiveSessionStatus === 'ACTIVE' ? (
                     <Clock className="w-4 h-4 text-emerald-400 shrink-0 animate-pulse" />
@@ -2524,31 +2480,29 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                       ? 'Sesi Opname Belum Dimulai'
                       : effectiveSessionStatus === 'ACTIVE'
                       ? 'Sesi Opname Aktif (Live Sync)'
-                      : effectiveSessionStatus === 'LOCKED_TIMEOUT'
-                      ? `Sesi Terkunci — Timer ${OPNAME_SESSION_DURATION_MINUTES} Menit Habis`
-                      : `Sesi Terkunci — Kuota ${OPNAME_MAX_ITEMS_PER_SESSION} Item Tercapai`}
+                      : `Sesi Terkunci — Timer ${OPNAME_SESSION_DURATION_MINUTES} Menit Habis`}
                   </span>
                 </div>
                 <span
                   className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 ${
                     effectiveSessionStatus === 'ACTIVE'
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                      : effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      : effectiveSessionStatus === 'LOCKED_TIMEOUT'
                       ? 'bg-rose-200 text-rose-900'
                       : 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
                   }`}
                 >
-                  Maks {OPNAME_MAX_ITEMS_PER_SESSION} Item · 10 Mnt
+                  Timer {OPNAME_SESSION_DURATION_MINUTES} Mnt · Tanpa Batas Item
                 </span>
               </div>
 
-              {/* Officer Selector (Per-Petugas; aturan timer & kuota berlaku ke SEMUA termasuk APJ/Owner) */}
+              {/* Officer Selector (Per-Petugas; aturan timer berlaku ke SEMUA termasuk APJ/Owner) */}
               {staffList.length > 0 && (
                 <div className="flex items-center gap-2">
                   <label
                     htmlFor="mobile-opname-officer"
                     className={`text-[10px] font-bold shrink-0 ${
-                      effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      effectiveSessionStatus === 'LOCKED_TIMEOUT'
                         ? 'text-rose-800'
                         : 'text-slate-300'
                     }`}
@@ -2560,7 +2514,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                     value={activeOfficerName}
                     onChange={(e) => setSelectedOpnameStaff(e.target.value)}
                     className={`flex-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold outline-none border ${
-                      effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      effectiveSessionStatus === 'LOCKED_TIMEOUT'
                         ? 'bg-white border-rose-300 text-slate-900'
                         : 'bg-slate-800 border-slate-700 text-white'
                     }`}
@@ -2581,7 +2535,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               {effectiveSessionStatus === 'IDLE' && (
                 <div className="space-y-2">
                   <p className="text-[10px] text-slate-300 leading-relaxed">
-                    Klik <strong>Mulai Opname</strong> untuk mencatat jam mulai sesuai waktu perangkat. Timer <strong>{OPNAME_SESSION_DURATION_MINUTES} menit</strong> berjalan otomatis dengan batas maksimal <strong>{OPNAME_MAX_ITEMS_PER_SESSION} item per sesi</strong> untuk setiap petugas (termasuk APJ/Owner).
+                    Klik <strong>Mulai Opname</strong> untuk mencatat jam mulai sesuai waktu perangkat. Timer <strong>{OPNAME_SESSION_DURATION_MINUTES} menit</strong> berjalan otomatis tanpa pembatasan kuota jumlah item untuk setiap petugas.
                   </p>
                   <button
                     type="button"
@@ -2594,7 +2548,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                 </div>
               )}
 
-              {/* ACTIVE STATE: Live Timer + Start Time + Quota Bar + Reset */}
+              {/* ACTIVE STATE: Live Timer + Start Time + Item Count + Reset */}
               {effectiveSessionStatus === 'ACTIVE' && (
                 <div className="space-y-2">
                   <div className="grid grid-cols-3 gap-1.5 font-mono text-center">
@@ -2614,36 +2568,17 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                       <span className="text-[9px] font-sans block opacity-85">Sisa Timer</span>
                       <strong className="text-sm font-black">{formatCountdownMMSS(remainingMs)}</strong>
                     </div>
-                    <div
-                      className={`rounded-xl p-1.5 border ${
-                        sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION
-                          ? 'bg-amber-900/70 border-amber-400 text-amber-200'
-                          : 'bg-slate-800/80 border-slate-700/70 text-white'
-                      }`}
-                    >
-                      <span className="text-[9px] text-slate-400 font-sans block">Kuota Sesi</span>
+                    <div className="rounded-xl p-1.5 border bg-slate-800/80 border-slate-700/70 text-white">
+                      <span className="text-[9px] text-slate-400 font-sans block">Item Sesi</span>
                       <strong className="text-sm font-black">
-                        {sessionItemCount}/{OPNAME_MAX_ITEMS_PER_SESSION}
+                        {sessionItemCount} Item
                       </strong>
                     </div>
                   </div>
 
-                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-300 ${
-                        sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION
-                          ? 'bg-amber-400'
-                          : 'bg-emerald-400'
-                      }`}
-                      style={{
-                        width: `${Math.min(100, Math.round((sessionItemCount / OPNAME_MAX_ITEMS_PER_SESSION) * 100))}%`
-                      }}
-                    />
-                  </div>
-
                   <div className="flex items-center justify-between gap-2 text-[10px]">
                     <span className="text-slate-300">
-                      Sisa kuota: <strong className="text-white">{remainingQuota} item</strong> · POS Live Auto-Sync aktif
+                      Tanpa batas kuota item · POS Live Auto-Sync aktif
                     </span>
                     <button
                       type="button"
@@ -2657,22 +2592,12 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                 </div>
               )}
 
-              {/* LOCKED STATE (TIMEOUT OR QUOTA) */}
-              {(effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA') && (
+              {/* LOCKED STATE (TIMEOUT) */}
+              {effectiveSessionStatus === 'LOCKED_TIMEOUT' && (
                 <div className="space-y-2">
                   <p className="text-[10px] text-rose-900 leading-relaxed font-medium">
-                    {effectiveSessionStatus === 'LOCKED_TIMEOUT' ? (
-                      <>
-                        Batas waktu <strong>{OPNAME_SESSION_DURATION_MINUTES} menit</strong> untuk <strong>{activeOfficerName}</strong> (mulai{' '}
-                        <span className="font-mono font-bold">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</span>) telah habis. Input dikunci otomatis.
-                      </>
-                    ) : (
-                      <>
-                        Kuota maksimal <strong>{OPNAME_MAX_ITEMS_PER_SESSION} item</strong> untuk{' '}
-                        <strong>{activeOfficerName}</strong> telah tercapai (sisa timer{' '}
-                        <span className="font-mono font-bold">{formatCountdownMMSS(remainingMs)}</span>). Input dikunci otomatis meskipun waktu masih tersisa.
-                      </>
-                    )}
+                    Batas waktu <strong>{OPNAME_SESSION_DURATION_MINUTES} menit</strong> untuk <strong>{activeOfficerName}</strong> (mulai{' '}
+                    <span className="font-mono font-bold">{formatDeviceTimeHMS(rawOfficerSession.startedAtIso)} WIB</span>) telah habis. Input dikunci otomatis.
                   </p>
                   <div className="flex items-center gap-2">
                     <button
@@ -2699,14 +2624,14 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
               {/* Opname Mini KPIs */}
               <div
                 className={`grid grid-cols-4 gap-1.5 pt-1.5 border-t text-center font-mono ${
-                  effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                  effectiveSessionStatus === 'LOCKED_TIMEOUT'
                     ? 'border-rose-200'
                     : 'border-slate-700/70'
                 }`}
               >
                 <div
                   className={`p-1.5 rounded-xl ${
-                    effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                    effectiveSessionStatus === 'LOCKED_TIMEOUT'
                       ? 'bg-white/80'
                       : 'bg-slate-800/70'
                   }`}
@@ -2714,7 +2639,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                   <span className="text-[9px] text-slate-400 block font-sans">Sudah Opname</span>
                   <strong
                     className={`text-xs ${
-                      effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                      effectiveSessionStatus === 'LOCKED_TIMEOUT'
                         ? 'text-slate-900'
                         : 'text-white'
                     }`}
@@ -2724,7 +2649,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                 </div>
                 <div
                   className={`p-1.5 rounded-xl ${
-                    effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                    effectiveSessionStatus === 'LOCKED_TIMEOUT'
                       ? 'bg-white/80'
                       : 'bg-slate-800/70'
                   }`}
@@ -2734,7 +2659,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                 </div>
                 <div
                   className={`p-1.5 rounded-xl ${
-                    effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                    effectiveSessionStatus === 'LOCKED_TIMEOUT'
                       ? 'bg-white/80'
                       : 'bg-slate-800/70'
                   }`}
@@ -2744,7 +2669,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                 </div>
                 <div
                   className={`p-1.5 rounded-xl ${
-                    effectiveSessionStatus === 'LOCKED_TIMEOUT' || effectiveSessionStatus === 'LOCKED_QUOTA'
+                    effectiveSessionStatus === 'LOCKED_TIMEOUT'
                       ? 'bg-white/80'
                       : 'bg-slate-800/70'
                   }`}
@@ -2957,10 +2882,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                   const remoteActs = remoteOpnameActivities[med.id] || [];
                   const isBeingCountedByOther = remoteActs.length > 0;
                   const isLockedByOther = isBeingCountedByOther && !overriddenLocks[med.id];
-                  const isLockedBySession =
-                    effectiveSessionStatus !== 'ACTIVE' ||
-                    (!countedSessionItemIds.has(med.id) &&
-                      sessionItemCount >= OPNAME_MAX_ITEMS_PER_SESSION);
+                  const isLockedBySession = effectiveSessionStatus !== 'ACTIVE';
                   const isInputDisabled = isLockedByOther || isLockedBySession;
 
                   return (
@@ -3613,7 +3535,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
             <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto p-3 bg-white border-t border-slate-200 shadow-xl flex items-center justify-between gap-3 z-30">
               <div className="font-mono text-[11px]">
                 <div className="text-[10px] text-slate-500 font-sans flex items-center gap-1.5">
-                  <span>Kuota Sesi:</span>
+                  <span>Item Sesi:</span>
                   {effectiveSessionStatus === 'ACTIVE' && (
                     <span
                       className={`font-mono font-black ${
@@ -3625,7 +3547,7 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
                   )}
                 </div>
                 <strong className="text-slate-900 text-xs">
-                  {sessionItemCount} / {OPNAME_MAX_ITEMS_PER_SESSION} Item
+                  {sessionItemCount} Item
                 </strong>
                 {opnameMetrics.diffCount > 0 && (
                   <span className="text-rose-600 text-[10px] font-bold block">
@@ -4306,9 +4228,9 @@ export const MobileFieldStaffView: React.FC<MobileFieldStaffViewProps> = ({
 
             <div className="p-3 bg-slate-50 rounded-2xl border space-y-1 font-mono text-[11px]">
               <div className="flex justify-between">
-                <span className="text-slate-500">Kuota Sesi Terpakai:</span>
+                <span className="text-slate-500">Item Dihitung Sesi Ini:</span>
                 <strong className="text-slate-800">
-                  {sessionItemCount} / {OPNAME_MAX_ITEMS_PER_SESSION} item
+                  {sessionItemCount} item
                 </strong>
               </div>
               <div className="flex justify-between">

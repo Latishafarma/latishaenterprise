@@ -107,6 +107,40 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
   const modalBodyRef = useRef<HTMLDivElement>(null);
   const nameInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const qtyInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const searchWrapperRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const floatingDropdownRef = useRef<HTMLDivElement | null>(null);
+  const activeSearchRowIdxRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const pointerEnteredZoneRef = useRef<boolean>(false);
+
+  const clearHoverCloseTimer = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    if (!pointerEnteredZoneRef.current) return;
+    clearHoverCloseTimer();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      pointerEnteredZoneRef.current = false;
+      setActiveSearchRowIdx(null);
+    }, 180);
+  }, [clearHoverCloseTimer]);
+
+  useEffect(() => {
+    activeSearchRowIdxRef.current = activeSearchRowIdx;
+  }, [activeSearchRowIdx]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearHoverCloseTimer();
+      pointerEnteredZoneRef.current = false;
+    }
+    return () => clearHoverCloseTimer();
+  }, [isOpen, clearHoverCloseTimer]);
 
   // Master catalog in memory — 0 Supabase requests
   const alkesCatalog = useMemo(
@@ -194,17 +228,27 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
+      const currIdx = activeSearchRowIdxRef.current;
+      if (currIdx === null) return;
       const target = e.target as HTMLElement | null;
-      if (target && target.closest('[data-alkes-dropdown="true"]')) {
+      const activeWrapper = searchWrapperRefs.current[currIdx];
+      if (activeWrapper && target && activeWrapper.contains(target)) {
         return;
       }
-      if (modalBodyRef.current && !modalBodyRef.current.contains(e.target as Node)) {
-        setActiveSearchRowIdx(null);
+      if (
+        target &&
+        ((floatingDropdownRef.current && floatingDropdownRef.current.contains(target)) ||
+          target.closest('[data-alkes-dropdown="true"]'))
+      ) {
+        return;
       }
+      clearHoverCloseTimer();
+      pointerEnteredZoneRef.current = false;
+      setActiveSearchRowIdx(null);
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen]);
+  }, [isOpen, clearHoverCloseTimer]);
 
   const getFilteredProductsForRow = useCallback(
     (query: string): Medicine[] => {
@@ -505,7 +549,23 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
 
                           {/* Nama Produk ALK/BMHP */}
                           <td className="py-3 px-4">
-                            <div className="relative flex items-center">
+                            <div
+                              ref={(el) => {
+                                searchWrapperRefs.current[idx] = el;
+                              }}
+                              onMouseEnter={() => {
+                                if (activeSearchRowIdx === idx) {
+                                  pointerEnteredZoneRef.current = true;
+                                  clearHoverCloseTimer();
+                                }
+                              }}
+                              onMouseLeave={() => {
+                                if (activeSearchRowIdx === idx) {
+                                  scheduleHoverClose();
+                                }
+                              }}
+                              className="relative flex items-center"
+                            >
                               <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
                               <input
                                 ref={(el) => {
@@ -514,9 +574,40 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
                                 type="text"
                                 value={row.name}
                                 onFocus={() => {
+                                  clearHoverCloseTimer();
                                   setActiveSearchRowIdx(idx);
                                   setHighlightedIdx(0);
                                   updateDropdownPosition(idx);
+                                }}
+                                onBlur={(e) => {
+                                  const related = e.relatedTarget as HTMLElement | null;
+                                  const wrapper = searchWrapperRefs.current[idx];
+                                  if (
+                                    related &&
+                                    ((wrapper && wrapper.contains(related)) ||
+                                      (floatingDropdownRef.current &&
+                                        floatingDropdownRef.current.contains(related)) ||
+                                      related.closest('[data-alkes-dropdown="true"]'))
+                                  ) {
+                                    return;
+                                  }
+                                  window.setTimeout(() => {
+                                    const activeEl = document.activeElement as HTMLElement | null;
+                                    const stillInWrapper = Boolean(
+                                      wrapper && activeEl && wrapper.contains(activeEl)
+                                    );
+                                    const stillInDropdown = Boolean(
+                                      activeEl &&
+                                        ((floatingDropdownRef.current &&
+                                          floatingDropdownRef.current.contains(activeEl)) ||
+                                          activeEl.closest('[data-alkes-dropdown="true"]'))
+                                    );
+                                    if (!stillInWrapper && !stillInDropdown) {
+                                      clearHoverCloseTimer();
+                                      pointerEnteredZoneRef.current = false;
+                                      setActiveSearchRowIdx((curr) => (curr === idx ? null : curr));
+                                    }
+                                  }, 80);
                                 }}
                                 onChange={(e) => {
                                   const val = e.target.value;
@@ -534,11 +625,19 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
                                       ? resolveAlkesPriceByTier(exactMed, priceTier, nextUnit)
                                       : row.price
                                   });
+                                  clearHoverCloseTimer();
+                                  pointerEnteredZoneRef.current = false;
                                   setActiveSearchRowIdx(idx);
                                   setHighlightedIdx(0);
                                   updateDropdownPosition(idx);
                                 }}
                                 onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    clearHoverCloseTimer();
+                                    pointerEnteredZoneRef.current = false;
+                                    setActiveSearchRowIdx(null);
+                                    return;
+                                  }
                                   const list = getFilteredProductsForRow(row.name);
                                   if (!isSearchOpen || list.length === 0) return;
                                   if (e.key === 'ArrowDown') {
@@ -553,8 +652,6 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
                                     if (picked) {
                                       handleSelectProductForRow(idx, picked);
                                     }
-                                  } else if (e.key === 'Escape') {
-                                    setActiveSearchRowIdx(null);
                                   }
                                 }}
                                 placeholder="Ketik nama spuit, kasa, plester, infus set, barcode..."
@@ -563,12 +660,15 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
                               {row.name && (
                                 <button
                                   type="button"
+                                  onMouseDown={(ev) => ev.preventDefault()}
                                   onClick={() => {
                                     handleUpdateRow(idx, {
                                       medicineId: '',
                                       name: '',
                                       price: 0
                                     });
+                                    clearHoverCloseTimer();
+                                    pointerEnteredZoneRef.current = false;
                                     setActiveSearchRowIdx(idx);
                                     nameInputRefs.current[idx]?.focus();
                                   }}
@@ -803,7 +903,15 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
       {/* Wide Floating Autocomplete Dropdown (Never Clipped by Table Overflow, Full Product Name) */}
       {activeSearchRowIdx !== null && dropdownRect && (
         <div
+          ref={floatingDropdownRef}
           data-alkes-dropdown="true"
+          onMouseEnter={() => {
+            pointerEnteredZoneRef.current = true;
+            clearHoverCloseTimer();
+          }}
+          onMouseLeave={() => {
+            scheduleHoverClose();
+          }}
           style={{
             position: 'fixed',
             left: dropdownRect.left,

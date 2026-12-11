@@ -149,6 +149,40 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const nameInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const qtyInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const searchWrapperRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const floatingDropdownRef = useRef<HTMLDivElement | null>(null);
+  const activeSearchRowIdxRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const pointerEnteredZoneRef = useRef<boolean>(false);
+
+  const clearHoverCloseTimer = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    if (!pointerEnteredZoneRef.current) return;
+    clearHoverCloseTimer();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      pointerEnteredZoneRef.current = false;
+      setActiveSearchRowIdx(null);
+    }, 180);
+  }, [clearHoverCloseTimer]);
+
+  useEffect(() => {
+    activeSearchRowIdxRef.current = activeSearchRowIdx;
+  }, [activeSearchRowIdx]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearHoverCloseTimer();
+      pointerEnteredZoneRef.current = false;
+    }
+    return () => clearHoverCloseTimer();
+  }, [isOpen, clearHoverCloseTimer]);
 
   // Master obat khusus selain Alat Kesehatan / BHP / BMHP (memori lokal — hemat kuota Supabase)
   const nonAlkesMedicines = useMemo(
@@ -241,24 +275,31 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
     };
   }, [isOpen, activeSearchRowIdx, updateMedDropdownPosition]);
 
-  // Close autocomplete dropdown on outside click
+  // Close autocomplete dropdown when clicking outside the active search column or floating dropdown
   useEffect(() => {
     if (!isOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
+      const currIdx = activeSearchRowIdxRef.current;
+      if (currIdx === null) return;
       const target = e.target as HTMLElement | null;
-      if (target && target.closest('[data-rx-med-dropdown="true"]')) {
+      const activeWrapper = searchWrapperRefs.current[currIdx];
+      if (activeWrapper && target && activeWrapper.contains(target)) {
         return;
       }
       if (
-        tableContainerRef.current &&
-        !tableContainerRef.current.contains(e.target as Node)
+        target &&
+        ((floatingDropdownRef.current && floatingDropdownRef.current.contains(target)) ||
+          target.closest('[data-rx-med-dropdown="true"]'))
       ) {
-        setActiveSearchRowIdx(null);
+        return;
       }
+      clearHoverCloseTimer();
+      pointerEnteredZoneRef.current = false;
+      setActiveSearchRowIdx(null);
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen]);
+  }, [isOpen, clearHoverCloseTimer]);
 
   const getFilteredMedicinesForRow = (rowQuery: string): Medicine[] => {
     const q = (rowQuery || '').trim().toLowerCase();
@@ -759,7 +800,23 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                               </div>
                             ) : (
                               <div className="relative">
-                                <div className="relative flex items-center">
+                                <div
+                                  ref={(el) => {
+                                    searchWrapperRefs.current[idx] = el;
+                                  }}
+                                  onMouseEnter={() => {
+                                    if (activeSearchRowIdx === idx) {
+                                      pointerEnteredZoneRef.current = true;
+                                      clearHoverCloseTimer();
+                                    }
+                                  }}
+                                  onMouseLeave={() => {
+                                    if (activeSearchRowIdx === idx) {
+                                      scheduleHoverClose();
+                                    }
+                                  }}
+                                  className="relative flex items-center"
+                                >
                                   <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
                                   <input
                                     ref={(el) => {
@@ -768,9 +825,40 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                     type="text"
                                     value={row.name}
                                     onFocus={() => {
+                                      clearHoverCloseTimer();
                                       setActiveSearchRowIdx(idx);
                                       setHighlightedMedIdx(0);
                                       updateMedDropdownPosition(idx);
+                                    }}
+                                    onBlur={(e) => {
+                                      const related = e.relatedTarget as HTMLElement | null;
+                                      const wrapper = searchWrapperRefs.current[idx];
+                                      if (
+                                        related &&
+                                        ((wrapper && wrapper.contains(related)) ||
+                                          (floatingDropdownRef.current &&
+                                            floatingDropdownRef.current.contains(related)) ||
+                                          related.closest('[data-rx-med-dropdown="true"]'))
+                                      ) {
+                                        return;
+                                      }
+                                      window.setTimeout(() => {
+                                        const activeEl = document.activeElement as HTMLElement | null;
+                                        const stillInWrapper = Boolean(
+                                          wrapper && activeEl && wrapper.contains(activeEl)
+                                        );
+                                        const stillInDropdown = Boolean(
+                                          activeEl &&
+                                            ((floatingDropdownRef.current &&
+                                              floatingDropdownRef.current.contains(activeEl)) ||
+                                              activeEl.closest('[data-rx-med-dropdown="true"]'))
+                                        );
+                                        if (!stillInWrapper && !stillInDropdown) {
+                                          clearHoverCloseTimer();
+                                          pointerEnteredZoneRef.current = false;
+                                          setActiveSearchRowIdx((curr) => (curr === idx ? null : curr));
+                                        }
+                                      }, 80);
                                     }}
                                     onChange={(e) => {
                                       const val = e.target.value;
@@ -788,11 +876,19 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                           ? resolveMedPriceByTier(exactMed, priceTier, nextUnit)
                                           : row.price
                                       });
+                                      clearHoverCloseTimer();
+                                      pointerEnteredZoneRef.current = false;
                                       setActiveSearchRowIdx(idx);
                                       setHighlightedMedIdx(0);
                                       updateMedDropdownPosition(idx);
                                     }}
                                     onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        clearHoverCloseTimer();
+                                        pointerEnteredZoneRef.current = false;
+                                        setActiveSearchRowIdx(null);
+                                        return;
+                                      }
                                       if (!isSearchOpen || filteredMeds.length === 0) return;
                                       if (e.key === 'ArrowDown') {
                                         e.preventDefault();
@@ -811,8 +907,6 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                         if (picked) {
                                           handleSelectMedicineForRow(idx, picked);
                                         }
-                                      } else if (e.key === 'Escape') {
-                                        setActiveSearchRowIdx(null);
                                       }
                                     }}
                                     placeholder="Ketik nama obat, zat aktif, atau kategori..."
@@ -821,12 +915,15 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                                   {row.name && (
                                     <button
                                       type="button"
+                                      onMouseDown={(ev) => ev.preventDefault()}
                                       onClick={() => {
                                         handleUpdateRow(idx, {
                                           medicineId: '',
                                           name: '',
                                           price: 0
                                         });
+                                        clearHoverCloseTimer();
+                                        pointerEnteredZoneRef.current = false;
                                         setActiveSearchRowIdx(idx);
                                         nameInputRefs.current[idx]?.focus();
                                         updateMedDropdownPosition(idx);
@@ -1231,7 +1328,15 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
       {/* Floating Wide Medicine Autocomplete Dropdown (Uncut Names, Never Clipped) */}
       {activeSearchRowIdx !== null && activeSearchRow && medDropdownRect && (
         <div
+          ref={floatingDropdownRef}
           data-rx-med-dropdown="true"
+          onMouseEnter={() => {
+            pointerEnteredZoneRef.current = true;
+            clearHoverCloseTimer();
+          }}
+          onMouseLeave={() => {
+            scheduleHoverClose();
+          }}
           style={{
             position: 'fixed',
             left: medDropdownRect.left,
