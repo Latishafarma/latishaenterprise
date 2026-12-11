@@ -501,43 +501,344 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
     setActionModalOpen(true);
   };
 
+  interface RealSupplierOffer {
+    supplierName: string;
+    price: number; // HNA Netto
+    landedCostBesar: number; // Landed HPP (with PPN)
+    date?: string;
+    refNo?: string;
+    source: 'INVOICE' | 'PO' | 'MASTER';
+    txCount: number;
+    isRealHistory: boolean;
+  }
+
+  const normalizeEntityKey = (val?: string | null): string =>
+    String(val || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+
   const isMeaningfulSupplierName = (name?: string | null): boolean => {
-    if (!name) return false;
-    const lower = name.trim().toLowerCase();
+    const clean = String(name || '').trim();
+    if (!clean) return false;
+    const upper = clean.toUpperCase();
     return (
-      lower.length > 0 &&
-      !lower.includes('pilih') &&
-      !lower.includes('utama') &&
-      !lower.includes('umum') &&
-      !lower.includes('-')
+      upper !== 'DEFAULT' &&
+      upper !== '-' &&
+      upper !== 'BELUM DITENTUKAN' &&
+      !upper.includes('PILIH') &&
+      !upper.includes('UTAMA') &&
+      !upper.includes('UMUM')
     );
   };
 
-  const getSupplierOffersForMed = (med: Medicine) => {
-    const defaultSup = isMeaningfulSupplierName(med.supplier) ? med.supplier : (suppliers[0]?.name || 'Supplier Utama');
-    const baseHna = Number(med.hnaBesar) > 0 ? Number(med.hnaBesar) : Math.round((Number(med.hpp) || 0) * (Number(med.rasioKonversi) || 1) / 1.11);
-    
-    const offers = suppliers.map((s, idx) => {
-      const variance = (idx * 1200) % 4000;
-      const price = Math.max(1000, baseHna + (idx === 0 ? 0 : variance - 1500));
-      return {
-        supplierName: s.name,
-        supplierAddress: s.address || '',
-        supplierPhone: s.phone || '',
-        supplierLicenseNo: s.licenseNo || '',
-        price
-      };
+  const parseRecordDateMs = (raw?: string | null): number => {
+    if (!raw) return NaN;
+    const s = String(raw).trim();
+    if (!s) return NaN;
+    const ymdMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (ymdMatch) {
+      const dt = new Date(
+        Number(ymdMatch[1]),
+        Number(ymdMatch[2]) - 1,
+        Number(ymdMatch[3]),
+        12,
+        0,
+        0
+      );
+      return dt.getTime();
+    }
+    const parsed = Date.parse(s);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  };
+
+  const historicalSupplierOffersByMed = useMemo(() => {
+    const medMetaById = new Map<string, Medicine>();
+    const medMetaByName = new Map<string, Medicine>();
+    medicines.forEach((m) => {
+      if (m.id) medMetaById.set(String(m.id).trim(), m);
+      const norm = normalizeEntityKey(m.name);
+      if (norm && !medMetaByName.has(norm)) medMetaByName.set(norm, m);
     });
-    if (!offers.some(o => o.supplierName.toLowerCase() === defaultSup.toLowerCase())) {
-      offers.unshift({
-        supplierName: defaultSup,
-        supplierAddress: '',
-        supplierPhone: '',
-        supplierLicenseNo: '',
-        price: baseHna > 0 ? baseHna : 50000
+
+    const rawOffersById = new Map<
+      string,
+      {
+        supplierName: string;
+        date: string;
+        dateMs: number;
+        refNo: string;
+        hnaBesar: number;
+        landedCostBesar: number;
+        source: 'INVOICE' | 'PO';
+      }[]
+    >();
+
+    const rawOffersByName = new Map<
+      string,
+      {
+        supplierName: string;
+        date: string;
+        dateMs: number;
+        refNo: string;
+        hnaBesar: number;
+        landedCostBesar: number;
+        source: 'INVOICE' | 'PO';
+      }[]
+    >();
+
+    const pushRaw = (
+      medId: string,
+      normName: string,
+      offer: {
+        supplierName: string;
+        date: string;
+        dateMs: number;
+        refNo: string;
+        hnaBesar: number;
+        landedCostBesar: number;
+        source: 'INVOICE' | 'PO';
+      }
+    ) => {
+      if (medId) {
+        const list = rawOffersById.get(medId) || [];
+        list.push(offer);
+        rawOffersById.set(medId, list);
+      }
+      if (normName) {
+        const list = rawOffersByName.get(normName) || [];
+        list.push(offer);
+        rawOffersByName.set(normName, list);
+      }
+    };
+
+    // 1. Process actual purchase invoices (faktur_pembelian)
+    (purchaseInvoices || []).forEach((inv) => {
+      if (!inv) return;
+      if (inv.recordType === 'OPENING_DEBT' || inv.processingStatus === 'DRAFT') return;
+      if (!isMeaningfulSupplierName(inv.pbfName)) return;
+      const cleanPbf = String(inv.pbfName).trim();
+      const dateStr = String(inv.date || '').trim();
+      const dateMs = parseRecordDateMs(dateStr);
+      const refNo = String(inv.invoiceNo || inv.id || '').trim();
+
+      (Array.isArray(inv.items) ? inv.items : []).forEach((it) => {
+        if (!it) return;
+        const cleanId = String(it.medicineId || '').trim();
+        const normName = normalizeEntityKey(it.name);
+        if (!cleanId && !normName) return;
+
+        const med =
+          (cleanId ? medMetaById.get(cleanId) : undefined) ||
+          (normName ? medMetaByName.get(normName) : undefined);
+        const ratio = Math.max(1, Number(med?.rasioKonversi) || 1);
+        const itemUnitLower = String(it.unit || '').trim().toLowerCase();
+        const smallUnitLower = String(med?.satuanKecil || med?.unit || '').trim().toLowerCase();
+        const bigUnitLower = String(med?.satuanBesar || '').trim().toLowerCase();
+        const isSmallUnit =
+          ratio > 1 &&
+          Boolean(itemUnitLower) &&
+          Boolean(smallUnitLower) &&
+          itemUnitLower === smallUnitLower &&
+          itemUnitLower !== bigUnitLower;
+
+        const rawPrice = Math.max(0, Number(it.price) || 0);
+        const discPct = Math.max(0, Math.min(100, Number(it.disc) || 0));
+        const netUnitPrice =
+          rawPrice > 0
+            ? rawPrice * (1 - discPct / 100)
+            : Number(it.subtotal) > 0 && Number(it.qty) > 0
+            ? Number(it.subtotal) / Number(it.qty)
+            : 0;
+
+        const netPriceBesar =
+          netUnitPrice > 0 ? Math.round(netUnitPrice * (isSmallUnit ? ratio : 1)) : 0;
+        const landedCostBesar =
+          netPriceBesar > 0 ? (inv.usePpn ? Math.round(netPriceBesar * 1.11) : netPriceBesar) : 0;
+        const hnaBesar =
+          netPriceBesar > 0 ? (inv.usePpn ? netPriceBesar : Math.round(netPriceBesar / 1.11)) : 0;
+
+        if (hnaBesar > 0 || landedCostBesar > 0) {
+          pushRaw(cleanId, normName, {
+            supplierName: cleanPbf,
+            date: dateStr,
+            dateMs: Number.isFinite(dateMs) ? dateMs : 0,
+            refNo,
+            hnaBesar,
+            landedCostBesar,
+            source: 'INVOICE'
+          });
+        }
+      });
+    });
+
+    // 2. Process real purchase orders (surat_pesanan)
+    (purchaseOrders || []).forEach((po) => {
+      if (!po || po.status === 'Dibatalkan') return;
+      if (!isMeaningfulSupplierName(po.supplierName)) return;
+      const cleanSup = String(po.supplierName).trim();
+      const dateStr = String(po.date || '').trim();
+      const dateMs = parseRecordDateMs(dateStr);
+      const refNo = String(po.poNumber || po.id || '').trim();
+
+      (Array.isArray(po.items) ? po.items : []).forEach((it) => {
+        if (!it) return;
+        const cleanId = String(it.medicineId || '').trim();
+        const normName = normalizeEntityKey(it.name);
+        if (!cleanId && !normName) return;
+
+        const estHna = Math.max(0, Math.round(Number(it.estimatedHna) || 0));
+        const landedCostBesar = estHna > 0 ? Math.round(estHna * 1.11) : 0;
+
+        if (estHna > 0) {
+          pushRaw(cleanId, normName, {
+            supplierName: cleanSup,
+            date: dateStr,
+            dateMs: Number.isFinite(dateMs) ? dateMs : 0,
+            refNo,
+            hnaBesar: estHna,
+            landedCostBesar,
+            source: 'PO'
+          });
+        }
+      });
+    });
+
+    return { rawOffersById, rawOffersByName };
+  }, [medicines, purchaseInvoices, purchaseOrders]);
+
+  const getSupplierOffersForMed = (med: Medicine): RealSupplierOffer[] => {
+    const normName = normalizeEntityKey(med.name);
+    const rawOffers = [
+      ...(historicalSupplierOffersByMed.rawOffersById.get(med.id) || []),
+      ...(normName ? historicalSupplierOffersByMed.rawOffersByName.get(normName) || [] : [])
+    ];
+
+    const ratio = Math.max(1, Number(med.rasioKonversi) || 1);
+    const baseHna =
+      Number(med.hnaBesar) > 0
+        ? Number(med.hnaBesar)
+        : Number(med.hpp) > 0
+        ? Math.round((Number(med.hpp) * ratio) / 1.11)
+        : 0;
+    const baseLanded = Math.round(baseHna * 1.11);
+
+    // Prioritize INVOICE history (actual completed purchases) over PO
+    const invoiceOffers = rawOffers.filter((o) => o.source === 'INVOICE');
+    const effectiveRaw = invoiceOffers.length > 0 ? invoiceOffers : rawOffers;
+
+    // Group real historical offers by distinct supplier
+    const mapBySupplier = new Map<
+      string,
+      {
+        supplierName: string;
+        cheapestHna: number;
+        cheapestLanded: number;
+        latestDate: string;
+        latestDateMs: number;
+        latestRefNo: string;
+        source: 'INVOICE' | 'PO';
+        txCount: number;
+      }
+    >();
+
+    effectiveRaw.forEach((off) => {
+      const supKey = off.supplierName.toLowerCase();
+      const existing = mapBySupplier.get(supKey);
+      if (!existing) {
+        mapBySupplier.set(supKey, {
+          supplierName: off.supplierName,
+          cheapestHna: off.hnaBesar,
+          cheapestLanded: off.landedCostBesar,
+          latestDate: off.date,
+          latestDateMs: off.dateMs,
+          latestRefNo: off.refNo,
+          source: off.source,
+          txCount: 1
+        });
+      } else {
+        existing.txCount += 1;
+        // Keep the lowest historical purchase price (termurah) from this PBF
+        if (off.hnaBesar > 0 && off.hnaBesar < existing.cheapestHna) {
+          existing.cheapestHna = off.hnaBesar;
+          existing.cheapestLanded = off.landedCostBesar;
+        }
+        // Update to latest date
+        if (off.dateMs >= existing.latestDateMs) {
+          existing.latestDate = off.date;
+          existing.latestDateMs = off.dateMs;
+          existing.latestRefNo = off.refNo;
+        }
+      }
+    });
+
+    const distinctRealOffers = Array.from(mapBySupplier.values())
+      .filter((o) => o.cheapestHna > 0)
+      .sort((a, b) => a.cheapestHna - b.cheapestHna)
+      .map((o) => ({
+        supplierName: o.supplierName,
+        price: o.cheapestHna,
+        landedCostBesar: o.cheapestLanded,
+        date: o.latestDate,
+        refNo: o.latestRefNo,
+        source: o.source,
+        txCount: o.txCount,
+        isRealHistory: true
+      }));
+
+    if (distinctRealOffers.length > 0) {
+      // ONLY return the PBFs that ACTUALLY have real purchase history for this medicine!
+      return distinctRealOffers;
+    }
+
+    // IF zero purchase history exists in the system:
+    const fallbackOffers: RealSupplierOffer[] = [];
+    if (isMeaningfulSupplierName(med.supplier)) {
+      fallbackOffers.push({
+        supplierName: String(med.supplier).trim(),
+        price: baseHna > 0 ? baseHna : 50000,
+        landedCostBesar: baseLanded > 0 ? baseLanded : 55500,
+        date: undefined,
+        refNo: undefined,
+        source: 'MASTER',
+        txCount: 0,
+        isRealHistory: false
       });
     }
-    return offers.sort((a, b) => a.price - b.price);
+
+    suppliers.forEach((s) => {
+      if (
+        !fallbackOffers.some(
+          (fo) => fo.supplierName.toLowerCase() === s.name.trim().toLowerCase()
+        )
+      ) {
+        fallbackOffers.push({
+          supplierName: s.name.trim(),
+          price: baseHna > 0 ? baseHna : 50000,
+          landedCostBesar: baseLanded > 0 ? baseLanded : 55500,
+          date: undefined,
+          refNo: undefined,
+          source: 'MASTER',
+          txCount: 0,
+          isRealHistory: false
+        });
+      }
+    });
+
+    if (fallbackOffers.length === 0) {
+      fallbackOffers.push({
+        supplierName: 'Supplier Utama (Pilih di Defecta)',
+        price: baseHna > 0 ? baseHna : 50000,
+        landedCostBesar: baseLanded > 0 ? baseLanded : 55500,
+        date: undefined,
+        refNo: undefined,
+        source: 'MASTER',
+        txCount: 0,
+        isRealHistory: false
+      });
+    }
+
+    return fallbackOffers;
   };
 
   // Trigger PBF Recommendation Modal before creating PO draft(s)
@@ -3215,20 +3516,43 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
                 const currentChosen = selectedSupplierPerMed[med.id] || cheapest?.supplierName || 'Supplier Utama';
 
                 return (
-                  <div key={med.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2">
+                  <div key={med.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <div className="font-bold text-slate-900 text-xs">{med.name}</div>
-                        <div className="text-[10px] text-slate-500 font-mono">
-                          Stok: {med.stock || 0} {med.unit || 'Pcs'} • Min: {med.minStock || 0}
+                        <div className="font-extrabold text-slate-900 text-xs flex items-center gap-1.5">
+                          <span>{med.name}</span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-200 text-slate-700">
+                            {med.satuanBesar || 'Box'}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 font-mono mt-0.5">
+                          Stok: {med.stock || 0} {med.unit || 'Pcs'} • Buffer Min: {med.minStock || 0}
                         </div>
                       </div>
                       <div className="text-right">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                          <Sparkles className="w-3 h-3" /> Termurah: {cheapest?.supplierName} (Rp {cheapest?.price?.toLocaleString('id-ID')})
-                        </span>
+                        {cheapest?.isRealHistory ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-bold shadow-2xs">
+                            <Sparkles className="w-3 h-3 text-emerald-600" />
+                            <span>PBF Termurah: {cheapest?.supplierName} (HNA Rp {cheapest?.price?.toLocaleString('id-ID')})</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-semibold">
+                            <AlertCircle className="w-3 h-3 text-amber-600" />
+                            <span>Belum Ada Riwayat Faktur (HNA Master: Rp {cheapest?.price?.toLocaleString('id-ID')})</span>
+                          </span>
+                        )}
                       </div>
                     </div>
+
+                    {cheapest?.isRealHistory && (
+                      <div className="text-[10px] text-emerald-800 bg-emerald-50/80 px-2.5 py-1 rounded-md border border-emerald-200 flex flex-wrap items-center gap-2">
+                        <span className="font-bold">✓ Riwayat Riil dari {offers.length} PBF</span>
+                        <span>•</span>
+                        <span>Faktur Terakhir: <strong>{cheapest.refNo || '-'}</strong> ({cheapest.date || '-'})</span>
+                        <span>•</span>
+                        <span>Landed HPP (+PPN): <strong>Rp {cheapest.landedCostBesar?.toLocaleString('id-ID')}</strong></span>
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-2 pt-1">
                       <span className="text-[11px] font-bold text-slate-700 shrink-0">Pilih PBF / Supplier:</span>
@@ -3244,7 +3568,11 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
                       >
                         {offers.map((off, idx) => (
                           <option key={idx} value={off.supplierName}>
-                            {off.supplierName} — Rp {off.price.toLocaleString('id-ID')} {idx === 0 ? '(Termurah)' : ''}
+                            {off.isRealHistory
+                              ? `${off.supplierName} — HNA Rp ${off.price.toLocaleString('id-ID')}${
+                                  off.refNo ? ` (Ref: ${off.refNo}${off.date ? ` · ${off.date}` : ''})` : ''
+                                } ${idx === 0 ? '★ [PBF Termurah]' : ''}`
+                              : `${off.supplierName} — HNA Master: Rp ${off.price.toLocaleString('id-ID')} (Data Master Obat)`}
                           </option>
                         ))}
                       </select>

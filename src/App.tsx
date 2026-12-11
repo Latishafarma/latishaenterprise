@@ -23860,6 +23860,7 @@ function LatishaMainApp() {
                   salesDiscounts={salesDiscounts}
                   promoAds={promoAds}
                   purchaseOrders={purchaseOrders}
+                  purchaseInvoices={purchaseInvoices}
                   branches={branches}
                   currentBranch={currentBranch}
                   suppliers={suppliers}
