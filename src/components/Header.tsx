@@ -18,7 +18,8 @@ import {
   UserCheck,
   Radio
 } from 'lucide-react';
-import { Branch, CashierShiftSession, Staff, StaffRole, getStaffActiveRoles, isOwnerAdminRole } from '../types';
+import { Branch, CashierShiftSession, DutySchedule, Staff, StaffRole, getStaffActiveRoles, isOwnerAdminRole } from '../types';
+import { resolveCashierShiftScheduleMeta } from '../utils/cashierShiftScheduleHelper';
 
 interface HeaderProps {
   currentBranch: Branch;
@@ -51,6 +52,8 @@ interface HeaderProps {
   isDesktopSidebarCollapsed?: boolean;
   onToggleDesktopSidebar?: () => void;
   activeCashierShift?: CashierShiftSession | null;
+  schedules?: DutySchedule[];
+  staffList?: Staff[];
   onNavigateToCashier?: () => void;
   onlineStaffCount?: number;
   quotaRiskLevel?: 'safe' | 'watch' | 'high';
@@ -89,6 +92,8 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   isDesktopSidebarCollapsed = false,
   onToggleDesktopSidebar,
   activeCashierShift = null,
+  schedules = [],
+  staffList = [],
   onNavigateToCashier,
   onlineStaffCount = 0,
   quotaRiskLevel = 'safe',
@@ -187,8 +192,11 @@ export const Header: React.FC<HeaderProps> = React.memo(({
         {(() => {
           const canOpenPos = canAccess('pos-kasir') && Boolean(onNavigateToCashier);
           const isRecountNeeded = activeCashierShift?.status === 'Ditolak (Hitung Ulang)';
+          const resolvedShiftLabel = activeCashierShift
+            ? resolveCashierShiftScheduleMeta(activeCashierShift, staffList, schedules).resolvedShiftName
+            : '';
           const badgeTitle = activeCashierShift
-            ? `Kasir Aktif: ${activeCashierShift.cashierName} (${activeCashierShift.shiftName} · Buka ${activeCashierShift.openDate} ${activeCashierShift.openTime} WIB)${
+            ? `Kasir Aktif: ${activeCashierShift.cashierName} (${resolvedShiftLabel} · Buka ${activeCashierShift.openDate} ${activeCashierShift.openTime} WIB)${
                 canOpenPos ? ' — Klik untuk membuka POS Kasir & Shift' : ''
               }`
             : `Belum ada Shift Kasir yang dibuka (Akun login: ${userName})${
@@ -236,7 +244,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
                   {activeCashierShift ? activeCashierShift.cashierName : 'Belum Buka Shift'}
                 </div>
                 <div className="text-[10px] text-slate-500 truncate leading-tight hidden md:block">
-                  {activeCashierShift ? activeCashierShift.shiftName : `Operator: ${userName}`}
+                  {activeCashierShift ? resolvedShiftLabel : `Operator: ${userName}`}
                 </div>
               </div>
             </>

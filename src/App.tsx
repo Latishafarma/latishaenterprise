@@ -255,7 +255,9 @@ import {
   acknowledgeApprovedProcurementsForStaff,
   emitAccountingEntriesUpdated,
   getUnacknowledgedApprovedProcurements,
+  hydrateAccountingEntriesFromIdb,
   loadLocalAccountingEntries,
+  refreshAccountingEntriesFromStorageEvent,
   subscribeAccountingEntriesRealtime,
   syncAllAccountingEntriesWithSupabase,
   syncProcurementRequestsFromSupabase,
@@ -565,6 +567,10 @@ import {
   recordApprovedCashierShift,
   removeApprovedCashierShiftRecord
 } from './utils/cashierShiftApprovalHelper';
+import {
+  isLegacyOrOvertimeShiftName,
+  resolveCashierShiftScheduleMeta
+} from './utils/cashierShiftScheduleHelper';
 const PatientServiceChatWidget = lazy(() =>
   import('./components/PatientServiceChatWidget').then((m) => ({ default: m.PatientServiceChatWidget }))
 );
@@ -9269,24 +9275,31 @@ function LatishaMainApp() {
 
   // Handlers: Cashier Shift & Session Management (Buka & Tutup Kasir + Approval Selisih)
   const handleOpenCashierShift = (newShift: CashierShiftSession) => {
+    const resolvedShift = isLegacyOrOvertimeShiftName(newShift.shiftName)
+      ? {
+          ...newShift,
+          shiftName: resolveCashierShiftScheduleMeta(newShift, effectiveStaffList, schedules)
+            .resolvedShiftName
+        }
+      : newShift;
     setCashierShifts((prev) => {
-      const next = [newShift, ...prev];
+      const next = [resolvedShift, ...prev];
       persistCashierShiftsNow(next);
       return next;
     });
     if (!isDemoActive && !isDemoMode()) {
       setClearAllPending('cashier_shifts', false);
-      markIdsPendingSync('cashier_shifts', [newShift.id]);
-      syncCashierShiftToSupabase(newShift)
+      markIdsPendingSync('cashier_shifts', [resolvedShift.id]);
+      syncCashierShiftToSupabase(resolvedShift)
         .then((res) => {
           if (res.needsTableSetup) setCashierShiftsNeedsTableSetup(true);
-          if (res.success) confirmCloudSync('cashier_shifts', [newShift.id]);
+          if (res.success) confirmCloudSync('cashier_shifts', [resolvedShift.id]);
         })
         .catch((err) => console.warn('Supabase open cashier shift sync error:', err));
     }
     addAuditLog(
       'Buka Shift Kasir',
-      `Buka Kasir #${newShift.id} (${newShift.shiftName}) oleh ${newShift.cashierName}. Modal Awal (Cash Float): Rp ${newShift.openingFloat.toLocaleString('id-ID')}. Catatan: ${newShift.openingNotes || '-'}`
+      `Buka Kasir #${resolvedShift.id} (${resolvedShift.shiftName}) oleh ${resolvedShift.cashierName}. Modal Awal (Cash Float): Rp ${resolvedShift.openingFloat.toLocaleString('id-ID')}. Catatan: ${resolvedShift.openingNotes || '-'}`
     );
   };
 
@@ -19620,11 +19633,16 @@ function LatishaMainApp() {
     const refreshAck = () => setProcurementAckRevision((r) => r + 1);
     const onStorage = (e: StorageEvent) => {
       if (e.key === getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY)) {
-        refreshEntries();
+        setAccountingEntriesForNotif(refreshAccountingEntriesFromStorageEvent());
       } else if (e.key === getScopedStorageKey(PROCUREMENT_APPROVED_ACK_STORAGE_KEY)) {
         refreshAck();
       }
     };
+    void hydrateAccountingEntriesFromIdb().then((idbEntries) => {
+      if (idbEntries && idbEntries.length > 0) {
+        setAccountingEntriesForNotif(idbEntries);
+      }
+    });
     window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, refreshEntries);
     window.addEventListener(PROCUREMENT_ACK_UPDATED_EVENT, refreshAck);
     window.addEventListener('storage', onStorage);
@@ -19633,7 +19651,7 @@ function LatishaMainApp() {
       window.removeEventListener(PROCUREMENT_ACK_UPDATED_EVENT, refreshAck);
       window.removeEventListener('storage', onStorage);
     };
-  }, []);
+  }, [isDemoActive]);
 
   const hasOwnPendingProcurement = useMemo(() => {
     if (!userName) return false;
@@ -19663,7 +19681,7 @@ function LatishaMainApp() {
     );
   }, [isLoggedIn, activeRole, accountingEntriesForNotif]);
 
-  // One-time light fetch of PENGAJUAN_PENGADAAN on login so approvals done from other devices appear immediately
+  // One-time lightweight delta sync of accounting entries (Biaya Lain, Pengajuan & Non-Modal) on login
   useEffect(() => {
     if (
       !isLoggedIn ||
@@ -19678,7 +19696,7 @@ function LatishaMainApp() {
       return;
     }
     let cancelled = false;
-    syncProcurementRequestsFromSupabase(false)
+    syncAllAccountingEntriesWithSupabase({ bypassCooldown: false, forceFull: false })
       .then((res) => {
         if (!cancelled && res.entries) {
           setAccountingEntriesForNotif(res.entries);
@@ -20161,6 +20179,64 @@ function LatishaMainApp() {
     () => cashierShifts.filter((s) => isCashierShiftPendingApproval(s)).length,
     [cashierShifts]
   );
+
+  // Satu kali penyesuaian otomatis riwayat shift kasir lama (mis. Shift Siang 14:00 - 21:00)
+  // agar sesuai dengan Jadwal Petugas yang tercatat & batas jam operasional apotek maksimal 20:00 WIB
+  const reconciledLegacyShiftKeyRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isLoggedIn || cashierShifts.length === 0 || schedules.length === 0) return;
+    const toSync: CashierShiftSession[] = [];
+    let hasLocalUpdate = false;
+
+    const updatedShifts = cashierShifts.map((sh) => {
+      if (!isLegacyOrOvertimeShiftName(sh.shiftName)) return sh;
+      const meta = resolveCashierShiftScheduleMeta(sh, effectiveStaffList, schedules);
+      if (!meta.resolvedShiftName || meta.resolvedShiftName === sh.shiftName) return sh;
+      const guardKey = `${sh.id}::${meta.resolvedShiftName}`;
+      const nextShift: CashierShiftSession = { ...sh, shiftName: meta.resolvedShiftName };
+      hasLocalUpdate = true;
+      if (!reconciledLegacyShiftKeyRef.current.has(guardKey)) {
+        reconciledLegacyShiftKeyRef.current.add(guardKey);
+        toSync.push(nextShift);
+      }
+      return nextShift;
+    });
+
+    if (!hasLocalUpdate) return;
+    setCashierShifts(updatedShifts);
+    persistCashierShiftsNow(updatedShifts);
+
+    if (
+      toSync.length > 0 &&
+      !isDemoActive &&
+      !isDemoMode() &&
+      !isOperationalHoursLocked &&
+      !shouldBlockNonApjNetworkSync()
+    ) {
+      markIdsPendingSync(
+        'cashier_shifts',
+        toSync.map((s) => s.id)
+      );
+      seedCashierShiftsToSupabase(toSync)
+        .then((res) => {
+          if (res.success) {
+            confirmCloudSync(
+              'cashier_shifts',
+              toSync.map((s) => s.id)
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  }, [
+    isLoggedIn,
+    cashierShifts,
+    schedules,
+    effectiveStaffList,
+    isDemoActive,
+    isOperationalHoursLocked,
+    shouldBlockNonApjNetworkSync
+  ]);
   const pendingResepCount = useMemo(
     () => prescriptions.filter((p) => p.status === 'Pending Skrining').length,
     [prescriptions]
@@ -20258,8 +20334,11 @@ function LatishaMainApp() {
         })
         .catch(() => {}),
     accountingEntries: () =>
-      syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: true })
-        .then(() => emitAccountingEntriesUpdated())
+      syncAllAccountingEntriesWithSupabase({ bypassCooldown: false, forceFull: false })
+        .then((res) => {
+          if (res?.entries) setAccountingEntriesForNotif(res.entries);
+          emitAccountingEntriesUpdated();
+        })
         .catch(() => {}),
     attendance: () =>
       syncAllAttendanceWithSupabase()
@@ -20300,8 +20379,11 @@ function LatishaMainApp() {
         })
         .catch(() => {}),
     accountingEntries: () =>
-      syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: true })
-        .then(() => emitAccountingEntriesUpdated())
+      syncAllAccountingEntriesWithSupabase({ bypassCooldown: false, forceFull: false })
+        .then((res) => {
+          if (res?.entries) setAccountingEntriesForNotif(res.entries);
+          emitAccountingEntriesUpdated();
+        })
         .catch(() => {}),
     attendance: () =>
       syncAllAttendanceWithSupabase()
@@ -20459,9 +20541,6 @@ function LatishaMainApp() {
     }
     const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
     runSilentDomainSync(domains, 300000);
-    if (!isMobileMode && activeTab === 'keuangan-pencatatan') {
-      runSilentDomainSync(['accountingEntries'], 2000);
-    }
     if (!isMobileMode && (activeTab === 'pos-kasir' || activeTab === 'rme-cek-lab' || activeTab === 'rme-dokter')) {
       runSilentDomainSync(['labRecords', 'prescriptions', 'rme'], 120000);
     }
@@ -21582,6 +21661,8 @@ function LatishaMainApp() {
           });
         }}
         activeCashierShift={activeCashierShift}
+        schedules={schedules}
+        staffList={effectiveStaffList}
         onNavigateToCashier={() => {
           if (attendanceGate.canAccessDesktop) handleNavigateTab('pos-kasir');
         }}
@@ -22779,6 +22860,7 @@ function LatishaMainApp() {
                   doctors={effectiveDoctors}
                   mitraList={mitraList}
                   staffList={effectiveStaffList}
+                  schedules={schedules}
                   transactions={transactions}
                   onSaveTransaction={handleSaveTransaction}
                   onAddMedicine={handleAddMasterMedicine}
@@ -23360,6 +23442,7 @@ function LatishaMainApp() {
                 <AccountingRecordingView
                   transactions={transactions}
                   feeLedger={feeLedger}
+                  externalEntries={accountingEntriesForNotif}
                   activeStaffName={userName}
                   branchId={currentBranch.id}
                   isOwnerAdmin={isOwnerAdminRole(activeRole)}

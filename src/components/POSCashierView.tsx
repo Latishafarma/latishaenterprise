@@ -41,7 +41,8 @@ import {
   ScanBarcode,
   ClipboardList,
   Pill,
-  Edit
+  Edit,
+  Calendar
 } from 'lucide-react';
 import {
   Medicine,
@@ -59,6 +60,7 @@ import {
   DEFAULT_FEE_CONFIG,
   Mitra,
   Staff,
+  DutySchedule,
   StaffFeeItem,
   LabTestRecord,
   CashierShiftSession,
@@ -82,6 +84,13 @@ import { resolvePrescriptionItemFees } from '../utils/rxFeeHelper';
 import { findBestCartDiscount } from '../utils/discountHelper';
 import { RupiahInput } from './RupiahInput';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
+import {
+  buildOpenShiftDropdownOptions,
+  findMatchingSchedulesForCashierOnDate,
+  formatDutyScheduleShiftLabel,
+  getDefaultOpenShiftOption,
+  resolveCashierShiftScheduleMeta
+} from '../utils/cashierShiftScheduleHelper';
 import {
   getPosPaymentMethods,
   isTempoPaymentMethodConfig,
@@ -153,6 +162,7 @@ interface POSCashierViewProps {
   doctors: Doctor[];
   mitraList: Mitra[];
   staffList?: Staff[];
+  schedules?: DutySchedule[];
   transactions: Transaction[];
   onSaveTransaction: (trx: Transaction, mutations: StockMutation[]) => void;
   onAddMedicine?: (med: Medicine, options?: { recordInitialStock?: boolean }) => Promise<any> | void;
@@ -228,6 +238,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   doctors,
   mitraList,
   staffList = [],
+  schedules = [],
   transactions,
   onSaveTransaction,
   onAddMedicine,
@@ -312,14 +323,62 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   const [confirmClearShifts, setConfirmClearShifts] = useState(false);
   const [deletingShiftId, setDeletingShiftId] = useState<string | null>(null);
 
-  const [openShiftName, setOpenShiftName] = useState('Shift Pagi (07:00 - 14:00)');
   const [selectedShiftCashier, setSelectedShiftCashier] = useState(currentCashierName);
+  const [openShiftName, setOpenShiftName] = useState(() => {
+    const now = new Date();
+    const todayYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    return getDefaultOpenShiftOption({
+      cashierName: currentCashierName,
+      isoDate: todayYMD,
+      staffList,
+      schedules,
+      now
+    });
+  });
   const [openingFloatInput, setOpeningFloatInput] = useState<number>(200000);
   const [openingNotesInput, setOpeningNotesInput] = useState('');
 
   useEffect(() => {
     setSelectedShiftCashier(currentCashierName);
   }, [currentCashierName]);
+
+  const todayShiftYMD = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }, [showOpenShiftModal]);
+
+  const matchedTodayCashierSchedules = useMemo(
+    () =>
+      findMatchingSchedulesForCashierOnDate({
+        cashierName: selectedShiftCashier || currentCashierName,
+        isoDate: todayShiftYMD,
+        staffList,
+        schedules
+      }),
+    [selectedShiftCashier, currentCashierName, todayShiftYMD, staffList, schedules]
+  );
+
+  const openShiftDropdownOptions = useMemo(
+    () =>
+      buildOpenShiftDropdownOptions({
+        cashierName: selectedShiftCashier || currentCashierName,
+        isoDate: todayShiftYMD,
+        staffList,
+        schedules
+      }),
+    [selectedShiftCashier, currentCashierName, todayShiftYMD, staffList, schedules]
+  );
+
+  useEffect(() => {
+    const targetCashier = selectedShiftCashier || currentCashierName;
+    const defaultVal = getDefaultOpenShiftOption({
+      cashierName: targetCashier,
+      isoDate: todayShiftYMD,
+      staffList,
+      schedules
+    });
+    setOpenShiftName(defaultVal);
+  }, [selectedShiftCashier, currentCashierName, todayShiftYMD, staffList, schedules, showOpenShiftModal]);
 
   // Physical Denomination Input State (Lembar/Keping per Nominal: 1.000 s/d 100.000)
   const [denominationSheets, setDenominationSheets] = useState<Record<number, number>>({
@@ -348,6 +407,64 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   // Shifts waiting for Super Admin Approval (hanya yang benar-benar belum pernah di-approve)
   const pendingApprovalShifts = useMemo(() => {
     return cashierShifts.filter((s) => isCashierShiftPendingApproval(s));
+  }, [cashierShifts]);
+
+  // Group Riwayat Shift Kasir per tanggal untuk menghitung Subtotal Kas Fisik pada semua shift di tanggal yang sama
+  const groupedCashierShiftsByDate = useMemo(() => {
+    const groupsMap = new Map<string, CashierShiftSession[]>();
+    cashierShifts.forEach((sh) => {
+      const dateKey = String(sh.openDate || '').trim().slice(0, 10) || 'Tanpa Tanggal';
+      const arr = groupsMap.get(dateKey);
+      if (arr) {
+        arr.push(sh);
+      } else {
+        groupsMap.set(dateKey, [sh]);
+      }
+    });
+
+    const formatDateLabel = (dateKey: string): string => {
+      const m = dateKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!m) return dateKey;
+      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
+      try {
+        return d.toLocaleDateString('id-ID', {
+          weekday: 'long',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric'
+        });
+      } catch {
+        return dateKey;
+      }
+    };
+
+    return Array.from(groupsMap.entries())
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([dateKey, list]) => {
+        const sortedShifts = [...list].sort(
+          (a, b) => (Number(b.openTimestamp) || 0) - (Number(a.openTimestamp) || 0)
+        );
+        const subtotalPhysicalCash = sortedShifts.reduce(
+          (sum, s) => sum + (Number(s.physicalCashInDrawer) || 0),
+          0
+        );
+        const subtotalSystemCash = sortedShifts.reduce(
+          (sum, s) => sum + (Number(s.systemCashSales) || 0),
+          0
+        );
+        const subtotalOpeningFloat = sortedShifts.reduce(
+          (sum, s) => sum + (Number(s.openingFloat) || 0),
+          0
+        );
+        return {
+          dateKey,
+          dateLabel: formatDateLabel(dateKey),
+          shifts: sortedShifts,
+          subtotalPhysicalCash,
+          subtotalSystemCash,
+          subtotalOpeningFloat
+        };
+      });
   }, [cashierShifts]);
 
   const generateUniqueShiftId = (todayYMD: string): string => {
@@ -2928,7 +3045,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                     >
                       {activeShift.status === 'Ditolak (Hitung Ulang)'
                         ? 'DITOLAK APJ / OWNER — HITUNG ULANG'
-                        : `SHIFT AKTIF: ${activeShift.shiftName}`}
+                        : `SHIFT AKTIF: ${resolveCashierShiftScheduleMeta(activeShift, staffList, schedules).resolvedShiftName}`}
                     </span>
                   ) : pendingApprovalShifts.length > 0 ? (
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-400 text-slate-950 animate-pulse">
@@ -3073,7 +3190,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-300 mt-0.5">
-                        Petugas: <strong>{pShift.cashierName}</strong> ({pShift.shiftName}) · Waktu Tutup:{' '}
+                        Petugas: <strong>{pShift.cashierName}</strong> (
+                        {resolveCashierShiftScheduleMeta(pShift, staffList, schedules).resolvedShiftName}) · Waktu Tutup:{' '}
                         <span className="font-mono">{pShift.closeTime}</span> · Kas Sistem Seharusnya:{' '}
                         <strong className="font-mono text-white">
                           Rp {pShift.expectedCashInDrawer.toLocaleString('id-ID')}
@@ -5117,18 +5235,37 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Pilih Sesi / Jadwal Shift *
+                  Pilih Sesi / Jadwal Shift (Sesuai Jadwal Petugas) *
                 </label>
                 <select
                   value={openShiftName}
                   onChange={(e) => setOpenShiftName(e.target.value)}
                   className="w-full p-2.5 border border-slate-300 rounded-xl font-bold bg-white text-slate-900 focus:ring-2 focus:ring-emerald-500 outline-none"
                 >
-                  <option value="Shift Pagi (07:00 - 14:00)">Shift Pagi (07:00 - 14:00)</option>
-                  <option value="Shift Siang (14:00 - 21:00)">Shift Siang (14:00 - 21:00)</option>
-                  <option value="Shift Malam (21:00 - 07:00)">Shift Malam (21:00 - 07:00)</option>
-                  <option value="Shift Reguler / Full Day">Shift Reguler / Full Day</option>
+                  {!openShiftDropdownOptions.some((opt) => opt.value === openShiftName) && (
+                    <option value={openShiftName}>{openShiftName}</option>
+                  )}
+                  {openShiftDropdownOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
+                {matchedTodayCashierSchedules.length > 0 ? (
+                  <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex items-center justify-between gap-2">
+                    <span>
+                      Jadwal Petugas hari ini:{' '}
+                      <strong>{formatDutyScheduleShiftLabel(matchedTodayCashierSchedules[0])}</strong>
+                    </span>
+                    <span className="font-mono text-[10px] text-emerald-700">
+                      {matchedTodayCashierSchedules[0].serviceUnit}
+                    </span>
+                  </div>
+                ) : (
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Jam operasional apotek maksimal hingga <strong>20:00 WIB</strong>.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -5243,7 +5380,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                     Sesi Shift
                   </span>
                   <strong className="text-slate-900 text-xs">
-                    {activeShift?.shiftName || openShiftName}
+                    {activeShift
+                      ? resolveCashierShiftScheduleMeta(activeShift, staffList, schedules).resolvedShiftName
+                      : openShiftName}
                   </strong>
                 </div>
                 <div>
@@ -5597,212 +5736,270 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               </div>
             )}
 
-            <div className="p-6 overflow-y-auto space-y-4 text-xs flex-1">
+            <div className="p-6 overflow-y-auto space-y-5 text-xs flex-1">
               {cashierShifts.length === 0 ? (
                 <div className="p-10 text-center text-slate-400 italic border border-dashed border-slate-200 rounded-2xl">
                   Belum ada riwayat sesi buka-tutup kasir yang tercatat.
                 </div>
               ) : (
-                cashierShifts.map((sh) => (
+                groupedCashierShiftsByDate.map((dateGroup) => (
                   <div
-                    key={sh.id}
-                    className={`p-4 rounded-2xl border space-y-3 ${
-                      isCashierShiftPendingApproval(sh)
-                        ? 'bg-amber-50/70 border-amber-300'
-                        : sh.status === 'Ditolak (Hitung Ulang)'
-                        ? 'bg-rose-50/60 border-rose-300'
-                        : 'bg-white border-slate-200'
-                    }`}
+                    key={dateGroup.dateKey}
+                    className="rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden shadow-2xs"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono font-black text-sky-800 bg-sky-50 px-2.5 py-0.5 rounded border border-sky-200">
-                          {sh.id}
+                    {/* Header Tanggal + Subtotal Kas Fisik Harian */}
+                    <div className="px-4 py-2.5 bg-slate-100/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Calendar className="w-4 h-4 text-sky-600 shrink-0" />
+                        <span className="font-extrabold text-slate-800 text-xs">
+                          {dateGroup.dateLabel}
                         </span>
-                        <span className="font-extrabold text-slate-900">{sh.shiftName}</span>
-                        <span className="text-slate-500">
-                          · Petugas: <strong>{sh.cashierName}</strong>
+                        <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 font-bold text-[10px]">
+                          {dateGroup.shifts.length} Shift
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span
-                          className={`px-2.5 py-1 rounded-full font-extrabold text-[10px] uppercase ${
-                            isCashierShiftPendingApproval(sh)
-                              ? 'bg-amber-500 text-slate-950'
-                              : isCashierShiftFinalApproved(sh)
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                              : sh.status === 'Ditolak (Hitung Ulang)'
-                              ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                              : 'bg-sky-100 text-sky-800 border border-sky-300'
-                          }`}
-                        >
-                          {sh.status === 'Ditutup (Approved Super Admin)' ||
-                          (isCashierShiftFinalApproved(sh) && sh.status !== 'Ditutup (Sesuai)')
-                            ? 'Ditutup (Approved APJ / Owner)'
-                            : sh.status}
+                        <span className="text-[11px] font-bold text-slate-600">
+                          Subtotal Kas Fisik ({dateGroup.dateKey}):
                         </span>
-                        {isSuperAdmin && onDeleteShift && (
-                          <button
-                            type="button"
-                            disabled={deletingShiftId === sh.id}
-                            onClick={async () => {
-                              setDeletingShiftId(sh.id);
-                              try {
-                                const res = await onDeleteShift(sh.id);
-                                if (res?.needsTableSetup) {
-                                  setShiftSyncToast({
-                                    type: 'warning',
-                                    message:
-                                      res.error ||
-                                      'Shift dihapus lokal, tetapi kebijakan DELETE di Supabase belum aktif. Jalankan ulang Skema SQL.'
-                                  });
-                                } else if (res && !res.success && !res.isDemo) {
-                                  setShiftSyncToast({
-                                    type: 'warning',
-                                    message: `Shift #${sh.id} dihapus lokal. Penghapusan Supabase tertunda (${res.error || 'koneksi'}) dan akan diulang otomatis.`
-                                  });
-                                } else {
-                                  setShiftSyncToast({
-                                    type: 'success',
-                                    message: `Riwayat shift #${sh.id} berhasil dihapus secara permanen${
-                                      res?.isDemo ? ' (Mode Demo).' : ' & tersinkron ke Supabase.'
-                                    }`
-                                  });
-                                }
-                              } finally {
-                                setDeletingShiftId(null);
-                              }
-                            }}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                            title={`Hapus riwayat shift ${sh.id}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <span className="px-2.5 py-1 rounded-lg bg-sky-600 text-white font-mono font-black text-xs shadow-2xs">
+                          Rp {dateGroup.subtotalPhysicalCash.toLocaleString('id-ID')}
+                        </span>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                      <div>
-                        <span className="text-[10px] text-slate-500 block">Waktu Buka / Tutup</span>
-                        <strong className="font-mono text-[11px]">
-                          {sh.openDate} {sh.openTime} {sh.closeTime ? `— ${sh.closeTime}` : '(Masih Buka)'}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-500 block">Modal Awal</span>
-                        <strong className="font-mono text-slate-800">
-                          Rp {sh.openingFloat.toLocaleString('id-ID')}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-500 block">Omset Tunai Sistem</span>
-                        <strong className="font-mono text-emerald-700">
-                          Rp {sh.systemCashSales.toLocaleString('id-ID')}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-500 block">Total Kas Fisik Laci</span>
-                        <strong className="font-mono text-sky-800">
-                          Rp {sh.physicalCashInDrawer.toLocaleString('id-ID')}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-500 block">Keterangan Selisih</span>
-                        <strong
-                          className={`font-mono ${
-                            sh.difference === 0
-                              ? 'text-emerald-700'
-                              : sh.difference > 0
-                              ? 'text-amber-700'
-                              : 'text-rose-700'
+                    <div className="p-3.5 space-y-3">
+                      {dateGroup.shifts.map((sh) => {
+                        const shiftScheduleMeta = resolveCashierShiftScheduleMeta(sh, staffList, schedules);
+                        return (
+                        <div
+                          key={sh.id}
+                          className={`p-4 rounded-2xl border space-y-3 ${
+                            isCashierShiftPendingApproval(sh)
+                              ? 'bg-amber-50/70 border-amber-300'
+                              : sh.status === 'Ditolak (Hitung Ulang)'
+                              ? 'bg-rose-50/60 border-rose-300'
+                              : 'bg-white border-slate-200'
                           }`}
                         >
-                          {sh.difference === 0
-                            ? 'Rp 0 (Sesuai)'
-                            : `${sh.difference > 0 ? '+' : '-'}Rp ${Math.abs(sh.difference).toLocaleString('id-ID')} (${sh.differenceStatus})`}
-                        </strong>
-                      </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono font-black text-sky-800 bg-sky-50 px-2.5 py-0.5 rounded border border-sky-200">
+                                {sh.id}
+                              </span>
+                              <span className="font-extrabold text-slate-900">
+                                {shiftScheduleMeta.resolvedShiftName}
+                              </span>
+                              {shiftScheduleMeta.matchedSchedule && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                  Jadwal Petugas
+                                </span>
+                              )}
+                              <span className="text-slate-500">
+                                · Petugas: <strong>{sh.cashierName}</strong>
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`px-2.5 py-1 rounded-full font-extrabold text-[10px] uppercase ${
+                                  isCashierShiftPendingApproval(sh)
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : isCashierShiftFinalApproved(sh)
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                    : sh.status === 'Ditolak (Hitung Ulang)'
+                                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                                    : 'bg-sky-100 text-sky-800 border border-sky-300'
+                                }`}
+                              >
+                                {sh.status === 'Ditutup (Approved Super Admin)' ||
+                                (isCashierShiftFinalApproved(sh) && sh.status !== 'Ditutup (Sesuai)')
+                                  ? 'Ditutup (Approved APJ / Owner)'
+                                  : sh.status}
+                              </span>
+                              {isSuperAdmin && onDeleteShift && (
+                                <button
+                                  type="button"
+                                  disabled={deletingShiftId === sh.id}
+                                  onClick={async () => {
+                                    setDeletingShiftId(sh.id);
+                                    try {
+                                      const res = await onDeleteShift(sh.id);
+                                      if (res?.needsTableSetup) {
+                                        setShiftSyncToast({
+                                          type: 'warning',
+                                          message:
+                                            res.error ||
+                                            'Shift dihapus lokal, tetapi kebijakan DELETE di Supabase belum aktif. Jalankan ulang Skema SQL.'
+                                        });
+                                      } else if (res && !res.success && !res.isDemo) {
+                                        setShiftSyncToast({
+                                          type: 'warning',
+                                          message: `Shift #${sh.id} dihapus lokal. Penghapusan Supabase tertunda (${res.error || 'koneksi'}) dan akan diulang otomatis.`
+                                        });
+                                      } else {
+                                        setShiftSyncToast({
+                                          type: 'success',
+                                          message: `Riwayat shift #${sh.id} berhasil dihapus secara permanen${
+                                            res?.isDemo ? ' (Mode Demo).' : ' & tersinkron ke Supabase.'
+                                          }`
+                                        });
+                                      }
+                                    } finally {
+                                      setDeletingShiftId(null);
+                                    }
+                                  }}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                  title={`Hapus riwayat shift ${sh.id}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+                            <div>
+                              <span className="text-[10px] text-slate-500 block">Waktu Buka / Tutup</span>
+                              <strong className="font-mono text-[11px]">
+                                {sh.openDate} {sh.openTime} {sh.closeTime ? `— ${sh.closeTime}` : '(Masih Buka)'}
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-500 block">Modal Awal</span>
+                              <strong className="font-mono text-slate-800">
+                                Rp {sh.openingFloat.toLocaleString('id-ID')}
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-500 block">Omset Tunai Sistem</span>
+                              <strong className="font-mono text-emerald-700">
+                                Rp {sh.systemCashSales.toLocaleString('id-ID')}
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-500 block">Total Kas Fisik Laci</span>
+                              <strong className="font-mono text-sky-800">
+                                Rp {sh.physicalCashInDrawer.toLocaleString('id-ID')}
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-500 block">Keterangan Selisih</span>
+                              <strong
+                                className={`font-mono ${
+                                  sh.difference === 0
+                                    ? 'text-emerald-700'
+                                    : sh.difference > 0
+                                    ? 'text-amber-700'
+                                    : 'text-rose-700'
+                                }`}
+                              >
+                                {sh.difference === 0
+                                  ? 'Rp 0 (Sesuai)'
+                                  : `${sh.difference > 0 ? '+' : '-'}Rp ${Math.abs(sh.difference).toLocaleString('id-ID')} (${sh.differenceStatus})`}
+                              </strong>
+                            </div>
+                          </div>
+
+                          {/* Rincian Denominasi */}
+                          {sh.denominations && sh.denominations.some((d) => d.sheets > 0) && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {sh.denominations.map((d) => (
+                                <span
+                                  key={d.nominal}
+                                  className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-700"
+                                >
+                                  {d.label} x {d.sheets} = <strong>Rp {d.subtotal.toLocaleString('id-ID')}</strong>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {sh.approvedBy && (
+                            <div className="text-[11px] text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
+                              Diverifikasi oleh <strong>{sh.approvedBy}</strong> pada {sh.approvalTime} · Catatan:{' '}
+                              <em>{sh.approvalNotes || '-'}</em>
+                            </div>
+                          )}
+
+                          {/* Tombol Approve / Reject untuk Super Admin HANYA jika belum pernah di-approve */}
+                          {isCashierShiftPendingApproval(sh) && isSuperAdmin && (
+                            <div className="pt-2 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                              <input
+                                type="text"
+                                placeholder="Catatan persetujuan / penolakan APJ / Owner..."
+                                value={approvalNotesInput[sh.id] || ''}
+                                onChange={(e) =>
+                                  setApprovalNotesInput({
+                                    ...approvalNotesInput,
+                                    [sh.id]: e.target.value
+                                  })
+                                }
+                                className="flex-1 min-w-[220px] p-2 rounded-xl border border-amber-300 bg-white text-xs"
+                              />
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onApproveRejectShift?.(
+                                      sh.id,
+                                      'APPROVE',
+                                      approvalNotesInput[sh.id] || 'Disetujui APJ / Owner'
+                                    );
+                                    setApprovalNotesInput((prev) => {
+                                      const next = { ...prev };
+                                      delete next[sh.id];
+                                      return next;
+                                    });
+                                  }}
+                                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Check className="w-4 h-4" />
+                                  <span>Approve Tutup Kasir</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onApproveRejectShift?.(
+                                      sh.id,
+                                      'REJECT',
+                                      approvalNotesInput[sh.id] || 'Ditolak — hitung ulang fisik uang di laci'
+                                    );
+                                    setApprovalNotesInput((prev) => {
+                                      const next = { ...prev };
+                                      delete next[sh.id];
+                                      return next;
+                                    });
+                                  }}
+                                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Ban className="w-4 h-4" />
+                                  <span>Reject Tutup Kasir</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                        );
+                      })}
                     </div>
 
-                    {/* Rincian Denominasi */}
-                    {sh.denominations && sh.denominations.some((d) => d.sheets > 0) && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {sh.denominations.map((d) => (
-                          <span
-                            key={d.nominal}
-                            className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-700"
-                          >
-                            {d.label} x {d.sheets} = <strong>Rp {d.subtotal.toLocaleString('id-ID')}</strong>
-                          </span>
-                        ))}
+                    {/* Footer Subtotal Kas Fisik Harian */}
+                    <div className="px-4 py-2.5 bg-sky-50/90 border-t border-sky-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] font-bold text-sky-900">
+                        Subtotal Jumlah Kas Fisik ({dateGroup.dateLabel} · {dateGroup.shifts.length} Shift)
                       </div>
-                    )}
-
-                    {sh.approvedBy && (
-                      <div className="text-[11px] text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
-                        Diverifikasi oleh <strong>{sh.approvedBy}</strong> pada {sh.approvalTime} · Catatan:{' '}
-                        <em>{sh.approvalNotes || '-'}</em>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="text-[11px] text-slate-600 hidden sm:inline">
+                          Modal Awal: <strong className="font-mono text-slate-800">Rp {dateGroup.subtotalOpeningFloat.toLocaleString('id-ID')}</strong>
+                        </span>
+                        <span className="text-[11px] text-slate-600 hidden sm:inline">
+                          Omset Tunai: <strong className="font-mono text-emerald-700">Rp {dateGroup.subtotalSystemCash.toLocaleString('id-ID')}</strong>
+                        </span>
+                        <span className="text-xs font-mono font-black text-sky-900 bg-white px-3 py-1 rounded-lg border border-sky-300 shadow-2xs">
+                          Total Kas Fisik: Rp {dateGroup.subtotalPhysicalCash.toLocaleString('id-ID')}
+                        </span>
                       </div>
-                    )}
-
-                    {/* Tombol Approve / Reject untuk Super Admin HANYA jika belum pernah di-approve */}
-                    {isCashierShiftPendingApproval(sh) && isSuperAdmin && (
-                      <div className="pt-2 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2">
-                        <input
-                          type="text"
-                          placeholder="Catatan persetujuan / penolakan APJ / Owner..."
-                          value={approvalNotesInput[sh.id] || ''}
-                          onChange={(e) =>
-                            setApprovalNotesInput({
-                              ...approvalNotesInput,
-                              [sh.id]: e.target.value
-                            })
-                          }
-                          className="flex-1 min-w-[220px] p-2 rounded-xl border border-amber-300 bg-white text-xs"
-                        />
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onApproveRejectShift?.(
-                                sh.id,
-                                'APPROVE',
-                                approvalNotesInput[sh.id] || 'Disetujui APJ / Owner'
-                              );
-                              setApprovalNotesInput((prev) => {
-                                const next = { ...prev };
-                                delete next[sh.id];
-                                return next;
-                              });
-                            }}
-                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-1 cursor-pointer"
-                          >
-                            <Check className="w-4 h-4" />
-                            <span>Approve Tutup Kasir</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onApproveRejectShift?.(
-                                sh.id,
-                                'REJECT',
-                                approvalNotesInput[sh.id] || 'Ditolak — hitung ulang fisik uang di laci'
-                              );
-                              setApprovalNotesInput((prev) => {
-                                const next = { ...prev };
-                                delete next[sh.id];
-                                return next;
-                              });
-                            }}
-                            className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs flex items-center gap-1 cursor-pointer"
-                          >
-                            <Ban className="w-4 h-4" />
-                            <span>Reject Tutup Kasir</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                    </div>
                   </div>
                 ))
               )}

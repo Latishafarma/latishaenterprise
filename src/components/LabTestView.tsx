@@ -477,7 +477,11 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
             return {
               ...it,
               status: syncedStatus,
-              productQty: it.productId ? Math.max(1, Number(it.productQty) || 1) : it.productQty
+              productQty: it.productId
+                ? Math.max(1, Number(it.productQty) || 1)
+                : it.productQty !== undefined && it.productQty !== null
+                ? Number(it.productQty)
+                : undefined
             };
           })
         : []
@@ -573,7 +577,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
             price: 0
           };
         }
-        const qty = Math.max(1, Number(item.productQty) || 1);
+        const currentQty = Number(item.productQty);
+        const qty = Number.isFinite(currentQty) && currentQty >= 1 ? Math.floor(currentQty) : 1;
         const unitPrice = Number(med.sellPriceKlinik) || Number(med.sellPrice) || 0;
         return {
           ...item,
@@ -604,16 +609,25 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
             updated.price = Math.max(0, parsed);
             shouldRecalcCost = true;
           } else if (field === 'productQty') {
-            const parsedQty = val === '' ? 1 : Math.max(1, parseInt(String(val), 10) || 1);
-            updated.productQty = parsedQty;
-            if (updated.productId) {
-              const matchedMed = medicines.find((m) => m.id === updated.productId);
-              const unitPrice = matchedMed
-                ? Number(matchedMed.sellPriceKlinik) || Number(matchedMed.sellPrice) || 0
-                : Number(updated.productUnitPrice) || 0;
-              updated.productUnitPrice = unitPrice;
-              updated.price = unitPrice * parsedQty;
-              shouldRecalcCost = true;
+            if (val === '' || val === null || val === undefined) {
+              updated.productQty = undefined;
+              if (updated.productId) {
+                updated.price = 0;
+                shouldRecalcCost = true;
+              }
+            } else {
+              const parsedQty = parseInt(String(val), 10);
+              const safeQty = Number.isNaN(parsedQty) ? 0 : Math.max(0, parsedQty);
+              updated.productQty = safeQty;
+              if (updated.productId) {
+                const matchedMed = medicines.find((m) => m.id === updated.productId);
+                const unitPrice = matchedMed
+                  ? Number(matchedMed.sellPriceKlinik) || Number(matchedMed.sellPrice) || 0
+                  : Number(updated.productUnitPrice) || 0;
+                updated.productUnitPrice = unitPrice;
+                updated.price = unitPrice * safeQty;
+                shouldRecalcCost = true;
+              }
             }
           } else {
             (updated as any)[field] = val;
@@ -707,6 +721,32 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     });
   };
 
+  const hasValidProductSelection = (item: LabTestItem): boolean =>
+    Boolean(
+      item.productId &&
+        item.productId.trim() !== '' &&
+        item.productName &&
+        item.productName.trim() !== ''
+    );
+
+  const hasValidProductQty = (item: LabTestItem): boolean => {
+    const qty = Number(item.productQty);
+    return Number.isFinite(qty) && qty >= 1;
+  };
+
+  const labFormValidation = useMemo(() => {
+    const hasItems = testItems.length > 0;
+    const missingProductCount = testItems.filter((it) => !hasValidProductSelection(it)).length;
+    const invalidQtyCount = testItems.filter((it) => !hasValidProductQty(it)).length;
+    const canSubmit = hasItems && missingProductCount === 0 && invalidQtyCount === 0;
+    return {
+      hasItems,
+      missingProductCount,
+      invalidQtyCount,
+      canSubmit
+    };
+  }, [testItems]);
+
   // Save Record
   const handleSaveForm = (e: React.FormEvent) => {
     e.preventDefault();
@@ -719,6 +759,19 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       setFormError('Dokumen cek lab harus memuat minimal 1 parameter uji.');
       return;
     }
+    if (testItems.some((it) => !hasValidProductSelection(it))) {
+      setFormError('Kolom Nama Produk (Master Data) wajib dipilih pada setiap baris parameter.');
+      return;
+    }
+    if (testItems.some((it) => !hasValidProductQty(it))) {
+      setFormError('Kolom QTY wajib diisi minimal 1 pada setiap baris parameter.');
+      return;
+    }
+
+    const normalizedItems: LabTestItem[] = testItems.map((it) => ({
+      ...it,
+      productQty: Math.max(1, Math.floor(Number(it.productQty) || 1))
+    }));
 
     const parsedAge = Math.max(0, parseInt(customPatientAge, 10) || 0);
 
@@ -736,7 +789,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         doctorName,
         analystName: analystName || defaultAnalyst,
         clinicalDiagnosis,
-        items: testItems,
+        items: normalizedItems,
         conclusion,
         cost
       };
@@ -761,7 +814,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         doctorName,
         analystName: analystName || defaultAnalyst,
         clinicalDiagnosis,
-        items: testItems,
+        items: normalizedItems,
         conclusion,
         cost
       };
@@ -1442,8 +1495,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                     <thead>
                       <tr className="bg-slate-100/80 border-b text-slate-600 font-bold uppercase text-[10px]">
                         <th className="px-2 py-2.5 min-w-[140px]">Nama Parameter / Uji *</th>
-                        <th className="px-2 py-2.5 min-w-[140px]">Nama Produk (Master Data)</th>
-                        <th className="px-1.5 py-2.5 w-14 text-center whitespace-nowrap">QTY</th>
+                        <th className="px-2 py-2.5 min-w-[140px]">Nama Produk (Master Data) *</th>
+                        <th className="px-1.5 py-2.5 w-14 text-center whitespace-nowrap">QTY *</th>
                         <th className="px-1.5 py-2.5 w-20 whitespace-nowrap">Nilai Hasil *</th>
                         <th className="px-1.5 py-2.5 w-16 whitespace-nowrap">Satuan</th>
                         <th className="px-1.5 py-2.5 w-28 whitespace-nowrap">
@@ -1480,6 +1533,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                           const productInputValue = isEditingProduct
                             ? activeProductDropdown.query
                             : item.productName || '';
+                          const isProductValid = hasValidProductSelection(item);
+                          const isQtyValid = hasValidProductQty(item);
                           return (
                             <tr key={item.id} className="hover:bg-slate-50/50 align-middle">
                               <td className="p-2">
@@ -1512,7 +1567,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                                 <div className="relative flex items-center">
                                   <input
                                     type="text"
-                                    placeholder="Cari produk (Strip/Reagen)..."
+                                    required
+                                    placeholder="Wajib pilih produk..."
                                     value={productInputValue}
                                     onFocus={(e) => {
                                       setActiveParamDropdown(null);
@@ -1535,6 +1591,18 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                                         handleSelectProductForRow(item.id, null);
                                       }
                                     }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        setActiveProductDropdown(null);
+                                      } else if (
+                                        e.key === 'Enter' &&
+                                        activeProductDropdown?.rowId === item.id &&
+                                        filteredLabProducts.length > 0
+                                      ) {
+                                        e.preventDefault();
+                                        handleSelectProductForRow(item.id, filteredLabProducts[0]);
+                                      }
+                                    }}
                                     onBlur={() => {
                                       setTimeout(() => {
                                         setActiveProductDropdown((curr) =>
@@ -1543,14 +1611,14 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                                       }, 160);
                                     }}
                                     className={`w-full p-1.5 pr-6 border rounded-lg text-xs outline-none focus:ring-1 focus:ring-purple-500 ${
-                                      item.productId
+                                      isProductValid
                                         ? 'border-purple-300 bg-purple-50/40 font-bold text-purple-900'
-                                        : 'border-slate-300 bg-white text-slate-700'
+                                        : 'border-rose-300 bg-rose-50/40 text-slate-700'
                                     }`}
                                     title={
-                                      item.productId
+                                      isProductValid
                                         ? `${item.productName} (Rp ${(item.productUnitPrice || 0).toLocaleString('id-ID')}/${item.productUnit || 'Pcs'}) - Stok dipotong otomatis saat POS selesai`
-                                        : 'Pilih produk dari Master Data Produk untuk isi harga & potong stok otomatis saat POS selesai'
+                                        : 'Wajib pilih produk dari Master Data Produk untuk isi harga & potong stok otomatis saat POS selesai'
                                     }
                                   />
                                   {item.productId && (
@@ -1571,18 +1639,26 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                               <td className="p-2">
                                 <input
                                   type="number"
+                                  required
                                   min={1}
                                   step={1}
-                                  value={item.productQty ?? 1}
+                                  placeholder="1"
+                                  value={
+                                    item.productQty === undefined || item.productQty === null
+                                      ? ''
+                                      : item.productQty
+                                  }
                                   onChange={(e) =>
                                     handleUpdateParamRow(item.id, 'productQty', e.target.value)
                                   }
                                   className={`w-full p-1.5 border rounded-lg font-mono font-bold text-center outline-none focus:ring-1 focus:ring-purple-500 ${
-                                    item.productId
+                                    !isQtyValid
+                                      ? 'border-rose-400 bg-rose-50 text-rose-700'
+                                      : isProductValid
                                       ? 'border-purple-300 bg-white text-purple-800'
-                                      : 'border-slate-200 bg-slate-50 text-slate-500'
+                                      : 'border-slate-300 bg-white text-slate-700'
                                   }`}
-                                  title="Jumlah pemakaian produk (mengalikan harga produk & mengurangi stok saat POS selesai)"
+                                  title="Wajib diisi minimal 1 (mengalikan harga produk & mengurangi stok saat POS selesai)"
                                 />
                               </td>
                               <td className="p-2">
@@ -1936,21 +2012,46 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
               </datalist>
 
               {/* Action Buttons */}
-              <div className="flex justify-end gap-3 pt-3 border-t">
-                <button
-                  type="button"
-                  onClick={() => setIsFormModalOpen(false)}
-                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl shadow-md transition flex items-center gap-2"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{editingRecord ? 'Perbarui Dokumen Lab' : 'Simpan Dokumen Lab'}</span>
-                </button>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t">
+                <div className="text-[11px]">
+                  {!labFormValidation.canSubmit && (
+                    <span className="inline-flex items-center gap-1.5 text-rose-700 font-semibold bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {!labFormValidation.hasItems
+                          ? 'Tambahkan minimal 1 parameter uji untuk mengaktifkan tombol simpan.'
+                          : labFormValidation.missingProductCount > 0 && labFormValidation.invalidQtyCount > 0
+                          ? `Wajib pilih Nama Produk (Master Data) (${labFormValidation.missingProductCount} baris) & isi QTY minimal 1 (${labFormValidation.invalidQtyCount} baris).`
+                          : labFormValidation.missingProductCount > 0
+                          ? `Wajib pilih Nama Produk (Master Data) pada ${labFormValidation.missingProductCount} baris parameter.`
+                          : `Wajib isi QTY minimal 1 pada ${labFormValidation.invalidQtyCount} baris parameter.`}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex justify-end gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsFormModalOpen(false)}
+                    className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!labFormValidation.canSubmit}
+                    title={
+                      labFormValidation.canSubmit
+                        ? undefined
+                        : 'Wajib pilih Nama Produk (Master Data) dan isi QTY minimal 1 pada setiap baris parameter'
+                    }
+                    className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:shadow-none disabled:cursor-not-allowed text-white font-extrabold rounded-xl shadow-md transition flex items-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{editingRecord ? 'Perbarui Dokumen Lab' : 'Simpan Dokumen Lab'}</span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>

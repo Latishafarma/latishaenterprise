@@ -53,8 +53,10 @@ import {
   getMergedAccountingCategories,
   getMergedAccountingPaymentMethods,
   getUnacknowledgedApprovedProcurements,
+  isAccountingTableMissingInSession,
   loadCustomAccountingCategories,
   loadLocalAccountingEntries,
+  refreshAccountingEntriesFromStorageEvent,
   saveCustomAccountingCategories,
   saveLocalAccountingEntries,
   syncAllAccountingEntriesWithSupabase,
@@ -67,6 +69,7 @@ import { loadLocalFeeLedger, reconcileFeeLedgerWithTransactions } from '../utils
 interface AccountingRecordingViewProps {
   transactions: Transaction[];
   feeLedger?: StaffFeeLedgerEntry[];
+  externalEntries?: AccountingEntry[];
   activeStaffName: string;
   branchId: string;
   isOwnerAdmin?: boolean;
@@ -91,6 +94,7 @@ const formatRp = (val: number) => `Rp ${Math.round(Number(val) || 0).toLocaleStr
 export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = ({
   transactions,
   feeLedger = [],
+  externalEntries,
   activeStaffName,
   branchId,
   isOwnerAdmin = false,
@@ -142,9 +146,13 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   });
   const [endDate, setEndDate] = useState<string>(() => toLocalYMD(new Date()));
 
-  const [entries, setEntries] = useState<AccountingEntry[]>(() => loadLocalAccountingEntries());
+  const [entries, setEntries] = useState<AccountingEntry[]>(() => {
+    const local = loadLocalAccountingEntries();
+    if (local.length > 0) return local;
+    return externalEntries ? [...externalEntries] : [];
+  });
   const [isSyncing, setIsSyncing] = useState(false);
-  const [needsTableSetup, setNeedsTableSetup] = useState(false);
+  const [needsTableSetup, setNeedsTableSetup] = useState(() => isAccountingTableMissingInSession());
   const [showSqlModal, setShowSqlModal] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
 
@@ -246,14 +254,17 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
   // Delete confirmation modal
   const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<AccountingEntry | null>(null);
 
-  // Live listeners + Supabase Realtime + focus auto-sync while AccountingRecordingView is open
+  // Live listeners for in-memory/IndexedDB/localStorage, Supabase Realtime & cross-tab updates
   useEffect(() => {
-    const handleExternalUpdate = () => setEntries(loadLocalAccountingEntries());
+    const handleExternalUpdate = () => {
+      setEntries(loadLocalAccountingEntries());
+      if (isAccountingTableMissingInSession()) setNeedsTableSetup(true);
+    };
     const handleProfileMetaUpdate = () => setCustomCategories(loadCustomAccountingCategories());
     const handleAckUpdate = () => setAckRevision((r) => r + 1);
     const handleStorageSync = (e: StorageEvent) => {
       if (e.key === getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY)) {
-        setEntries(loadLocalAccountingEntries());
+        setEntries(refreshAccountingEntriesFromStorageEvent());
       } else if (e.key === getScopedStorageKey(CUSTOM_ACCOUNTING_CATEGORIES_STORAGE_KEY)) {
         setCustomCategories(loadCustomAccountingCategories());
       } else if (e.key === getScopedStorageKey(PROCUREMENT_APPROVED_ACK_STORAGE_KEY)) {
@@ -261,58 +272,48 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
       }
     };
 
+    const currentLocal = loadLocalAccountingEntries();
+    setEntries(currentLocal.length > 0 || !externalEntries ? currentLocal : [...externalEntries]);
+    if (isAccountingTableMissingInSession()) setNeedsTableSetup(true);
+
     window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
     window.addEventListener('latisha_profile_updated', handleProfileMetaUpdate);
     window.addEventListener(PROCUREMENT_ACK_UPDATED_EVENT, handleAckUpdate);
     window.addEventListener('storage', handleStorageSync);
-
-    const handleFocusRefresh = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (isDemoMode()) return;
-      syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: true })
-        .then((res) => {
-          setEntries(res.entries);
-          if (res.needsTableSetup) setNeedsTableSetup(true);
-        })
-        .catch(() => {});
-    };
-
-    if (!isDemoMode()) {
-      window.addEventListener('focus', handleFocusRefresh);
-      document.addEventListener('visibilitychange', handleFocusRefresh);
-    }
 
     return () => {
       window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, handleExternalUpdate);
       window.removeEventListener('latisha_profile_updated', handleProfileMetaUpdate);
       window.removeEventListener(PROCUREMENT_ACK_UPDATED_EVENT, handleAckUpdate);
       window.removeEventListener('storage', handleStorageSync);
-      window.removeEventListener('focus', handleFocusRefresh);
-      document.removeEventListener('visibilitychange', handleFocusRefresh);
     };
   }, []);
 
-  // Automatically pull fresh authoritative data from Supabase whenever opening Pencatatan
-  // or switching between Biaya Lain-Lain / Catatan Biaya Lain-Lain / Pengajuan / Pendapatan Non Modal
   useEffect(() => {
-    setEntries(loadLocalAccountingEntries());
-    if (isDemoMode()) return;
-    let cancelled = false;
-    setIsSyncing(true);
-    syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: true })
-      .then((res) => {
-        if (cancelled) return;
-        if (res.entries) setEntries(res.entries);
-        if (res.needsTableSetup) setNeedsTableSetup(true);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setIsSyncing(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeSubTab, biayaSubView]);
+    if (!externalEntries) return;
+    setEntries((prev) => {
+      if (
+        prev.length === externalEntries.length &&
+        prev.every((item, idx) => {
+          const ex = externalEntries[idx];
+          return (
+            ex &&
+            item.id === ex.id &&
+            item.updatedAt === ex.updatedAt &&
+            item.amount === ex.amount &&
+            item.date === ex.date &&
+            item.category === ex.category &&
+            item.description === ex.description &&
+            item.procurementStatus === ex.procurementStatus &&
+            item.procurementCorrectionStatus === ex.procurementCorrectionStatus
+          );
+        })
+      ) {
+        return prev;
+      }
+      return [...externalEntries];
+    });
+  }, [externalEntries]);
 
   const handleSetDatePreset = (preset: 'today' | '7days' | 'month' | 'all') => {
     const now = new Date();

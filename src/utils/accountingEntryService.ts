@@ -8,7 +8,7 @@ import {
   StaffFeeLedgerEntry,
   Transaction
 } from '../types';
-import { demoGetItem, demoSetItem, isDemoMode } from './demoSandbox';
+import { demoGetItem, demoSetItem, getScopedStorageKey, isDemoMode } from './demoSandbox';
 import {
   confirmCloudDeletes,
   confirmCloudSync,
@@ -30,6 +30,7 @@ import {
   commitFullTableSnapshot,
   deleteCachedTableIds,
   getDeltaSyncState,
+  invalidatePersistedDeltaCursorOnly,
   invalidateTableDeltaCache,
   mergeDeltaTableRows,
   registerPersistentDeltaSource,
@@ -46,7 +47,7 @@ export const ACCOUNTING_ENTRIES_TABLE = 'pencatatan_keuangan';
 
 const ACCOUNTING_ENTRY_COLUMNS =
   'id,entry_type,date,category,description,amount,payment_method,reference_no,notes,petugas,branch_id,created_at,updated_at';
-const ACCOUNTING_SYNC_COOLDOWN_MS = 15_000;
+const ACCOUNTING_SYNC_COOLDOWN_MS = 60_000;
 const PROCUREMENT_SYNC_COOLDOWN_MS = 5_000;
 
 registerPersistentDeltaSource<AccountingEntry>(
@@ -239,6 +240,8 @@ export const getMergedAccountingPaymentMethods = (
 };
 
 let missingAccountingTableInSession = false;
+
+export const isAccountingTableMissingInSession = (): boolean => missingAccountingTableInSession;
 
 const isMissingTableError = (err: any): boolean => {
   const code = String(err?.code || '');
@@ -702,31 +705,265 @@ export const acknowledgeApprovedProcurementsForStaff = (
   } catch {}
 };
 
-export const loadLocalAccountingEntries = (): AccountingEntry[] => {
-  try {
-    const raw = demoGetItem(ACCOUNTING_ENTRIES_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const deletedIds = getDeletedIdsSet('accounting_entries');
-    return parsed
-      .map(normalizeEntry)
-      .filter((e): e is AccountingEntry => Boolean(e) && !deletedIds.has(e!.id))
-      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
-  } catch {
-    return [];
+type AccountingScopeKey = 'prod' | 'demo';
+const getAccountingScopeKey = (): AccountingScopeKey => (isDemoMode() ? 'demo' : 'prod');
+
+// 4-Layer Resilient Storage (In-Memory + sessionStorage + IndexedDB + localStorage)
+// Mencegah data Biaya Lain-Lain kembali ke snapshot tanggal lama saat localStorage penuh (QuotaExceededError).
+const inMemoryEntriesByScope: Record<AccountingScopeKey, AccountingEntry[] | null> = {
+  prod: null,
+  demo: null
+};
+const hasSyncedFromCloudInSession: Record<AccountingScopeKey, boolean> = {
+  prod: false,
+  demo: false
+};
+
+const ACCOUNTING_IDB_NAME = 'LatishaFarmaAccountingCache';
+const ACCOUNTING_IDB_STORE = 'entries_by_scope';
+let accountingIdbOpenPromise: Promise<IDBDatabase | null> | null = null;
+
+const openAccountingIdb = (): Promise<IDBDatabase | null> => {
+  if (typeof window === 'undefined' || typeof window.indexedDB === 'undefined') {
+    return Promise.resolve(null);
   }
+  if (accountingIdbOpenPromise) return accountingIdbOpenPromise;
+  accountingIdbOpenPromise = new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(ACCOUNTING_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(ACCOUNTING_IDB_STORE)) {
+          db.createObjectStore(ACCOUNTING_IDB_STORE, { keyPath: 'scope' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return accountingIdbOpenPromise;
+};
+
+const writeAccountingEntriesToIdb = async (
+  scope: AccountingScopeKey,
+  entries: AccountingEntry[]
+): Promise<void> => {
+  try {
+    const db = await openAccountingIdb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(ACCOUNTING_IDB_STORE, 'readwrite');
+        const store = tx.objectStore(ACCOUNTING_IDB_STORE);
+        store.put({ scope, entries, updatedAt: Date.now() });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } catch {}
+};
+
+const readAccountingEntriesFromIdb = async (
+  scope: AccountingScopeKey
+): Promise<AccountingEntry[] | null> => {
+  try {
+    const db = await openAccountingIdb();
+    if (!db) return null;
+    const rawEntries = await new Promise<any[] | null>((resolve) => {
+      try {
+        const tx = db.transaction(ACCOUNTING_IDB_STORE, 'readonly');
+        const store = tx.objectStore(ACCOUNTING_IDB_STORE);
+        const req = store.get(scope);
+        req.onsuccess = () => {
+          const rec = req.result;
+          resolve(Array.isArray(rec?.entries) ? rec.entries : null);
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (!rawEntries) return null;
+    return normalizeAndSortEntryArray(rawEntries);
+  } catch {
+    return null;
+  }
+};
+
+const normalizeAndSortEntryArray = (parsed: any[]): AccountingEntry[] => {
+  const deletedIds = getDeletedIdsSet('accounting_entries');
+  const byId = new Map<string, AccountingEntry>();
+  for (const raw of parsed) {
+    const entry = normalizeEntry(raw);
+    if (!entry || deletedIds.has(entry.id)) continue;
+    const prev = byId.get(entry.id);
+    if (!prev) {
+      byId.set(entry.id, entry);
+    } else {
+      const prevTs = prev.updatedAt || prev.createdAt || prev.date || '';
+      const nextTs = entry.updatedAt || entry.createdAt || entry.date || '';
+      if (nextTs >= prevTs) {
+        byId.set(entry.id, entry);
+      }
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+  );
+};
+
+const parseAccountingEntriesJson = (raw: string | null): AccountingEntry[] | null => {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return normalizeAndSortEntryArray(parsed);
+  } catch {
+    return null;
+  }
+};
+
+const getAccountingEntriesMaxTsMs = (entries: AccountingEntry[]): number => {
+  let maxMs = 0;
+  for (const e of entries) {
+    const candidates = [e.updatedAt, e.createdAt, e.date];
+    for (const c of candidates) {
+      if (!c) continue;
+      const ms = Date.parse(c);
+      if (!Number.isNaN(ms) && ms > maxMs) {
+        maxMs = ms;
+      }
+    }
+  }
+  return maxMs;
+};
+
+const pickFresherAccountingList = (
+  a: AccountingEntry[] | null,
+  b: AccountingEntry[] | null
+): AccountingEntry[] => {
+  if (!a || a.length === 0) return b ? [...b] : [];
+  if (!b || b.length === 0) return [...a];
+  const aMaxTs = getAccountingEntriesMaxTsMs(a);
+  const bMaxTs = getAccountingEntriesMaxTsMs(b);
+  if (aMaxTs > bMaxTs) return [...a];
+  if (bMaxTs > aMaxTs) return [...b];
+  return a.length >= b.length ? [...a] : [...b];
+};
+
+export const loadLocalAccountingEntries = (): AccountingEntry[] => {
+  const scope = getAccountingScopeKey();
+  const cachedMem = inMemoryEntriesByScope[scope];
+  if (cachedMem !== null) {
+    const deletedIds = getDeletedIdsSet('accounting_entries');
+    if (deletedIds.size === 0) return [...cachedMem];
+    const filtered = cachedMem.filter((e) => !deletedIds.has(e.id));
+    if (filtered.length !== cachedMem.length) {
+      inMemoryEntriesByScope[scope] = filtered;
+    }
+    return [...filtered];
+  }
+
+  let fromSession: AccountingEntry[] | null = null;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      fromSession = parseAccountingEntriesJson(
+        window.sessionStorage.getItem(getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY))
+      );
+    }
+  } catch {}
+
+  const fromLocal = parseAccountingEntriesJson(demoGetItem(ACCOUNTING_ENTRIES_STORAGE_KEY));
+  const chosen = pickFresherAccountingList(fromSession, fromLocal);
+  inMemoryEntriesByScope[scope] = chosen;
+  return [...chosen];
+};
+
+export const refreshAccountingEntriesFromStorageEvent = (): AccountingEntry[] => {
+  const scope = getAccountingScopeKey();
+  const fromLocal = parseAccountingEntriesJson(demoGetItem(ACCOUNTING_ENTRIES_STORAGE_KEY));
+  if (fromLocal !== null) {
+    inMemoryEntriesByScope[scope] = fromLocal;
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.setItem(
+          getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY),
+          JSON.stringify(fromLocal)
+        );
+      }
+    } catch {}
+    void writeAccountingEntriesToIdb(scope, fromLocal);
+    return [...fromLocal];
+  }
+  return loadLocalAccountingEntries();
+};
+
+export const hydrateAccountingEntriesFromIdb = async (): Promise<AccountingEntry[] | null> => {
+  const scope = getAccountingScopeKey();
+  const fromIdb = await readAccountingEntriesFromIdb(scope);
+  if (!fromIdb || fromIdb.length === 0) return null;
+
+  // Jika sesi saat ini sudah berhasil sinkron dengan Supabase, jangan timpa state segar dengan cache IDB
+  if (hasSyncedFromCloudInSession[scope] && inMemoryEntriesByScope[scope] !== null) {
+    return [...inMemoryEntriesByScope[scope]!];
+  }
+
+  const current = loadLocalAccountingEntries();
+  const idbMaxTs = getAccountingEntriesMaxTsMs(fromIdb);
+  const currentMaxTs = getAccountingEntriesMaxTsMs(current);
+  const shouldAdopt =
+    current.length === 0 ||
+    idbMaxTs > currentMaxTs ||
+    (idbMaxTs === currentMaxTs && fromIdb.length > current.length);
+
+  if (shouldAdopt) {
+    inMemoryEntriesByScope[scope] = fromIdb;
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.setItem(
+          getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY),
+          JSON.stringify(fromIdb)
+        );
+      }
+    } catch {}
+    emitAccountingEntriesUpdated();
+    return [...fromIdb];
+  }
+  return [...current];
 };
 
 export const saveLocalAccountingEntries = (entries: AccountingEntry[]): void => {
   try {
-    const sorted = [...entries].sort(
-      (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
-    );
-    demoSetItem(ACCOUNTING_ENTRIES_STORAGE_KEY, JSON.stringify(sorted));
+    const scope = getAccountingScopeKey();
+    const sorted = normalizeAndSortEntryArray(entries);
+    inMemoryEntriesByScope[scope] = sorted;
+
+    const serialized = JSON.stringify(sorted);
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.setItem(
+          getScopedStorageKey(ACCOUNTING_ENTRIES_STORAGE_KEY),
+          serialized
+        );
+      }
+    } catch {}
+
+    void writeAccountingEntriesToIdb(scope, sorted);
+
+    const wroteLocal = demoSetItem(ACCOUNTING_ENTRIES_STORAGE_KEY, serialized);
+    if (!wroteLocal) {
+      // Jangan biarkan kursor delta lama tertinggal jika localStorage gagal menyimpan snapshot terbaru
+      invalidatePersistedDeltaCursorOnly('accounting_entries');
+    }
     emitAccountingEntriesUpdated();
   } catch (err) {
-    console.warn('[AccountingEntryService] Gagal menyimpan ke localStorage:', err);
+    console.warn('[AccountingEntryService] Gagal menyimpan pencatatan:', err);
   }
 };
 
@@ -1078,6 +1315,8 @@ export const syncAllAccountingEntriesWithSupabase = async (
     }
 
     markInitialCloudSyncCompleted('accounting_entries');
+    const scope = getAccountingScopeKey();
+    hasSyncedFromCloudInSession[scope] = true;
 
     const merged = Array.from(mergedMap.values()).sort(
       (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
@@ -1085,8 +1324,9 @@ export const syncAllAccountingEntriesWithSupabase = async (
     const nowTs = Date.now();
     lastAccountingSyncAt = nowTs;
     lastProcurementSyncAt = nowTs;
+    inMemoryEntriesByScope[scope] = merged;
 
-    // Only write to localStorage & emit re-render event if entries actually changed
+    // Only write & emit re-render event if entries actually changed
     if (buildAccountingEntriesFingerprint(merged) !== buildAccountingEntriesFingerprint(latestLocal)) {
       saveLocalAccountingEntries(merged);
     }

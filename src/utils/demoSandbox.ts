@@ -80,14 +80,14 @@ function isQuotaExceededError(err: unknown): boolean {
   );
 }
 
-export function demoSetItem(baseKey: string, value: string): void {
-  if (typeof window === 'undefined') return;
+export function demoSetItem(baseKey: string, value: string): boolean {
+  if (typeof window === 'undefined') return false;
   const scopedKey = getScopedStorageKey(baseKey);
   try {
     localStorage.setItem(scopedKey, value);
-    return;
+    return true;
   } catch (err) {
-    if (!isQuotaExceededError(err)) return;
+    if (!isQuotaExceededError(err)) return false;
 
     // Never silently drop operational data (PO, Faktur, Penjualan, Tombstone / Pending Sync):
     // progressively trim/evict reconstructible reference caches in the current storage scope and retry.
@@ -126,9 +126,9 @@ export function demoSetItem(baseKey: string, value: string): void {
 
       try {
         localStorage.setItem(scopedKey, value);
-        return;
+        return true;
       } catch (retryErr) {
-        if (!isQuotaExceededError(retryErr)) return;
+        if (!isQuotaExceededError(retryErr)) return false;
       }
     }
 
@@ -138,10 +138,11 @@ export function demoSetItem(baseKey: string, value: string): void {
         try {
           localStorage.removeItem(getScopedStorageKey(cacheBaseKey));
           localStorage.setItem(scopedKey, value);
-          return;
+          return true;
         } catch {}
       }
     }
+    return false;
   }
 }
 

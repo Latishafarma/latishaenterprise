@@ -114,20 +114,40 @@ function tryRehydrateTableCacheFromLocalStorage<T>(tableKey: string): TableDelta
     const parsed = JSON.parse(rawList);
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
 
-    // Safeguard: jika localStorage terpotong oleh batas 5MB (mis. eviksi QuotaExceededError),
-    // jangan gunakan rehidrasi parsial untuk delta sync — biarkan fallback full fetch memulihkan data penuh.
-    const minAcceptableCount = Math.max(1, meta.rowCount - 5);
-    if (parsed.length < minAcceptableCount) {
+    // Safeguard: jika localStorage terpotong oleh batas 5MB (mis. gagal tulis QuotaExceededError),
+    // jangan gunakan rehidrasi parsial/kedaluwarsa untuk delta sync — hapus kursor persisten
+    // dan biarkan fallback full fetch memulihkan data penuh secara otomatis.
+    if (parsed.length < meta.rowCount) {
+      removePersistedCursorMeta(tableKey);
       return null;
     }
 
     const rowsById = new Map<string, T>();
+    let maxParsedTsMs = 0;
     for (const item of parsed) {
       const id = String(source.getId(item) || '').trim();
       if (id) rowsById.set(id, item as T);
+      const itemIso = extractBestRowTimestamp(item as Record<string, any>, meta.cursorColumn);
+      if (itemIso) {
+        const ms = Date.parse(itemIso);
+        if (!Number.isNaN(ms) && ms > maxParsedTsMs) {
+          maxParsedTsMs = ms;
+        }
+      }
     }
 
-    if (rowsById.size < minAcceptableCount) {
+    if (rowsById.size < meta.rowCount) {
+      removePersistedCursorMeta(tableKey);
+      return null;
+    }
+
+    const persistedCursorMs = Date.parse(meta.maxCursorIso);
+    if (
+      !Number.isNaN(persistedCursorMs) &&
+      maxParsedTsMs > 0 &&
+      persistedCursorMs - maxParsedTsMs > CURSOR_OVERLAP_MS
+    ) {
+      removePersistedCursorMeta(tableKey);
       return null;
     }
 
@@ -361,6 +381,10 @@ export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
       });
     }
   }
+}
+
+export function invalidatePersistedDeltaCursorOnly(tableKey: string): void {
+  removePersistedCursorMeta(tableKey);
 }
 
 export function invalidateTableDeltaCache(tableKey: string): void {
