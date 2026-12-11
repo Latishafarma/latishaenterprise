@@ -23,7 +23,9 @@ import {
   AlertCircle,
   Copy,
   Check,
-  ChevronDown
+  ChevronDown,
+  PackageCheck,
+  ArrowRightLeft
 } from 'lucide-react';
 import {
   LabTestRecord,
@@ -34,6 +36,8 @@ import {
   DPJProfile,
   Staff,
   Medicine,
+  StockMutation,
+  Transaction,
   isClinicalSupportRole
 } from '../types';
 import {
@@ -60,6 +64,10 @@ import {
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import { isDemoMode } from '../utils/demoSandbox';
 import { resolveExaminerCredentials } from '../utils/examinerHelper';
+import {
+  computeLabStockSyncStatus,
+  LabStockSyncStatus
+} from '../utils/labStockSyncHelper';
 
 interface LabTestViewProps {
   labRecords: LabTestRecord[];
@@ -67,10 +75,14 @@ interface LabTestViewProps {
   doctors: Doctor[];
   staffList?: Staff[];
   medicines?: Medicine[];
+  stockMutations?: StockMutation[];
+  transactions?: Transaction[];
   pharmacyProfile?: PharmacyProfile;
   dpjProfile?: DPJProfile;
   onAddLabRecord: (record: LabTestRecord) => void;
-  onUpdateLabRecord: (record: LabTestRecord) => void;
+  onUpdateLabRecord: (
+    record: LabTestRecord
+  ) => { autoSyncedMutations?: number; autoSyncedSummary?: string[] } | void;
   onDeleteLabRecord: (
     id: string
   ) =>
@@ -81,6 +93,14 @@ interface LabTestViewProps {
         error?: string;
       } | void>
     | void;
+  onSyncLabFollowUpStock?: (records: LabTestRecord[]) => Promise<{
+    success: boolean;
+    syncedDocCount: number;
+    totalMutationsCreated: number;
+    summaryLines: string[];
+    isDemo?: boolean;
+    error?: string;
+  }>;
   onSyncSupabase?: () => Promise<{
     success: boolean;
     count?: number;
@@ -98,11 +118,14 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
   doctors,
   staffList = [],
   medicines = [],
+  stockMutations = [],
+  transactions = [],
   pharmacyProfile: propPharmacyProfile,
   dpjProfile: propDpjProfile,
   onAddLabRecord,
   onUpdateLabRecord,
   onDeleteLabRecord,
+  onSyncLabFollowUpStock,
   onSyncSupabase,
   needsTableSetup = false,
   isDemoSandbox = false
@@ -139,6 +162,11 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
   const [labTableInput, setLabTableInput] = useState(
     () => getSupabaseConfig().labTestTable || DEFAULT_LAB_TEST_TABLE
   );
+  const [isSyncingFollowUpStock, setIsSyncingFollowUpStock] = useState(false);
+  const [confirmFollowUpRecord, setConfirmFollowUpRecord] = useState<{
+    record: LabTestRecord;
+    syncInfo: LabStockSyncStatus;
+  } | null>(null);
 
   const handleRunSupabaseSync = async () => {
     if (!onSyncSupabase) return;
@@ -793,12 +821,17 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         conclusion,
         cost
       };
-      onUpdateLabRecord(updated);
+      const updateRes = onUpdateLabRecord(updated);
+      const autoCount = updateRes?.autoSyncedMutations || 0;
+      const autoSummary = updateRes?.autoSyncedSummary || [];
       setSyncToast({
         type: 'success',
-        message: isDemoSandbox
-          ? `Dokumen lab #${updated.id} diperbarui di Mode Demo Sandbox (terisolasi lokal).`
-          : `Dokumen lab #${updated.id} diperbarui & disinkronkan ke Supabase.`
+        message:
+          autoCount > 0
+            ? `Dokumen lab #${updated.id} diperbarui & ${autoCount} mutasi stok susulan otomatis dicatat ke Kartu Stok (${autoSummary.join(', ')}).`
+            : isDemoSandbox
+            ? `Dokumen lab #${updated.id} diperbarui di Mode Demo Sandbox (terisolasi lokal).`
+            : `Dokumen lab #${updated.id} diperbarui & disinkronkan ke Supabase.`
       });
     } else {
       // Create New
@@ -838,7 +871,11 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         rec.rmId.toLowerCase().includes(searchQuery.toLowerCase()) ||
         rec.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
         (rec.doctorName && rec.doctorName.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        rec.items.some((i) => i.parameter.toLowerCase().includes(searchQuery.toLowerCase()));
+        rec.items.some(
+          (i) =>
+            i.parameter.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            (i.productName && i.productName.toLowerCase().includes(searchQuery.toLowerCase()))
+        );
 
       let matchStatus = true;
       const hasAbnormal = rec.items.some((i) => i.status === 'Tinggi' || i.status === 'Rendah' || i.status === 'Kritis');
@@ -869,6 +906,53 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       abnormalParams
     };
   }, [labRecords]);
+
+  // Status sinkronisasi mutasi & kartu stok untuk setiap dokumen Cek Lab
+  const syncStatusByRecordId = useMemo(() => {
+    const map = new Map<string, LabStockSyncStatus>();
+    labRecords.forEach((rec) => {
+      map.set(
+        rec.id,
+        computeLabStockSyncStatus(rec, medicines, stockMutations, transactions)
+      );
+    });
+    return map;
+  }, [labRecords, medicines, stockMutations, transactions]);
+
+  const pendingPaidSyncRecords = useMemo(() => {
+    return labRecords.filter(
+      (rec) => syncStatusByRecordId.get(rec.id)?.status === 'NEEDS_FOLLOWUP_PAID'
+    );
+  }, [labRecords, syncStatusByRecordId]);
+
+  const handleExecuteFollowUpStockSync = async (targetRecords: LabTestRecord[]) => {
+    if (!onSyncLabFollowUpStock || targetRecords.length === 0) return;
+    setIsSyncingFollowUpStock(true);
+    try {
+      const res = await onSyncLabFollowUpStock(targetRecords);
+      if (res.totalMutationsCreated === 0) {
+        setSyncToast({
+          type: 'warning',
+          message:
+            'Tidak ada mutasi stok susulan yang perlu dicatat (semua produk sudah tercatat atau Master Data Produk belum dipilih).'
+        });
+      } else if (res.error) {
+        setSyncToast({
+          type: 'warning',
+          message: `${res.totalMutationsCreated} mutasi stok susulan (${res.syncedDocCount} dokumen lab) dicatat secara lokal: ${res.summaryLines.join(', ')}. Sinkronisasi Supabase tertunda (${res.error}).`
+        });
+      } else {
+        setSyncToast({
+          type: 'success',
+          message: `${res.totalMutationsCreated} mutasi stok susulan (${res.syncedDocCount} dokumen lab) berhasil dicatat ke Kartu Stok${
+            res.isDemo ? ' (Mode Demo Sandbox)' : ' & disinkronkan ke Supabase'
+          }: ${res.summaryLines.join(', ')}.`
+        });
+      }
+    } finally {
+      setIsSyncingFollowUpStock(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -904,6 +988,23 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onSyncLabFollowUpStock && pendingPaidSyncRecords.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleExecuteFollowUpStockSync(pendingPaidSyncRecords)}
+              disabled={isSyncingFollowUpStock}
+              className="px-3.5 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
+              title="Catat mutasi stok susulan ke Kartu Stok untuk dokumen lab yang sudah selesai di POS Kasir"
+            >
+              <ArrowRightLeft className={`w-3.5 h-3.5 ${isSyncingFollowUpStock ? 'animate-spin' : ''}`} />
+              <span>
+                {isSyncingFollowUpStock
+                  ? 'Memproses Mutasi...'
+                  : `Mutasi Susulan (${pendingPaidSyncRecords.length})`}
+              </span>
+            </button>
+          )}
+
           {onSyncSupabase && (
             <button
               type="button"
@@ -937,6 +1038,36 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Follow-up Stock Mutation Alert Banner (when POS finished earlier without stock mutation) */}
+      {onSyncLabFollowUpStock && pendingPaidSyncRecords.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <ArrowRightLeft className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-extrabold">
+                Terdapat {pendingPaidSyncRecords.length} dokumen Cek Lab dengan POS selesai yang mutasi stok produknya belum tercatat di Kartu Stok.
+              </p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                Klik tombol di samping untuk mencatat mutasi keluar &amp; memotong saldo stok FEFO susulan secara otomatis tanpa mengubah omset kasir.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleExecuteFollowUpStockSync(pendingPaidSyncRecords)}
+            disabled={isSyncingFollowUpStock}
+            className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-xl font-extrabold text-xs shrink-0 flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <PackageCheck className="w-4 h-4" />
+            <span>
+              {isSyncingFollowUpStock
+                ? 'Menyinkronkan...'
+                : `Sinkronkan Semua Mutasi Susulan (${pendingPaidSyncRecords.length})`}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Demo Mode Isolation Notice */}
       {isDemoSandbox && (
@@ -1054,7 +1185,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
           <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
           <input
             type="text"
-            placeholder="Cari pasien, No. RM, atau parameter..."
+            placeholder="Cari pasien, No. RM, parameter, atau produk..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:bg-white focus:ring-2 focus:ring-purple-500"
@@ -1102,6 +1233,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                 <th className="p-3.5">Pasien & No. RM</th>
                 <th className="p-3.5">Dokter / Analis</th>
                 <th className="p-3.5">Parameter Diperiksa</th>
+                <th className="p-3.5">Nama Produk</th>
                 <th className="p-3.5">Kesimpulan Klinis</th>
                 <th className="p-3.5 text-right">Aksi</th>
               </tr>
@@ -1109,7 +1241,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-slate-400">
+                  <td colSpan={7} className="p-8 text-center text-slate-400">
                     <FlaskConical className="w-10 h-10 mx-auto text-slate-300 mb-2" />
                     <p className="font-bold text-slate-600 text-sm">Belum ada dokumen hasil laboratorium.</p>
                     <p className="text-xs text-slate-400 mt-1">
@@ -1119,6 +1251,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                 </tr>
               ) : (
                 filteredRecords.map((rec) => {
+                  const syncInfo = syncStatusByRecordId.get(rec.id);
                   return (
                     <tr key={rec.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="p-3.5 align-top">
@@ -1170,6 +1303,71 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                       </td>
 
                       <td className="p-3.5 align-top max-w-xs">
+                        {(() => {
+                          const productEntries: {
+                            key: string;
+                            name: string;
+                            qty: number;
+                            unit: string;
+                          }[] = [];
+                          const entryMap = new Map<string, number>();
+                          rec.items.forEach((it) => {
+                            const name = String(it.productName || '').trim();
+                            if (!name) return;
+                            const key = String(it.productId || name).trim().toLowerCase();
+                            const qty = Math.max(1, Number(it.productQty) || 1);
+                            const unit = String(it.productUnit || 'Pcs').trim();
+                            const existingIdx = entryMap.get(key);
+                            if (existingIdx !== undefined) {
+                              productEntries[existingIdx].qty += qty;
+                            } else {
+                              entryMap.set(key, productEntries.length);
+                              productEntries.push({ key, name, qty, unit });
+                            }
+                          });
+                          if (productEntries.length === 0) {
+                            return (
+                              <span className="text-[11px] text-slate-400 italic">
+                                Belum dipilih
+                              </span>
+                            );
+                          }
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap gap-1.5">
+                                {productEntries.map((prod) => (
+                                  <span
+                                    key={prod.key}
+                                    className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-purple-50 text-purple-800 border-purple-200"
+                                  >
+                                    {prod.name} × {prod.qty} {prod.unit}
+                                  </span>
+                                ))}
+                              </div>
+                              {syncInfo && syncInfo.status === 'SYNCED' && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                  <PackageCheck className="w-3 h-3" />
+                                  Mutasi &amp; Kartu Stok Tercatat
+                                </span>
+                              )}
+                              {syncInfo && syncInfo.status === 'NEEDS_FOLLOWUP_PAID' && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 px-1.5 py-0.5 rounded">
+                                  <AlertTriangle className="w-3 h-3 text-amber-600" />
+                                  POS Selesai · Belum Mutasi ({syncInfo.missingItems.length})
+                                </span>
+                              )}
+                              {syncInfo && syncInfo.status === 'PENDING_POS_OR_MANUAL' && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                                  <Clock className="w-3 h-3 text-slate-500" />
+                                  Menunggu POS / Mutasi Manual
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </td>
+
+                      <td className="p-3.5 align-top max-w-xs">
                         <p className="text-slate-700 text-xs italic leading-snug line-clamp-2">
                           "{rec.conclusion || 'Tidak ada catatan kesimpulan'}"
                         </p>
@@ -1177,6 +1375,35 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
 
                       <td className="p-3.5 align-top text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          {onSyncLabFollowUpStock &&
+                            syncInfo &&
+                            syncInfo.missingItems.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={isSyncingFollowUpStock}
+                                onClick={() => {
+                                  if (syncInfo.status === 'NEEDS_FOLLOWUP_PAID') {
+                                    void handleExecuteFollowUpStockSync([rec]);
+                                  } else {
+                                    setConfirmFollowUpRecord({ record: rec, syncInfo });
+                                  }
+                                }}
+                                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                                  syncInfo.status === 'NEEDS_FOLLOWUP_PAID'
+                                    ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                                }`}
+                                title={
+                                  syncInfo.status === 'NEEDS_FOLLOWUP_PAID'
+                                    ? 'POS sudah selesai — klik untuk catat mutasi stok susulan ke Kartu Stok'
+                                    : 'Catat mutasi stok susulan langsung ke Kartu Stok tanpa melewati POS Kasir'
+                                }
+                              >
+                                <ArrowRightLeft className="w-3.5 h-3.5" />
+                                <span className="hidden xl:inline">Mutasi Susulan</span>
+                              </button>
+                            )}
+
                           {/* Print / Preview */}
                           <button
                             onClick={() => setPrintRecord(rec)}
@@ -2319,6 +2546,76 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-extrabold rounded-xl text-xs shadow-md transition"
               >
                 Hapus Dokumen
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL KONFIRMASI MUTASI STOK SUSULAN ================= */}
+      {confirmFollowUpRecord && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-4 text-xs">
+            <div className="flex items-center gap-3 text-amber-600">
+              <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
+                <ArrowRightLeft className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-sm text-slate-900">
+                  Konfirmasi Mutasi Stok Susulan
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {confirmFollowUpRecord.record.id} · {confirmFollowUpRecord.record.patientName}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 leading-relaxed text-[11px]">
+              Transaksi POS untuk dokumen lab ini belum terdeteksi tertaut otomatis. Lanjutkan mutasi stok susulan jika pembayaran POS sudah selesai secara terpisah di hari sebelumnya.
+              <span className="block font-semibold mt-1 text-emerald-800">
+                Catatan: Produk yang sudah dimutasi susulan di sini tidak akan dipotong ganda bila dokumen lab ini ditarik ke POS Kasir nanti.
+              </span>
+            </div>
+
+            <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-48 overflow-y-auto">
+              {confirmFollowUpRecord.syncInfo.missingItems.map((item) => (
+                <div
+                  key={item.medicineId}
+                  className="px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 truncate">{item.medicineName}</div>
+                    <div className="text-[10px] text-slate-500 font-mono">
+                      Saldo saat ini: {item.currentStock} {item.unit}
+                    </div>
+                  </div>
+                  <span className="font-mono font-extrabold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded shrink-0">
+                    -{item.missingQty} {item.unit}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConfirmFollowUpRecord(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isSyncingFollowUpStock}
+                onClick={async () => {
+                  const target = confirmFollowUpRecord.record;
+                  setConfirmFollowUpRecord(null);
+                  await handleExecuteFollowUpStockSync([target]);
+                }}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <PackageCheck className="w-4 h-4" />
+                <span>Ya, Catat Mutasi Susulan</span>
               </button>
             </div>
           </div>

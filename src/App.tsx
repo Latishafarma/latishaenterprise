@@ -571,6 +571,10 @@ import {
   isLegacyOrOvertimeShiftName,
   resolveCashierShiftScheduleMeta
 } from './utils/cashierShiftScheduleHelper';
+import {
+  buildLabFollowUpMutations,
+  computeLabStockSyncStatus
+} from './utils/labStockSyncHelper';
 const PatientServiceChatWidget = lazy(() =>
   import('./components/PatientServiceChatWidget').then((m) => ({ default: m.PatientServiceChatWidget }))
 );
@@ -8640,7 +8644,104 @@ function LatishaMainApp() {
     }
   };
 
-  const handleUpdateLabRecord = (record: LabTestRecord) => {
+  const executeLabFollowUpStockSync = async (
+    targetRecords: LabTestRecord[]
+  ): Promise<{
+    success: boolean;
+    syncedDocCount: number;
+    totalMutationsCreated: number;
+    summaryLines: string[];
+    isDemo?: boolean;
+    error?: string;
+  }> => {
+    const allowNegativeStock = Boolean(getSavedPharmacyProfile().allowPosZeroOrNegativeStock);
+    const result = buildLabFollowUpMutations({
+      records: targetRecords,
+      currentMedicines: medicinesRef.current,
+      currentStockMutations: stockMutationsRef.current,
+      currentTransactions: transactionsRef.current,
+      petugas: userName,
+      branchId: currentBranch.id,
+      allowNegativeStock
+    });
+
+    if (result.newMutations.length === 0) {
+      return {
+        success: true,
+        syncedDocCount: 0,
+        totalMutationsCreated: 0,
+        summaryLines: [],
+        isDemo: isDemoActive || isDemoMode()
+      };
+    }
+
+    persistMedicinesNow(result.nextMedicines);
+    setMedicines(result.nextMedicines);
+
+    setStockMutations((prev) => {
+      const next = [...result.newMutations, ...prev];
+      persistStockMutationsNow(next);
+      return next;
+    });
+
+    addAuditLog(
+      'Cek Lab · Mutasi Susulan',
+      `Catat ${result.newMutations.length} mutasi stok susulan untuk ${result.processedRecordIds.length} dokumen lab (${result.summaryLines.join('; ')})`
+    );
+
+    if (isDemoActive || isDemoMode()) {
+      return {
+        success: true,
+        syncedDocCount: result.processedRecordIds.length,
+        totalMutationsCreated: result.newMutations.length,
+        summaryLines: result.summaryLines,
+        isDemo: true
+      };
+    }
+
+    for (const modMed of result.modifiedMedicines) {
+      enqueueMedicineUpsert(modMed.id);
+      updateMedicineStockAndBatchesInSupabase(modMed)
+        .then((res) => {
+          if (res.success) {
+            dequeueMedicineUpsert(modMed.id);
+            setMedicinesNeedsTableSetup(false);
+          } else if (res.needsTableSetup) {
+            setMedicinesNeedsTableSetup(true);
+          }
+        })
+        .catch((err) => console.warn('Supabase medicine lab follow-up sync error:', err));
+    }
+
+    const mutIds = result.newMutations.map((m) => m.id).filter(Boolean);
+    markIdsPendingSync('stock_mutations', mutIds);
+    try {
+      const mutRes = await seedStockMutationsToSupabase(result.newMutations);
+      if (mutRes.needsTableSetup) setStockMutationsNeedsTableSetup(true);
+      if (mutRes.success) {
+        confirmCloudSync('stock_mutations', mutIds);
+      }
+      return {
+        success: true,
+        syncedDocCount: result.processedRecordIds.length,
+        totalMutationsCreated: result.newMutations.length,
+        summaryLines: result.summaryLines,
+        isDemo: false
+      };
+    } catch (err: any) {
+      return {
+        success: true,
+        syncedDocCount: result.processedRecordIds.length,
+        totalMutationsCreated: result.newMutations.length,
+        summaryLines: result.summaryLines,
+        error: err?.message || String(err)
+      };
+    }
+  };
+
+  const handleUpdateLabRecord = (
+    record: LabTestRecord
+  ): { autoSyncedMutations?: number; autoSyncedSummary?: string[] } | void => {
     setLabRecords((prev) => {
       const next = prev.map((r) => (r.id === record.id ? record : r));
       persistLabRecordsNow(next);
@@ -8655,6 +8756,66 @@ function LatishaMainApp() {
           if (res.success) confirmCloudSync('lab_records', [record.id]);
         })
         .catch((err) => console.warn('Supabase cek lab update sync error:', err));
+    }
+
+    const syncInfo = computeLabStockSyncStatus(
+      record,
+      medicinesRef.current,
+      stockMutationsRef.current,
+      transactionsRef.current
+    );
+    const hadPriorLabMutation = syncInfo.totalRecordedQty > 0;
+    if (syncInfo.missingItems.length > 0 && (syncInfo.isPaidInPos || hadPriorLabMutation)) {
+      const allowNegativeStock = Boolean(getSavedPharmacyProfile().allowPosZeroOrNegativeStock);
+      const followUp = buildLabFollowUpMutations({
+        records: [record],
+        currentMedicines: medicinesRef.current,
+        currentStockMutations: stockMutationsRef.current,
+        currentTransactions: transactionsRef.current,
+        petugas: userName,
+        branchId: currentBranch.id,
+        allowNegativeStock
+      });
+      if (followUp.newMutations.length > 0) {
+        persistMedicinesNow(followUp.nextMedicines);
+        setMedicines(followUp.nextMedicines);
+        setStockMutations((prev) => {
+          const next = [...followUp.newMutations, ...prev];
+          persistStockMutationsNow(next);
+          return next;
+        });
+        addAuditLog(
+          'Cek Lab · Auto Mutasi Susulan',
+          `Auto-sinkron ${followUp.newMutations.length} mutasi stok susulan saat edit #${record.id} (${followUp.summaryLines.join('; ')})`
+        );
+        if (!isDemoActive && !isDemoMode()) {
+          for (const modMed of followUp.modifiedMedicines) {
+            enqueueMedicineUpsert(modMed.id);
+            updateMedicineStockAndBatchesInSupabase(modMed)
+              .then((res) => {
+                if (res.success) {
+                  dequeueMedicineUpsert(modMed.id);
+                  setMedicinesNeedsTableSetup(false);
+                } else if (res.needsTableSetup) {
+                  setMedicinesNeedsTableSetup(true);
+                }
+              })
+              .catch((err) => console.warn('Supabase medicine lab auto-sync error:', err));
+          }
+          const mutIds = followUp.newMutations.map((m) => m.id).filter(Boolean);
+          markIdsPendingSync('stock_mutations', mutIds);
+          seedStockMutationsToSupabase(followUp.newMutations)
+            .then((res) => {
+              if (res.needsTableSetup) setStockMutationsNeedsTableSetup(true);
+              if (res.success) confirmCloudSync('stock_mutations', mutIds);
+            })
+            .catch((err) => console.warn('Supabase stock mutation lab auto-sync error:', err));
+        }
+        return {
+          autoSyncedMutations: followUp.newMutations.length,
+          autoSyncedSummary: followUp.summaryLines
+        };
+      }
     }
   };
 
@@ -22765,9 +22926,12 @@ function LatishaMainApp() {
                   doctors={effectiveDoctors}
                   staffList={effectiveStaffList}
                   medicines={medicines}
+                  stockMutations={stockMutations}
+                  transactions={transactions}
                   onAddLabRecord={handleAddLabRecord}
                   onUpdateLabRecord={handleUpdateLabRecord}
                   onDeleteLabRecord={handleDeleteLabRecord}
+                  onSyncLabFollowUpStock={executeLabFollowUpStockSync}
                   onSyncSupabase={handleSyncLabRecordsSupabase}
                   needsTableSetup={labRecordsNeedsTableSetup}
                   isDemoSandbox={isDemoActive}
@@ -22871,6 +23035,7 @@ function LatishaMainApp() {
                   branchId={currentBranch.id}
                   feeConfig={feeConfig}
                   labRecords={labRecords}
+                  stockMutations={stockMutations}
                   cashierShifts={cashierShifts}
                   onOpenShift={handleOpenCashierShift}
                   onCloseShift={handleCloseCashierShift}

@@ -103,6 +103,7 @@ import {
   calculateDueDateFromTermDays
 } from '../utils/paymentMethodHelper';
 import { playBarcodeBeep } from '../utils/barcodeBeep';
+import { getRecordedLabMutationsByMedId } from '../utils/labStockSyncHelper';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
 );
@@ -173,6 +174,7 @@ interface POSCashierViewProps {
   branchId?: string;
   feeConfig?: FeeConfig;
   labRecords?: LabTestRecord[];
+  stockMutations?: StockMutation[];
   cashierShifts?: CashierShiftSession[];
   onOpenShift?: (shift: CashierShiftSession) => void;
   onCloseShift?: (shift: CashierShiftSession) => void;
@@ -249,6 +251,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   branchId = 'BR-01',
   feeConfig,
   labRecords = [],
+  stockMutations = [],
   cashierShifts = [],
   onOpenShift,
   onCloseShift,
@@ -931,11 +934,28 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         });
       }
     });
-    const labConsumedProducts = Array.from(consumedMap.values());
-    const totalLabHpp = labConsumedProducts.reduce(
+    const rawLabConsumedProducts = Array.from(consumedMap.values());
+    const totalLabHpp = rawLabConsumedProducts.reduce(
       (sum, lp) => sum + (Number(lp.hpp) || 0) * (Number(lp.qty) || 0),
       0
     );
+
+    const recordedByMed = getRecordedLabMutationsByMedId(rec.id, stockMutations);
+    const labConsumedProducts: LabConsumedProduct[] = [];
+    rawLabConsumedProducts.forEach((lp) => {
+      const med = medicines.find((m) => m.id === lp.medicineId);
+      const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, lp.unit)) : 1;
+      const expectedBase = Math.max(1, Number(lp.qty) || 1) * factor;
+      const alreadyMutatedBase = recordedByMed.get(lp.medicineId) || 0;
+      const remainingBase = Math.max(0, expectedBase - alreadyMutatedBase);
+      if (remainingBase > 0) {
+        labConsumedProducts.push({
+          ...lp,
+          qty: remainingBase,
+          unit: med?.satuanKecil || med?.unit || lp.unit
+        });
+      }
+    });
 
     const paramSummary = rec.items
       .map((i) => i.parameter)
@@ -2889,9 +2909,22 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           }
         }
 
+        const recordedByMed = getRecordedLabMutationsByMedId(labRecId, stockMutations);
+        const remainingForDeduction: LabConsumedProduct[] = [];
         consumedList.forEach((lp) => {
-          const deductQty = Math.max(1, Number(lp.qty) || 1) * Math.max(1, Number(c.qty) || 1);
           const med = medicines.find((m) => m.id === lp.medicineId);
+          const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, lp.unit)) : 1;
+          const fullDeductBase =
+            Math.max(1, Number(lp.qty) || 1) * Math.max(1, Number(c.qty) || 1) * factor;
+          const alreadyMutatedBase = recordedByMed.get(lp.medicineId) || 0;
+          const remainingBase = Math.max(0, fullDeductBase - alreadyMutatedBase);
+          if (remainingBase <= 0) return;
+
+          remainingForDeduction.push({
+            ...lp,
+            qty: remainingBase,
+            unit: med?.satuanKecil || med?.unit || lp.unit
+          });
           newMutations.push({
             id: `MUT-LAB-${Date.now()}-${Math.random().toString().slice(2, 6)}`,
             date: today,
@@ -2901,14 +2934,16 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             refNo: newTrxId,
             type: posJalur === 'KLINIK' ? 'RESEP_DOKTER' : 'PENJUALAN',
             inQty: 0,
-            outQty: deductQty,
-            balance: getNextBalance(lp.medicineId, deductQty),
+            outQty: remainingBase,
+            balance: getNextBalance(lp.medicineId, remainingBase),
             ket: `Pemakaian Produk Cek Lab (${labRecId}) - ${resolvedCustomerName}`,
             petugas: currentCashierName,
             branchId,
-            hpp: (lp.hpp || med?.hpp || 0) * deductQty
+            hpp: (lp.hpp || med?.hpp || 0) * remainingBase
           });
         });
+        c.labConsumedProducts =
+          remainingForDeduction.length > 0 ? remainingForDeduction : undefined;
       });
 
     // 3. Mutasi stok otomatis untuk bahan obat penyusun Puyer / Racikan yang diringkas menjadi 1 baris di POS
