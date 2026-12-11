@@ -42,7 +42,8 @@ import {
   ClipboardList,
   Pill,
   Edit,
-  Calendar
+  Calendar,
+  Download
 } from 'lucide-react';
 import {
   Medicine,
@@ -311,6 +312,16 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   const [showOpenShiftModal, setShowOpenShiftModal] = useState(false);
   const [showCloseShiftModal, setShowCloseShiftModal] = useState(false);
   const [showShiftHistoryModal, setShowShiftHistoryModal] = useState(false);
+  const [shiftHistoryTab, setShiftHistoryTab] = useState<'SESSIONS' | 'RECAP'>('SESSIONS');
+  const [shiftRecapFilter, setShiftRecapFilter] = useState<'TODAY' | 'THIS_MONTH' | 'RANGE'>('THIS_MONTH');
+  const [shiftRecapStartDate, setShiftRecapStartDate] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [shiftRecapEndDate, setShiftRecapEndDate] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  });
 
   // Supabase Riwayat Shift Sync & Schema States
   const [isSyncingShifts, setIsSyncingShifts] = useState(false);
@@ -469,6 +480,242 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         };
       });
   }, [cashierShifts]);
+
+  // 100% Client-side In-Memory Aggregation for Tab "Rekap Kas Faktual" (0 Supabase queries)
+  const factualCashRecapData = useMemo(() => {
+    const now = new Date();
+    const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const currentMonthPrefix = todayLocal.slice(0, 7);
+
+    const rawStart = (shiftRecapStartDate || '').trim().slice(0, 10);
+    const rawEnd = (shiftRecapEndDate || '').trim().slice(0, 10);
+    const rangeStart = rawStart && rawEnd ? (rawStart <= rawEnd ? rawStart : rawEnd) : rawStart || '0000-01-01';
+    const rangeEnd = rawStart && rawEnd ? (rawStart <= rawEnd ? rawEnd : rawStart) : rawEnd || '9999-12-31';
+
+    const parseOpenMinutes = (openTime?: string): number | null => {
+      const m = String(openTime || '').trim().match(/(\d{1,2})[:.](\d{2})/);
+      if (!m) return null;
+      const hh = Number(m[1]);
+      const mm = Number(m[2]);
+      if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+      return hh * 60 + mm;
+    };
+
+    const filteredGroups = groupedCashierShiftsByDate.filter((g) => {
+      if (shiftRecapFilter === 'TODAY') return g.dateKey === todayLocal;
+      if (shiftRecapFilter === 'THIS_MONTH') return g.dateKey.slice(0, 7) === currentMonthPrefix;
+      return g.dateKey >= rangeStart && g.dateKey <= rangeEnd;
+    });
+
+    const rows = filteredGroups.map((g) => {
+      const chronological = [...g.shifts].sort(
+        (a, b) => (Number(a.openTimestamp) || 0) - (Number(b.openTimestamp) || 0)
+      );
+
+      const shift1List: CashierShiftSession[] = [];
+      const shift2List: CashierShiftSession[] = [];
+
+      if (chronological.length === 1) {
+        const only = chronological[0];
+        const meta = resolveCashierShiftScheduleMeta(only, staffList, schedules);
+        const lowLabel = `${meta.resolvedShiftName} ${only.shiftName || ''}`.toLowerCase();
+        const openMins = parseOpenMinutes(only.openTime);
+        const isAfternoon =
+          lowLabel.includes('siang') ||
+          lowLabel.includes('sore') ||
+          lowLabel.includes('malam') ||
+          lowLabel.includes('shift 2') ||
+          (openMins !== null && openMins >= 13 * 60);
+        if (isAfternoon) {
+          shift2List.push(only);
+        } else {
+          shift1List.push(only);
+        }
+      } else if (chronological.length >= 2) {
+        shift1List.push(chronological[0]);
+        shift2List.push(...chronological.slice(1));
+      }
+
+      const sumPhysical = (arr: CashierShiftSession[]) =>
+        arr.reduce((sum, s) => sum + (Number(s.physicalCashInDrawer) || 0), 0);
+
+      const shift1PhysicalCash = sumPhysical(shift1List);
+      const shift2PhysicalCash = sumPhysical(shift2List);
+      const subtotalPhysicalCash = shift1PhysicalCash + shift2PhysicalCash;
+      const subtotalDifference = chronological.reduce(
+        (sum, s) => sum + (Number(s.difference) || 0),
+        0
+      );
+      const totalTxCount = chronological.reduce(
+        (sum, s) => sum + (Number(s.transactionCount) || 0),
+        0
+      );
+
+      const hasActiveOpen = chronological.some((s) => s.status === 'Aktif');
+      const hasRejected = chronological.some((s) => s.status === 'Ditolak (Hitung Ulang)');
+      const hasPending = chronological.some((s) => isCashierShiftPendingApproval(s));
+      const allApproved =
+        chronological.length > 0 && chronological.every((s) => isCashierShiftFinalApproved(s));
+
+      const verificationStatus: 'APPROVED' | 'PENDING' | 'REJECTED' | 'ACTIVE' = hasRejected
+        ? 'REJECTED'
+        : hasPending
+        ? 'PENDING'
+        : hasActiveOpen
+        ? 'ACTIVE'
+        : allApproved
+        ? 'APPROVED'
+        : 'ACTIVE';
+
+      return {
+        dateKey: g.dateKey,
+        dateLabel: g.dateLabel,
+        shiftsCount: chronological.length,
+        shift1List,
+        shift2List,
+        shift1PhysicalCash,
+        shift2PhysicalCash,
+        subtotalPhysicalCash,
+        subtotalSystemCash: g.subtotalSystemCash,
+        subtotalOpeningFloat: g.subtotalOpeningFloat,
+        subtotalDifference,
+        totalTxCount,
+        verificationStatus
+      };
+    });
+
+    const grandTotals = rows.reduce(
+      (acc, r) => {
+        acc.totalDays += 1;
+        acc.totalShifts += r.shiftsCount;
+        acc.totalShift1Physical += r.shift1PhysicalCash;
+        acc.totalShift2Physical += r.shift2PhysicalCash;
+        acc.totalPhysicalCash += r.subtotalPhysicalCash;
+        acc.totalSystemCash += r.subtotalSystemCash;
+        acc.totalOpeningFloat += r.subtotalOpeningFloat;
+        acc.totalDifference += r.subtotalDifference;
+        acc.totalTxCount += r.totalTxCount;
+        return acc;
+      },
+      {
+        totalDays: 0,
+        totalShifts: 0,
+        totalShift1Physical: 0,
+        totalShift2Physical: 0,
+        totalPhysicalCash: 0,
+        totalSystemCash: 0,
+        totalOpeningFloat: 0,
+        totalDifference: 0,
+        totalTxCount: 0
+      }
+    );
+
+    const avgDailyPhysicalCash =
+      grandTotals.totalDays > 0
+        ? Math.round(grandTotals.totalPhysicalCash / grandTotals.totalDays)
+        : 0;
+
+    return {
+      todayLocal,
+      currentMonthPrefix,
+      rangeStart,
+      rangeEnd,
+      rows,
+      grandTotals: {
+        ...grandTotals,
+        avgDailyPhysicalCash
+      }
+    };
+  }, [
+    groupedCashierShiftsByDate,
+    shiftRecapFilter,
+    shiftRecapStartDate,
+    shiftRecapEndDate,
+    staffList,
+    schedules
+  ]);
+
+  const handleExportFactualCashRecapCsv = () => {
+    const { rows, grandTotals } = factualCashRecapData;
+    if (rows.length === 0) return;
+
+    const escapeCsv = (val: string | number) => {
+      const str = String(val ?? '');
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+
+    const headers = [
+      'Tanggal',
+      'Hari',
+      'Jumlah Shift',
+      'Kasir Shift 1',
+      'Kas Fisik Shift 1 (Rp)',
+      'Kasir Shift 2',
+      'Kas Fisik Shift 2 (Rp)',
+      'Subtotal Kas Fisik Harian (Rp)',
+      'Omset Tunai Sistem (Rp)',
+      'Modal Awal (Rp)',
+      'Selisih (Rp)',
+      'Status Verifikasi'
+    ];
+
+    const verificationText = (st: 'APPROVED' | 'PENDING' | 'REJECTED' | 'ACTIVE') => {
+      if (st === 'APPROVED') return 'Disetujui';
+      if (st === 'PENDING') return 'Menunggu Approval';
+      if (st === 'REJECTED') return 'Hitung Ulang';
+      return 'Shift Berjalan';
+    };
+
+    const csvLines = [
+      headers.map(escapeCsv).join(','),
+      ...rows.map((r) =>
+        [
+          r.dateKey,
+          r.dateLabel,
+          r.shiftsCount,
+          r.shift1List.map((s) => s.cashierName).join(' / ') || '-',
+          r.shift1PhysicalCash,
+          r.shift2List.map((s) => s.cashierName).join(' / ') || '-',
+          r.shift2PhysicalCash,
+          r.subtotalPhysicalCash,
+          r.subtotalSystemCash,
+          r.subtotalOpeningFloat,
+          r.subtotalDifference,
+          verificationText(r.verificationStatus)
+        ]
+          .map(escapeCsv)
+          .join(',')
+      ),
+      [
+        'TOTAL KESELURUHAN',
+        `${grandTotals.totalDays} Hari`,
+        grandTotals.totalShifts,
+        '-',
+        grandTotals.totalShift1Physical,
+        '-',
+        grandTotals.totalShift2Physical,
+        grandTotals.totalPhysicalCash,
+        grandTotals.totalSystemCash,
+        grandTotals.totalOpeningFloat,
+        grandTotals.totalDifference,
+        '-'
+      ]
+        .map(escapeCsv)
+        .join(',')
+    ];
+
+    const blob = new Blob([`\uFEFF${csvLines.join('\n')}`], {
+      type: 'text/csv;charset=utf-8;'
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `rekap-kas-faktual-${shiftRecapFilter.toLowerCase()}-${factualCashRecapData.todayLocal}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const generateUniqueShiftId = (todayYMD: string): string => {
     const prefix = `SHIFT-${todayYMD.replace(/-/g, '')}-`;
@@ -5672,7 +5919,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       {/* MODAL 3: RIWAYAT SHIFT KASIR & PANEL APPROVAL SUPER ADMIN */}
       {showShiftHistoryModal && (
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 flex flex-col max-h-[90vh]">
+          <div className="bg-white rounded-3xl w-full max-w-5xl shadow-2xl overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 flex flex-col max-h-[90vh]">
             <div className="px-6 py-4 bg-slate-900 text-white flex flex-wrap justify-between items-center gap-3 shrink-0">
               <div className="flex items-center gap-2.5">
                 <History className="w-5 h-5 text-sky-400" />
@@ -5771,8 +6018,405 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
               </div>
             )}
 
-            <div className="p-6 overflow-y-auto space-y-5 text-xs flex-1">
-              {cashierShifts.length === 0 ? (
+            {/* Segmented Tab Bar: Detail Sesi Shift vs Rekap Kas Faktual */}
+            <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-200/75 rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShiftHistoryTab('SESSIONS')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                    shiftHistoryTab === 'SESSIONS'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5 text-sky-600" />
+                  <span>Detail Sesi Shift ({cashierShifts.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShiftHistoryTab('RECAP')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                    shiftHistoryTab === 'RECAP'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Banknote className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Rekap Kas Faktual ({groupedCashierShiftsByDate.length} Hari)</span>
+                </button>
+              </div>
+              <div className="text-[11px] text-slate-500 flex items-center gap-1.5 tabular-nums">
+                <span>Total tercatat:</span>
+                <strong className="text-slate-700 font-semibold">
+                  {groupedCashierShiftsByDate.length} hari
+                </strong>
+                <span aria-hidden="true">·</span>
+                <strong className="text-slate-700 font-semibold">
+                  {cashierShifts.length} sesi
+                </strong>
+              </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 text-xs flex-1 bg-white">
+              {shiftHistoryTab === 'RECAP' ? (
+                <div className="space-y-4">
+                  {/* Filter Bar: Hari Ini · Bulan Ini · Range Tanggal */}
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200">
+                        <button
+                          type="button"
+                          onClick={() => setShiftRecapFilter('TODAY')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                            shiftRecapFilter === 'TODAY'
+                              ? 'bg-slate-900 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Hari Ini
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShiftRecapFilter('THIS_MONTH')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                            shiftRecapFilter === 'THIS_MONTH'
+                              ? 'bg-slate-900 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Bulan Ini
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShiftRecapFilter('RANGE')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                            shiftRecapFilter === 'RANGE'
+                              ? 'bg-slate-900 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          <span>Range Tanggal</span>
+                        </button>
+                      </div>
+
+                      {shiftRecapFilter === 'RANGE' && (
+                        <div className="flex flex-wrap items-center gap-2 bg-slate-50 px-2.5 py-1 rounded-xl border border-slate-200">
+                          <label className="text-[11px] font-semibold text-slate-500">Dari</label>
+                          <input
+                            type="date"
+                            value={shiftRecapStartDate}
+                            onChange={(e) => setShiftRecapStartDate(e.target.value)}
+                            className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-800 focus:outline-none focus:border-slate-400"
+                          />
+                          <span className="text-slate-400">—</span>
+                          <label className="text-[11px] font-semibold text-slate-500">Sampai</label>
+                          <input
+                            type="date"
+                            value={shiftRecapEndDate}
+                            onChange={(e) => setShiftRecapEndDate(e.target.value)}
+                            className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-800 focus:outline-none focus:border-slate-400"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between lg:justify-end gap-3">
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        {shiftRecapFilter === 'TODAY'
+                          ? `Tanggal ${factualCashRecapData.todayLocal}`
+                          : shiftRecapFilter === 'THIS_MONTH'
+                          ? `Periode ${factualCashRecapData.currentMonthPrefix}`
+                          : `${factualCashRecapData.rangeStart} s.d. ${factualCashRecapData.rangeEnd}`}
+                        {' · '}
+                        <strong className="text-slate-700">{factualCashRecapData.grandTotals.totalDays} hari</strong>
+                        {' · '}
+                        <strong className="text-slate-700">{factualCashRecapData.grandTotals.totalShifts} shift</strong>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={factualCashRecapData.rows.length === 0}
+                        onClick={handleExportFactualCashRecapCsv}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="Ekspor Rekap Kas Faktual ke CSV (diproses lokal tanpa kuota database)"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Unduh CSV</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Unified 4-Column Summary Strip (Single Elevation, Hairline Dividers) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-slate-200 rounded-2xl bg-slate-50/70 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
+                    <div className="p-3.5 space-y-1">
+                      <div className="text-[11px] font-medium text-slate-500">
+                        Total Kas Fisik Keseluruhan
+                      </div>
+                      <div className="text-base sm:text-lg font-mono font-black tabular-nums text-emerald-700">
+                        Rp {factualCashRecapData.grandTotals.totalPhysicalCash.toLocaleString('id-ID')}
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        Gabungan {factualCashRecapData.grandTotals.totalShifts} shift · {factualCashRecapData.grandTotals.totalDays} hari
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 space-y-1">
+                      <div className="text-[11px] font-medium text-slate-500">
+                        Rincian Kas per Sesi Shift
+                      </div>
+                      <div className="text-xs font-mono font-bold tabular-nums text-slate-900">
+                        Shift 1: Rp {factualCashRecapData.grandTotals.totalShift1Physical.toLocaleString('id-ID')}
+                      </div>
+                      <div className="text-xs font-mono font-bold tabular-nums text-slate-700">
+                        Shift 2: Rp {factualCashRecapData.grandTotals.totalShift2Physical.toLocaleString('id-ID')}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 space-y-1">
+                      <div className="text-[11px] font-medium text-slate-500">
+                        Omset Tunai Sistem &amp; Modal
+                      </div>
+                      <div className="text-xs font-mono font-bold tabular-nums text-sky-800">
+                        Omset: Rp {factualCashRecapData.grandTotals.totalSystemCash.toLocaleString('id-ID')}
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                        Modal Awal: Rp {factualCashRecapData.grandTotals.totalOpeningFloat.toLocaleString('id-ID')}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 space-y-1">
+                      <div className="text-[11px] font-medium text-slate-500">
+                        Akumulasi Selisih &amp; Rata-rata
+                      </div>
+                      <div
+                        className={`text-xs font-mono font-extrabold tabular-nums ${
+                          factualCashRecapData.grandTotals.totalDifference === 0
+                            ? 'text-emerald-700'
+                            : factualCashRecapData.grandTotals.totalDifference > 0
+                            ? 'text-amber-700'
+                            : 'text-rose-700'
+                        }`}
+                      >
+                        {factualCashRecapData.grandTotals.totalDifference === 0
+                          ? 'Rp 0 · Sesuai'
+                          : `${factualCashRecapData.grandTotals.totalDifference > 0 ? '+' : '-'}Rp ${Math.abs(factualCashRecapData.grandTotals.totalDifference).toLocaleString('id-ID')} · ${
+                              factualCashRecapData.grandTotals.totalDifference > 0 ? 'Surplus' : 'Defisit'
+                            }`}
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                        Rata-rata/hari: Rp {factualCashRecapData.grandTotals.avgDailyPhysicalCash.toLocaleString('id-ID')}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Aesthetic Financial Ledger Table */}
+                  {factualCashRecapData.rows.length === 0 ? (
+                    <div className="p-10 text-center border border-dashed border-slate-200 rounded-2xl bg-slate-50/40 space-y-3">
+                      <div className="text-slate-600 font-semibold text-sm">
+                        Belum ada data kas faktual pada rentang tanggal yang dipilih
+                      </div>
+                      <p className="text-xs text-slate-500 max-w-md mx-auto">
+                        Sesuaikan filter tanggal atau buka tab Bulan Ini untuk melihat akumulasi kas fisik harian dari sesi buka-tutup kasir.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShiftRecapFilter('THIS_MONTH')}
+                        className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer transition"
+                      >
+                        Tampilkan Bulan Ini
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-800 text-slate-100 border-b border-slate-700 text-[11px] font-semibold">
+                              <th className="py-3 px-3.5 whitespace-nowrap">Tanggal Operasional</th>
+                              <th className="py-3 px-3.5 text-right whitespace-nowrap">Kas Fisik Shift 1</th>
+                              <th className="py-3 px-3.5 text-right whitespace-nowrap">Kas Fisik Shift 2</th>
+                              <th className="py-3 px-3.5 text-right whitespace-nowrap bg-emerald-950/60 text-emerald-200">
+                                Subtotal Kas Fisik Harian
+                              </th>
+                              <th className="py-3 px-3.5 text-right whitespace-nowrap">Omset Sistem / Modal</th>
+                              <th className="py-3 px-3.5 text-right whitespace-nowrap">Selisih</th>
+                              <th className="py-3 px-3.5 text-left whitespace-nowrap">Verifikasi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {factualCashRecapData.rows.map((row) => {
+                              const renderShiftCell = (list: CashierShiftSession[], slotLabel: string) => {
+                                if (list.length === 0) {
+                                  return (
+                                    <div className="text-slate-400 text-[11px] font-normal">
+                                      — <span className="block text-[10px]">Tidak ada {slotLabel}</span>
+                                    </div>
+                                  );
+                                }
+                                const cashSum = list.reduce(
+                                  (sum, s) => sum + (Number(s.physicalCashInDrawer) || 0),
+                                  0
+                                );
+                                const primary = list[0];
+                                const isActiveOnly = list.every((s) => s.status === 'Aktif');
+                                const timeSpan = primary.closeTime
+                                  ? `${primary.openTime}–${primary.closeTime}`
+                                  : `${primary.openTime}–Aktif`;
+                                return (
+                                  <div>
+                                    <div className="font-mono font-bold tabular-nums text-slate-900">
+                                      Rp {cashSum.toLocaleString('id-ID')}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 mt-0.5 truncate max-w-[165px] ml-auto">
+                                      {primary.cashierName} · {timeSpan}
+                                      {list.length > 1 ? ` (+${list.length - 1})` : ''}
+                                      {isActiveOnly && cashSum === 0 ? ' · Belum tutup' : ''}
+                                    </div>
+                                  </div>
+                                );
+                              };
+
+                              return (
+                                <tr
+                                  key={row.dateKey}
+                                  className="odd:bg-white even:bg-slate-50/50 hover:bg-sky-50/40 transition-colors"
+                                >
+                                  <td className="py-3 px-3.5 whitespace-nowrap align-top">
+                                    <div className="font-bold text-slate-900">{row.dateLabel}</div>
+                                    <div className="text-[10px] text-slate-500 font-mono tabular-nums mt-0.5">
+                                      {row.dateKey} · {row.shiftsCount} shift · {row.totalTxCount} tx
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right whitespace-nowrap align-top">
+                                    {renderShiftCell(row.shift1List, 'Shift 1')}
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right whitespace-nowrap align-top">
+                                    {renderShiftCell(row.shift2List, 'Shift 2')}
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right whitespace-nowrap align-top bg-emerald-50/45">
+                                    <div className="font-mono font-black tabular-nums text-emerald-900 text-[13px]">
+                                      Rp {row.subtotalPhysicalCash.toLocaleString('id-ID')}
+                                    </div>
+                                    <div className="text-[10px] text-emerald-700/80 mt-0.5 tabular-nums">
+                                      Gabungan {row.shiftsCount} shift
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right whitespace-nowrap align-top font-mono tabular-nums">
+                                    <div className="font-semibold text-slate-800">
+                                      Rp {row.subtotalSystemCash.toLocaleString('id-ID')}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 mt-0.5">
+                                      Modal Rp {row.subtotalOpeningFloat.toLocaleString('id-ID')}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right whitespace-nowrap align-top font-mono tabular-nums">
+                                    <div
+                                      className={`font-bold ${
+                                        row.subtotalDifference === 0
+                                          ? 'text-emerald-700'
+                                          : row.subtotalDifference > 0
+                                          ? 'text-amber-700'
+                                          : 'text-rose-700'
+                                      }`}
+                                    >
+                                      {row.subtotalDifference === 0
+                                        ? 'Rp 0'
+                                        : `${row.subtotalDifference > 0 ? '+' : '-'}Rp ${Math.abs(row.subtotalDifference).toLocaleString('id-ID')}`}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 font-sans mt-0.5">
+                                      {row.subtotalDifference === 0
+                                        ? 'Sesuai'
+                                        : row.subtotalDifference > 0
+                                        ? 'Surplus'
+                                        : 'Defisit'}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5 whitespace-nowrap align-top">
+                                    {row.verificationStatus === 'APPROVED' ? (
+                                      <span className="text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1">
+                                        <Check className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Disetujui</span>
+                                      </span>
+                                    ) : row.verificationStatus === 'PENDING' ? (
+                                      <span className="text-[11px] font-semibold text-amber-700 inline-flex items-center gap-1">
+                                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Menunggu APJ</span>
+                                      </span>
+                                    ) : row.verificationStatus === 'REJECTED' ? (
+                                      <span className="text-[11px] font-semibold text-rose-700 inline-flex items-center gap-1">
+                                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Hitung Ulang</span>
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] font-semibold text-sky-700 inline-flex items-center gap-1">
+                                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Shift Berjalan</span>
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                          <tfoot>
+                            <tr className="bg-slate-900 text-white border-t-2 border-slate-700">
+                              <td className="py-3.5 px-3.5 whitespace-nowrap">
+                                <div className="font-black text-xs tracking-wide">
+                                  TOTAL KESELURUHAN ({factualCashRecapData.grandTotals.totalDays} HARI)
+                                </div>
+                                <div className="text-[10px] text-slate-300 font-mono tabular-nums mt-0.5">
+                                  {factualCashRecapData.grandTotals.totalShifts} total shift · {factualCashRecapData.grandTotals.totalTxCount} transaksi
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-3.5 text-right whitespace-nowrap font-mono font-bold tabular-nums text-slate-100">
+                                Rp {factualCashRecapData.grandTotals.totalShift1Physical.toLocaleString('id-ID')}
+                              </td>
+                              <td className="py-3.5 px-3.5 text-right whitespace-nowrap font-mono font-bold tabular-nums text-slate-100">
+                                Rp {factualCashRecapData.grandTotals.totalShift2Physical.toLocaleString('id-ID')}
+                              </td>
+                              <td className="py-3.5 px-3.5 text-right whitespace-nowrap bg-emerald-900/90">
+                                <div className="font-mono font-black tabular-nums text-emerald-300 text-sm">
+                                  Rp {factualCashRecapData.grandTotals.totalPhysicalCash.toLocaleString('id-ID')}
+                                </div>
+                                <div className="text-[10px] text-emerald-200/80 font-normal">
+                                  Total Kas Fisik
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-3.5 text-right whitespace-nowrap font-mono tabular-nums">
+                                <div className="font-bold text-sky-300">
+                                  Rp {factualCashRecapData.grandTotals.totalSystemCash.toLocaleString('id-ID')}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  Modal Rp {factualCashRecapData.grandTotals.totalOpeningFloat.toLocaleString('id-ID')}
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-3.5 text-right whitespace-nowrap font-mono font-bold tabular-nums">
+                                <span
+                                  className={
+                                    factualCashRecapData.grandTotals.totalDifference === 0
+                                      ? 'text-emerald-300'
+                                      : factualCashRecapData.grandTotals.totalDifference > 0
+                                      ? 'text-amber-300'
+                                      : 'text-rose-300'
+                                  }
+                                >
+                                  {factualCashRecapData.grandTotals.totalDifference === 0
+                                    ? 'Rp 0'
+                                    : `${factualCashRecapData.grandTotals.totalDifference > 0 ? '+' : '-'}Rp ${Math.abs(factualCashRecapData.grandTotals.totalDifference).toLocaleString('id-ID')}`}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-3.5 whitespace-nowrap text-[11px] text-slate-300 font-medium">
+                                Rekap Terkonsolidasi
+                              </td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : cashierShifts.length === 0 ? (
                 <div className="p-10 text-center text-slate-400 italic border border-dashed border-slate-200 rounded-2xl">
                   Belum ada riwayat sesi buka-tutup kasir yang tercatat.
                 </div>
