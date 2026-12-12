@@ -1213,7 +1213,7 @@ export const DEFAULT_PAYROLL_OVERTIME_CONFIG: PayrollOvertimeConfig = {
     unscheduledHourlyRate: 35000,
     plannedSessionRate: 100000,
     unscheduledSessionRate: 125000,
-    plannedMealAllowanceEnabled: false,
+    plannedMealAllowanceEnabled: true,
     plannedMealAllowanceAmount: 25000,
     unscheduledMealAllowanceEnabled: false,
     unscheduledMealAllowanceAmount: 25000,

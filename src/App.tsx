@@ -77,10 +77,19 @@ import {
 import {
   clearAllTableDeltaCaches,
   deleteCachedTableIds,
+  invalidateBootDomainFreshness,
   isBootDomainFresh,
   markBootDomainSynced
 } from './utils/supabaseSyncCache';
-import { clearAllSharedServerCaches } from './utils/sharedServerCache';
+import {
+  clearAllSharedServerCaches,
+  invalidateLocalSharedCacheVersion
+} from './utils/sharedServerCache';
+import {
+  isRealtimeSyncBusConnected,
+  RemoteSyncEnvelope,
+  startRealtimeSyncBus
+} from './utils/realtimeSyncBus';
 import {
   buildPendingOpnameMedicineMap,
   getMedicineMasterHppBesar,
@@ -194,6 +203,7 @@ import {
 } from './types';
 import {
   CONSIGNMENT_STORAGE_KEYS,
+  CONSIGNMENT_TABLES,
   computeConsignmentSaleSplit,
   loadLocalConsignmentList,
   saveLocalConsignmentList,
@@ -249,6 +259,7 @@ import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import {
   ACCOUNTING_ENTRIES_STORAGE_KEY,
+  ACCOUNTING_ENTRIES_TABLE,
   ACCOUNTING_ENTRIES_UPDATED_EVENT,
   PROCUREMENT_ACK_UPDATED_EVENT,
   PROCUREMENT_APPROVED_ACK_STORAGE_KEY,
@@ -556,7 +567,8 @@ import {
   getPendingDeleteFeeLedgerTrxIds,
   addPendingDeleteFeeLedgerTrxIds,
   confirmFeeLedgerTrxDeletes,
-  clearNonPendingDeletedTombstones
+  clearNonPendingDeletedTombstones,
+  SyncRegistryDomain
 } from './utils/deletionRegistry';
 import {
   applyApprovedShiftLock,
@@ -603,7 +615,8 @@ import {
   getWibDateTimeSnapshot,
   hasCompletedInitialAttendanceCloudSync,
   markInitialAttendanceCloudSyncCompleted,
-  mergeIncomingAttendanceRecord
+  mergeIncomingAttendanceRecord,
+  getAttendanceTableName
 } from './utils/attendanceService';
 import { getMergedPrintSearchParams } from './utils/printHelper';
 import { buildRestrictedSaleAlarm, RestrictedSaleAlarm } from './utils/medicineRegulation';
@@ -3660,7 +3673,7 @@ function LatishaMainApp() {
     const startStaffSync = () => {
       if (effectDisposed || isDemoMode()) return;
       const skipInitialStaffFetch =
-        isBootDomainFresh('staff', 900_000) &&
+        isBootDomainFresh('staff', 120_000) &&
         hasCompletedInitialCloudSync('staff') &&
         staffListRef.current.length > 0 &&
         getPendingDeleteIds('staff').length === 0 &&
@@ -4500,7 +4513,7 @@ function LatishaMainApp() {
       if (effectDisposed || isDemoMode()) return;
       const pendingOps = readPendingScheduleOps();
       const skipInitialScheduleFetch =
-        isBootDomainFresh('schedules', 900_000) &&
+        isBootDomainFresh('schedules', 120_000) &&
         schedulesRef.current.length > 0 &&
         pendingOps.deletes.length === 0 &&
         pendingOps.upserts.length === 0;
@@ -4890,7 +4903,7 @@ function LatishaMainApp() {
         }
         // One-time fallback to Supabase only if server internal store is empty
         const skipInitialPromoFetch =
-          isBootDomainFresh('discounts_promos', 900_000) &&
+          isBootDomainFresh('discounts_promos', 120_000) &&
           hasCompletedInitialCloudSync('discounts_promos') &&
           (salesDiscountsRef.current.length > 0 || promoAdsRef.current.length > 0);
         if (skipInitialPromoFetch) return;
@@ -5120,7 +5133,7 @@ function LatishaMainApp() {
     const startMitraSync = () => {
       if (effectDisposed || isDemoMode()) return;
       const skipInitialMitraFetch =
-        isBootDomainFresh('mitra', 900_000) &&
+        isBootDomainFresh('mitra', 120_000) &&
         hasCompletedInitialCloudSync('mitra') &&
         mitraListRef.current.length > 0 &&
         getPendingDeleteIds('mitra').length === 0 &&
@@ -5355,7 +5368,7 @@ function LatishaMainApp() {
       const attachBranchRealtime = () => {};
 
       const skipInitialBranchFetch =
-        isBootDomainFresh('branches', 900_000) &&
+        isBootDomainFresh('branches', 120_000) &&
         hasCompletedInitialCloudSync('branches') &&
         branchesRef.current.length > 0 &&
         getPendingDeleteIds('branches').length === 0 &&
@@ -6738,13 +6751,14 @@ function LatishaMainApp() {
       } catch {}
     }
 
-    // Fallback cloud sync saat window kembali aktif (cooldown 10 menit; update live sudah ditangani staffChannel Realtime)
+    // Fallback cloud sync saat window kembali aktif (realtime sudah ditangani Realtime Sync Bus)
     // Di halaman Login standby (!isLoggedIn && !showStaffRegistration), tidak melakukan fetch sama sekali (0 kuota).
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;
       if (!isLoggedIn && !showStaffRegistration) return;
       if (shouldBlockNonApjNetworkSync()) return;
-      if (Date.now() - lastStaffCloudSyncAtRef.current < 600000) return;
+      const minStaffCooldownMs = isRealtimeSyncBusConnected() ? 300_000 : 90_000;
+      if (Date.now() - lastStaffCloudSyncAtRef.current < minStaffCooldownMs) return;
       void refreshStaffFromCloud({ silent: true });
     };
 
@@ -20462,7 +20476,7 @@ function LatishaMainApp() {
     }
   }, [isMobileMode]);
 
-  // Automatic silent cross-feature background sync on tab switch, window focus & 25s interval (zero-refresh multi-device integration across all staff accounts)
+  // Automatic silent cross-feature background sync driven by single Realtime Sync Bus + lazy dirty-domain delta catch-up
   const silentDomainSyncHandlersRef = React.useRef({
     medicines: handleSyncMedicinesSupabase,
     transactions: handleSyncTransactionsSupabase,
@@ -20477,6 +20491,23 @@ function LatishaMainApp() {
     prescriptions: handleSyncPrescriptionsSupabase,
     morbidity: handleSyncMorbiditySupabase,
     mitra: handleSyncMitraSupabase,
+    mitraOrders: () =>
+      fetchPortalOrdersFromServer()
+        .then((res) => {
+          if (!res.error && Array.isArray(res.data)) {
+            const deletedSet = getDeletedIdsSet('mitra_orders');
+            const remoteClean = res.data.filter(
+              (o) => o.id && !deletedSet.has(String(o.id).trim())
+            );
+            setMitraOrders((prev) =>
+              mergeMitraOrdersMonotonic(
+                prev.filter((o) => o.id && !deletedSet.has(String(o.id).trim())),
+                remoteClean
+              )
+            );
+          }
+        })
+        .catch(() => {}),
     promoDiscount: handleSyncPromoDiscountSupabase,
     feeConfig: handleSyncFeeConfigSupabase,
     feeLedger: handleSyncFeeLedgerSupabase,
@@ -20487,6 +20518,17 @@ function LatishaMainApp() {
     staff: () => refreshStaffFromCloud({ silent: true }),
     patientsFrontOffice: handleSyncPatientsAndFrontOfficeSupabase,
     suppliersAndShifts: handleSyncSuppliersAndShiftsSupabase,
+    cashierShifts: handleSyncCashierShiftsSupabase,
+    suppliers: handleSyncSuppliersSupabase,
+    branches: () =>
+      fetchBranchesFromSupabase({ forceRefresh: true })
+        .then((res) => {
+          if (res.data && res.data.length > 0) {
+            setBranches(res.data);
+            markBootDomainSynced('branches');
+          }
+        })
+        .catch(() => {}),
     debtReceivableCashFlow: handleSyncDebtReceivableCashFlowSupabase,
     branchTransfers: () =>
       fetchBranchTransfersFromSupabase({ forceRefresh: true })
@@ -20495,7 +20537,7 @@ function LatishaMainApp() {
         })
         .catch(() => {}),
     accountingEntries: () =>
-      syncAllAccountingEntriesWithSupabase({ bypassCooldown: false, forceFull: false })
+      syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: false })
         .then((res) => {
           if (res?.entries) setAccountingEntriesForNotif(res.entries);
           emitAccountingEntriesUpdated();
@@ -20522,6 +20564,23 @@ function LatishaMainApp() {
     prescriptions: handleSyncPrescriptionsSupabase,
     morbidity: handleSyncMorbiditySupabase,
     mitra: handleSyncMitraSupabase,
+    mitraOrders: () =>
+      fetchPortalOrdersFromServer()
+        .then((res) => {
+          if (!res.error && Array.isArray(res.data)) {
+            const deletedSet = getDeletedIdsSet('mitra_orders');
+            const remoteClean = res.data.filter(
+              (o) => o.id && !deletedSet.has(String(o.id).trim())
+            );
+            setMitraOrders((prev) =>
+              mergeMitraOrdersMonotonic(
+                prev.filter((o) => o.id && !deletedSet.has(String(o.id).trim())),
+                remoteClean
+              )
+            );
+          }
+        })
+        .catch(() => {}),
     promoDiscount: handleSyncPromoDiscountSupabase,
     feeConfig: handleSyncFeeConfigSupabase,
     feeLedger: handleSyncFeeLedgerSupabase,
@@ -20532,6 +20591,17 @@ function LatishaMainApp() {
     staff: () => refreshStaffFromCloud({ silent: true }),
     patientsFrontOffice: handleSyncPatientsAndFrontOfficeSupabase,
     suppliersAndShifts: handleSyncSuppliersAndShiftsSupabase,
+    cashierShifts: handleSyncCashierShiftsSupabase,
+    suppliers: handleSyncSuppliersSupabase,
+    branches: () =>
+      fetchBranchesFromSupabase({ forceRefresh: true })
+        .then((res) => {
+          if (res.data && res.data.length > 0) {
+            setBranches(res.data);
+            markBootDomainSynced('branches');
+          }
+        })
+        .catch(() => {}),
     debtReceivableCashFlow: handleSyncDebtReceivableCashFlowSupabase,
     branchTransfers: () =>
       fetchBranchTransfersFromSupabase({ forceRefresh: true })
@@ -20540,7 +20610,7 @@ function LatishaMainApp() {
         })
         .catch(() => {}),
     accountingEntries: () =>
-      syncAllAccountingEntriesWithSupabase({ bypassCooldown: false, forceFull: false })
+      syncAllAccountingEntriesWithSupabase({ bypassCooldown: true, forceFull: false })
         .then((res) => {
           if (res?.entries) setAccountingEntriesForNotif(res.entries);
           emitAccountingEntriesUpdated();
@@ -20554,12 +20624,18 @@ function LatishaMainApp() {
         .catch(() => {})
   };
 
+  type SilentSyncDomainKey = keyof typeof silentDomainSyncHandlersRef.current;
+
   const lastDomainSyncAtRef = React.useRef<Record<string, number>>({});
   const inFlightDomainSyncRef = React.useRef<Set<string>>(new Set());
+  const dirtyRemoteDomainsRef = React.useRef<Set<SilentSyncDomainKey>>(new Set());
+  const pendingBusSyncDomainsRef = React.useRef<Set<SilentSyncDomainKey>>(new Set());
+  const busSyncDebounceTimerRef = React.useRef<number | null>(null);
+  const lastTabHiddenAtRef = React.useRef<number>(0);
 
   const runSilentDomainSync = useCallback(
     (
-      domains: Array<keyof typeof silentDomainSyncHandlersRef.current>,
+      domains: Array<SilentSyncDomainKey>,
       cooldownMs = 15000
     ) => {
       if (typeof window === 'undefined' || isDemoActive || isDemoMode() || !isLoggedIn) return;
@@ -20569,9 +20645,11 @@ function LatishaMainApp() {
 
       const now = Date.now();
       for (const domain of domains) {
+        const isDirty = dirtyRemoteDomainsRef.current.has(domain);
         const lastAt = lastDomainSyncAtRef.current[domain] || 0;
-        if (now - lastAt < cooldownMs) continue;
+        if (!isDirty && now - lastAt < cooldownMs) continue;
         if (inFlightDomainSyncRef.current.has(domain)) continue;
+        dirtyRemoteDomainsRef.current.delete(domain);
         lastDomainSyncAtRef.current[domain] = now;
         inFlightDomainSyncRef.current.add(domain);
         const fn = silentDomainSyncHandlersRef.current[domain];
@@ -20586,10 +20664,10 @@ function LatishaMainApp() {
   );
 
   const getDomainsForActiveTab = useCallback(
-    (tabId: string): Array<keyof typeof silentDomainSyncHandlersRef.current> => {
+    (tabId: string): Array<SilentSyncDomainKey> => {
       switch (tabId) {
         case 'dashboard':
-          return ['medicines', 'transactions', 'opnameRecords', 'patientsFrontOffice', 'facilityProfiles', 'staff'];
+          return ['medicines', 'transactions', 'opnameRecords', 'patientsFrontOffice', 'facilityProfiles', 'staff', 'cashierShifts'];
         case 'fo-antrean':
         case 'fo-checkin':
         case 'fo-pasien':
@@ -20597,38 +20675,46 @@ function LatishaMainApp() {
           return ['patientsFrontOffice', 'facilityProfiles', 'schedules', 'staff', 'rme', 'labRecords'];
         case 'pos-kasir':
         case 'pos-resep':
-          return ['medicines', 'promoDiscount', 'feeConfig', 'patientsFrontOffice', 'facilityProfiles', 'suppliersAndShifts', 'labRecords', 'prescriptions'];
+          return ['medicines', 'transactions', 'promoDiscount', 'feeConfig', 'patientsFrontOffice', 'facilityProfiles', 'cashierShifts', 'labRecords', 'prescriptions'];
         case 'pos-riwayat':
         case 'pos-mitra-orders':
         case 'pos-order-mitra':
-          return ['transactions', 'medicines', 'mitra', 'promoDiscount', 'patientsFrontOffice', 'rme', 'staff', 'facilityProfiles'];
+          return ['transactions', 'medicines', 'mitra', 'mitraOrders', 'promoDiscount', 'patientsFrontOffice', 'rme', 'staff', 'cashierShifts', 'facilityProfiles'];
+        case 'inv-master':
         case 'inv-stok':
-          return ['medicines'];
+          return ['medicines', 'suppliers'];
         case 'inv-kelola-produk':
-          return ['medicines', 'disposalHistory', 'purchaseReturns', 'purchaseInvoices', 'suppliersAndShifts'];
+          return ['medicines', 'disposalHistory', 'purchaseReturns', 'purchaseInvoices', 'suppliers'];
         case 'inv-kartu-stok':
           return ['stockMutations', 'medicines'];
         case 'inv-stok-opname':
           return ['opnameRecords', 'medicines', 'stockMutations'];
+        case 'inv-pembelian':
         case 'inv-faktur-beli':
-          return ['purchaseInvoices', 'purchaseOrders', 'medicines', 'suppliersAndShifts', 'facilityProfiles'];
+          return ['purchaseInvoices', 'purchaseOrders', 'medicines', 'suppliers', 'facilityProfiles'];
+        case 'inv-retur-riwayat':
         case 'inv-retur-beli':
-          return ['purchaseReturns', 'purchaseInvoices', 'medicines', 'suppliersAndShifts'];
+          return ['purchaseReturns', 'purchaseInvoices', 'medicines', 'suppliers'];
         case 'inv-defecta':
-          return ['medicines', 'purchaseOrders', 'purchaseInvoices', 'suppliersAndShifts'];
+          return ['medicines', 'purchaseOrders', 'purchaseInvoices', 'suppliers'];
         case 'inv-konsinyasi':
-          return ['consignment', 'medicines', 'suppliersAndShifts'];
+          return ['consignment', 'medicines', 'suppliers'];
         case 'keuangan-hutang-piutang':
           return ['purchaseInvoices', 'transactions', 'consignment', 'debtReceivableCashFlow', 'facilityProfiles'];
         case 'keuangan-labarugi':
           return ['transactions', 'purchaseInvoices', 'feeLedger', 'opnameRecords', 'disposalHistory', 'medicines', 'accountingEntries', 'debtReceivableCashFlow'];
         case 'keuangan-pencatatan':
           return ['transactions', 'feeLedger', 'accountingEntries', 'debtReceivableCashFlow', 'facilityProfiles'];
+        case 'keuangan-pph':
         case 'keuangan-pajak':
           return ['transactions', 'feeConfig', 'feeLedger', 'schedules', 'attendance', 'staff'];
+        case 'keuangan-setting':
+        case 'setup-jasa':
+          return ['feeConfig', 'feeLedger', 'staff', 'schedules', 'attendance', 'transactions', 'cashierShifts'];
+        case 'rme-pemeriksaan':
         case 'rme-dokter':
         case 'rme-riwayat':
-          return ['rme', 'labRecords', 'medicines', 'patientsFrontOffice', 'facilityProfiles', 'staff'];
+          return ['rme', 'labRecords', 'medicines', 'patientsFrontOffice', 'prescriptions', 'facilityProfiles', 'staff'];
         case 'rme-cek-lab':
         case 'rme-lab':
           return ['labRecords', 'medicines', 'patientsFrontOffice'];
@@ -20637,9 +20723,9 @@ function LatishaMainApp() {
         case 'rme-jadwal':
           return ['schedules', 'staff', 'attendance'];
         case 'setup-mitra':
-          return ['mitra'];
+          return ['mitra', 'mitraOrders'];
         case 'setup-supplier':
-          return ['suppliersAndShifts'];
+          return ['suppliers'];
         case 'setup-diskon-promo':
         case 'setup-promo':
           return ['promoDiscount', 'medicines'];
@@ -20647,17 +20733,15 @@ function LatishaMainApp() {
           return ['facilityProfiles'];
         case 'sys-marketing':
         case 'marketing-strategi':
-          return ['marketing', 'promoDiscount', 'transactions', 'stockMutations', 'medicines', 'mitra', 'rme'];
-        case 'setup-jasa':
-          return ['feeConfig', 'feeLedger', 'staff'];
+          return ['marketing', 'promoDiscount', 'transactions', 'stockMutations', 'medicines', 'purchaseOrders', 'purchaseInvoices', 'suppliers', 'mitra', 'rme'];
         case 'sys-cabang':
-          return ['branchTransfers', 'facilityProfiles', 'staff', 'medicines', 'transactions'];
+          return ['branches', 'branchTransfers', 'facilityProfiles', 'staff', 'medicines', 'transactions'];
         case 'setup-database':
           return ['medicines', 'transactions', 'purchaseInvoices', 'rme', 'patientsFrontOffice', 'stockMutations'];
         case 'sys-audit':
           return ['facilityProfiles', 'staff', 'medicines', 'transactions'];
         default:
-          return ['medicines', 'transactions', 'facilityProfiles', 'staff', 'patientsFrontOffice'];
+          return ['medicines', 'transactions', 'facilityProfiles', 'staff', 'patientsFrontOffice', 'cashierShifts'];
       }
     },
     []
@@ -20666,13 +20750,384 @@ function LatishaMainApp() {
   // Catat mode boot terakhir ('mobile' | 'desktop' | null) agar useEffect(activeTab) tidak memicu double-fetch
   // bersamaan dengan Wave 1 & 2 pada detik pertama boot atau saat berpindah mode.
   const lastBootSeedModeRef = React.useRef<'mobile' | 'desktop' | null>(null);
+  const lastSyncedAccountIdRef = React.useRef<string>('');
 
-  const MOBILE_LITE_SYNC_DOMAINS = useMemo<Array<keyof typeof silentDomainSyncHandlersRef.current>>(
+  const MOBILE_LITE_SYNC_DOMAINS = useMemo<Array<SilentSyncDomainKey>>(
     () => ['medicines', 'opnameRecords', 'schedules', 'attendance', 'facilityProfiles'],
     []
   );
 
-  // Silently synchronize relevant domain datasets when navigating between features (cooldown 5 menit untuk mencegah Egress berulang)
+  // Core live operational domains that must stay synchronized immediately across all visible accounts
+  const CORE_LIVE_SYNC_DOMAINS = useMemo<Set<SilentSyncDomainKey>>(
+    () =>
+      new Set<SilentSyncDomainKey>([
+        'medicines',
+        'transactions',
+        'cashierShifts',
+        'patientsFrontOffice',
+        'prescriptions',
+        'facilityProfiles',
+        'staff',
+        'mitraOrders',
+        'attendance'
+      ]),
+    []
+  );
+
+  const activeTabRef = React.useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const isMobileModeRef = React.useRef(isMobileMode);
+  isMobileModeRef.current = isMobileMode;
+
+  // Reset boot freshness & domain cooldowns whenever a different staff account signs in on this browser
+  useEffect(() => {
+    if (!isLoggedIn || isDemoActive || isDemoMode()) {
+      lastSyncedAccountIdRef.current = '';
+      return;
+    }
+    const currentAccountKey = `${activeStaffId || ''}::${activeRole || ''}`;
+    if (lastSyncedAccountIdRef.current && lastSyncedAccountIdRef.current !== currentAccountKey) {
+      invalidateBootDomainFreshness();
+      lastDomainSyncAtRef.current = {};
+      const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
+      runSilentDomainSync(domains, 0);
+    }
+    lastSyncedAccountIdRef.current = currentAccountKey;
+  }, [
+    isLoggedIn,
+    activeStaffId,
+    activeRole,
+    isDemoActive,
+    isMobileMode,
+    activeTab,
+    MOBILE_LITE_SYNC_DOMAINS,
+    getDomainsForActiveTab,
+    runSilentDomainSync
+  ]);
+
+  // Apply remote hard-delete IDs directly to local delta cache, deletion registry & React state (0 Supabase DB queries!)
+  const applyRemoteDeletedIdsLocally = useCallback(
+    (domain: SilentSyncDomainKey, tableName: string, rawIds: string[]) => {
+      const cleanIds = Array.from(new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean)));
+      if (cleanIds.length === 0) return;
+
+      deleteCachedTableIds(tableName, cleanIds);
+      const idSet = new Set(cleanIds);
+
+      const registryByDomain: Partial<Record<SilentSyncDomainKey, SyncRegistryDomain>> = {
+        transactions: 'transactions',
+        feeLedger: 'fee_ledger',
+        cashierShifts: 'cashier_shifts',
+        stockMutations: 'stock_mutations',
+        purchaseOrders: 'purchase_orders',
+        marketing: 'marketing_campaigns',
+        prescriptions: 'prescriptions',
+        rme: 'rme_records',
+        opnameRecords: 'opname_records',
+        labRecords: 'lab_records',
+        morbidity: 'morbidity_reports',
+        suppliers: 'suppliers',
+        mitra: 'mitra',
+        branches: 'branches',
+        branchTransfers: 'branch_transfers',
+        purchaseInvoices: 'purchase_invoices',
+        promoDiscount: 'discounts_promos',
+        mitraOrders: 'mitra_orders',
+        staff: 'staff',
+        disposalHistory: 'disposal_records',
+        purchaseReturns: 'purchase_returns',
+        accountingEntries: 'accounting_entries'
+      };
+
+      const regDomain = registryByDomain[domain];
+      if (regDomain) {
+        cleanIds.forEach((id) => recordRemoteDeletedId(regDomain, id));
+      } else if (domain === 'patientsFrontOffice') {
+        const lowerTbl = tableName.toLowerCase();
+        const targetReg: SyncRegistryDomain = lowerTbl.includes('online') ? 'online_registrations' : 'patients';
+        cleanIds.forEach((id) => recordRemoteDeletedId(targetReg, id));
+      } else if (domain === 'debtReceivableCashFlow') {
+        const lowerTbl = tableName.toLowerCase();
+        const targetReg: SyncRegistryDomain = lowerTbl.includes('hutang')
+          ? 'debt_payments'
+          : lowerTbl.includes('piutang')
+          ? 'receivable_payments'
+          : 'cash_flows';
+        cleanIds.forEach((id) => recordRemoteDeletedId(targetReg, id));
+      }
+
+      switch (domain) {
+        case 'medicines':
+          setMedicines((prev) => prev.filter((m) => !idSet.has(String(m.id || '').trim())));
+          break;
+        case 'transactions':
+          setTransactions((prev) => prev.filter((t) => !idSet.has(String(t.id || '').trim())));
+          break;
+        case 'stockMutations':
+          setStockMutations((prev) => prev.filter((m) => !idSet.has(String(m.id || '').trim())));
+          break;
+        case 'opnameRecords':
+          setOpnameRecords((prev) => prev.filter((r) => !idSet.has(String(r.id || '').trim())));
+          break;
+        case 'purchaseInvoices':
+          setPurchaseInvoices((prev) => prev.filter((inv) => !idSet.has(String(inv.id || '').trim())));
+          break;
+        case 'purchaseOrders':
+          setPurchaseOrders((prev) => prev.filter((po) => !idSet.has(String(po.id || '').trim())));
+          break;
+        case 'purchaseReturns':
+          setPurchaseReturns((prev) => prev.filter((r) => !idSet.has(String(r.id || '').trim())));
+          break;
+        case 'disposalHistory':
+          setDisposalRecords((prev) => prev.filter((r) => !idSet.has(String(r.id || '').trim())));
+          break;
+        case 'rme':
+          setRmeRecords((prev) => prev.filter((r) => !idSet.has(String(r.id || '').trim())));
+          break;
+        case 'labRecords':
+          setLabRecords((prev) => prev.filter((r) => !idSet.has(String(r.id || '').trim())));
+          break;
+        case 'prescriptions':
+          setPrescriptions((prev) => prev.filter((rx) => !idSet.has(String(rx.id || '').trim())));
+          break;
+        case 'morbidity':
+          setMorbidityReports((prev) => prev.filter((r) => !idSet.has(String(r.id || '').trim())));
+          break;
+        case 'mitra':
+          setMitraList((prev) => prev.filter((m) => !idSet.has(String(m.id || '').trim())));
+          break;
+        case 'mitraOrders':
+          setMitraOrders((prev) => prev.filter((o) => !idSet.has(String(o.id || '').trim())));
+          break;
+        case 'feeLedger':
+          setFeeLedger((prev) => prev.filter((e) => !idSet.has(String(e.id || '').trim())));
+          break;
+        case 'schedules':
+          setSchedules((prev) => prev.filter((s) => !idSet.has(String(s.id || '').trim())));
+          break;
+        case 'marketing':
+          setMarketingCampaigns((prev) => prev.filter((c) => !idSet.has(String(c.id || '').trim())));
+          break;
+        case 'staff':
+          setStaffList((prev) => prev.filter((s) => !idSet.has(String(s.id || '').trim())));
+          break;
+        case 'patientsFrontOffice':
+          if (tableName.toLowerCase().includes('online')) {
+            setOnlineRegistrations((prev) => prev.filter((r) => !idSet.has(String(r.id || '').trim())));
+          } else {
+            setPatients((prev) =>
+              prev.filter(
+                (p) =>
+                  !idSet.has(String(p.id || '').trim()) &&
+                  !idSet.has(String(p.dbId || '').trim()) &&
+                  !idSet.has(String(p.noRm || '').trim())
+              )
+            );
+          }
+          break;
+        case 'cashierShifts':
+          setCashierShifts((prev) => prev.filter((s) => !idSet.has(String(s.id || '').trim())));
+          break;
+        case 'suppliers':
+          setSuppliers((prev) => prev.filter((s) => !idSet.has(String(s.id || '').trim())));
+          break;
+        case 'branches':
+          setBranches((prev) => prev.filter((b) => !idSet.has(String(b.id || '').trim())));
+          break;
+        case 'branchTransfers':
+          setTransfers((prev) => prev.filter((t) => !idSet.has(String(t.id || '').trim())));
+          break;
+        case 'attendance':
+          setGlobalAttendanceRecords((prev) => prev.filter((a) => !idSet.has(String(a.id || '').trim())));
+          break;
+        case 'promoDiscount':
+          setSalesDiscounts((prev) => prev.filter((d) => !idSet.has(String(d.id || '').trim())));
+          setPromoAds((prev) => prev.filter((p) => !idSet.has(String(p.id || '').trim())));
+          break;
+        default:
+          break;
+      }
+    },
+    []
+  );
+
+  // Single Unified Cross-Account Realtime Broadcast Sync Bus (1 WebSocket channel, 0 Postgres WAL overhead)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isDemoMode() || isOperationalHoursLocked) {
+      return;
+    }
+    const client = getSupabaseClient();
+    const cfg = getSupabaseConfig();
+    if (!client || !cfg.url) return;
+
+    const buildTableToDomainMap = (): Map<string, SilentSyncDomainKey> => {
+      const map = new Map<string, SilentSyncDomainKey>();
+      const register = (tbl: string | undefined, fallback: string, domain: SilentSyncDomainKey) => {
+        const cleanFallback = fallback.trim().toLowerCase();
+        if (cleanFallback) map.set(cleanFallback, domain);
+        const clean = String(tbl || '').trim().toLowerCase();
+        if (clean) map.set(clean, domain);
+      };
+
+      register(cfg.medicineTable, 'master_obat', 'medicines');
+      register(cfg.salesTable, 'riwayat_penjualan', 'transactions');
+      register(cfg.stockCardTable, 'kartu_stok', 'stockMutations');
+      register(cfg.opnameTable, 'riwayat_opname', 'opnameRecords');
+      register(cfg.purchaseInvoiceTable, 'faktur_pembelian', 'purchaseInvoices');
+      register(cfg.purchaseOrderTable, 'surat_pesanan', 'purchaseOrders');
+      register(cfg.purchaseReturnTable, 'retur_pembelian', 'purchaseReturns');
+      register(cfg.disposalHistoryTable, 'pemusnahan_obat', 'disposalHistory');
+      register(cfg.rmeTable, 'medical_records', 'rme');
+      register(cfg.labTestTable, 'cek_lab', 'labRecords');
+      register(cfg.prescriptionTable, 'riwayat_skrining_resep', 'prescriptions');
+      register(cfg.morbidityReportTable, 'laporan_morbiditas', 'morbidity');
+      register(cfg.mitraTable, 'mitra', 'mitra');
+      register(cfg.mitraOrderTable, 'pesanan_mitra', 'mitraOrders');
+      register(cfg.promoDiscountTable, 'promo_diskon', 'promoDiscount');
+      register(cfg.feeConfigTable, 'pengaturan_tarif_jasa', 'feeConfig');
+      register(cfg.feeLedgerTable, 'log_fee_petugas', 'feeLedger');
+      register(cfg.scheduleTable, 'schedules', 'schedules');
+      register(cfg.marketingTable, 'strategi_marketing', 'marketing');
+      register(cfg.facilityProfileTable, 'profil_fasilitas', 'facilityProfiles');
+      register(cfg.staffTable, 'pegawai', 'staff');
+      register(cfg.patientTable, 'pasien', 'patientsFrontOffice');
+      register(cfg.onlineRegTable, 'pendaftaran_online', 'patientsFrontOffice');
+      register(cfg.cashierShiftTable, 'riwayat_shift_kasir', 'cashierShifts');
+      register(cfg.supplierTable, 'supplier', 'suppliers');
+      register(cfg.branchTable, 'cabang', 'branches');
+      register(cfg.branchTransferTable, 'transfer_stok_cabang', 'branchTransfers');
+      register(cfg.debtPaymentTable, 'pembayaran_hutang', 'debtReceivableCashFlow');
+      register(cfg.receivablePaymentTable, 'pelunasan_piutang', 'debtReceivableCashFlow');
+      register(cfg.cashFlowTable, 'buku_kas_mutasi', 'debtReceivableCashFlow');
+      register(ACCOUNTING_ENTRIES_TABLE, 'pencatatan_keuangan', 'accountingEntries');
+      register(getAttendanceTableName(), 'staff_attendance', 'attendance');
+      register(CONSIGNMENT_TABLES.RECEIPTS, 'konsinyasi_penerimaan', 'consignment');
+      register(CONSIGNMENT_TABLES.SALES_LEDGER, 'konsinyasi_penjualan_ledger', 'consignment');
+      register(CONSIGNMENT_TABLES.SETTLEMENTS, 'konsinyasi_pelunasan', 'consignment');
+      register(CONSIGNMENT_TABLES.RETURNS, 'konsinyasi_retur', 'consignment');
+      return map;
+    };
+
+    const tableToDomainMap = buildTableToDomainMap();
+
+    const flushDebouncedBusSync = () => {
+      busSyncDebounceTimerRef.current = null;
+      if (document.visibilityState === 'hidden') return;
+      if (pendingBusSyncDomainsRef.current.size === 0) return;
+      const toPull = Array.from(pendingBusSyncDomainsRef.current);
+      pendingBusSyncDomainsRef.current.clear();
+      runSilentDomainSync(toPull, 0);
+    };
+
+    const scheduleBusDomainPull = (domain: SilentSyncDomainKey) => {
+      pendingBusSyncDomainsRef.current.add(domain);
+      if (busSyncDebounceTimerRef.current !== null) return;
+      busSyncDebounceTimerRef.current = window.setTimeout(flushDebouncedBusSync, 480);
+    };
+
+    const handleRemoteEnvelope = (envelope: RemoteSyncEnvelope) => {
+      if (shouldBlockNonApjNetworkSync()) return;
+
+      const currentDomains = new Set<SilentSyncDomainKey>(
+        isMobileModeRef.current
+          ? MOBILE_LITE_SYNC_DOMAINS
+          : getDomainsForActiveTab(activeTabRef.current)
+      );
+      const isTabVisible = document.visibilityState !== 'hidden';
+
+      for (const change of envelope.changes) {
+        const domain = tableToDomainMap.get(change.table);
+        if (!domain) continue;
+
+        // 1. Invalidate local fast-path caches so next delta pull is 100% authoritative (0 network cost)
+        if (domain === 'medicines') {
+          invalidateLocalSharedCacheVersion('medicines');
+        } else if (domain === 'mitra') {
+          invalidateLocalSharedCacheVersion('mitra');
+          invalidateBootDomainFreshness('mitra');
+        } else if (domain === 'promoDiscount') {
+          invalidateLocalSharedCacheVersion('discounts_promos');
+          invalidateBootDomainFreshness('discounts_promos');
+        } else if (domain === 'staff') {
+          invalidateBootDomainFreshness('staff');
+        } else if (domain === 'schedules') {
+          invalidateBootDomainFreshness('schedules');
+        } else if (domain === 'branches') {
+          invalidateBootDomainFreshness('branches');
+        }
+
+        // 2. Always clear local domain cooldown & mark dirty
+        lastDomainSyncAtRef.current[domain] = 0;
+
+        // 3. Apply hard-delete IDs immediately to local delta cache + state (handles delta-sync delete blind spot with 0 DB reads)
+        if (change.op === 'delete' && Array.isArray(change.deletedIds) && change.deletedIds.length > 0) {
+          applyRemoteDeletedIdsLocally(domain, change.table, change.deletedIds);
+          if (domain === 'debtReceivableCashFlow' && isTabVisible && currentDomains.has(domain)) {
+            dirtyRemoteDomainsRef.current.add(domain);
+            scheduleBusDomainPull(domain);
+          }
+          continue;
+        }
+
+        dirtyRemoteDomainsRef.current.add(domain);
+
+        // 4. Quota-smart pull: only query Supabase immediately when tab is visible AND domain is active or core live operational.
+        //    Otherwise keep marked dirty (0 Supabase queries) and flush the instant the user switches to that tab or focuses the window!
+        if (isTabVisible && (currentDomains.has(domain) || CORE_LIVE_SYNC_DOMAINS.has(domain))) {
+          scheduleBusDomainPull(domain);
+        }
+      }
+    };
+
+    const handleBusReconnected = () => {
+      if (shouldBlockNonApjNetworkSync() || document.visibilityState === 'hidden') return;
+      const catchUpDomains: Array<SilentSyncDomainKey> = Array.from(
+        new Set<SilentSyncDomainKey>([
+          ...Array.from(dirtyRemoteDomainsRef.current),
+          ...(isMobileModeRef.current
+            ? MOBILE_LITE_SYNC_DOMAINS
+            : getDomainsForActiveTab(activeTabRef.current)),
+          'medicines',
+          'transactions',
+          'cashierShifts',
+          'patientsFrontOffice',
+          'prescriptions'
+        ])
+      );
+      catchUpDomains.forEach((d) => dirtyRemoteDomainsRef.current.add(d));
+      runSilentDomainSync(catchUpDomains, 0);
+    };
+
+    const stopBus = startRealtimeSyncBus({
+      client,
+      projectUrl: cfg.url,
+      onChanges: handleRemoteEnvelope,
+      onReconnected: handleBusReconnected
+    });
+
+    return () => {
+      stopBus();
+      if (busSyncDebounceTimerRef.current !== null) {
+        window.clearTimeout(busSyncDebounceTimerRef.current);
+        busSyncDebounceTimerRef.current = null;
+      }
+      pendingBusSyncDomainsRef.current.clear();
+    };
+  }, [
+    isLoggedIn,
+    isDemoActive,
+    isOperationalHoursLocked,
+    MOBILE_LITE_SYNC_DOMAINS,
+    CORE_LIVE_SYNC_DOMAINS,
+    getDomainsForActiveTab,
+    runSilentDomainSync,
+    shouldBlockNonApjNetworkSync,
+    applyRemoteDeletedIdsLocally
+  ]);
+
+  // Silently synchronize relevant domain datasets when navigating between features:
+  // - Dirty remote domains (mutated by another account) sync IMMEDIATELY (0ms cooldown)
+  // - Clean domains use lightweight 60s delta safety-net (returns 0 rows / ~200B when unchanged)
   useEffect(() => {
     if (!isLoggedIn || isDemoActive || isOperationalHoursLocked) {
       lastBootSeedModeRef.current = null;
@@ -20682,7 +21137,7 @@ function LatishaMainApp() {
     if (lastBootSeedModeRef.current !== currentBootMode) {
       lastBootSeedModeRef.current = currentBootMode;
       const now = Date.now();
-      const bootSeededDomains: Array<keyof typeof silentDomainSyncHandlersRef.current> = isMobileMode
+      const bootSeededDomains: Array<SilentSyncDomainKey> = isMobileMode
         ? ['facilityProfiles', 'staff', 'medicines', 'schedules', 'opnameRecords', 'attendance']
         : [
             'facilityProfiles',
@@ -20701,52 +21156,89 @@ function LatishaMainApp() {
       });
     }
     const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
-    runSilentDomainSync(domains, 300000);
-    if (!isMobileMode && (activeTab === 'pos-kasir' || activeTab === 'rme-cek-lab' || activeTab === 'rme-dokter')) {
-      runSilentDomainSync(['labRecords', 'prescriptions', 'rme'], 120000);
+    const passiveCooldownMs = isRealtimeSyncBusConnected() ? 90_000 : 30_000;
+    runSilentDomainSync(domains, passiveCooldownMs);
+    if (
+      !isMobileMode &&
+      (activeTab === 'pos-kasir' ||
+        activeTab === 'rme-cek-lab' ||
+        activeTab === 'rme-dokter' ||
+        activeTab === 'rme-pemeriksaan')
+    ) {
+      runSilentDomainSync(['labRecords', 'prescriptions', 'rme'], passiveCooldownMs);
     }
   }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync]);
 
-  // Egress-safe fallback sync for active operational tabs (10 menit; profil fasilitas sudah real-time via server internal WS)
+  // Egress-safe fallback sync for active operational tabs ONLY if Broadcast sync bus is temporarily disconnected
   useEffect(() => {
     if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isOperationalHoursLocked || isMobileMode) return;
-    if (activeTab !== 'rme-dokter' && activeTab !== 'fo-antrean' && activeTab !== 'pos-resep' && activeTab !== 'pos-kasir') {
+    if (
+      activeTab !== 'rme-dokter' &&
+      activeTab !== 'rme-pemeriksaan' &&
+      activeTab !== 'fo-antrean' &&
+      activeTab !== 'pos-resep' &&
+      activeTab !== 'pos-kasir'
+    ) {
       return;
     }
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (shouldBlockNonApjNetworkSync()) return;
-      if (activeTab === 'rme-dokter' || activeTab === 'fo-antrean') {
-        runSilentDomainSync(['labRecords'], 600000);
-      } else if (activeTab === 'pos-kasir' || activeTab === 'pos-resep') {
-        runSilentDomainSync(['labRecords', 'prescriptions'], 600000);
-      }
-    }, 600000);
+      // When Realtime Sync Bus is healthy, 0 background polling is needed; only poll as safety net if bus dropped
+      if (isRealtimeSyncBusConnected() && dirtyRemoteDomainsRef.current.size === 0) return;
+      const fallbackDomains = getDomainsForActiveTab(activeTab);
+      runSilentDomainSync(fallbackDomains, 60_000);
+    }, 90_000);
     return () => window.clearInterval(intervalId);
-  }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, runSilentDomainSync, shouldBlockNonApjNetworkSync]);
+  }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, getDomainsForActiveTab, runSilentDomainSync, shouldBlockNonApjNetworkSync]);
 
-  // Silently re-sync active feature data when returning to the browser tab/window (cooldown 10 menit) atau segera saat koneksi internet pulih ('online')
+  // Silently re-sync when returning to the browser tab/window or when internet reconnects:
+  // - Immediately flushes any domains dirtied by other accounts while tab was hidden (0ms cooldown)
+  // - Runs lightweight delta safety-net only if hidden > 25s or sync bus disconnected (0 wasted queries on rapid alt-tab!)
   useEffect(() => {
     if (typeof window === 'undefined' || !isLoggedIn || isDemoActive || isOperationalHoursLocked) return;
     const handleReturnToApp = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden') {
+        lastTabHiddenAtRef.current = Date.now();
+        return;
+      }
       if (shouldBlockNonApjNetworkSync()) return;
-      const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
-      runSilentDomainSync(domains, 600000);
+      const hiddenDurationMs =
+        lastTabHiddenAtRef.current > 0 ? Date.now() - lastTabHiddenAtRef.current : 0;
+      lastTabHiddenAtRef.current = 0;
+
+      const activeDomains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
+      const activeSet = new Set<SilentSyncDomainKey>(activeDomains);
+
+      // 1. Flush ALL dirty domains relevant to active tab + core operational domains immediately (0ms cooldown)
+      const dirtyNow = Array.from(dirtyRemoteDomainsRef.current).filter(
+        (d) => activeSet.has(d) || CORE_LIVE_SYNC_DOMAINS.has(d)
+      );
+      if (dirtyNow.length > 0) {
+        runSilentDomainSync(dirtyNow, 0);
+      }
+
+      // 2. Passive delta safety-net only if tab was away >= 25s OR broadcast bus is disconnected
+      if (!isRealtimeSyncBusConnected() || hiddenDurationMs >= 25_000) {
+        runSilentDomainSync(activeDomains, 45_000);
+      }
     };
     const handleReconnectOnline = () => {
       if (shouldBlockNonApjNetworkSync()) return;
-      const domains: Array<keyof typeof silentDomainSyncHandlersRef.current> = isMobileMode
+      const domains: Array<SilentSyncDomainKey> = isMobileMode
         ? MOBILE_LITE_SYNC_DOMAINS
         : Array.from(
-            new Set<keyof typeof silentDomainSyncHandlersRef.current>([
+            new Set<SilentSyncDomainKey>([
+              ...Array.from(dirtyRemoteDomainsRef.current),
               ...getDomainsForActiveTab(activeTab),
               'patientsFrontOffice',
               'medicines',
-              'transactions'
+              'transactions',
+              'cashierShifts',
+              'prescriptions'
             ])
           );
-      runSilentDomainSync(domains, 15000);
+      runSilentDomainSync(domains, 10_000);
     };
     window.addEventListener('focus', handleReturnToApp);
     window.addEventListener('online', handleReconnectOnline);
@@ -20756,7 +21248,7 @@ function LatishaMainApp() {
       window.removeEventListener('online', handleReconnectOnline);
       document.removeEventListener('visibilitychange', handleReturnToApp);
     };
-  }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync, shouldBlockNonApjNetworkSync]);
+  }, [activeTab, isLoggedIn, isDemoActive, isOperationalHoursLocked, isMobileMode, MOBILE_LITE_SYNC_DOMAINS, CORE_LIVE_SYNC_DOMAINS, getDomainsForActiveTab, runSilentDomainSync, shouldBlockNonApjNetworkSync]);
 
   if (showMitraPortal || showPublicPortal) {
     const initialUnifiedSection: 'order' | 'pasien' = showPublicPortal ? 'pasien' : 'order';

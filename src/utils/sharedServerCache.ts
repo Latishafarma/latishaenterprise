@@ -193,20 +193,27 @@ export async function publishSharedServerCache<T>(
   }
 }
 
+export function invalidateLocalSharedCacheVersion(
+  domain: SharedCacheDomain,
+  namespace?: string
+): void {
+  if (namespace) {
+    localSyncedVersions.delete(getVersionMapKey(domain, namespace));
+    return;
+  }
+  for (const key of Array.from(localSyncedVersions.keys())) {
+    if (key.startsWith(`${domain}::`)) {
+      localSyncedVersions.delete(key);
+    }
+  }
+}
+
 export async function invalidateSharedServerCache(
   domain: SharedCacheDomain,
   namespace?: string
 ): Promise<void> {
   if (isDemoMode()) return;
-  if (namespace) {
-    localSyncedVersions.delete(getVersionMapKey(domain, namespace));
-  } else {
-    for (const key of Array.from(localSyncedVersions.keys())) {
-      if (key.startsWith(`${domain}::`)) {
-        localSyncedVersions.delete(key);
-      }
-    }
-  }
+  invalidateLocalSharedCacheVersion(domain, namespace);
   if (!hasLocalServerBackend()) return;
   try {
     await safeBackendFetch(

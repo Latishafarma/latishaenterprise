@@ -43,6 +43,7 @@ import {
   publishSharedServerCache,
   invalidateSharedServerCache
 } from './sharedServerCache';
+import { notifySupabaseTableMutation } from './realtimeSyncBus';
 
 import { CashierShiftSession, CashDenominationItem, CASH_DENOMINATIONS_LIST } from '../types';
 
@@ -781,6 +782,23 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
       // Healthy response reached Supabase origin
       consecutiveGatewayFailures = 0;
       supabaseOutageCooldownUntil = 0;
+      if (response.ok && !isIdempotentRead && method !== 'OPTIONS') {
+        try {
+          const rawUrl =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+              ? input.href
+              : input.url;
+          notifySupabaseTableMutation({
+            table: extractSupabaseTableName(input),
+            method,
+            url: rawUrl
+          });
+        } catch {
+          // non-blocking broadcast signal
+        }
+      }
       return response;
     } catch (err: any) {
       lastError = err;
@@ -15106,6 +15124,7 @@ export function supabaseRowToCashierShift(row: Record<string, any>): CashierShif
 
 export async function fetchCashierShiftsFromSupabase(options?: {
   forceRefresh?: boolean;
+  forceFull?: boolean;
   timeoutMs?: number;
 }): Promise<{
   data: CashierShiftSession[] | null;
@@ -15115,64 +15134,29 @@ export async function fetchCashierShiftsFromSupabase(options?: {
   error?: string;
 }> {
   if (isDemoMode()) return { data: null, isDemo: true };
-  const client = getSupabaseClient();
-  if (!client) {
-    return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
-  }
-
   const { cashierShiftTable } = getSupabaseConfig();
   const tableName = cashierShiftTable || DEFAULT_CASHIER_SHIFT_TABLE;
-  const available = await isSupabaseTableAvailable(tableName, Boolean(options?.forceRefresh));
-  if (available === false) {
-    return {
-      data: null,
-      needsTableSetup: true,
-      error: `Tabel "${tableName}" belum dibuat di Supabase.`
-    };
+
+  const res = await fetchMappedRowsWithPersistentDelta<CashierShiftSession>({
+    tableName,
+    storageBaseKey: 'latisha_cashier_shifts',
+    orderColumn: 'open_timestamp',
+    mapRow: supabaseRowToCashierShift,
+    getId: (s) => String(s?.id || '').trim(),
+    filterItem: (s) => Boolean(s?.id) && !isDemoCashierShiftId(s.id),
+    sortItems: (a, b) =>
+      (Number(b.openTimestamp) || 0) - (Number(a.openTimestamp) || 0) ||
+      `${b.openDate || ''} ${b.openTime || ''}`.localeCompare(`${a.openDate || ''} ${a.openTime || ''}`),
+    forceRefresh: options?.forceRefresh,
+    forceFull: options?.forceFull,
+    timeoutMs: options?.timeoutMs ?? 8000
+  });
+
+  if (res.needsTableSetup || res.items === null) {
+    return { data: null, needsTableSetup: res.needsTableSetup, error: res.error };
   }
-
-  const timeoutMs = options?.timeoutMs ?? 8000;
-  try {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        resolve({
-          data: null,
-          error: { message: `Timeout mengambil data dari tabel ${tableName}` }
-        });
-      }, timeoutMs);
-    });
-
-    const queryPromise = client
-      .from(tableName)
-      .select('*')
-      .order('open_timestamp', { ascending: false })
-      .order('created_at', { ascending: false });
-
-    const result = await Promise.race([queryPromise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-
-    const { data, error } = result as {
-      data: any[] | null;
-      error: { message: string; code?: string } | null;
-    };
-
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      if (needsTableSetup) missingTablesInSession.add(tableName);
-      console.warn(`[Supabase Riwayat Shift] Fetch error (${tableName}):`, error.message);
-      return { data: null, needsTableSetup, error: error.message };
-    }
-
-    const mapped = (data || [])
-      .map(supabaseRowToCashierShift)
-      .filter((s) => !isDemoCashierShiftId(s.id));
-
-    if (mapped.length === 0) return { data: [], isEmpty: true };
-    return { data: mapped };
-  } catch (err: any) {
-    return { data: null, error: err?.message || String(err) };
-  }
+  if (res.items.length === 0) return { data: [], isEmpty: true };
+  return { data: res.items };
 }
 
 export async function syncCashierShiftToSupabase(
@@ -15262,6 +15246,7 @@ export async function syncCashierShiftToSupabase(
       }
     }
 
+    upsertCachedTableItem<CashierShiftSession>(tableName, shift.id, shift);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -15317,6 +15302,9 @@ export async function seedCashierShiftsToSupabase(
       return { success: false, count: 0, needsTableSetup, error: error.message };
     }
 
+    for (const s of valid) {
+      upsertCachedTableItem<CashierShiftSession>(tableName, s.id, s);
+    }
     return { success: true, count: rows.length };
   } catch (err: any) {
     return { success: false, count: 0, error: err?.message || String(err) };
@@ -15380,6 +15368,7 @@ export async function deleteCashierShiftsFromSupabase(
         };
       }
     }
+    deleteCachedTableIds(tableName, validIds);
     return { success: true, deletedCount: validIds.length };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -17752,9 +17741,7 @@ export function feeConfigToSupabaseRow(
         sundayOvertime: {
           ...DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime,
           ...(config.payrollConfig.sundayOvertime || {}),
-          plannedMealAllowanceEnabled: Boolean(
-            config.payrollConfig.sundayOvertime?.plannedMealAllowanceEnabled
-          ),
+          plannedMealAllowanceEnabled: true,
           plannedMealAllowanceAmount: Math.max(
             0,
             Math.round(
@@ -17911,9 +17898,7 @@ export function supabaseRowToFeeConfig(row: Record<string, any>): FeeConfig {
         sundayOvertime: {
           ...DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime,
           ...(rawPayroll.sundayOvertime || {}),
-          plannedMealAllowanceEnabled: Boolean(
-            rawPayroll.sundayOvertime?.plannedMealAllowanceEnabled
-          ),
+          plannedMealAllowanceEnabled: true,
           plannedMealAllowanceAmount: Math.max(
             0,
             Math.round(

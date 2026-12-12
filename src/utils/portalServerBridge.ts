@@ -17,6 +17,7 @@ import {
   syncMitraOrderToSupabase,
   deleteMitraOrderFromSupabase
 } from './supabaseClient';
+import { notifyExternalTableMutation } from './realtimeSyncBus';
 
 export async function fetchPortalPromosDiscountsFromServer(): Promise<{
   promos: PromoAd[];
@@ -49,7 +50,9 @@ export async function savePromosDiscountsToServer(payload: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    return { ok: Boolean(res && res.ok) };
+    const ok = Boolean(res && res.ok);
+    if (ok) notifyExternalTableMutation('promo_diskon', 'upsert');
+    return { ok };
   } catch {
     return { ok: false };
   }
@@ -88,7 +91,9 @@ export async function saveFacilityProfileToServer(payload: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    return { ok: Boolean(res && res.ok) };
+    const ok = Boolean(res && res.ok);
+    if (ok) notifyExternalTableMutation('profil_fasilitas', 'upsert');
+    return { ok };
   } catch {
     return { ok: false };
   }

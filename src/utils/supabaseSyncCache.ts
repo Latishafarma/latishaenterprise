@@ -437,6 +437,30 @@ export function markBootDomainSynced(domainKey: string): void {
   }
 }
 
+export function invalidateBootDomainFreshness(domainKey?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (domainKey) {
+      window.localStorage.removeItem(getBootCooldownKey(domainKey));
+      return;
+    }
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.includes('latisha_boot_sync_ts_')) {
+        keysToDelete.push(k);
+      }
+    }
+    keysToDelete.forEach((k) => {
+      try {
+        window.localStorage.removeItem(k);
+      } catch {}
+    });
+  } catch {
+    // ignore
+  }
+}
+
 // Lightweight persistent TTL helpers for rarely changing tables (icd10, profil_fasilitas, interaksi_obat)
 export function getCachedTimestampMeta(key: string): string | null {
   if (typeof window === 'undefined') return null;

@@ -1576,26 +1576,18 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                     </div>
                   </div>
                   <div className="pt-2.5 border-t border-sky-200/80 space-y-2">
-                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                    <div className="inline-flex items-center gap-2 select-none">
                       <input
                         type="checkbox"
-                        checked={Boolean(ot.plannedMealAllowanceEnabled)}
-                        onChange={(e) => {
-                          setPayrollDirty(true);
-                          setPayrollDraft((prev) => ({
-                            ...prev,
-                            sundayOvertime: {
-                              ...prev.sundayOvertime,
-                              plannedMealAllowanceEnabled: e.target.checked
-                            }
-                          }));
-                        }}
-                        className="w-4 h-4 rounded accent-sky-600 cursor-pointer"
+                        checked={true}
+                        readOnly
+                        disabled
+                        className="w-4 h-4 rounded accent-sky-600 cursor-not-allowed"
                       />
                       <span className="text-[11px] font-extrabold text-sky-950">
-                        Aktifkan Uang Lauk / Pauk (Tercatat di Rekap Fee Petugas)
+                        Uang Lauk / Pauk Otomatis Aktif (Tercatat di Rekap Fee Petugas)
                       </span>
-                    </label>
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="flex-1 min-w-[180px]">
                         <label className="block text-[10px] font-bold text-slate-600 mb-1">
@@ -1603,22 +1595,22 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                         </label>
                         <RupiahInput
                           value={ot.plannedMealAllowanceAmount ?? 25000}
-                          disabled={!ot.plannedMealAllowanceEnabled}
                           onChangeValue={(val) => {
                             setPayrollDirty(true);
                             setPayrollDraft((prev) => ({
                               ...prev,
                               sundayOvertime: {
                                 ...prev.sundayOvertime,
+                                plannedMealAllowanceEnabled: true,
                                 plannedMealAllowanceAmount: Math.max(0, val)
                               }
                             }));
                           }}
-                          className="w-full py-2 pr-3 border border-sky-200 rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-sky-500 disabled:bg-slate-100 disabled:text-slate-400"
+                          className="w-full py-2 pr-3 border border-sky-200 rounded-xl font-mono font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-sky-500"
                         />
                       </div>
-                      <span className="text-[10px] font-semibold text-sky-800 bg-white/80 px-2.5 py-1 rounded-lg border border-sky-200 self-end">
-                        {ot.plannedMealAllowanceEnabled ? 'Aktif → Masuk Rekap Fee' : 'Non-Aktif'}
+                      <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 self-end">
+                        Otomatis Aktif → Masuk Rekap Fee
                       </span>
                     </div>
                   </div>
@@ -1732,10 +1724,10 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                         (ot.calculationMode === 'per-jam'
                           ? ot.plannedHourlyRate * 2
                           : ot.plannedSessionRate) +
-                        (ot.plannedMealAllowanceEnabled ? ot.plannedMealAllowanceAmount || 0 : 0)
+                        (ot.plannedMealAllowanceAmount || 0)
                       ).toLocaleString('id-ID')}
                     </strong>
-                    {ot.plannedMealAllowanceEnabled && (ot.plannedMealAllowanceAmount || 0) > 0 && (
+                    {(ot.plannedMealAllowanceAmount || 0) > 0 && (
                       <span className="text-[10px] text-sky-600 ml-1">
                         (+Lauk Rp {(ot.plannedMealAllowanceAmount || 0).toLocaleString('id-ID')})
                       </span>
@@ -2607,7 +2599,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   <span>Akumulasi Otomatis Fee per Petugas &amp; Role ({ledgerPerStaffSummary.length})</span>
                 </h4>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Merekap hak fee petugas dari item Jasa Layanan POS Kasir, Uang Lauk/Pauk Lembur (jika diaktifkan), dan ledger <code>{ledgerTableName}</code>.
+                  Merekap hak fee petugas dari item Jasa Layanan POS Kasir, Uang Lauk/Pauk Lembur Terencana Minggu (otomatis aktif), dan ledger <code>{ledgerTableName}</code>.
                 </p>
               </div>
               <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer select-none">

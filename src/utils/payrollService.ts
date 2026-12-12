@@ -82,7 +82,7 @@ export const normalizePayrollConfig = (raw?: Partial<PayrollOvertimeConfig> | nu
     unscheduledHourlyRate: toSafeMoney(rawOt.unscheduledHourlyRate, defaults.sundayOvertime.unscheduledHourlyRate),
     plannedSessionRate: toSafeMoney(rawOt.plannedSessionRate, defaults.sundayOvertime.plannedSessionRate),
     unscheduledSessionRate: toSafeMoney(rawOt.unscheduledSessionRate, defaults.sundayOvertime.unscheduledSessionRate),
-    plannedMealAllowanceEnabled: Boolean(rawOt.plannedMealAllowanceEnabled),
+    plannedMealAllowanceEnabled: true,
     plannedMealAllowanceAmount: toSafeMoney(
       rawOt.plannedMealAllowanceAmount,
       defaults.sundayOvertime.plannedMealAllowanceAmount ?? 25000
@@ -246,11 +246,14 @@ export const calculateSundayOvertimePay = (
 
   const mealEnabled =
     category === 'Lembur Terencana'
-      ? Boolean(rule.plannedMealAllowanceEnabled)
+      ? true
       : Boolean(rule.unscheduledMealAllowanceEnabled);
   const mealRaw =
     category === 'Lembur Terencana'
-      ? toSafeMoney(rule.plannedMealAllowanceAmount, 0)
+      ? toSafeMoney(
+          rule.plannedMealAllowanceAmount,
+          DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime.plannedMealAllowanceAmount ?? 25000
+        )
       : toSafeMoney(rule.unscheduledMealAllowanceAmount, 0);
   const mealAllowance = mealEnabled && mealRaw > 0 ? mealRaw : 0;
 
