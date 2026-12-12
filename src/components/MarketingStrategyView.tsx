@@ -264,6 +264,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
   // Action Execution Modal (Promo POS + Banner Portal + Campaign Tracker)
   const [actionModalOpen, setActionModalOpen] = useState(false);
   const [isPoRecommendationModalOpen, setIsPoRecommendationModalOpen] = useState(false);
+  const [isCreatingPoDraft, setIsCreatingPoDraft] = useState(false);
   const [recommendationMedIds, setRecommendationMedIds] = useState<string[]>([]);
   const [recommendationContextTitle, setRecommendationContextTitle] = useState('');
   const [selectedSupplierPerMed, setSelectedSupplierPerMed] = useState<Record<string, string>>({});
@@ -965,7 +966,37 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
     };
   };
 
-  // Trigger PBF Recommendation Modal before creating PO draft(s)
+  const normalizeSupplierKey = (name?: string): string =>
+    String(name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+
+  const findExistingDraftPoForSupplier = (
+    orders: PurchaseOrder[],
+    supplierName: string,
+    matchedSupplierId?: string
+  ): PurchaseOrder | undefined => {
+    const supKey = normalizeSupplierKey(supplierName);
+    if (!supKey && !matchedSupplierId) return undefined;
+
+    const matchingDrafts = (orders || []).filter((po) => {
+      if (!po || po.status !== 'Draft') return false;
+      if (po.branchId && currentBranch?.id && po.branchId !== currentBranch.id) return false;
+      if (matchedSupplierId && po.supplierId && po.supplierId === matchedSupplierId) return true;
+      return Boolean(supKey) && normalizeSupplierKey(po.supplierName) === supKey;
+    });
+
+    if (matchingDrafts.length === 0) return undefined;
+    matchingDrafts.sort((a, b) =>
+      `${b.date || ''} ${b.updatedAt || b.createdAt || ''}`.localeCompare(
+        `${a.date || ''} ${a.updatedAt || a.createdAt || ''}`
+      )
+    );
+    return matchingDrafts[0];
+  };
+
+  // Trigger PBF Recommendation Modal before creating / merging PO draft(s)
   const handleCreateDraftPoFromMarketing = (targetMedIds: string[], contextTitle: string) => {
     const selectedMeds = targetMedIds
       .map((id) => medicines.find((m) => m.id === id))
@@ -993,6 +1024,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
   };
 
   const confirmAndCreatePoFromRecommendation = async () => {
+    if (isCreatingPoDraft) return;
     const selectedMeds = recommendationMedIds
       .map((id) => medicines.find((m) => m.id === id))
       .filter((m): m is Medicine => Boolean(m));
@@ -1002,124 +1034,295 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
       return;
     }
 
-    const supplierGroups = new Map<string, Medicine[]>();
+    // Group selected medicines by normalized supplier key so the same PBF always stays in 1 PO
+    const supplierGroups = new Map<string, { displayName: string; meds: Medicine[] }>();
     selectedMeds.forEach((med) => {
-      const chosenSup = selectedSupplierPerMed[med.id] || med.supplier || 'Supplier Utama';
-      if (!supplierGroups.has(chosenSup)) {
-        supplierGroups.set(chosenSup, []);
+      const offers = getSupplierOffersForMed(med);
+      const chosenSup = (
+        selectedSupplierPerMed[med.id] ||
+        offers[0]?.supplierName ||
+        med.supplier ||
+        'Supplier Utama'
+      ).trim();
+      const supKey = normalizeSupplierKey(chosenSup) || 'supplier utama';
+      if (!supplierGroups.has(supKey)) {
+        supplierGroups.set(supKey, { displayName: chosenSup, meds: [] });
       }
-      supplierGroups.get(chosenSup)!.push(med);
+      supplierGroups.get(supKey)!.meds.push(med);
     });
 
-    const now = new Date();
-    const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
-    let createdCount = 0;
+    setIsCreatingPoDraft(true);
+    try {
+      const now = new Date();
+      const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const workingOrders: PurchaseOrder[] = [...purchaseOrders];
+      let maxSeq = workingOrders.reduce((max, existingPo) => {
+        const poNumMatch = existingPo.poNumber?.match(/(\d{3,})(?:-[A-Za-z0-9-]+)?$/);
+        const poIdMatch = existingPo.id?.match(/-(\d{3,})(?:-[A-Za-z0-9-]+)*$/);
+        const num = Math.max(
+          poNumMatch ? parseInt(poNumMatch[1], 10) : 0,
+          poIdMatch ? parseInt(poIdMatch[1], 10) : 0
+        );
+        return Math.max(max, isNaN(num) ? 0 : num);
+      }, 0);
 
-    for (const [supplierName, medsInGroup] of supplierGroups.entries()) {
-      const matchedSupplier = suppliers.find(
-        (s) => s.name.toLowerCase() === supplierName.trim().toLowerCase()
-      );
-      const nextSeq = String(purchaseOrders.length + createdCount + 1).padStart(3, '0');
-      const timeSlug = Date.now().toString(36).toUpperCase();
-      const randSlug = Math.random().toString(36).slice(2, 6).toUpperCase();
-      const poId = `${isDemoSandbox ? 'PO-DEMO-' : 'PO-'}${ym}-${nextSeq}-${timeSlug}-${randSlug}`;
-      const poNumber = `PO-MKT-${ym}-${nextSeq}-${Math.floor(Math.random() * 900 + 100)}`;
+      let createdCount = 0;
+      let mergedCount = 0;
+      const affectedPoNumbers: string[] = [];
 
-      const spNumbers: Record<SPGroupType, string> = {
-        REG: '',
-        ALK: '',
-        PRE: '',
-        OOT: '',
-        PSI: '',
-        NAR: ''
-      };
+      for (const [, group] of supplierGroups.entries()) {
+        const { displayName: supplierName, meds: medsInGroup } = group;
+        const matchedSupplier = suppliers.find(
+          (s) => normalizeSupplierKey(s.name) === normalizeSupplierKey(supplierName)
+        );
+        const existingDraftPo = findExistingDraftPoForSupplier(
+          workingOrders,
+          supplierName,
+          matchedSupplier?.id
+        );
 
-      const poItems: PurchaseOrderItem[] = medsInGroup.map((med) => {
-        const spType = resolveSPGroupFromMed(med);
-        if (!spNumbers[spType]) {
-          spNumbers[spType] = `SP-${spType}-${ym}-${nextSeq}`;
+        const buildItemsForMeds = (seqSeed: string): PurchaseOrderItem[] =>
+          medsInGroup.map((med, idx) => {
+            const spType = resolveSPGroupFromMed(med);
+            const ratio = Math.max(1, Number(med.rasioKonversi) || 1);
+            const rec = computeOrderQtyRecommendation(med);
+            const qtyBesar = Math.max(1, Number(orderQtyPerMed[med.id]) || rec.recommendedQtyBesar || 1);
+            const qtyKecil = qtyBesar * ratio;
+            const offers = getSupplierOffersForMed(med);
+            const foundOffer = offers.find(
+              (o) => normalizeSupplierKey(o.supplierName) === normalizeSupplierKey(supplierName)
+            );
+            const estHna =
+              foundOffer?.price ||
+              (Number(med.hnaBesar) > 0
+                ? Number(med.hnaBesar)
+                : Math.round(((Number(med.hpp) || 0) * ratio) / 1.11));
+
+            return {
+              id: `POI-${med.id}-${Date.now().toString(36)}-${idx}-${seqSeed}`,
+              medicineId: med.id,
+              name: med.name,
+              category: med.category || 'Obat Bebas',
+              nappza: med.nappza || 'Non-NAPPZA',
+              spType,
+              form: med.form || 'Tablet',
+              kekuatan: med.kekuatan || '',
+              satuanBesar: med.satuanBesar || 'Box',
+              satuanKecil: med.satuanKecil || med.unit || 'Pcs',
+              rasioKonversi: ratio,
+              currentStock: Number(med.stock) || 0,
+              minStock: Number(med.minStock) || 0,
+              qtyBesar,
+              qtyKecil,
+              estimatedHna: estHna,
+              subtotal: qtyBesar * estHna,
+              ket: foundOffer?.isRealHistory
+                ? `Analisis Marketing: ${rec.targetCoverageDays}h Coverage · Riwayat Faktur (${foundOffer.refNo || supplierName})`
+                : `Analisis Marketing: ${rec.targetCoverageDays}h Coverage · ${supplierName}`
+            };
+          });
+
+        if (existingDraftPo) {
+          const existingSeqMatch = existingDraftPo.poNumber?.match(/-(\d{3,})(?:-|$)/);
+          const seqStr = existingSeqMatch?.[1] || String(maxSeq + 1).padStart(3, '0');
+          const incomingItems = buildItemsForMeds(seqStr);
+          const mergedItems: PurchaseOrderItem[] = [...(existingDraftPo.items || [])];
+
+          incomingItems.forEach((newIt) => {
+            const matchIdx = mergedItems.findIndex((it) => {
+              if (it.medicineId && newIt.medicineId) {
+                return String(it.medicineId).trim() === String(newIt.medicineId).trim();
+              }
+              return (
+                String(it.name || '').trim().toLowerCase() ===
+                String(newIt.name || '').trim().toLowerCase()
+              );
+            });
+
+            if (matchIdx >= 0) {
+              const prevIt = mergedItems[matchIdx];
+              const ratio = Math.max(1, Number(newIt.rasioKonversi) || Number(prevIt.rasioKonversi) || 1);
+              const mergedQtyBesar = Math.max(
+                1,
+                (Number(prevIt.qtyBesar) || 0) + (Number(newIt.qtyBesar) || 0)
+              );
+              const mergedQtyKecil = mergedQtyBesar * ratio;
+              const mergedHna =
+                Number(newIt.estimatedHna) > 0
+                  ? Number(newIt.estimatedHna)
+                  : Number(prevIt.estimatedHna) || 0;
+              mergedItems[matchIdx] = {
+                ...prevIt,
+                currentStock: newIt.currentStock,
+                minStock: newIt.minStock,
+                rasioKonversi: ratio,
+                qtyBesar: mergedQtyBesar,
+                qtyKecil: mergedQtyKecil,
+                estimatedHna: mergedHna,
+                subtotal: mergedQtyBesar * mergedHna,
+                ket: prevIt.ket
+                  ? prevIt.ket.includes(newIt.ket || '')
+                    ? prevIt.ket
+                    : `${prevIt.ket} | +${newIt.qtyBesar} ${newIt.satuanBesar}`
+                  : newIt.ket
+              };
+            } else {
+              mergedItems.push(newIt);
+            }
+          });
+
+          const existingSp = existingDraftPo.spNumbers;
+          const mergedSpNumbers: Record<SPGroupType, string> = {
+            REG: existingSp?.REG || '',
+            ALK: existingSp?.ALK || '',
+            PRE: existingSp?.PRE || '',
+            OOT: existingSp?.OOT || '',
+            PSI: existingSp?.PSI || '',
+            NAR: existingSp?.NAR || ''
+          };
+          mergedItems.forEach((it) => {
+            const spType = it.spType || resolveSPGroupFromMed({
+              category: it.category,
+              nappza: it.nappza
+            } as Medicine);
+            if (!mergedSpNumbers[spType]) {
+              mergedSpNumbers[spType] = `SP-${spType}-${ym}-${seqStr}`;
+            }
+          });
+
+          const totalEstimatedCost = mergedItems.reduce(
+            (s, it) => s + (Number(it.subtotal) || 0),
+            0
+          );
+          const mergedNoteTag = `+ Digabung via ${recommendationContextTitle}`;
+          const updatedDraftPo: PurchaseOrder = {
+            ...existingDraftPo,
+            supplierId: existingDraftPo.supplierId || matchedSupplier?.id,
+            supplierAddress: existingDraftPo.supplierAddress || matchedSupplier?.address || '',
+            supplierPhone: existingDraftPo.supplierPhone || matchedSupplier?.phone || '',
+            supplierLicenseNo: existingDraftPo.supplierLicenseNo || matchedSupplier?.licenseNo || '',
+            spNumbers: mergedSpNumbers,
+            status: 'Draft',
+            items: mergedItems,
+            notes: existingDraftPo.notes
+              ? existingDraftPo.notes.includes(mergedNoteTag)
+                ? existingDraftPo.notes
+                : `${existingDraftPo.notes} | ${mergedNoteTag}`
+              : `Dibuat & digabung otomatis dari Rekomendasi PBF Termurah (${recommendationContextTitle}).`,
+            totalEstimatedCost,
+            branchId: existingDraftPo.branchId || currentBranch?.id || 'BR-01',
+            petugas: existingDraftPo.petugas || userName,
+            createdAt: existingDraftPo.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+
+          const poRes = await onSavePurchaseOrder(updatedDraftPo);
+          if (!poRes.success && !poRes.isDemo) {
+            showNotice(
+              'error',
+              poRes.error || `Gagal menggabungkan draf PO untuk PBF ${supplierName}.`
+            );
+            return;
+          }
+          const idxInWorking = workingOrders.findIndex((o) => o.id === updatedDraftPo.id);
+          if (idxInWorking >= 0) workingOrders[idxInWorking] = updatedDraftPo;
+          mergedCount++;
+          affectedPoNumbers.push(updatedDraftPo.poNumber);
+        } else {
+          maxSeq += 1;
+          const nextSeq = String(maxSeq).padStart(3, '0');
+          const timeSlug = Date.now().toString(36).toUpperCase();
+          const randSlug = Math.random().toString(36).slice(2, 6).toUpperCase();
+          const poId = `${isDemoSandbox ? 'PO-DEMO-' : 'PO-'}${ym}-${nextSeq}-${timeSlug}-${randSlug}`;
+          const poNumber = `PO-MKT-${ym}-${nextSeq}-${Math.floor(Math.random() * 900 + 100)}`;
+
+          const spNumbers: Record<SPGroupType, string> = {
+            REG: '',
+            ALK: '',
+            PRE: '',
+            OOT: '',
+            PSI: '',
+            NAR: ''
+          };
+
+          const poItems = buildItemsForMeds(nextSeq);
+          poItems.forEach((it) => {
+            if (!spNumbers[it.spType]) {
+              spNumbers[it.spType] = `SP-${it.spType}-${ym}-${nextSeq}`;
+            }
+          });
+
+          const totalEstimatedCost = poItems.reduce((s, it) => s + (Number(it.subtotal) || 0), 0);
+          const newPo: PurchaseOrder = {
+            id: poId,
+            poNumber,
+            date: todayYmd,
+            supplierId: matchedSupplier?.id,
+            supplierName: matchedSupplier?.name || supplierName,
+            supplierAddress: matchedSupplier?.address || '',
+            supplierPhone: matchedSupplier?.phone || '',
+            supplierLicenseNo: matchedSupplier?.licenseNo || '',
+            spNumbers,
+            status: 'Draft',
+            items: poItems,
+            notes: `Dibuat otomatis dari Rekomendasi PBF Termurah (${recommendationContextTitle}). Tinjau dan cetak SP di menu Defecta & Re-Order.`,
+            totalEstimatedCost,
+            branchId: currentBranch?.id || 'BR-01',
+            petugas: userName,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+
+          const poRes = await onSavePurchaseOrder(newPo);
+          if (!poRes.success && !poRes.isDemo) {
+            showNotice('error', poRes.error || `Gagal menyimpan draf PO untuk PBF ${supplierName}.`);
+            return;
+          }
+          workingOrders.unshift(newPo);
+          createdCount++;
+          affectedPoNumbers.push(newPo.poNumber);
         }
-        const ratio = Math.max(1, Number(med.rasioKonversi) || 1);
-        const rec = computeOrderQtyRecommendation(med);
-        const qtyBesar = Math.max(1, Number(orderQtyPerMed[med.id]) || rec.recommendedQtyBesar || 1);
-        const qtyKecil = qtyBesar * ratio;
-        const offers = getSupplierOffersForMed(med);
-        const foundOffer = offers.find(o => o.supplierName.toLowerCase() === supplierName.toLowerCase());
-        const estHna = foundOffer?.price || (Number(med.hnaBesar) > 0 ? Number(med.hnaBesar) : Math.round((Number(med.hpp) || 0) * ratio / 1.11));
+      }
 
-        return {
-          id: `POI-${med.id}-${Date.now().toString().slice(-4)}`,
-          medicineId: med.id,
-          name: med.name,
-          category: med.category || 'Obat Bebas',
-          nappza: med.nappza || 'Non-NAPPZA',
-          spType,
-          form: med.form || 'Tablet',
-          kekuatan: med.kekuatan || '',
-          satuanBesar: med.satuanBesar || 'Box',
-          satuanKecil: med.satuanKecil || med.unit || 'Pcs',
-          rasioKonversi: ratio,
-          currentStock: Number(med.stock) || 0,
-          minStock: Number(med.minStock) || 0,
-          qtyBesar,
-          qtyKecil,
-          estimatedHna: estHna,
-          subtotal: qtyBesar * estHna,
-          ket: foundOffer?.isRealHistory
-            ? `Analisis Marketing: ${rec.targetCoverageDays}h Coverage · Riwayat Faktur (${foundOffer.refNo || supplierName})`
-            : `Analisis Marketing: ${rec.targetCoverageDays}h Coverage · ${supplierName}`
-        };
-      });
-
-      const totalEstimatedCost = poItems.reduce((s, it) => s + (Number(it.subtotal) || 0), 0);
-      const newPo: PurchaseOrder = {
-        id: poId,
-        poNumber,
-        date: todayYmd,
-        supplierId: matchedSupplier?.id,
-        supplierName: supplierName,
-        supplierAddress: matchedSupplier?.address || '',
-        supplierPhone: matchedSupplier?.phone || '',
-        supplierLicenseNo: matchedSupplier?.licenseNo || '',
-        spNumbers,
-        status: 'Draft',
-        items: poItems,
-        notes: `Dibuat otomatis dari Rekomendasi PBF Termurah (${recommendationContextTitle}). Tinjau dan cetak SP di menu Defecta & Re-Order.`,
-        totalEstimatedCost,
+      const campaign: MarketingCampaign = {
+        id: `${isDemoSandbox ? 'MKT-DEMO-' : 'MKT-'}${Date.now()}`,
+        title: recommendationContextTitle,
+        strategyType: 'RESTOK_FAST_MOVING',
+        status: 'Aktif',
+        targetChannel: 'ALL',
+        targetMedicineIds: selectedMeds.map((m) => m.id),
+        targetMedicineNames: selectedMeds.map((m) => m.name),
+        activatedAt: todayYmd,
+        baselineDays: 14,
+        notes: `Draf PO restok diproses via Rekomendasi PBF Termurah (${mergedCount} digabung ke Draf PO aktif, ${createdCount} dokumen PO baru).`,
         branchId: currentBranch?.id || 'BR-01',
-        petugas: userName,
+        createdBy: userName,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
 
-      const poRes = await onSavePurchaseOrder(newPo);
-      if (!poRes.success && !poRes.isDemo) {
-        showNotice('error', poRes.error || `Gagal menyimpan draf PO untuk PBF ${supplierName}.`);
-        return;
+      await onSaveCampaign(campaign, false);
+      const poSummaryText = affectedPoNumbers.slice(0, 3).join(', ') + (affectedPoNumbers.length > 3 ? ', dll.' : '');
+      if (mergedCount > 0 && createdCount === 0) {
+        showNotice(
+          'success',
+          `Item otomatis digabungkan ke ${mergedCount} Draf PO yang sudah ada (${poSummaryText}) dan tercatat di menu Pesanan Pembelian.`
+        );
+      } else if (mergedCount > 0 && createdCount > 0) {
+        showNotice(
+          'success',
+          `${mergedCount} Draf PO digabungkan & ${createdCount} Draf PO baru dibuat (${poSummaryText}), otomatis tercatat di Pesanan Pembelian.`
+        );
+      } else {
+        showNotice(
+          'success',
+          `Berhasil membuat ${createdCount} Draf PO (${poSummaryText}) dan otomatis tercatat di menu Pesanan Pembelian.`
+        );
       }
-      createdCount++;
+      setIsPoRecommendationModalOpen(false);
+    } finally {
+      setIsCreatingPoDraft(false);
     }
-
-    const campaign: MarketingCampaign = {
-      id: `${isDemoSandbox ? 'MKT-DEMO-' : 'MKT-'}${Date.now()}`,
-      title: recommendationContextTitle,
-      strategyType: 'RESTOK_FAST_MOVING',
-      status: 'Aktif',
-      targetChannel: 'ALL',
-      targetMedicineIds: selectedMeds.map((m) => m.id),
-      targetMedicineNames: selectedMeds.map((m) => m.name),
-      activatedAt: todayYmd,
-      baselineDays: 14,
-      notes: `Draf PO restok dibuat via Rekomendasi PBF Termurah (${createdCount} dokumen PO).`,
-      branchId: currentBranch?.id || 'BR-01',
-      createdBy: userName,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    await onSaveCampaign(campaign, false);
-    showNotice('success', `Berhasil membuat ${createdCount} draf PO Surat Pesanan berdasarkan Rekomendasi PBF Termurah.`);
-    setIsPoRecommendationModalOpen(false);
   };
 
   // Submit Unified Action Modal (Discount POS + Portal Banner + Campaign Tracker)
@@ -3671,7 +3874,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
                     Rekomendasi PBF Termurah untuk Draf PO
                   </h3>
                   <p className="text-xs text-emerald-800 mt-0.5">
-                    {recommendationContextTitle} • Pilih PBF termurah untuk setiap produk. Produk dengan PBF yang sama akan dikelompokkan otomatis ke dalam 1 dokumen PO (Surat Pesanan).
+                    {recommendationContextTitle} • Jika PBF yang dipilih sudah memiliki Pesanan Pembelian berstatus <strong>Draft</strong>, item otomatis digabungkan ke dokumen Draf PO yang sama dan tercatat di Pesanan Pembelian.
                   </p>
                 </div>
               </div>
@@ -3697,6 +3900,14 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
                 const chosenOffer = offers.find((o) => o.supplierName.toLowerCase() === currentChosen.trim().toLowerCase()) || cheapest;
                 const estPriceBesar = chosenOffer?.price || (Number(med.hnaBesar) > 0 ? Number(med.hnaBesar) : Math.round(((Number(med.hpp) || 0) * ratio) / 1.11));
                 const estSubtotal = chosenQtyBesar * estPriceBesar;
+                const matchedChosenSup = suppliers.find(
+                  (s) => normalizeSupplierKey(s.name) === normalizeSupplierKey(currentChosen)
+                );
+                const existingDraftForChosen = findExistingDraftPoForSupplier(
+                  purchaseOrders,
+                  currentChosen,
+                  matchedChosenSup?.id
+                );
 
                 return (
                   <div key={med.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
@@ -3816,16 +4027,39 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
                           }
                           className="w-full p-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                         >
-                          {offers.map((off, idx) => (
-                            <option key={idx} value={off.supplierName}>
-                              {off.isRealHistory
-                                ? `${off.supplierName} — HNA Rp ${off.price.toLocaleString('id-ID')}${
-                                    off.refNo ? ` (Ref: ${off.refNo}${off.date ? ` · ${off.date}` : ''})` : ''
-                                  } ${idx === 0 ? '★ [PBF Termurah]' : ''}`
-                                : `${off.supplierName} — HNA Master: Rp ${off.price.toLocaleString('id-ID')} (Data Master Obat)`}
-                            </option>
-                          ))}
+                          {offers.map((off, idx) => {
+                            const matchedOptSup = suppliers.find(
+                              (s) => normalizeSupplierKey(s.name) === normalizeSupplierKey(off.supplierName)
+                            );
+                            const optDraftPo = findExistingDraftPoForSupplier(
+                              purchaseOrders,
+                              off.supplierName,
+                              matchedOptSup?.id
+                            );
+                            return (
+                              <option key={idx} value={off.supplierName}>
+                                {off.isRealHistory
+                                  ? `${off.supplierName} — HNA Rp ${off.price.toLocaleString('id-ID')}${
+                                      off.refNo ? ` (Ref: ${off.refNo}${off.date ? ` · ${off.date}` : ''})` : ''
+                                    }${idx === 0 ? ' ★ [PBF Termurah]' : ''}${
+                                      optDraftPo ? ` · [Gabung ke Draf #${optDraftPo.poNumber}]` : ''
+                                    }`
+                                  : `${off.supplierName} — HNA Master: Rp ${off.price.toLocaleString('id-ID')} (Data Master Obat)${
+                                      optDraftPo ? ` · [Gabung ke Draf #${optDraftPo.poNumber}]` : ''
+                                    }`}
+                              </option>
+                            );
+                          })}
                         </select>
+                        {existingDraftForChosen ? (
+                          <p className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-1 mt-1">
+                            ✓ PBF ini sudah memiliki Draf PO <strong>#{existingDraftForChosen.poNumber}</strong> ({existingDraftForChosen.items.length} item). Item akan otomatis digabung ke dokumen PO tersebut.
+                          </p>
+                        ) : (
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            + Akan membuat Draf PO baru untuk PBF ini dan otomatis tercatat di Pesanan Pembelian.
+                          </p>
+                        )}
                       </div>
 
                       <div className="md:col-span-5 space-y-1">
@@ -3863,54 +4097,91 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
               })}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5">
-              <div className="text-xs text-slate-600 flex items-center gap-1.5 font-medium truncate">
-                <Truck className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span className="truncate">
-                  Akan dibuat{' '}
-                  <strong>
-                    {
-                      Array.from(
-                        new Set(
-                          recommendationMedIds
-                            .map((id) => {
-                              const m = medicines.find((x) => x.id === id);
-                              if (!m) return '';
-                              return (
-                                selectedSupplierPerMed[m.id] ||
-                                getSupplierOffersForMed(m)[0]?.supplierName ||
-                                m.supplier ||
-                                'Supplier Utama'
-                              ).trim();
-                            })
-                            .filter(Boolean)
-                        )
-                      ).length
-                    }{' '}
-                    dokumen PO
-                  </strong>{' '}
-                  terpisah sesuai PBF yang dipilih
-                </span>
-              </div>
+            {(() => {
+              const targetSuppliersByKey = new Map<string, string>();
+              recommendationMedIds.forEach((id) => {
+                const m = medicines.find((x) => x.id === id);
+                if (!m) return;
+                const supName = (
+                  selectedSupplierPerMed[m.id] ||
+                  getSupplierOffersForMed(m)[0]?.supplierName ||
+                  m.supplier ||
+                  'Supplier Utama'
+                ).trim();
+                const supKey = normalizeSupplierKey(supName) || 'supplier utama';
+                if (!targetSuppliersByKey.has(supKey)) {
+                  targetSuppliersByKey.set(supKey, supName);
+                }
+              });
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsPoRecommendationModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold cursor-pointer transition"
-                >
-                  Batal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void confirmAndCreatePoFromRecommendation()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer transition"
-                >
-                  <PackageCheck className="w-4 h-4" />
-                  <span>Buat Draf PO (Kelompokkan per PBF)</span>
-                </button>
-              </div>
-            </div>
+              let mergeTargetCount = 0;
+              let newTargetCount = 0;
+              targetSuppliersByKey.forEach((supName) => {
+                const matchedSup = suppliers.find(
+                  (s) => normalizeSupplierKey(s.name) === normalizeSupplierKey(supName)
+                );
+                const existingDraft = findExistingDraftPoForSupplier(
+                  purchaseOrders,
+                  supName,
+                  matchedSup?.id
+                );
+                if (existingDraft) mergeTargetCount += 1;
+                else newTargetCount += 1;
+              });
+
+              return (
+                <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2.5">
+                  <div className="text-xs text-slate-600 flex items-center gap-1.5 font-medium truncate">
+                    <Truck className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="truncate">
+                      {mergeTargetCount > 0 && newTargetCount === 0 ? (
+                        <>
+                          Otomatis tergabung ke{' '}
+                          <strong className="text-indigo-700">{mergeTargetCount} Draf PO</strong> yang sudah ada di Pesanan Pembelian
+                        </>
+                      ) : mergeTargetCount > 0 && newTargetCount > 0 ? (
+                        <>
+                          <strong className="text-indigo-700">{mergeTargetCount} digabung ke Draf PO aktif</strong> &amp;{' '}
+                          <strong>{newTargetCount} Draf PO baru</strong> di Pesanan Pembelian
+                        </>
+                      ) : (
+                        <>
+                          Akan dibuat <strong>{newTargetCount} dokumen Draf PO baru</strong> &amp; tercatat di Pesanan Pembelian
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isCreatingPoDraft}
+                      onClick={() => setIsPoRecommendationModalOpen(false)}
+                      className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 disabled:opacity-50 text-slate-700 text-xs font-bold cursor-pointer transition"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isCreatingPoDraft}
+                      onClick={() => void confirmAndCreatePoFromRecommendation()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs cursor-pointer transition"
+                    >
+                      <PackageCheck className="w-4 h-4" />
+                      <span>
+                        {isCreatingPoDraft
+                          ? 'Menyimpan ke Pesanan Pembelian...'
+                          : mergeTargetCount > 0 && newTargetCount === 0
+                          ? `Gabungkan ke Draf PO (${mergeTargetCount})`
+                          : mergeTargetCount > 0
+                          ? `Simpan & Gabungkan Draf PO (${mergeTargetCount + newTargetCount})`
+                          : 'Buat & Catat Draf PO'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
