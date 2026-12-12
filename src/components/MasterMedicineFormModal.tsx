@@ -916,7 +916,10 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       markupKlinik: Number(form.markupKlinik) || 0,
       markupMitra: Number(form.markupMitra) || 0,
       stock: resolvedFEFO.stock,
-      minStock: Number(form.minStock) || 10,
+      minStock: Math.max(
+        0,
+        Number.isFinite(Number(form.minStock)) ? Math.round(Number(form.minStock)) : 0
+      ),
       maxStock: Number(form.maxStock) || 100,
       batchNo: resolvedFEFO.batchNo,
       expDate: resolvedFEFO.expDate,
@@ -2227,15 +2230,19 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                   </p>
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-600 mb-1">Buffer Minimum</label>
+                  <label className="block font-bold text-slate-600 mb-1">Stok Minimum</label>
                   <input
                     type="number"
+                    min={0}
                     value={form.minStock}
                     onChange={(e) =>
-                      setForm({ ...form, minStock: parseInt(e.target.value, 10) || 0 })
+                      setForm({ ...form, minStock: Math.max(0, parseInt(e.target.value, 10) || 0) })
                     }
                     className="w-full p-2.5 border rounded-xl font-mono font-bold bg-white tabular-nums"
                   />
+                  <p className="mt-1 text-[10px] leading-snug text-slate-500">
+                    Batas pemicu Defecta — jika stok sistem menyentuh angka ini (≤ Stok Minimum), produk otomatis tercatat di tabel Defecta / Rencana Pengadaan. Berbeda dengan Buffer Stok (penyangga) yang dihitung saat rencana pengadaan.
+                  </p>
                 </div>
               </div>
             </div>

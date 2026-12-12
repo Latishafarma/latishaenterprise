@@ -316,9 +316,10 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
   const [activeTab, setActiveTab] = useState<'defecta' | 'orders' | 'sp-history'>('defecta');
   const [selectedPeriod, setSelectedPeriod] = useState<'1bulan' | '3bulan' | '6bulan' | '1tahun'>('1bulan');
+  const [bufferPercent, setBufferPercent] = useState<number>(10);
   const [defectaFilterMode, setDefectaFilterMode] = useState<
-    'factual-usage' | 'active-low-stock' | 'all-low-stock'
-  >('factual-usage');
+    'all-low-stock' | 'min-stock-only' | 'active-low-stock' | 'factual-usage'
+  >('all-low-stock');
   const [selectedSupplierFilter, setSelectedSupplierFilter] = useState<string>('SEMUA');
   const [poStatusFilter, setPoStatusFilter] = useState<'SEMUA' | 'BELUM_DIPESAN' | 'SUDAH_DIPESAN'>('SEMUA');
   const [supplierRecMode, setSupplierRecMode] = useState<'cheapest' | 'last_purchased'>('cheapest');
@@ -835,10 +836,31 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
         factualUsageMap.byId.get(m.id) ??
         (normName ? factualUsageMap.byName.get(normName) : undefined) ??
         0;
-      const buffer10 = pemakaianPeriode > 0 ? Math.round(pemakaianPeriode * 0.1) : 0;
 
-      const netKecil = Math.max(0, pemakaianPeriode + buffer10 - stock);
-      const rekomendasiKecil = netKecil;
+      // 1. Pemicu Defecta: Stok Sistem menyentuh atau di bawah Stok Minimum (Master Obat)
+      const isAnyLowStock = minStock > 0 && stock <= minStock;
+      const isActiveLowStock = stock > 0 && isAnyLowStock;
+
+      // 2. Buffer Stok (Stok Penyangga): dihitung khusus saat Rencana Pengadaan
+      //    Berbasis % pemakaian aktual periode, atau % dari Stok Minimum bila belum ada pemakaian namun stok menyentuh batas minimum.
+      const bufferBasis: 'usage' | 'min_stock' | 'none' =
+        pemakaianPeriode > 0 ? 'usage' : isAnyLowStock ? 'min_stock' : 'none';
+      const bufferStock =
+        bufferPercent <= 0
+          ? 0
+          : bufferBasis === 'usage'
+          ? Math.max(1, Math.round((pemakaianPeriode * bufferPercent) / 100))
+          : bufferBasis === 'min_stock'
+          ? Math.max(1, Math.ceil((minStock * bufferPercent) / 100))
+          : 0;
+
+      const needFromUsage =
+        pemakaianPeriode > 0 ? Math.max(0, pemakaianPeriode + bufferStock - stock) : 0;
+      const needFromMinStock = isAnyLowStock
+        ? Math.max(0, minStock + bufferStock - stock)
+        : 0;
+
+      const rekomendasiKecil = Math.max(needFromUsage, needFromMinStock);
       const ratio = Math.max(1, Number(m.rasioKonversi) || 1);
       const rekomendasiBesar = rekomendasiKecil > 0 ? Math.ceil(rekomendasiKecil / ratio) : 0;
 
@@ -916,9 +938,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
           ? `Supplier default Master Obat: ${fallbackMasterSupplier}`
           : 'Belum ada riwayat pembelian PBF';
 
-      const isFormulaOrderNeeded = pemakaianPeriode > 0 && rekomendasiKecil > 0;
-      const isActiveLowStock = stock > 0 && minStock > 0 && stock <= minStock;
-      const isAnyLowStock = minStock > 0 && stock <= minStock;
+      const isFormulaOrderNeeded = pemakaianPeriode > 0 && needFromUsage > 0;
 
       return {
         ...m,
@@ -935,7 +955,8 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
         recommendedHnaBesar: effectiveHnaBesar,
         spType,
         pemakaianPeriode,
-        buffer10,
+        bufferStock,
+        bufferBasis,
         rekomendasiKecil,
         rekomendasiBesar,
         hnaBesarEstimate: effectiveHnaBesar,
@@ -947,19 +968,22 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     includeConsignmentInDefecta,
     factualUsageMap,
     supplierHistoryByMedicine,
-    supplierRecMode
+    supplierRecMode,
+    bufferPercent
   ]);
 
-  // Mode-matched factual defecta items (sorted by actual usage & reorder need first)
+  // Mode-matched factual defecta items (prioritize items that hit Stok Minimum & active reorder need)
   const modeMatchedDefecta = useMemo(() => {
     const matched = defectaList.filter((item) => {
+      if (defectaFilterMode === 'min-stock-only') return item.isAnyLowStock;
       if (defectaFilterMode === 'factual-usage') return item.isFormulaOrderNeeded;
       if (defectaFilterMode === 'active-low-stock') {
         return item.isFormulaOrderNeeded || item.isActiveLowStock;
       }
-      return item.isFormulaOrderNeeded || item.isAnyLowStock;
+      return item.isAnyLowStock || item.isFormulaOrderNeeded;
     });
     return matched.sort((a, b) => {
+      if (a.isAnyLowStock !== b.isAnyLowStock) return a.isAnyLowStock ? -1 : 1;
       if (b.pemakaianPeriode !== a.pemakaianPeriode) return b.pemakaianPeriode - a.pemakaianPeriode;
       if (b.rekomendasiKecil !== a.rekomendasiKecil) return b.rekomendasiKecil - a.rekomendasiKecil;
       if (a.stock !== b.stock) return a.stock - b.stock;
@@ -1944,7 +1968,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Rekomendasi pesanan berbasis buffer stok minimum, pemilahan Surat Pesanan resmi BPOM, dan riwayat SP tersinkron 2-arah ke Supabase.
+              Pemicu otomatis saat stok sistem menyentuh Stok Minimum, perhitungan Buffer Stok penyangga saat rencana pengadaan, pemilahan Surat Pesanan resmi BPOM, dan riwayat SP tersinkron 2-arah ke Supabase.
             </p>
           </div>
 
@@ -2094,11 +2118,13 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
             </span>
             <div className="text-xl font-black text-rose-600 mt-0.5">{totalDefectaCount} Item</div>
             <span className="text-[10px] text-slate-500 font-medium">
-              {defectaFilterMode === 'factual-usage'
+              {defectaFilterMode === 'min-stock-only'
+                ? 'Stok sistem menyentuh ≤ Stok Minimum'
+                : defectaFilterMode === 'factual-usage'
                 ? 'Pemakaian aktual > stok tersedia'
                 : defectaFilterMode === 'active-low-stock'
-                ? 'Pemakaian aktual & stok aktif ≤ min'
-                : 'Semua master obat stok ≤ batas min'}
+                ? 'Pemakaian aktual & stok aktif ≤ Stok Min'
+                : 'Stok ≤ Stok Minimum & pemakaian aktual'}
             </span>
           </div>
           <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
@@ -2186,7 +2212,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-slate-600">Periode Pemakaian:</span>
+                <span className="text-xs font-bold text-slate-600">Periode:</span>
                 <select
                   value={selectedPeriod}
                   onChange={(e) => setSelectedPeriod(e.target.value as any)}
@@ -2199,15 +2225,32 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                 </select>
               </div>
 
+              <div className="flex items-center gap-1.5" title="Buffer Stok adalah stok penyangga (safety stock) yang dihitung khusus saat rencana pengadaan">
+                <span className="text-xs font-bold text-indigo-700">Buffer Stok:</span>
+                <select
+                  value={bufferPercent}
+                  onChange={(e) => setBufferPercent(Number(e.target.value) || 0)}
+                  className="p-2 border border-indigo-200 rounded-xl text-xs font-bold bg-indigo-50/50 text-indigo-900 outline-none"
+                >
+                  <option value={0}>0% (Tanpa Buffer)</option>
+                  <option value={10}>10% (Standar)</option>
+                  <option value={15}>15%</option>
+                  <option value={20}>20%</option>
+                  <option value={25}>25%</option>
+                  <option value={30}>30%</option>
+                </select>
+              </div>
+
               <select
                 value={defectaFilterMode}
                 onChange={(e) => setDefectaFilterMode(e.target.value as any)}
                 className="p-2 border rounded-xl text-xs font-bold bg-white text-slate-800 outline-none"
-                title="Filter sumber data fakta untuk tabel Formula Order"
+                title="Filter sumber pemicu data untuk tabel Defecta / Rencana Pengadaan"
               >
-                <option value="factual-usage">Fakta Pemakaian (Perlu Order)</option>
-                <option value="active-low-stock">Fakta Pemakaian + Stok Aktif ≤ Min</option>
-                <option value="all-low-stock">Semua Master Stok ≤ Batas Min</option>
+                <option value="all-low-stock">Stok ≤ Stok Minimum &amp; Fakta Pemakaian</option>
+                <option value="min-stock-only">Khusus Stok ≤ Stok Minimum</option>
+                <option value="active-low-stock">Fakta Pemakaian + Stok Aktif (&gt;0) ≤ Stok Min</option>
+                <option value="factual-usage">Fakta Pemakaian Saja (Perlu Order)</option>
               </select>
 
               <select
@@ -2294,14 +2337,14 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
             <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-extrabold text-slate-800 text-sm">
-                  Rencana Pengadaan
+                  Defecta &amp; Rencana Pengadaan
                 </span>
                 <span className="text-[11px] font-medium text-slate-500">
-                  (Periode {selectedPeriod.replace('bulan', ' Bulan').replace('tahun', ' Tahun')} · Buffer 10% - Sisa Stok)
+                  (Pemicu: Stok Sistem ≤ Stok Minimum · Penyangga Pengadaan: Buffer Stok {bufferPercent}% · Periode {selectedPeriod.replace('bulan', ' Bulan').replace('tahun', ' Tahun')})
                 </span>
               </div>
               <span className="text-[10px] text-slate-500 font-mono">
-                Menampilkan {filteredDefecta.length} item fakta {isDemoSandbox ? '(Mode Demo)' : '(Sinkron Supabase)'}
+                Menampilkan {filteredDefecta.length} item {isDemoSandbox ? '(Mode Demo)' : '(Sinkron Supabase)'}
               </span>
             </div>
 
@@ -2328,10 +2371,20 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                     <th className="p-3">Nama Obat &amp; Barcode</th>
                     <th className="p-3 text-center">Kelompok SP (BPOM)</th>
                     <th className="p-3">Kemasan &amp; Satuan</th>
-                    <th className="p-3 text-center">Stok Fisik</th>
-                    <th className="p-3 text-center">Batas Min</th>
+                    <th className="p-3 text-center">Stok Sistem</th>
+                    <th
+                      className="p-3 text-center"
+                      title="Batas pemicu masuk Defecta dari Master Obat. Jika Stok Sistem ≤ Stok Minimum, produk otomatis tercatat di tabel ini."
+                    >
+                      Stok Minimum
+                    </th>
                     <th className="p-3 text-center">Pemakaian Aktual</th>
-                    <th className="p-3 text-center">Buffer 10%</th>
+                    <th
+                      className="p-3 text-center bg-indigo-50/60 text-indigo-900"
+                      title="Buffer Stok (Stok Penyangga) yang dihitung khusus saat Rencana Pengadaan untuk mengantisipasi lonjakan permintaan & waktu kirim PBF."
+                    >
+                      Buffer Stok ({bufferPercent}%)
+                    </th>
                     <th className="p-3 text-center bg-amber-50/70 text-amber-900">
                       Rekomendasi Order
                     </th>
@@ -2438,20 +2491,58 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                             </span>
                           </td>
 
-                          <td className="p-3 text-center font-mono font-black text-rose-600 whitespace-nowrap">
-                            {item.stock} {item.unit}
+                          <td className="p-3 text-center font-mono whitespace-nowrap">
+                            <span
+                              className={`font-black block ${
+                                item.isAnyLowStock ? 'text-rose-600' : 'text-slate-800'
+                              }`}
+                            >
+                              {item.stock} {item.unit}
+                            </span>
+                            {item.isAnyLowStock && (
+                              <span
+                                className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-sans font-extrabold ${
+                                  item.stock === 0
+                                    ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                    : 'bg-orange-100 text-orange-800 border border-orange-200'
+                                }`}
+                              >
+                                {item.stock === 0 ? 'Stok Habis' : '≤ Stok Min'}
+                              </span>
+                            )}
                           </td>
 
-                          <td className="p-3 text-center font-mono text-slate-500 whitespace-nowrap">
-                            {item.minStock} {item.unit}
+                          <td
+                            className="p-3 text-center font-mono whitespace-nowrap"
+                            title="Batas Stok Minimum (Master Obat) sebagai pemicu otomatis masuk Defecta"
+                          >
+                            <span className={item.minStock > 0 ? 'font-bold text-slate-700' : 'text-slate-400'}>
+                              {item.minStock} {item.unit}
+                            </span>
                           </td>
 
                           <td className="p-3 text-center font-mono text-slate-700 whitespace-nowrap">
                             {item.pemakaianPeriode} {item.unit}
                           </td>
 
-                          <td className="p-3 text-center font-mono text-slate-500 whitespace-nowrap">
-                            {item.buffer10 > 0 ? `+${item.buffer10}` : '0'} {item.unit}
+                          <td
+                            className="p-3 text-center font-mono bg-indigo-50/35 whitespace-nowrap"
+                            title={
+                              item.bufferBasis === 'usage'
+                                ? `Buffer Stok penyangga pengadaan: ${bufferPercent}% × Pemakaian Aktual (${item.pemakaianPeriode} ${item.unit})`
+                                : item.bufferBasis === 'min_stock'
+                                ? `Buffer Stok penyangga pengadaan: ${bufferPercent}% × Stok Minimum (${item.minStock} ${item.unit})`
+                                : 'Tidak memerlukan buffer penyangga'
+                            }
+                          >
+                            <span className={item.bufferStock > 0 ? 'font-bold text-indigo-800 block' : 'text-slate-400 block'}>
+                              {item.bufferStock > 0 ? `+${item.bufferStock}` : '0'} {item.unit}
+                            </span>
+                            {item.bufferStock > 0 && (
+                              <span className="text-[9px] font-sans text-indigo-600/80 font-semibold">
+                                {item.bufferBasis === 'usage' ? 'Penyangga Pemakaian' : 'Penyangga Pengadaan'}
+                              </span>
+                            )}
                           </td>
 
                           <td className="p-3 text-center font-mono bg-amber-50/50 whitespace-nowrap">

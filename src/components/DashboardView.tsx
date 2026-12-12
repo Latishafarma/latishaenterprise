@@ -1870,7 +1870,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="space-y-2.5 max-h-[380px] overflow-y-auto custom-scrollbar text-xs">
             {lowStockCount === 0 ? (
               <p className="text-slate-400 italic text-center py-8">
-                Semua stok obat dalam kondisi aman di atas buffer minimum.
+                Semua stok obat dalam kondisi aman di atas stok minimum.
               </p>
             ) : (
               medicines
@@ -1883,7 +1883,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div>
                       <strong className="text-rose-900 block font-bold">{m.name}</strong>
                       <span className="text-[10px] text-slate-600">
-                        Sisa: <strong className="text-rose-700 font-mono">{m.stock} {m.unit}</strong> (Buffer Min: {m.minStock})
+                        Sisa: <strong className="text-rose-700 font-mono">{m.stock} {m.unit}</strong> (Stok Min: {m.minStock})
                       </span>
                     </div>
                     <span className="px-2 py-0.5 bg-rose-200 text-rose-800 rounded font-black text-[9px]">

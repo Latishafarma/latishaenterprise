@@ -942,9 +942,9 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
     // 6. Rationale text
     let rationale = '';
     if (dailyRunRate > 0) {
-      rationale = `Kecepatan penjualan: ~${dailyRunRate.toFixed(1)} ${unitSmall}/hari (${perf?.qtySoldSmall || 0} ${unitSmall} terjual). Kebutuhan ${targetCoverageDays} hari (${forecastDemandSmall} ${unitSmall}) + safety buffer (${safetyStockSmall} ${unitSmall}) = ${grossRequirementSmall} ${unitSmall}. Sisa stok saat ini: ${stock} ${unitSmall}${onOrderKecil > 0 ? ` + Draf PO berjalan: ${onOrderBesar} ${unitLarge} (${onOrderKecil} ${unitSmall})` : ''}. Rekomendasi restok: ${recommendedQtyBesar} ${unitLarge} (= ${recommendedQtyKecil} ${unitSmall}).`;
+      rationale = `Kecepatan penjualan: ~${dailyRunRate.toFixed(1)} ${unitSmall}/hari (${perf?.qtySoldSmall || 0} ${unitSmall} terjual). Kebutuhan ${targetCoverageDays} hari (${forecastDemandSmall} ${unitSmall}) + buffer stok penyangga (${safetyStockSmall} ${unitSmall}) = ${grossRequirementSmall} ${unitSmall}. Sisa stok saat ini: ${stock} ${unitSmall}${onOrderKecil > 0 ? ` + Draf PO berjalan: ${onOrderBesar} ${unitLarge} (${onOrderKecil} ${unitSmall})` : ''}. Rekomendasi restok: ${recommendedQtyBesar} ${unitLarge} (= ${recommendedQtyKecil} ${unitSmall}).`;
     } else {
-      rationale = `Tidak ada mutasi penjualan dalam periode ini. Kebutuhan dihitung berdasarkan buffer min (${minStock} ${unitSmall}) & stok target (${grossRequirementSmall} ${unitSmall}). Sisa stok saat ini: ${stock} ${unitSmall}.${onOrderKecil > 0 ? ` Terdaftar pesanan berjalan: +${onOrderBesar} ${unitLarge}.` : ''} Rekomendasi restok: ${recommendedQtyBesar} ${unitLarge} (= ${recommendedQtyKecil} ${unitSmall}).`;
+      rationale = `Tidak ada mutasi penjualan dalam periode ini. Kebutuhan dihitung berdasarkan stok minimum (${minStock} ${unitSmall}) & stok target pengadaan (${grossRequirementSmall} ${unitSmall}). Sisa stok saat ini: ${stock} ${unitSmall}.${onOrderKecil > 0 ? ` Terdaftar pesanan berjalan: +${onOrderBesar} ${unitLarge}.` : ''} Rekomendasi restok: ${recommendedQtyBesar} ${unitLarge} (= ${recommendedQtyKecil} ${unitSmall}).`;
     }
 
     return {
@@ -3709,7 +3709,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-500 font-mono mt-0.5">
-                          Stok: {med.stock || 0} {med.satuanKecil || med.unit || 'Pcs'} • Buffer Min: {med.minStock || 0}
+                          Stok: {med.stock || 0} {med.satuanKecil || med.unit || 'Pcs'} • Stok Min: {med.minStock || 0}
                           {recAnalytics.daysOfInventory !== null ? ` • DoI: ~${recAnalytics.daysOfInventory} hari` : ''}
                         </div>
                       </div>

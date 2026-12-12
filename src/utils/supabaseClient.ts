@@ -5009,7 +5009,10 @@ export function medicineToSupabaseRow(m: Medicine) {
     initial_stock_updated_by: hasInitialStockRecap ? m.initialStockUpdatedBy || null : null,
     initial_stock_ref_no: hasInitialStockRecap ? m.initialStockRefNo || null : null,
     initial_stock_batches: hasInitialStockRecap && Array.isArray(m.initialStockBatches) ? m.initialStockBatches : null,
-    min_stock: Number(m.minStock) || 5,
+    min_stock:
+      m.minStock !== undefined && m.minStock !== null && Number.isFinite(Number(m.minStock))
+        ? Math.max(0, Math.round(Number(m.minStock)))
+        : 0,
     max_stock: Number(m.maxStock) || 100,
     batch_no: m.batchNo || '',
     exp_date: m.expDate || '',
