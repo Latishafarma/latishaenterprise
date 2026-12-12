@@ -976,15 +976,6 @@ export const buildFeeLedgerEntriesForTransaction = (
   const tariffMap = new Map(resolvedTariffs.map((t) => [t.id, t]));
 
   const entries: StaffFeeLedgerEntry[] = [];
-  const coveredStaffIds = new Set<string>();
-  const coveredStaffNames = new Set<string>();
-
-  const markCovered = (pid?: string, name?: string) => {
-    const cleanId = String(pid || '').trim();
-    const cleanName = String(name || '').trim().toLowerCase();
-    if (cleanId) coveredStaffIds.add(cleanId);
-    if (cleanName) coveredStaffNames.add(cleanName);
-  };
 
   items.forEach((item, idx) => {
     const matchedRule = tariffMap.get(item.id);
@@ -1059,7 +1050,6 @@ export const buildFeeLedgerEntriesForTransaction = (
           x.alloc.role_petugas ||
           x.matchedStaff?.role ||
           getServiceFeeRoleMeta(x.role).shortLabel;
-        markCovered(x.petugasId, namaPetugas);
         entries.push({
           id: entryId,
           transaction_id: trx.id,
@@ -1140,7 +1130,6 @@ export const buildFeeLedgerEntriesForTransaction = (
     const namaPetugas = item.nama_petugas || matchedStaff?.name || 'Petugas';
     const rolePetugas =
       item.role_petugas || matchedStaff?.role || getServiceFeeRoleMeta(penerimaRole).shortLabel;
-    markCovered(petugasId, namaPetugas);
 
     entries.push({
       id: `FEE-${trx.id}-${idx + 1}`,
@@ -1171,101 +1160,38 @@ export const buildFeeLedgerEntriesForTransaction = (
     });
   });
 
-  // Merge non-overlapping assignedStaff from header POS Klinik / E-Resep / RME (seluruh role: Dokter, Perawat, Bidan, Apoteker, Kasir, APJ/Owner, dll.)
-  if (Array.isArray(trx.assignedStaff) && trx.assignedStaff.length > 0) {
-    const aggAssigned = new Map<string, StaffFeeItem>();
-    trx.assignedStaff.forEach((st) => {
-      if (!st) return;
-      const pid = String(st.staffId || '').trim();
-      const sname = String(st.staffName || '').trim();
-      const feeAmt = Math.max(0, Math.round(Number(st.fee) || 0));
-      if ((!pid && !sname) || feeAmt <= 0) return;
-      const key = pid || sname.toLowerCase();
-      const prev = aggAssigned.get(key);
-      if (prev) {
-        prev.fee += feeAmt;
-      } else {
-        aggAssigned.set(key, {
-          staffId: pid || sname,
-          staffName: sname || 'Petugas',
-          role: st.role || '',
-          fee: feeAmt
-        });
-      }
-    });
-
-    aggAssigned.forEach((st) => {
-      const pid = String(st.staffId || '').trim();
-      const snameLow = String(st.staffName || '').trim().toLowerCase();
-      if ((pid && coveredStaffIds.has(pid)) || (snameLow && coveredStaffNames.has(snameLow))) {
-        return;
-      }
-
-      const matchedStaff = resolveStaffMatch(pid, st.staffName, staffList);
-      const rawRole = st.role || matchedStaff?.role || '';
-      const normRole = rawRole ? normalizeServiceFeeRole(rawRole) : 'Kasir & Front Office';
-      const penerimaRole: ServiceFeeRole =
-        normRole === 'non_petugas' && rawRole ? rawRole : normRole;
-      // Pencatatan jasa hanya berlaku untuk petugas bertugas yang dipilih (assignedStaff), bukan dari pemilihan Dokter Pemeriksa
-      if (penerimaRole === 'non_petugas') return;
-
-      const roleMeta = getServiceFeeRoleMeta(penerimaRole);
-      const safeStaffKey = String(pid || st.staffName).replace(/[^a-zA-Z0-9_-]/g, '_');
-      const roleServiceId =
-        penerimaRole === 'Dokter'
-          ? 'JASA-DOKTER-UMUM'
-          : penerimaRole === 'Apoteker'
-          ? 'JASA-APOTEKER'
-          : penerimaRole === 'Perawat' ||
-            penerimaRole === 'Bidan' ||
-            penerimaRole === 'Perawat / Bidan' ||
-            penerimaRole === 'Perawat / Nakes Lapangan'
-          ? 'JASA-PENUNJANG-MEDIS'
-          : 'JASA-LAYANAN-PETUGAS';
-      const feeAmt = Math.max(0, Math.round(Number(st.fee) || 0));
-      const namaPetugas = st.staffName || matchedStaff?.name || 'Petugas';
-      const rolePetugas = st.role || matchedStaff?.role || roleMeta.shortLabel;
-      markCovered(pid, namaPetugas);
-
-      entries.push({
-        id: `FEE-${trx.id}-AS-${safeStaffKey}`,
-        transaction_id: trx.id,
-        transaction_date: ymd,
-        transaction_datetime: trx.date,
-        customer_name: trx.customerName || 'Reguler',
-        trx_type: trx.type || 'KLINIK',
-        service_id: roleServiceId,
-        service_name: `Jasa Layanan (${roleMeta.shortLabel})`,
-        penerima_role: penerimaRole,
-        qty: 1,
-        tarif_biaya: feeAmt,
-        subtotal_layanan: feeAmt,
-        tipe_fee: 'nominal',
-        nilai_fee: feeAmt,
-        nominal_fee_satuan: feeAmt,
-        total_fee_item: feeAmt,
-        fee_fasilitas: 0,
-        petugas_id: pid || matchedStaff?.id || safeStaffKey,
-        nama_petugas: namaPetugas,
-        role_petugas: rolePetugas,
-        status_pembayaran: isCancelled ? 'dibatalkan' : 'belum_dibayar',
-        cancelled_reason: isCancelled
-          ? trx.cancelReason || trx.returnReason || trx.status
-          : undefined,
-        branch_id: trx.branchId || 'BR-01',
-        created_at: nowIso,
-        updated_at: nowIso
-      });
-    });
-  }
-
+  // Pencatatan fee petugas hanya berasal dari item Jasa Layanan yang benar-benar diterapkan pada transaksi
+  // (pemilihan Petugas Layanan / assignedStaff di header POS tanpa item Jasa Layanan tidak menghasilkan fee sintetis)
   return entries;
 };
 
-export const isOvertimeMealLedgerEntry = (
+/** Upah Lembur (Lembur Terencana & Lembur di Luar Jadwal) tercatat otomatis mulai 1 Desember 2026 */
+export const OVERTIME_PAY_EFFECTIVE_DATE = '2026-12-01';
+/** Tunjangan Uang Lauk/Pauk Lembur berlaku mulai 10 Desember 2026 */
+export const OVERTIME_MEAL_EFFECTIVE_DATE = '2026-12-10';
+export const OVERTIME_REKAP_FEE_EFFECTIVE_DATE = OVERTIME_MEAL_EFFECTIVE_DATE;
+
+export const isOvertimePayLedgerEntry = (
   entry?: Partial<StaffFeeLedgerEntry> | null
 ): boolean => {
   if (!entry) return false;
+  const id = String(entry.id || '').trim().toUpperCase();
+  const trxType = String(entry.trx_type || '').trim().toUpperCase();
+  const serviceId = String(entry.service_id || '').trim().toUpperCase();
+  return (
+    trxType === 'LEMBUR_TERENCANA' ||
+    trxType === 'LEMBUR_LUAR_JADWAL' ||
+    id.startsWith('FEE-OVTPAY-') ||
+    serviceId === 'LEMBUR-TERENCANA' ||
+    serviceId === 'LEMBUR-LUAR-JADWAL'
+  );
+};
+
+export const isOvertimeMealOnlyLedgerEntry = (
+  entry?: Partial<StaffFeeLedgerEntry> | null
+): boolean => {
+  if (!entry) return false;
+  if (isOvertimePayLedgerEntry(entry)) return false;
   const id = String(entry.id || '').trim().toUpperCase();
   const trxType = String(entry.trx_type || '').trim().toUpperCase();
   const serviceId = String(entry.service_id || '').trim().toUpperCase();
@@ -1274,6 +1200,53 @@ export const isOvertimeMealLedgerEntry = (
     id.startsWith('FEE-OVT-') ||
     serviceId.startsWith('LEMBUR-LAUK-PAUK')
   );
+};
+
+export const isOvertimeLedgerEntry = (
+  entry?: Partial<StaffFeeLedgerEntry> | null
+): boolean => isOvertimePayLedgerEntry(entry) || isOvertimeMealOnlyLedgerEntry(entry);
+
+/**
+ * Umbrella guard untuk seluruh entri ledger yang diturunkan dari absensi lembur
+ * (baik Upah Lembur Terencana/Luar Jadwal maupun Uang Lauk/Pauk) agar tidak terhapus
+ * saat rekonsiliasi transaksi POS maupun terhitung ganda sebagai Biaya Layanan Pasien.
+ */
+export const isOvertimeMealLedgerEntry = (
+  entry?: Partial<StaffFeeLedgerEntry> | null
+): boolean => isOvertimeLedgerEntry(entry);
+
+export const getOvertimeLedgerCategory = (
+  entry?: Partial<StaffFeeLedgerEntry> | null
+): 'planned' | 'unscheduled' | null => {
+  if (!entry || !isOvertimeLedgerEntry(entry)) return null;
+  const trxType = String(entry.trx_type || '').trim().toUpperCase();
+  const serviceId = String(entry.service_id || '').trim().toUpperCase();
+  const text = `${entry.service_name || ''} ${entry.customer_name || ''}`.toLowerCase();
+  if (
+    trxType === 'LEMBUR_TERENCANA' ||
+    serviceId.includes('TERENCANA') ||
+    text.includes('terencana')
+  ) {
+    return 'planned';
+  }
+  if (
+    trxType === 'LEMBUR_LUAR_JADWAL' ||
+    serviceId.includes('LUAR-JADWAL') ||
+    text.includes('luar jadwal')
+  ) {
+    return 'unscheduled';
+  }
+  return 'unscheduled';
+};
+
+const formatOvertimeDurationShort = (minutes: number): string => {
+  const safe = Math.max(0, Math.round(minutes || 0));
+  if (safe <= 0) return '';
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h > 0 && m > 0) return `${h}j ${m}m`;
+  if (h > 0) return `${h} jam`;
+  return `${m} mnt`;
 };
 
 export const buildOvertimeMealLedgerEntries = (
@@ -1288,6 +1261,10 @@ export const buildOvertimeMealLedgerEntries = (
 
   attendanceRecords.forEach((rec) => {
     if (!rec || !rec.id || rec.status !== 'Lembur') return;
+    const ymd = normalizeTransactionDateToYMD(rec.date);
+    // Upah lembur berlaku mulai 1 Desember 2026; uang lauk pauk mulai 10 Desember 2026
+    if (!ymd || ymd < OVERTIME_PAY_EFFECTIVE_DATE) return;
+
     const matchedStaff = resolveStaffMatch(rec.staffId, rec.staffName, staffList);
     const staffForSetting = matchedStaff || {
       id: rec.staffId,
@@ -1296,7 +1273,7 @@ export const buildOvertimeMealLedgerEntries = (
     };
     const staffSetting = resolveStaffSalarySetting(staffForSetting, payrollConfig);
     const calc = calculateSundayOvertimePay(rec, payrollConfig, staffSetting);
-    if (!calc.eligible || calc.mealAllowance <= 0 || !calc.category) return;
+    if (!calc.eligible || !calc.category) return;
 
     const rawRole = matchedStaff?.role || rec.staffRole || '';
     const normRole = normalizeServiceFeeRole(rawRole);
@@ -1305,39 +1282,63 @@ export const buildOvertimeMealLedgerEntries = (
     const safeRole: ServiceFeeRole =
       penerimaRole === 'non_petugas' ? 'Kasir & Front Office' : penerimaRole;
     const roleMeta = getServiceFeeRoleMeta(safeRole);
-    const ymd = normalizeTransactionDateToYMD(rec.date);
     const timeLabel = `${rec.checkInTime || '--:--'}–${rec.checkOutTime || '--:--'}`;
-    const mealAmount = Math.max(0, Math.round(calc.mealAllowance));
+    const isPlanned = calc.category === 'Lembur Terencana';
+    const durationText =
+      payrollConfig.sundayOvertime.calculationMode === 'per-sesi'
+        ? '1 sesi'
+        : formatOvertimeDurationShort(calc.billedMinutes);
 
-    entries.push({
-      id: `FEE-OVT-${rec.id}`,
+    const commonFields = {
       transaction_id: `OVT-${ymd}-${rec.id}`,
       transaction_date: ymd,
       transaction_datetime: rec.updatedAt || rec.createdAt || ymd,
       customer_name: `${calc.category} (${timeLabel} WIB)`,
-      trx_type: 'LEMBUR_LAUK_PAUK',
-      service_id:
-        calc.category === 'Lembur Terencana'
-          ? 'LEMBUR-LAUK-PAUK-TERENCANA'
-          : 'LEMBUR-LAUK-PAUK-LUAR-JADWAL',
-      service_name: `Uang Lauk/Pauk — ${calc.category}`,
       penerima_role: safeRole,
       qty: 1,
       tarif_biaya: 0,
       subtotal_layanan: 0,
-      tipe_fee: 'nominal',
-      nilai_fee: mealAmount,
-      nominal_fee_satuan: mealAmount,
-      total_fee_item: mealAmount,
+      tipe_fee: 'nominal' as const,
       fee_fasilitas: 0,
       petugas_id: matchedStaff?.id || rec.staffId || rec.staffName,
       nama_petugas: matchedStaff?.name || rec.staffName || 'Petugas',
       role_petugas: matchedStaff?.role || rec.staffRole || roleMeta.shortLabel,
-      status_pembayaran: 'belum_dibayar',
+      status_pembayaran: 'belum_dibayar' as const,
       branch_id: matchedStaff?.branchId || 'BR-01',
       created_at: rec.createdAt || nowIso,
       updated_at: rec.updatedAt || nowIso
-    });
+    };
+
+    // 1. Upah Lembur (Lembur Terencana maupun Lembur di Luar Jadwal)
+    const baseOvertimeAmount = Math.max(0, Math.round(calc.baseAmount));
+    if (baseOvertimeAmount > 0) {
+      entries.push({
+        ...commonFields,
+        id: `FEE-OVTPAY-${rec.id}`,
+        trx_type: isPlanned ? 'LEMBUR_TERENCANA' : 'LEMBUR_LUAR_JADWAL',
+        service_id: isPlanned ? 'LEMBUR-TERENCANA' : 'LEMBUR-LUAR-JADWAL',
+        service_name: `Upah ${calc.category}${durationText ? ` (${durationText})` : ''}`,
+        nilai_fee: baseOvertimeAmount,
+        nominal_fee_satuan: baseOvertimeAmount,
+        total_fee_item: baseOvertimeAmount
+      });
+    }
+
+    // 2. Uang Lauk / Pauk Lembur (berlaku mulai 10 Desember 2026)
+    const mealAmount =
+      ymd >= OVERTIME_MEAL_EFFECTIVE_DATE ? Math.max(0, Math.round(calc.mealAllowance)) : 0;
+    if (mealAmount > 0) {
+      entries.push({
+        ...commonFields,
+        id: `FEE-OVT-${rec.id}`,
+        trx_type: 'LEMBUR_LAUK_PAUK',
+        service_id: isPlanned ? 'LEMBUR-LAUK-PAUK-TERENCANA' : 'LEMBUR-LAUK-PAUK-LUAR-JADWAL',
+        service_name: `Uang Lauk/Pauk — ${calc.category}`,
+        nilai_fee: mealAmount,
+        nominal_fee_satuan: mealAmount,
+        total_fee_item: mealAmount
+      });
+    }
   });
 
   return entries;
@@ -1494,6 +1495,10 @@ export const reconcileFeeLedgerWithTransactions = (
 
     const matchedTrx = cleanTrxId ? trxMap.get(cleanTrxId) : undefined;
     if (pruneMissing && !matchedTrx) return;
+    // Abaikan entri sintetis lama (-AS-) yang belum dibayar karena fee kini wajib berasal dari item Jasa Layanan pada transaksi
+    if (/-AS-/i.test(cleanEntryId) && entry.status_pembayaran !== 'dibayar' && matchedTrx) {
+      return;
+    }
 
     const trxCancelled =
       matchedTrx && (matchedTrx.status === 'Dibatalkan' || matchedTrx.status === 'Diretur');
@@ -1659,12 +1664,12 @@ export const resolveTransactionStaffFees = (
     });
   }
 
-  // Merge Petugas Bertugas (assignedStaff) yang dipilih pada transaksi dan belum terwakili oleh item jasa
+  // Merge Petugas Bertugas (assignedStaff) yang dipilih pada transaksi dan belum terwakili oleh item jasa (fee: 0)
   if (Array.isArray(trx.assignedStaff) && trx.assignedStaff.length > 0) {
     trx.assignedStaff.forEach((st) => {
       if (!st || !st.staffId) return;
       if (!byStaffId.has(st.staffId)) {
-        byStaffId.set(st.staffId, { ...st });
+        byStaffId.set(st.staffId, { ...st, fee: 0 });
       }
     });
   }

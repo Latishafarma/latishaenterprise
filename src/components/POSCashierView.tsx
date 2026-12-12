@@ -2354,7 +2354,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           staffId: st.id,
           staffName: st.name,
           role: st.role,
-          fee: getStaffFee(st)
+          fee: 0
         }
       ]);
       setStaffSearchQuery('');
@@ -2430,9 +2430,9 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     setDoctor(activePrescription.doctorName || doctors[0]?.name || 'Internal');
     setDescription(`E-Resep #${activePrescription.id}`);
 
-    // Hanya muat petugas yang dipilih secara eksplisit pada Petugas Bertugas (pemilihan Dokter Pemeriksa tidak mempengaruhi jasa petugas)
+    // Hanya muat petugas yang dipilih secara eksplisit pada Petugas Bertugas (nominal fee dihitung murni dari item Jasa Layanan di keranjang POS)
     if (activePrescription.assignedStaff && activePrescription.assignedStaff.length > 0) {
-      setAssignedStaff([...activePrescription.assignedStaff]);
+      setAssignedStaff(activePrescription.assignedStaff.map((st) => ({ ...st, fee: 0 })));
     } else {
       setAssignedStaff([]);
     }
@@ -2999,11 +2999,11 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     });
 
     // Gabungkan fee dari item jasa dengan petugas yang dipilih pada Petugas Bertugas (assignedStaff)
-    // Pemilihan Dokter Pemeriksa / Peresep (doctor) sama sekali tidak mempengaruhi pencatatan jasa petugas
+    // Petugas tanpa item Jasa Layanan di keranjang POS tetap tercatat sebagai dokumentasi dengan fee: 0
     const combinedAssignedStaff: StaffFeeItem[] = Array.from(serviceFeeAggMap.values());
     assignedStaff.forEach((st) => {
       if (!serviceFeeAggMap.has(st.staffId)) {
-        combinedAssignedStaff.push(st);
+        combinedAssignedStaff.push({ ...st, fee: 0 });
       }
     });
 

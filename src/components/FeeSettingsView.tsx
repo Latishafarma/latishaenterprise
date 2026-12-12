@@ -57,13 +57,18 @@ import {
   saveLocalPayrollConfig
 } from '../utils/payrollService';
 import {
+  OVERTIME_MEAL_EFFECTIVE_DATE,
+  OVERTIME_PAY_EFFECTIVE_DATE,
   ResolvedTariffItem,
   calculateUnitServiceFee,
+  getOvertimeLedgerCategory,
   getServiceFeeRoleMeta,
   getServiceFeeRoleOptions,
   getStaffRoleList,
   isFixedAdminTariff,
   isOvertimeMealLedgerEntry,
+  isOvertimeMealOnlyLedgerEntry,
+  isOvertimePayLedgerEntry,
   normalizeServiceFeeRole,
   normalizeServiceFeeType,
   normalizeTransactionDateToYMD,
@@ -1111,6 +1116,18 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         penerimaRole: ServiceFeeRole;
         itemCount: number;
         totalQty: number;
+        jasaItemCount: number;
+        jasaTotalQty: number;
+        jasaFeeAmount: number;
+        lemburTerencanaCount: number;
+        lemburTerencanaAmount: number;
+        lemburLuarJadwalCount: number;
+        lemburLuarJadwalAmount: number;
+        lemburTotal: number;
+        uangLaukPaukCount: number;
+        laukPaukTerencanaCount: number;
+        laukPaukLuarJadwalCount: number;
+        uangLaukPaukAmount: number;
         belumDibayar: number;
         sudahDibayar: number;
         totalFee: number;
@@ -1134,6 +1151,18 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         penerimaRole: effRole,
         itemCount: 0,
         totalQty: 0,
+        jasaItemCount: 0,
+        jasaTotalQty: 0,
+        jasaFeeAmount: 0,
+        lemburTerencanaCount: 0,
+        lemburTerencanaAmount: 0,
+        lemburLuarJadwalCount: 0,
+        lemburLuarJadwalAmount: 0,
+        lemburTotal: 0,
+        uangLaukPaukCount: 0,
+        laukPaukTerencanaCount: 0,
+        laukPaukLuarJadwalCount: 0,
+        uangLaukPaukAmount: 0,
         belumDibayar: 0,
         sudahDibayar: 0,
         totalFee: 0,
@@ -1141,9 +1170,37 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         paidIds: []
       };
       const feeAmount = Number(entry.total_fee_item) || 0;
+      const isOvtPay = isOvertimePayLedgerEntry(entry);
+      const isOvtMealOnly = isOvertimeMealOnlyLedgerEntry(entry);
+      const ovtCategory = getOvertimeLedgerCategory(entry);
+
       existing.itemCount += 1;
       existing.totalQty += entry.qty || 1;
       existing.totalFee += feeAmount;
+
+      if (isOvtPay) {
+        existing.lemburTotal += feeAmount;
+        if (ovtCategory === 'planned') {
+          existing.lemburTerencanaCount += 1;
+          existing.lemburTerencanaAmount += feeAmount;
+        } else {
+          existing.lemburLuarJadwalCount += 1;
+          existing.lemburLuarJadwalAmount += feeAmount;
+        }
+      } else if (isOvtMealOnly) {
+        existing.uangLaukPaukCount += 1;
+        existing.uangLaukPaukAmount += feeAmount;
+        if (ovtCategory === 'planned') {
+          existing.laukPaukTerencanaCount += 1;
+        } else {
+          existing.laukPaukLuarJadwalCount += 1;
+        }
+      } else {
+        existing.jasaItemCount += 1;
+        existing.jasaTotalQty += entry.qty || 1;
+        existing.jasaFeeAmount += feeAmount;
+      }
+
       if (entry.status_pembayaran === 'belum_dibayar') {
         existing.belumDibayar += feeAmount;
         existing.unpaidIds.push(entry.id);
@@ -1174,6 +1231,18 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
           penerimaRole: stRole,
           itemCount: 0,
           totalQty: 0,
+          jasaItemCount: 0,
+          jasaTotalQty: 0,
+          jasaFeeAmount: 0,
+          lemburTerencanaCount: 0,
+          lemburTerencanaAmount: 0,
+          lemburLuarJadwalCount: 0,
+          lemburLuarJadwalAmount: 0,
+          lemburTotal: 0,
+          uangLaukPaukCount: 0,
+          laukPaukTerencanaCount: 0,
+          laukPaukLuarJadwalCount: 0,
+          uangLaukPaukAmount: 0,
           belumDibayar: 0,
           sudahDibayar: 0,
           totalFee: 0,
@@ -1196,6 +1265,42 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     ledgerStatusFilter,
     ledgerRoleFilter
   ]);
+
+  const staffSummaryTotals = useMemo(() => {
+    return ledgerPerStaffSummary.reduce(
+      (acc, row) => {
+        acc.jasaItemCount += row.jasaItemCount;
+        acc.jasaTotalQty += row.jasaTotalQty;
+        acc.jasaFeeAmount += row.jasaFeeAmount;
+        acc.lemburTerencanaCount += row.lemburTerencanaCount;
+        acc.lemburTerencanaAmount += row.lemburTerencanaAmount;
+        acc.lemburLuarJadwalCount += row.lemburLuarJadwalCount;
+        acc.lemburLuarJadwalAmount += row.lemburLuarJadwalAmount;
+        acc.lemburTotal += row.lemburTotal;
+        acc.uangLaukPaukCount += row.uangLaukPaukCount;
+        acc.uangLaukPaukAmount += row.uangLaukPaukAmount;
+        acc.belumDibayar += row.belumDibayar;
+        acc.sudahDibayar += row.sudahDibayar;
+        acc.totalFee += row.totalFee;
+        return acc;
+      },
+      {
+        jasaItemCount: 0,
+        jasaTotalQty: 0,
+        jasaFeeAmount: 0,
+        lemburTerencanaCount: 0,
+        lemburTerencanaAmount: 0,
+        lemburLuarJadwalCount: 0,
+        lemburLuarJadwalAmount: 0,
+        lemburTotal: 0,
+        uangLaukPaukCount: 0,
+        uangLaukPaukAmount: 0,
+        belumDibayar: 0,
+        sudahDibayar: 0,
+        totalFee: 0
+      }
+    );
+  }, [ledgerPerStaffSummary]);
 
   const previewRecipientBreakdown = useMemo(
     () =>
@@ -2594,12 +2699,18 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h4 className="font-black text-sm text-slate-900 flex items-center gap-2">
+                <h4 className="font-black text-sm text-slate-900 flex flex-wrap items-center gap-2">
                   <Users className="w-4 h-4 text-indigo-600" />
                   <span>Akumulasi Otomatis Fee per Petugas &amp; Role ({ledgerPerStaffSummary.length})</span>
+                  <span className="px-2 py-0.5 rounded-md bg-sky-100 border border-sky-200 text-sky-900 text-[10px] font-extrabold">
+                    Lembur ≥ 1 Des 2026
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-orange-100 border border-orange-200 text-orange-900 text-[10px] font-extrabold">
+                    Lauk Pauk ≥ 10 Des 2026
+                  </span>
                 </h4>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Merekap hak fee petugas dari item Jasa Layanan POS Kasir, Uang Lauk/Pauk Lembur Terencana Minggu (otomatis aktif), dan ledger <code>{ledgerTableName}</code>.
+                  Merekap otomatis hak fee dari Jasa Layanan POS Kasir, <strong>Lembur Terencana &amp; Lembur di Luar Jadwal</strong> (berlaku mulai 1 Desember 2026 / <code>{OVERTIME_PAY_EFFECTIVE_DATE}</code>), serta <strong>Uang Lauk/Pauk</strong> (berlaku mulai 10 Desember 2026 / <code>{OVERTIME_MEAL_EFFECTIVE_DATE}</code>) pada ledger <code>{ledgerTableName}</code>.
                 </p>
               </div>
               <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer select-none">
@@ -2623,7 +2734,19 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   <thead className="bg-slate-100/80 text-[10px] uppercase font-bold text-slate-600 border-b border-slate-200">
                     <tr>
                       <th className="p-3">Nama Petugas &amp; Role</th>
-                      <th className="p-3 text-center">Jml Transaksi / Qty</th>
+                      <th className="p-3 text-right">Fee Jasa (POS)</th>
+                      <th className="p-3 text-right bg-sky-50/70 text-sky-900">
+                        Lembur
+                        <span className="block text-[9px] font-semibold normal-case text-sky-700">
+                          Terencana &amp; Luar Jadwal (≥ 1 Des 2026)
+                        </span>
+                      </th>
+                      <th className="p-3 text-right bg-orange-50/70 text-orange-900">
+                        Uang Lauk Pauk
+                        <span className="block text-[9px] font-semibold normal-case text-orange-700">
+                          Mulai 10 Des 2026
+                        </span>
+                      </th>
                       <th className="p-3 text-right">Belum Dibayar</th>
                       <th className="p-3 text-right">Sudah Dibayar</th>
                       <th className="p-3 text-right">Total Hak Fee</th>
@@ -2644,19 +2767,61 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                               <span className="font-mono text-[10px] text-slate-400">{row.petugasId}</span>
                             </div>
                           </td>
-                          <td className="p-3 text-center font-mono">
-                            <strong>{row.itemCount}</strong> item ({row.totalQty}x)
+                          <td className="p-3 text-right font-mono whitespace-nowrap">
+                            <div className={row.jasaFeeAmount > 0 ? 'font-bold text-slate-800' : 'text-slate-400'}>
+                              Rp {row.jasaFeeAmount.toLocaleString('id-ID')}
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-sans">
+                              {row.jasaItemCount} item ({row.jasaTotalQty}x)
+                            </div>
                           </td>
-                          <td className="p-3 text-right font-mono font-bold text-amber-700">
+                          <td className="p-3 text-right font-mono bg-sky-50/30 whitespace-nowrap">
+                            <div className={row.lemburTotal > 0 ? 'font-extrabold text-sky-900' : 'text-slate-400'}>
+                              Rp {row.lemburTotal.toLocaleString('id-ID')}
+                            </div>
+                            {(row.lemburTerencanaCount > 0 || row.lemburLuarJadwalCount > 0) ? (
+                              <div className="mt-0.5 space-y-0.5 font-sans text-[10px]">
+                                {row.lemburTerencanaCount > 0 && (
+                                  <div className="text-sky-700 font-semibold">
+                                    Terencana ({row.lemburTerencanaCount}x): Rp {row.lemburTerencanaAmount.toLocaleString('id-ID')}
+                                  </div>
+                                )}
+                                {row.lemburLuarJadwalCount > 0 && (
+                                  <div className="text-amber-700 font-semibold">
+                                    Luar Jadwal ({row.lemburLuarJadwalCount}x): Rp {row.lemburLuarJadwalAmount.toLocaleString('id-ID')}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-slate-400 font-sans">0 sesi</div>
+                            )}
+                          </td>
+                          <td className="p-3 text-right font-mono bg-orange-50/30 whitespace-nowrap">
+                            <div className={row.uangLaukPaukAmount > 0 ? 'font-extrabold text-orange-800' : 'text-slate-400'}>
+                              Rp {row.uangLaukPaukAmount.toLocaleString('id-ID')}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-sans">
+                              {row.uangLaukPaukCount > 0
+                                ? `${row.uangLaukPaukCount} sesi${
+                                    row.laukPaukTerencanaCount > 0 && row.laukPaukLuarJadwalCount > 0
+                                      ? ' (Terencana & Luar Jadwal)'
+                                      : row.laukPaukTerencanaCount > 0
+                                      ? ' (Terencana)'
+                                      : ' (Luar Jadwal)'
+                                  }`
+                                : '0 sesi'}
+                            </div>
+                          </td>
+                          <td className="p-3 text-right font-mono font-bold text-amber-700 whitespace-nowrap">
                             Rp {row.belumDibayar.toLocaleString('id-ID')}
                           </td>
-                          <td className="p-3 text-right font-mono font-bold text-emerald-700">
+                          <td className="p-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
                             Rp {row.sudahDibayar.toLocaleString('id-ID')}
                           </td>
-                          <td className="p-3 text-right font-mono font-black text-slate-900">
+                          <td className="p-3 text-right font-mono font-black text-slate-900 whitespace-nowrap">
                             Rp {row.totalFee.toLocaleString('id-ID')}
                           </td>
-                          <td className="p-3 text-center">
+                          <td className="p-3 text-center whitespace-nowrap">
                             {row.unpaidIds.length > 0 && onUpdateFeeLedgerStatus ? (
                               <button
                                 type="button"
@@ -2675,6 +2840,41 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                       );
                     })}
                   </tbody>
+                  <tfoot className="bg-slate-100/90 border-t-2 border-slate-200 font-bold text-slate-900">
+                    <tr>
+                      <td className="p-3 text-xs font-black uppercase tracking-wide text-slate-700">
+                        Total Akumulasi ({ledgerPerStaffSummary.length} Petugas)
+                      </td>
+                      <td className="p-3 text-right font-mono whitespace-nowrap">
+                        <div>Rp {staffSummaryTotals.jasaFeeAmount.toLocaleString('id-ID')}</div>
+                        <div className="text-[10px] font-sans font-medium text-slate-500">
+                          {staffSummaryTotals.jasaItemCount} item ({staffSummaryTotals.jasaTotalQty}x)
+                        </div>
+                      </td>
+                      <td className="p-3 text-right font-mono bg-sky-100/60 text-sky-950 whitespace-nowrap">
+                        <div className="font-black">Rp {staffSummaryTotals.lemburTotal.toLocaleString('id-ID')}</div>
+                        <div className="text-[10px] font-sans font-semibold text-sky-800">
+                          Terencana: {staffSummaryTotals.lemburTerencanaCount}x · Luar Jadwal: {staffSummaryTotals.lemburLuarJadwalCount}x
+                        </div>
+                      </td>
+                      <td className="p-3 text-right font-mono bg-orange-100/60 text-orange-950 whitespace-nowrap">
+                        <div className="font-black">Rp {staffSummaryTotals.uangLaukPaukAmount.toLocaleString('id-ID')}</div>
+                        <div className="text-[10px] font-sans font-semibold text-orange-800">
+                          {staffSummaryTotals.uangLaukPaukCount} sesi
+                        </div>
+                      </td>
+                      <td className="p-3 text-right font-mono font-black text-amber-800 whitespace-nowrap">
+                        Rp {staffSummaryTotals.belumDibayar.toLocaleString('id-ID')}
+                      </td>
+                      <td className="p-3 text-right font-mono font-black text-emerald-800 whitespace-nowrap">
+                        Rp {staffSummaryTotals.sudahDibayar.toLocaleString('id-ID')}
+                      </td>
+                      <td className="p-3 text-right font-mono font-black text-slate-950 whitespace-nowrap">
+                        Rp {staffSummaryTotals.totalFee.toLocaleString('id-ID')}
+                      </td>
+                      <td className="p-3 text-center text-[10px] text-slate-500">—</td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             )}
@@ -2712,7 +2912,9 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                     {filteredFeeLedger.map((entry) => {
                       const effRole = resolveEffectiveEntryRole(entry, staffList);
                       const roleMeta = getServiceFeeRoleMeta(effRole, rolePermissions);
-                      const isOvertimeMeal = isOvertimeMealLedgerEntry(entry);
+                      const isOvertimeEntry = isOvertimeMealLedgerEntry(entry);
+                      const isOvertimePay = isOvertimePayLedgerEntry(entry);
+                      const ovtCategory = getOvertimeLedgerCategory(entry);
                       const rowSubtotal =
                         Number(entry.subtotal_layanan) ||
                         (Number(entry.tarif_biaya) || 0) * (Number(entry.qty) || 1);
@@ -2727,17 +2929,29 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                             <div className="font-mono text-[10px] text-slate-500">{entry.transaction_date}</div>
                           </td>
                           <td className="p-3 font-semibold text-slate-800">
-                            {isOvertimeMeal ? (
-                              <span className="text-amber-800 font-bold">{entry.customer_name || 'Lembur Minggu'}</span>
+                            {isOvertimeEntry ? (
+                              <span className={isOvertimePay ? 'text-sky-800 font-bold' : 'text-orange-800 font-bold'}>
+                                {entry.customer_name || 'Lembur Minggu'}
+                              </span>
                             ) : (
                               entry.customer_name || '-'
                             )}
                           </td>
                           <td className="p-3">
                             <div className="font-bold text-slate-900">{entry.service_name}</div>
-                            {isOvertimeMeal ? (
-                              <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
-                                Tunjangan Uang Lauk/Pauk Lembur Minggu
+                            {isOvertimePay ? (
+                              <div
+                                className={`text-[10px] font-semibold mt-0.5 ${
+                                  ovtCategory === 'planned' ? 'text-sky-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {ovtCategory === 'planned'
+                                  ? 'Upah Lembur Terencana (Berlaku ≥ 1 Des 2026)'
+                                  : 'Upah Lembur di Luar Jadwal (Berlaku ≥ 1 Des 2026)'}
+                              </div>
+                            ) : isOvertimeEntry ? (
+                              <div className="text-[10px] text-orange-700 font-semibold mt-0.5">
+                                Tunjangan Uang Lauk/Pauk Lembur Minggu (Berlaku ≥ 10 Des 2026)
                               </div>
                             ) : (
                               <>
