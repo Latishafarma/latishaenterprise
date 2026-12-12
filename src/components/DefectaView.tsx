@@ -99,7 +99,11 @@ interface DefectaViewProps {
     isDemo?: boolean;
     error?: string;
   }>;
-  onSyncSupabase?: (options?: { includeMaster?: boolean }) => Promise<{
+  onSyncSupabase?: (options?: {
+    includeMaster?: boolean;
+    forceFull?: boolean;
+    onlyPurchaseOrders?: boolean;
+  }) => Promise<{
     success: boolean;
     count?: number;
     needsTableSetup?: boolean;
@@ -347,12 +351,26 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
   const purchaseOrders = propPurchaseOrders !== undefined ? propPurchaseOrders : localPurchaseOrders;
 
   const hasAutoSyncedMountRef = useRef(false);
+  const lastPoSubTabSyncAtRef = useRef<number>(0);
+
   useEffect(() => {
     if (hasAutoSyncedMountRef.current) return;
     if (isDemoSandbox || !onSyncSupabase) return;
     hasAutoSyncedMountRef.current = true;
+    lastPoSubTabSyncAtRef.current = Date.now();
     void onSyncSupabase({ includeMaster: false }).catch(() => {});
   }, [isDemoSandbox, onSyncSupabase]);
+
+  // Saat petugas berpindah ke tab Pesanan Pembelian atau Riwayat Surat Pesanan,
+  // jalankan manifest-diff sinkronisasi ringan (cooldown 12 detik agar hemat kuota Supabase).
+  useEffect(() => {
+    if (isDemoSandbox || !onSyncSupabase) return;
+    if (activeTab !== 'orders' && activeTab !== 'sp-history') return;
+    const now = Date.now();
+    if (now - lastPoSubTabSyncAtRef.current < 12_000) return;
+    lastPoSubTabSyncAtRef.current = now;
+    void onSyncSupabase({ onlyPurchaseOrders: true, forceFull: false }).catch(() => {});
+  }, [activeTab, isDemoSandbox, onSyncSupabase]);
 
   // Supabase Sync, Schema Modal & Toast States
   const [isSyncing, setIsSyncing] = useState(false);
@@ -445,7 +463,8 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
     setIsSyncing(true);
     setSyncToast(null);
     try {
-      const res = await onSyncSupabase({ includeMaster: true });
+      lastPoSubTabSyncAtRef.current = Date.now();
+      const res = await onSyncSupabase({ includeMaster: true, forceFull: true });
       if (res.isDemo) {
         setSyncToast({
           type: 'warning',
@@ -532,6 +551,17 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
   // Print SP Modal State
   const [printModalPo, setPrintModalPo] = useState<PurchaseOrder | null>(null);
+
+  // Keep open print/SP modal synced in real time when another account updates or deletes the PO
+  useEffect(() => {
+    if (!printModalPo) return;
+    const latest = purchaseOrders.find((p) => p.id === printModalPo.id);
+    if (!latest) {
+      setPrintModalPo(null);
+    } else if (latest !== printModalPo) {
+      setPrintModalPo(latest);
+    }
+  }, [purchaseOrders, printModalPo]);
 
   // Pesanan Pembelian Tab Filters & Pagination
   const [ordersSearch, setOrdersSearch] = useState('');

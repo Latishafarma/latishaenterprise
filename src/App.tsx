@@ -5890,7 +5890,6 @@ function LatishaMainApp() {
         }
       }
 
-      const startPoEpoch = purchaseOrdersMutationEpochRef.current;
       const res = await fetchPurchaseOrdersFromSupabase();
       if (cancelledPurchaseOrderEffect || isDemoMode()) return;
       setPurchaseOrdersNeedsTableSetup(Boolean(res.needsTableSetup));
@@ -5898,7 +5897,6 @@ function LatishaMainApp() {
       if (!res.needsTableSetup && !res.error && res.data !== null) {
         const deletedSet = getDeletedIdsSet('purchase_orders');
         const pendingSyncSet = getPendingSyncIdsSet('purchase_orders');
-        const epochChanged = purchaseOrdersMutationEpochRef.current !== startPoEpoch;
         const remoteAll = res.data || [];
 
         const stubbornDeletedRemoteIds = remoteAll
@@ -5927,10 +5925,8 @@ function LatishaMainApp() {
         const localToUpload = currentLocalOrders.filter((po) => {
           const remoteVersion = remoteMap.get(po.id);
           if (pendingSyncSet.has(po.id)) return true;
-          if (!remoteVersion && (res.isEmpty || !syncedOnceBefore || epochChanged)) return true;
-          if (remoteVersion && isNewerIsoTimestamp(po.updatedAt, remoteVersion.updatedAt)) {
-            return true;
-          }
+          // Only upload missing local POs on first-ever cloud bootstrap when cloud hasn't synced before
+          if (!remoteVersion && !syncedOnceBefore) return true;
           return false;
         });
 
@@ -5955,7 +5951,6 @@ function LatishaMainApp() {
         // Re-read latest local state & registry flags after async seed in case user created/edited POs meanwhile
         const latestDeletedSet = getDeletedIdsSet('purchase_orders');
         const latestPendingSyncSet = getPendingSyncIdsSet('purchase_orders');
-        const latestEpochChanged = purchaseOrdersMutationEpochRef.current !== startPoEpoch;
         const latestLocalOrders = purchaseOrdersRef.current.filter(
           (po) => po.id && !isDemoPurchaseOrderId(po.id) && !latestDeletedSet.has(po.id)
         );
@@ -5973,13 +5968,8 @@ function LatishaMainApp() {
             (!remoteVersion &&
               (latestPendingSyncSet.has(po.id) ||
                 uploadedIdsSet.has(po.id) ||
-                latestEpochChanged ||
-                res.isEmpty ||
                 !syncedOnceBefore)) ||
-            (remoteVersion &&
-              (latestPendingSyncSet.has(po.id) ||
-                latestEpochChanged ||
-                isNewerIsoTimestamp(po.updatedAt, remoteVersion.updatedAt)))
+            (remoteVersion && latestPendingSyncSet.has(po.id))
           ) {
             map.set(po.id, po);
           }
@@ -18324,6 +18314,16 @@ function LatishaMainApp() {
   // ================================================================
   // DEFECTA & RIWAYAT SURAT PESANAN — TWO-WAY SUPABASE SYNC HANDLERS
   // ================================================================
+  const purchaseOrdersSyncInFlightRef = React.useRef<
+    Promise<{
+      success: boolean;
+      count?: number;
+      needsTableSetup?: boolean;
+      isDemo?: boolean;
+      error?: string;
+    }> | null
+  >(null);
+
   const handleSavePurchaseOrder = async (
     po: PurchaseOrder,
     options?: { skipAudit?: boolean }
@@ -18334,12 +18334,24 @@ function LatishaMainApp() {
     error?: string;
   }> => {
     const currentExisting = purchaseOrdersRef.current.find((item) => item.id === po.id);
+    const nowMs = Date.now();
+    const prevUpdatedMs = currentExisting?.updatedAt ? Date.parse(currentExisting.updatedAt) : 0;
+    const incomingUpdatedMs = po.updatedAt ? Date.parse(po.updatedAt) : 0;
+    const baseMaxMs = Math.max(
+      nowMs,
+      Number.isFinite(prevUpdatedMs) ? prevUpdatedMs + 1 : 0,
+      Number.isFinite(incomingUpdatedMs) ? incomingUpdatedMs : 0
+    );
+    const monotonicUpdatedAt = new Date(
+      Number.isFinite(prevUpdatedMs) && baseMaxMs <= prevUpdatedMs ? prevUpdatedMs + 1 : baseMaxMs
+    ).toISOString();
+
     const enrichedPo: PurchaseOrder = {
       ...po,
       branchId: po.branchId || currentExisting?.branchId || currentBranch?.id || 'BR-01',
       petugas: po.petugas || currentExisting?.petugas || userName,
       createdAt: po.createdAt || currentExisting?.createdAt || new Date().toISOString(),
-      updatedAt: po.updatedAt || new Date().toISOString()
+      updatedAt: monotonicUpdatedAt
     };
 
     purchaseOrdersMutationEpochRef.current += 1;
@@ -18410,7 +18422,9 @@ function LatishaMainApp() {
     return res;
   };
 
-  const handleSyncPurchaseOrdersSupabase = async (): Promise<{
+  const handleSyncPurchaseOrdersSupabase = async (options?: {
+    forceFull?: boolean;
+  }): Promise<{
     success: boolean;
     count?: number;
     needsTableSetup?: boolean;
@@ -18425,172 +18439,186 @@ function LatishaMainApp() {
       };
     }
 
-    const pendingDeletes = getPendingDeleteIds('purchase_orders');
-    if (pendingDeletes.length > 0) {
-      const delRes = await deletePurchaseOrdersFromSupabase(pendingDeletes);
-      if (delRes.needsTableSetup) {
-        setPurchaseOrdersNeedsTableSetup(true);
-        return { success: false, needsTableSetup: true, error: delRes.error };
-      }
-      if (delRes.success) {
-        confirmCloudDeletes('purchase_orders', pendingDeletes);
-      }
+    if (purchaseOrdersSyncInFlightRef.current && !options?.forceFull) {
+      return purchaseOrdersSyncInFlightRef.current;
     }
 
-    const startSyncEpoch = purchaseOrdersMutationEpochRef.current;
-    const res = await fetchPurchaseOrdersFromSupabase({ forceRefresh: true });
-    setPurchaseOrdersNeedsTableSetup(Boolean(res.needsTableSetup));
-
-    if (res.needsTableSetup) {
-      return {
-        success: false,
-        needsTableSetup: true,
-        error: res.error
-      };
-    }
-
-    if (res.error && (!res.data || res.data.length === 0)) {
-      return {
-        success: false,
-        error: res.error
-      };
-    }
-
-    const deletedSet = getDeletedIdsSet('purchase_orders');
-    const pendingSyncSet = getPendingSyncIdsSet('purchase_orders');
-    const epochChanged = purchaseOrdersMutationEpochRef.current !== startSyncEpoch;
-    const rawRemoteList = res.data || [];
-
-    const stubbornDeletedRemoteIds = rawRemoteList
-      .filter((po) => deletedSet.has(po.id))
-      .map((po) => po.id);
-    if (stubbornDeletedRemoteIds.length > 0) {
-      deletePurchaseOrdersFromSupabase(stubbornDeletedRemoteIds)
-        .then((dRes) => {
-          if (dRes.success) confirmCloudDeletes('purchase_orders', stubbornDeletedRemoteIds);
-        })
-        .catch(() => {});
-    }
-
-    const remoteList = rawRemoteList.filter(
-      (po) => po.id && !isDemoPurchaseOrderId(po.id) && !deletedSet.has(po.id)
-    );
-    const remoteMap = new Map<string, PurchaseOrder>();
-    remoteList.forEach((po) => remoteMap.set(po.id, po));
-
-    const validLocal = purchaseOrdersRef.current.filter(
-      (po) => po.id && !isDemoPurchaseOrderId(po.id) && !deletedSet.has(po.id)
-    );
-    const toUpload = validLocal.filter((po) => {
-      const remoteVersion = remoteMap.get(po.id);
-      if (pendingSyncSet.has(po.id) || !remoteVersion) return true;
-      if (isNewerIsoTimestamp(po.updatedAt, remoteVersion.updatedAt)) {
-        return true;
-      }
-      return false;
-    });
-
-    let seedError: string | undefined;
-    if (toUpload.length > 0) {
-      const seedRes = await seedPurchaseOrdersToSupabase(toUpload);
-      if (seedRes.needsTableSetup) {
-        setPurchaseOrdersNeedsTableSetup(true);
-      }
-      if (seedRes.success) {
-        confirmCloudSync('purchase_orders', toUpload.map((po) => po.id));
-      } else if (seedRes.error) {
-        seedError = seedRes.error;
-      }
-    }
-
-    const latestDeletedSet = getDeletedIdsSet('purchase_orders');
-    const latestPendingSyncSet = getPendingSyncIdsSet('purchase_orders');
-    const latestEpochChanged = purchaseOrdersMutationEpochRef.current !== startSyncEpoch;
-    const latestValidLocal = purchaseOrdersRef.current.filter(
-      (po) => po.id && !isDemoPurchaseOrderId(po.id) && !latestDeletedSet.has(po.id)
-    );
-
-    const mergedMap = new Map<string, PurchaseOrder>();
-    remoteList.forEach((po) => {
-      if (!latestDeletedSet.has(po.id)) {
-        mergedMap.set(po.id, po);
-      }
-    });
-    latestValidLocal.forEach((po) => {
-      const remoteVersion = mergedMap.get(po.id);
-      if (
-        !remoteVersion ||
-        latestPendingSyncSet.has(po.id) ||
-        epochChanged ||
-        latestEpochChanged ||
-        isNewerIsoTimestamp(po.updatedAt, remoteVersion.updatedAt)
-      ) {
-        mergedMap.set(po.id, po);
-      }
-    });
-    const merged = Array.from(mergedMap.values()).sort((a, b) =>
-      `${b.date || ''} ${b.createdAt || ''}`.localeCompare(`${a.date || ''} ${a.createdAt || ''}`)
-    );
-    setPurchaseOrders(merged);
-    persistPurchaseOrdersNow(merged);
-    if (!seedError) {
-      markInitialCloudSyncCompleted('purchase_orders');
-    }
-
-    if (!purchaseOrderChannelRef.current) {
-      purchaseOrderChannelRef.current = subscribePurchaseOrdersRealtime(
-        (newPo) => {
-          if (isDemoMode() || isDemoPurchaseOrderId(newPo.id)) return;
-          if (getDeletedIdsSet('purchase_orders').has(newPo.id)) return;
-          setPurchaseOrders((prev) => {
-            const existing = prev.find((p) => p.id === newPo.id);
-            const pendingSync = getPendingSyncIdsSet('purchase_orders').has(newPo.id);
-            const mergedPo: PurchaseOrder =
-              existing &&
-              (pendingSync || isNewerIsoTimestamp(existing.updatedAt, newPo.updatedAt))
-                ? existing
-                : newPo;
-            const next = existing
-              ? prev.map((p) => (p.id === newPo.id ? mergedPo : p))
-              : [mergedPo, ...prev];
-            persistPurchaseOrdersNow(next);
-            return next;
-          });
-        },
-        (updatedPo) => {
-          if (isDemoMode() || isDemoPurchaseOrderId(updatedPo.id)) return;
-          if (getDeletedIdsSet('purchase_orders').has(updatedPo.id)) return;
-          setPurchaseOrders((prev) => {
-            const existing = prev.find((p) => p.id === updatedPo.id);
-            const pendingSync = getPendingSyncIdsSet('purchase_orders').has(updatedPo.id);
-            const mergedPo: PurchaseOrder =
-              existing &&
-              (pendingSync || isNewerIsoTimestamp(existing.updatedAt, updatedPo.updatedAt))
-                ? existing
-                : updatedPo;
-            const next = existing
-              ? prev.map((p) => (p.id === updatedPo.id ? mergedPo : p))
-              : [mergedPo, ...prev];
-            persistPurchaseOrdersNow(next);
-            return next;
-          });
-        },
-        (delId) => {
-          if (isDemoMode()) return;
-          recordRemoteDeletedId('purchase_orders', delId);
-          setPurchaseOrders((prev) => {
-            const next = prev.filter((p) => p.id !== delId);
-            persistPurchaseOrdersNow(next);
-            return next;
-          });
+    const runSync = async (): Promise<{
+      success: boolean;
+      count?: number;
+      needsTableSetup?: boolean;
+      isDemo?: boolean;
+      error?: string;
+    }> => {
+      const pendingDeletes = getPendingDeleteIds('purchase_orders');
+      if (pendingDeletes.length > 0) {
+        const delRes = await deletePurchaseOrdersFromSupabase(pendingDeletes);
+        if (delRes.needsTableSetup) {
+          setPurchaseOrdersNeedsTableSetup(true);
+          return { success: false, needsTableSetup: true, error: delRes.error };
         }
-      );
-    }
+        if (delRes.success) {
+          confirmCloudDeletes('purchase_orders', pendingDeletes);
+        }
+      }
 
-    if (seedError) {
-      return { success: false, count: merged.length, error: seedError };
-    }
-    return { success: true, count: merged.length };
+      const res = await fetchPurchaseOrdersFromSupabase({
+        forceRefresh: true,
+        forceFull: Boolean(options?.forceFull)
+      });
+      setPurchaseOrdersNeedsTableSetup(Boolean(res.needsTableSetup));
+
+      if (res.needsTableSetup) {
+        return {
+          success: false,
+          needsTableSetup: true,
+          error: res.error
+        };
+      }
+
+      if (res.error && (!res.data || res.data.length === 0)) {
+        return {
+          success: false,
+          error: res.error
+        };
+      }
+
+      const deletedSet = getDeletedIdsSet('purchase_orders');
+      const pendingSyncSet = getPendingSyncIdsSet('purchase_orders');
+      const syncedOnceBefore = hasCompletedInitialCloudSync('purchase_orders');
+      const rawRemoteList = res.data || [];
+
+      const stubbornDeletedRemoteIds = rawRemoteList
+        .filter((po) => deletedSet.has(po.id))
+        .map((po) => po.id);
+      if (stubbornDeletedRemoteIds.length > 0) {
+        deletePurchaseOrdersFromSupabase(stubbornDeletedRemoteIds)
+          .then((dRes) => {
+            if (dRes.success) confirmCloudDeletes('purchase_orders', stubbornDeletedRemoteIds);
+          })
+          .catch(() => {});
+      }
+
+      const remoteList = rawRemoteList.filter(
+        (po) => po.id && !isDemoPurchaseOrderId(po.id) && !deletedSet.has(po.id)
+      );
+      const remoteMap = new Map<string, PurchaseOrder>();
+      remoteList.forEach((po) => remoteMap.set(po.id, po));
+
+      const validLocal = purchaseOrdersRef.current.filter(
+        (po) => po.id && !isDemoPurchaseOrderId(po.id) && !deletedSet.has(po.id)
+      );
+      // Authoritative cloud reconciliation:
+      // - Always upload local POs explicitly marked pendingSync (created/edited offline or in-flight).
+      // - Only upload missing local POs if this browser has never completed its first cloud sync yet.
+      // - NEVER resurrect POs that were deleted on another account/device!
+      const toUpload = validLocal.filter((po) => {
+        const remoteVersion = remoteMap.get(po.id);
+        if (pendingSyncSet.has(po.id)) return true;
+        if (!remoteVersion && !syncedOnceBefore) return true;
+        return false;
+      });
+
+      let seedError: string | undefined;
+      if (toUpload.length > 0) {
+        const seedRes = await seedPurchaseOrdersToSupabase(toUpload);
+        if (seedRes.needsTableSetup) {
+          setPurchaseOrdersNeedsTableSetup(true);
+        }
+        if (seedRes.success) {
+          confirmCloudSync('purchase_orders', toUpload.map((po) => po.id));
+        } else if (seedRes.error) {
+          seedError = seedRes.error;
+        }
+      }
+
+      const latestDeletedSet = getDeletedIdsSet('purchase_orders');
+      const latestPendingSyncSet = getPendingSyncIdsSet('purchase_orders');
+      const uploadedIdsSet = new Set(toUpload.map((po) => po.id));
+      const latestValidLocal = purchaseOrdersRef.current.filter(
+        (po) => po.id && !isDemoPurchaseOrderId(po.id) && !latestDeletedSet.has(po.id)
+      );
+
+      const mergedMap = new Map<string, PurchaseOrder>();
+      remoteList.forEach((po) => {
+        if (!latestDeletedSet.has(po.id)) {
+          mergedMap.set(po.id, po);
+        }
+      });
+      latestValidLocal.forEach((po) => {
+        const remoteVersion = mergedMap.get(po.id);
+        if (
+          latestPendingSyncSet.has(po.id) ||
+          uploadedIdsSet.has(po.id) ||
+          (!remoteVersion && !syncedOnceBefore)
+        ) {
+          mergedMap.set(po.id, po);
+        }
+      });
+      const merged = Array.from(mergedMap.values()).sort((a, b) =>
+        `${b.date || ''} ${b.createdAt || ''}`.localeCompare(`${a.date || ''} ${a.createdAt || ''}`)
+      );
+      setPurchaseOrders(merged);
+      persistPurchaseOrdersNow(merged);
+      if (!seedError) {
+        markInitialCloudSyncCompleted('purchase_orders');
+      }
+
+      if (!purchaseOrderChannelRef.current) {
+        purchaseOrderChannelRef.current = subscribePurchaseOrdersRealtime(
+          (newPo) => {
+            if (isDemoMode() || isDemoPurchaseOrderId(newPo.id)) return;
+            if (getDeletedIdsSet('purchase_orders').has(newPo.id)) return;
+            setPurchaseOrders((prev) => {
+              const existing = prev.find((p) => p.id === newPo.id);
+              const pendingSync = getPendingSyncIdsSet('purchase_orders').has(newPo.id);
+              const mergedPo: PurchaseOrder = existing && pendingSync ? existing : newPo;
+              const next = existing
+                ? prev.map((p) => (p.id === newPo.id ? mergedPo : p))
+                : [mergedPo, ...prev];
+              persistPurchaseOrdersNow(next);
+              return next;
+            });
+          },
+          (updatedPo) => {
+            if (isDemoMode() || isDemoPurchaseOrderId(updatedPo.id)) return;
+            if (getDeletedIdsSet('purchase_orders').has(updatedPo.id)) return;
+            setPurchaseOrders((prev) => {
+              const existing = prev.find((p) => p.id === updatedPo.id);
+              const pendingSync = getPendingSyncIdsSet('purchase_orders').has(updatedPo.id);
+              const mergedPo: PurchaseOrder = existing && pendingSync ? existing : updatedPo;
+              const next = existing
+                ? prev.map((p) => (p.id === updatedPo.id ? mergedPo : p))
+                : [mergedPo, ...prev];
+              persistPurchaseOrdersNow(next);
+              return next;
+            });
+          },
+          (delId) => {
+            if (isDemoMode()) return;
+            recordRemoteDeletedId('purchase_orders', delId);
+            setPurchaseOrders((prev) => {
+              const next = prev.filter((p) => p.id !== delId);
+              persistPurchaseOrdersNow(next);
+              return next;
+            });
+          }
+        );
+      }
+
+      if (seedError) {
+        return { success: false, count: merged.length, error: seedError };
+      }
+      return { success: true, count: merged.length };
+    };
+
+    const p = runSync().finally(() => {
+      if (purchaseOrdersSyncInFlightRef.current === p) {
+        purchaseOrdersSyncInFlightRef.current = null;
+      }
+    });
+    purchaseOrdersSyncInFlightRef.current = p;
+    return p;
   };
 
   const handleSyncPurchaseInvoicesSupabase = async (): Promise<{
@@ -18722,6 +18750,8 @@ function LatishaMainApp() {
 
   const handleSyncDefectaAllSupabase = async (options?: {
     includeMaster?: boolean;
+    forceFull?: boolean;
+    onlyPurchaseOrders?: boolean;
   }): Promise<{
     success: boolean;
     count?: number;
@@ -18738,9 +18768,13 @@ function LatishaMainApp() {
       };
     }
 
+    if (options?.onlyPurchaseOrders) {
+      return handleSyncPurchaseOrdersSupabase({ forceFull: Boolean(options.forceFull) });
+    }
+
     const includeMaster = options?.includeMaster !== false;
     const [poRes, trxRes, mutRes, medRes, supRes, invRes] = await Promise.all([
-      handleSyncPurchaseOrdersSupabase(),
+      handleSyncPurchaseOrdersSupabase({ forceFull: Boolean(options?.forceFull) }),
       handleSyncTransactionsSupabase().catch((err) => ({
         success: false,
         count: undefined as number | undefined,
@@ -20696,7 +20730,7 @@ function LatishaMainApp() {
         case 'inv-retur-beli':
           return ['purchaseReturns', 'purchaseInvoices', 'medicines', 'suppliers'];
         case 'inv-defecta':
-          return ['medicines', 'purchaseOrders', 'purchaseInvoices', 'suppliers'];
+          return ['purchaseOrders', 'medicines', 'purchaseInvoices', 'suppliers', 'transactions', 'stockMutations'];
         case 'inv-konsinyasi':
           return ['consignment', 'medicines', 'suppliers'];
         case 'keuangan-hutang-piutang':
@@ -20764,6 +20798,7 @@ function LatishaMainApp() {
         'medicines',
         'transactions',
         'cashierShifts',
+        'purchaseOrders',
         'patientsFrontOffice',
         'prescriptions',
         'facilityProfiles',
@@ -21090,6 +21125,7 @@ function LatishaMainApp() {
           'medicines',
           'transactions',
           'cashierShifts',
+          'purchaseOrders',
           'patientsFrontOffice',
           'prescriptions'
         ])
@@ -21235,6 +21271,7 @@ function LatishaMainApp() {
               'medicines',
               'transactions',
               'cashierShifts',
+              'purchaseOrders',
               'prescriptions'
             ])
           );

@@ -18755,13 +18755,26 @@ export function supabaseRowToPurchaseOrder(row: Record<string, any>): PurchaseOr
     PSI: '',
     NAR: ''
   };
+  let embeddedPrintLogs: Partial<Record<SPGroupType | 'ALL', SPPrintLogEntry>> | undefined = undefined;
   const rawSpNumbers = row.sp_numbers ?? row.spNumbers;
   if (rawSpNumbers && typeof rawSpNumbers === 'object' && !Array.isArray(rawSpNumbers)) {
-    parsedSpNumbers = { ...parsedSpNumbers, ...rawSpNumbers };
+    const spCopy = { ...rawSpNumbers };
+    if (spCopy.__printLogs && typeof spCopy.__printLogs === 'object' && !Array.isArray(spCopy.__printLogs)) {
+      embeddedPrintLogs = { ...spCopy.__printLogs };
+    }
+    delete spCopy.__printLogs;
+    parsedSpNumbers = { ...parsedSpNumbers, ...spCopy };
   } else if (typeof rawSpNumbers === 'string' && rawSpNumbers.trim()) {
     try {
       const p = JSON.parse(rawSpNumbers);
-      if (p && typeof p === 'object') parsedSpNumbers = { ...parsedSpNumbers, ...p };
+      if (p && typeof p === 'object') {
+        const spCopy = { ...p };
+        if (spCopy.__printLogs && typeof spCopy.__printLogs === 'object' && !Array.isArray(spCopy.__printLogs)) {
+          embeddedPrintLogs = { ...spCopy.__printLogs };
+        }
+        delete spCopy.__printLogs;
+        parsedSpNumbers = { ...parsedSpNumbers, ...spCopy };
+      }
     } catch {}
   }
 
@@ -18774,6 +18787,9 @@ export function supabaseRowToPurchaseOrder(row: Record<string, any>): PurchaseOr
       const p = JSON.parse(rawPrintLogs);
       if (p && typeof p === 'object') parsedPrintLogs = { ...p };
     } catch {}
+  }
+  if ((!parsedPrintLogs || Object.keys(parsedPrintLogs).length === 0) && embeddedPrintLogs) {
+    parsedPrintLogs = { ...embeddedPrintLogs };
   }
   if (parsedPrintLogs && 'ALL' in parsedPrintLogs) {
     delete parsedPrintLogs.ALL;
@@ -18831,6 +18847,174 @@ export async function fetchPurchaseOrdersFromSupabase(options?: {
 
   const { purchaseOrderTable } = getSupabaseConfig();
   const tableName = purchaseOrderTable || DEFAULT_PURCHASE_ORDER_TABLE;
+  const timeoutMs = options?.timeoutMs ?? 12000;
+
+  const shouldRefresh = Boolean(options?.forceRefresh) || missingTablesInSession.has(tableName);
+  const available = await isSupabaseTableAvailable(tableName, shouldRefresh);
+  if (available === false) {
+    return {
+      data: null,
+      needsTableSetup: true,
+      error: `Tabel "${tableName}" belum tersedia di Supabase.`
+    };
+  }
+
+  registerPersistentDeltaSource<PurchaseOrder>(tableName, 'latisha_purchase_orders', (po) =>
+    String(po?.id || '').trim()
+  );
+
+  const sortOrders = (a: PurchaseOrder, b: PurchaseOrder) =>
+    `${b.date || ''} ${b.createdAt || ''}`.localeCompare(`${a.date || ''} ${a.createdAt || ''}`);
+
+  // Two-Phase Ultra-Light Manifest Diff Sync (clock-skew-proof + 100% hard-delete aware + minimal egress):
+  // Phase 1 pulls only lightweight (id, updated_at, created_at, status) metadata (~3-10KB total, zero JSONB).
+  // Phase 2 downloads full rows ONLY for newly created or modified PO IDs and removes any remotely deleted IDs.
+  const deltaState = getDeltaSyncState<PurchaseOrder>(tableName, { forceFull: Boolean(options?.forceFull) });
+  if (!options?.forceFull && deltaState.canUseDelta && deltaState.cachedItems.length > 0) {
+    try {
+      const PAGE_SIZE = 1000;
+      const manifestRows: Array<{ id?: string; updated_at?: string; created_at?: string; status?: string }> = [];
+      let from = 0;
+      let hasMore = true;
+      let includeUpdatedAt = true;
+      let manifestFailed = false;
+
+      while (hasMore) {
+        const to = from + PAGE_SIZE - 1;
+        const cols = includeUpdatedAt ? 'id, updated_at, created_at, status' : 'id, created_at, status';
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<{ data: null; error: { message: string; code?: string } }>((resolve) => {
+          timeoutHandle = setTimeout(() => {
+            resolve({ data: null, error: { message: `Timeout membaca manifest ${tableName}` } });
+          }, timeoutMs);
+        });
+        const { data: batch, error } = (await Promise.race([
+          client.from(tableName).select(cols).range(from, to),
+          timeoutPromise
+        ])) as {
+          data: Array<{ id?: string; updated_at?: string; created_at?: string; status?: string }> | null;
+          error: { message: string; code?: string } | null;
+        };
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+
+        if (error) {
+          if (includeUpdatedAt && isMissingColumnSchemaError(error.message, error.code)) {
+            includeUpdatedAt = false;
+            manifestRows.length = 0;
+            from = 0;
+            continue;
+          }
+          manifestFailed = true;
+          break;
+        }
+        if (batch && batch.length > 0) {
+          manifestRows.push(...batch);
+          if (batch.length < PAGE_SIZE) hasMore = false;
+          else from += PAGE_SIZE;
+        } else {
+          hasMore = false;
+        }
+      }
+
+      if (!manifestFailed && includeUpdatedAt) {
+        missingTablesInSession.delete(tableName);
+        const cachedById = new Map<string, PurchaseOrder>();
+        deltaState.cachedItems.forEach((po) => {
+          const cid = String(po?.id || '').trim();
+          if (cid && !isDemoPurchaseOrderId(cid)) cachedById.set(cid, po);
+        });
+
+        const serverIdSet = new Set<string>();
+        const changedIds: string[] = [];
+        const manifestRawForCursor: Record<string, any>[] = [];
+
+        const normalizeTs = (val?: string | null): string => {
+          if (!val) return '';
+          const ms = Date.parse(String(val));
+          return Number.isNaN(ms) ? String(val).trim() : new Date(ms).toISOString();
+        };
+
+        for (const m of manifestRows) {
+          const id = String(m?.id || '').trim();
+          if (!id || isDemoPurchaseOrderId(id)) continue;
+          serverIdSet.add(id);
+          manifestRawForCursor.push(m);
+
+          const cached = cachedById.get(id);
+          if (!cached) {
+            changedIds.push(id);
+            continue;
+          }
+          const remoteTs = normalizeTs(m.updated_at || m.created_at);
+          const localTs = normalizeTs(cached.updatedAt || cached.createdAt);
+          const remoteStatus = String(m.status || '').trim();
+          const localStatus = String(cached.status || '').trim();
+          if (!remoteTs || remoteTs !== localTs || (remoteStatus && remoteStatus !== localStatus)) {
+            changedIds.push(id);
+          }
+        }
+
+        // Remove any POs deleted remotely on another device/account
+        const remotelyDeletedIds: string[] = [];
+        for (const cachedId of cachedById.keys()) {
+          if (!serverIdSet.has(cachedId)) {
+            remotelyDeletedIds.push(cachedId);
+          }
+        }
+        if (remotelyDeletedIds.length > 0) {
+          deleteCachedTableIds(tableName, remotelyDeletedIds);
+          remotelyDeletedIds.forEach((id) => cachedById.delete(id));
+        }
+
+        if (serverIdSet.size === 0) {
+          invalidateTableDeltaCache(tableName);
+          return { data: [], isEmpty: true };
+        }
+
+        // Phase 2: Pull full JSONB rows ONLY for new/modified IDs
+        let phase2Failed = false;
+        const fetchedRawRows: Record<string, any>[] = [];
+        if (changedIds.length > 0) {
+          const CHUNK_SIZE = 50;
+          for (let i = 0; i < changedIds.length; i += CHUNK_SIZE) {
+            const chunkIds = changedIds.slice(i, i + CHUNK_SIZE);
+            const { data: chunkRows, error: chunkErr } = await client
+              .from(tableName)
+              .select('*')
+              .in('id', chunkIds);
+            if (chunkErr) {
+              phase2Failed = true;
+              break;
+            }
+            if (Array.isArray(chunkRows) && chunkRows.length > 0) {
+              fetchedRawRows.push(...chunkRows);
+            }
+          }
+        }
+
+        if (!phase2Failed) {
+          const mappedChanged = fetchedRawRows
+            .map(supabaseRowToPurchaseOrder)
+            .filter((po) => Boolean(po.id) && !isDemoPurchaseOrderId(po.id));
+          mappedChanged.forEach((po) => cachedById.set(String(po.id).trim(), po));
+
+          const mergedList = Array.from(cachedById.values()).sort(sortOrders);
+          if (mergedList.length > 0) {
+            commitFullTableSnapshot<PurchaseOrder>(
+              tableName,
+              mergedList,
+              (po) => String(po?.id || '').trim(),
+              [...manifestRawForCursor, ...fetchedRawRows],
+              'updated_at'
+            );
+          }
+          return { data: mergedList };
+        }
+      }
+    } catch {
+      // Fall through to full fetch below
+    }
+  }
 
   const res = await fetchMappedRowsWithPersistentDelta<PurchaseOrder>({
     tableName,
@@ -18839,11 +19023,10 @@ export async function fetchPurchaseOrdersFromSupabase(options?: {
     mapRow: supabaseRowToPurchaseOrder,
     getId: (po) => String(po?.id || '').trim(),
     filterItem: (po) => Boolean(po.id) && !isDemoPurchaseOrderId(po.id),
-    sortItems: (a, b) =>
-      `${b.date || ''} ${b.createdAt || ''}`.localeCompare(`${a.date || ''} ${a.createdAt || ''}`),
+    sortItems: sortOrders,
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull),
-    timeoutMs: options?.timeoutMs ?? 12000
+    forceFull: true,
+    timeoutMs
   });
 
   if (res.error || !res.items) {
@@ -18851,7 +19034,10 @@ export async function fetchPurchaseOrdersFromSupabase(options?: {
     return { data: null, needsTableSetup: res.needsTableSetup, error: res.error };
   }
 
-  if (res.items.length === 0) return { data: [], isEmpty: true };
+  if (res.items.length === 0) {
+    invalidateTableDeltaCache(tableName);
+    return { data: [], isEmpty: true };
+  }
   return { data: res.items };
 }
 
@@ -18905,6 +19091,30 @@ function findMissingOptionalPurchaseOrderCol(
   return undefined;
 }
 
+function stripMissingPurchaseOrderCol(
+  row: Record<string, any>,
+  missingCol: string
+): Record<string, any> {
+  const nextRow = { ...row };
+  // Preserve sp_print_logs inside core JSONB sp_numbers.__printLogs if table lacks sp_print_logs column
+  if (
+    missingCol === 'sp_print_logs' &&
+    nextRow.sp_print_logs &&
+    typeof nextRow.sp_print_logs === 'object' &&
+    Object.keys(nextRow.sp_print_logs).length > 0 &&
+    nextRow.sp_numbers &&
+    typeof nextRow.sp_numbers === 'object' &&
+    !Array.isArray(nextRow.sp_numbers)
+  ) {
+    nextRow.sp_numbers = {
+      ...nextRow.sp_numbers,
+      __printLogs: nextRow.sp_print_logs
+    };
+  }
+  delete nextRow[missingCol];
+  return nextRow;
+}
+
 export async function syncPurchaseOrderToSupabase(
   po: PurchaseOrder,
   timeoutMs = 8000
@@ -18947,25 +19157,56 @@ export async function syncPurchaseOrderToSupabase(
       const upsertPromise = client
         .from(tableName)
         .upsert(currentRow, { onConflict: 'id' })
-        .select('id')
+        .select('updated_at' in currentRow ? 'id, updated_at' : 'id')
         .limit(1);
 
       const result = await Promise.race([upsertPromise, timeoutPromise]);
       if (timeoutHandle) clearTimeout(timeoutHandle);
 
-      const { error } = result as { error: { message: string; code?: string } | null };
+      const { data, error } = result as {
+        data?: Array<{ id?: string; updated_at?: string }> | null;
+        error: { message: string; code?: string } | null;
+      };
       if (!error) {
+        let confirmed = Array.isArray(data) ? data[0] : null;
+        if (!confirmed) {
+          // Fallback explicit UPDATE if PostgREST returned 0 rows
+          const { data: updData, error: updErr } = await client
+            .from(tableName)
+            .update(currentRow)
+            .eq('id', currentRow.id)
+            .select('updated_at' in currentRow ? 'id, updated_at' : 'id')
+            .limit(1);
+          if (updErr) {
+            const missingUpdCol = findMissingOptionalPurchaseOrderCol(updErr, currentRow);
+            if (missingUpdCol) {
+              currentRow = stripMissingPurchaseOrderCol(currentRow, missingUpdCol);
+              continue;
+            }
+            lastError = updErr;
+            break;
+          }
+          if (!Array.isArray(updData) || updData.length === 0) {
+            return {
+              success: false,
+              needsTableSetup: true,
+              error: `Surat Pesanan #${po.poNumber || po.id} belum tersimpan di Supabase (periksa kebijakan RLS INSERT/UPDATE tabel "${tableName}").`
+            };
+          }
+          confirmed = updData[0] as { id?: string; updated_at?: string };
+        }
         missingTablesInSession.delete(tableName);
-        upsertCachedTableItem(tableName, String(po.id || '').trim(), po);
+        const syncedPo: PurchaseOrder = confirmed?.updated_at
+          ? { ...po, updatedAt: String(confirmed.updated_at) }
+          : po;
+        upsertCachedTableItem(tableName, String(po.id || '').trim(), syncedPo);
         return { success: true };
       }
 
       lastError = error;
       const missingCol = findMissingOptionalPurchaseOrderCol(error, currentRow);
       if (missingCol) {
-        const nextRow = { ...currentRow };
-        delete nextRow[missingCol];
-        currentRow = nextRow;
+        currentRow = stripMissingPurchaseOrderCol(currentRow, missingCol);
         continue;
       }
       break;
@@ -19017,8 +19258,10 @@ export async function seedPurchaseOrdersToSupabase(
     for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
       const chunk = valid.slice(i, i + CHUNK_SIZE);
       let rows = chunk.map((po) => {
-        const row = purchaseOrderToSupabaseRow(po);
-        strippedCols.forEach((col) => delete row[col]);
+        let row = purchaseOrderToSupabaseRow(po);
+        strippedCols.forEach((col) => {
+          row = stripMissingPurchaseOrderCol(row, col);
+        });
         return row;
       });
 
@@ -19044,11 +19287,7 @@ export async function seedPurchaseOrdersToSupabase(
         const missingCol = findMissingOptionalPurchaseOrderCol(error, rows[0] || {});
         if (missingCol) {
           strippedCols.add(missingCol);
-          rows = rows.map((r) => {
-            const copy = { ...r };
-            delete copy[missingCol];
-            return copy;
-          });
+          rows = rows.map((r) => stripMissingPurchaseOrderCol(r, missingCol));
           continue;
         }
         break;
@@ -19063,6 +19302,9 @@ export async function seedPurchaseOrdersToSupabase(
     }
 
     missingTablesInSession.delete(tableName);
+    for (const po of valid) {
+      upsertCachedTableItem(tableName, String(po.id || '').trim(), po);
+    }
     return { success: true, count: totalSynced };
   } catch (err: any) {
     return { success: false, count: totalSynced, error: err?.message || String(err) };
@@ -19104,6 +19346,18 @@ export async function deletePurchaseOrdersFromSupabase(
         const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
         if (needsTableSetup) missingTablesInSession.add(tableName);
         return { success: false, needsTableSetup, error: error.message };
+      }
+      // Verify rows are actually removed (catches silent PostgREST RLS DELETE rejection)
+      const { data: stillExisting, error: verifyErr } = await client
+        .from(tableName)
+        .select('id')
+        .in('id', chunkIds);
+      if (!verifyErr && Array.isArray(stillExisting) && stillExisting.length > 0) {
+        return {
+          success: false,
+          needsTableSetup: true,
+          error: `Supabase menolak penghapusan ${stillExisting.length} surat pesanan pada tabel "${tableName}" (periksa kebijakan RLS DELETE).`
+        };
       }
     }
     missingTablesInSession.delete(tableName);
