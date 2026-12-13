@@ -1609,6 +1609,8 @@ function LatishaMainApp() {
     return DEFAULT_FEE_CONFIG;
   });
   const [feeConfigNeedsTableSetup, setFeeConfigNeedsTableSetup] = useState(false);
+  const feeConfigRef = React.useRef<FeeConfig>(feeConfig);
+  feeConfigRef.current = feeConfig;
   const [feeLedger, setFeeLedger] = useState<StaffFeeLedgerEntry[]>(() => {
     const deletedLedgerSet = getDeletedIdsSet('fee_ledger');
     const deletedTrxSet = getDeletedIdsSet('transactions');
@@ -4928,6 +4930,7 @@ function LatishaMainApp() {
         if (cancelledFeeConfigEffect || isDemoMode()) return;
         setFeeConfigNeedsTableSetup(Boolean(res.needsTableSetup));
         if (res.data) {
+          feeConfigRef.current = res.data;
           setFeeConfig(res.data);
           if (res.data.payrollConfig) {
             try {
@@ -14774,6 +14777,7 @@ function LatishaMainApp() {
     error?: string;
     updatedAt?: string;
   }> => {
+    feeConfigRef.current = updatedConfig;
     setFeeConfig(updatedConfig);
     if (updatedConfig.payrollConfig) {
       try {
@@ -14850,6 +14854,7 @@ function LatishaMainApp() {
       return { success: true, updatedAt: pushRes.updatedAt, action: 'pushed' };
     }
 
+    feeConfigRef.current = fetchRes.data;
     setFeeConfig(fetchRes.data);
     setFeeConfigNeedsTableSetup(false);
     return { success: true, updatedAt: fetchRes.updatedAt, action: 'pulled' };
@@ -15014,23 +15019,33 @@ function LatishaMainApp() {
     const orphanRemoteTrxIds = new Set<string>();
     const remoteClean: StaffFeeLedgerEntry[] = [];
 
-    const localAttendance = loadLocalAttendanceRecords();
-    const activeOvertimeMealEntries = buildOvertimeMealLedgerEntries(
-      localAttendance,
-      feeConfig,
-      effectiveStaffList
-    );
+    let localAttendance = loadLocalAttendanceRecords();
+    if (localAttendance.length === 0) {
+      const attPullRes = await syncAllAttendanceWithSupabase().catch(() => null);
+      if (attPullRes?.records && attPullRes.records.length > 0) {
+        localAttendance = attPullRes.records;
+        setGlobalAttendanceRecords(attPullRes.records);
+      }
+    }
+    const activeFeeConfig = feeConfigRef.current || feeConfig;
+    const hasAuthoritativeAttendance = localAttendance.length > 0;
+    const activeOvertimeMealEntries = hasAuthoritativeAttendance
+      ? buildOvertimeMealLedgerEntries(localAttendance, activeFeeConfig, effectiveStaffList)
+      : [];
     const activeOvertimeMealIds = new Set(activeOvertimeMealEntries.map((e) => e.id));
 
     remoteAll.forEach((e) => {
       const cleanId = String(e?.id || '').trim();
       const cleanTrxId = String(e?.transaction_id || '').trim();
       if (!cleanId || isDemoFeeLedgerId(cleanId)) return;
-      const isDeleted =
-        deletedFeeSet.has(cleanId) || (cleanTrxId !== '' && deletedTrxSet.has(cleanTrxId));
       const isOvtMeal = isOvertimeMealLedgerEntry(e);
+      const isDeleted = isOvtMeal
+        ? false
+        : deletedFeeSet.has(cleanId) || (cleanTrxId !== '' && deletedTrxSet.has(cleanTrxId));
       const isMissingTrx = isOvtMeal
-        ? !activeOvertimeMealIds.has(cleanId) && e.status_pembayaran !== 'dibayar'
+        ? hasAuthoritativeAttendance &&
+          !activeOvertimeMealIds.has(cleanId) &&
+          e.status_pembayaran !== 'dibayar'
         : !cleanTrxId || !activeTrxIds.has(cleanTrxId);
       if (isDeleted || isMissingTrx) {
         orphanRemoteIds.push(cleanId);
@@ -15054,10 +15069,17 @@ function LatishaMainApp() {
     feeLedgerRef.current.forEach((e) => {
       const cleanId = String(e?.id || '').trim();
       const cleanTrxId = String(e?.transaction_id || '').trim();
-      if (!cleanId || isDemoFeeLedgerId(cleanId) || deletedFeeSet.has(cleanId)) return;
+      if (!cleanId || isDemoFeeLedgerId(cleanId)) return;
       const isOvtMeal = isOvertimeMealLedgerEntry(e);
+      if (!isOvtMeal && deletedFeeSet.has(cleanId)) return;
       if (isOvtMeal) {
-        if (!activeOvertimeMealIds.has(cleanId) && e.status_pembayaran !== 'dibayar') return;
+        if (
+          hasAuthoritativeAttendance &&
+          !activeOvertimeMealIds.has(cleanId) &&
+          e.status_pembayaran !== 'dibayar'
+        ) {
+          return;
+        }
       } else if (!cleanTrxId || deletedTrxSet.has(cleanTrxId) || !activeTrxIds.has(cleanTrxId)) {
         return;
       }
@@ -15067,9 +15089,12 @@ function LatishaMainApp() {
     const reconciled = reconcileFeeLedgerWithTransactions(
       Array.from(mergedSeedPoolMap.values()),
       authoritativeTransactions,
-      feeConfig,
+      activeFeeConfig,
       effectiveStaffList,
-      { pruneMissingTransactions: true, attendanceRecords: localAttendance }
+      {
+        pruneMissingTransactions: true,
+        attendanceRecords: hasAuthoritativeAttendance ? localAttendance : undefined
+      }
     ).filter((e) => e?.id && !isDemoFeeLedgerId(e.id));
 
     const remoteCleanIds = new Set(remoteClean.map((e) => e.id));
@@ -20019,6 +20044,78 @@ function LatishaMainApp() {
       window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
     };
   }, [isLoggedIn, isDemoActive, isOperationalHoursLocked, shouldBlockNonApjNetworkSync]);
+
+  // Sinkronkan entri lembur Minggu aktif (Upah Lembur ≥ 1 Des 2026 & Uang Lauk Pauk ≥ 10 Des 2026)
+  // ke state feeLedger & Supabase log_fee_petugas setiap kali absensi lembur atau konfigurasi lembur berubah.
+  const lastOvertimeLedgerPushSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!isLoggedIn || isDemoActive || isDemoMode() || isOperationalHoursLocked) return;
+    if (!Array.isArray(globalAttendanceRecords) || globalAttendanceRecords.length === 0) return;
+
+    const activeOvtEntries = buildOvertimeMealLedgerEntries(
+      globalAttendanceRecords,
+      feeConfig,
+      effectiveStaffList
+    );
+    if (activeOvtEntries.length === 0) return;
+
+    const existingById = new Map(feeLedgerRef.current.map((e) => [e.id, e]));
+    const changedEntries: StaffFeeLedgerEntry[] = [];
+
+    activeOvtEntries.forEach((ovt) => {
+      const existing = existingById.get(ovt.id);
+      if (!existing) {
+        changedEntries.push(ovt);
+      } else if (
+        existing.status_pembayaran !== 'dibayar' &&
+        (Number(existing.total_fee_item) !== Number(ovt.total_fee_item) ||
+          existing.service_name !== ovt.service_name ||
+          existing.customer_name !== ovt.customer_name ||
+          existing.transaction_date !== ovt.transaction_date)
+      ) {
+        changedEntries.push({
+          ...ovt,
+          status_pembayaran: existing.status_pembayaran,
+          paid_at: existing.paid_at,
+          paid_by: existing.paid_by
+        });
+      }
+    });
+
+    if (changedEntries.length === 0) return;
+
+    const sig = changedEntries
+      .map((e) => `${e.id}:${e.transaction_date}:${e.total_fee_item}:${e.service_name}`)
+      .sort()
+      .join('|');
+    if (sig === lastOvertimeLedgerPushSigRef.current) return;
+    lastOvertimeLedgerPushSigRef.current = sig;
+
+    const changedMap = new Map(changedEntries.map((e) => [e.id, e]));
+    setFeeLedger((prev) => {
+      const mergedMap = new Map(prev.map((e) => [e.id, e]));
+      changedMap.forEach((val, key) => mergedMap.set(key, val));
+      const next = Array.from(mergedMap.values()).sort((a, b) =>
+        `${b.transaction_date || ''} ${b.created_at || ''}`.localeCompare(
+          `${a.transaction_date || ''} ${a.created_at || ''}`
+        )
+      );
+      persistFeeLedgerNow(next);
+      return next;
+    });
+
+    if (!shouldBlockNonApjNetworkSync()) {
+      upsertFeeLedgerEntriesToSupabase(changedEntries).catch(() => {});
+    }
+  }, [
+    isLoggedIn,
+    isDemoActive,
+    isOperationalHoursLocked,
+    shouldBlockNonApjNetworkSync,
+    globalAttendanceRecords,
+    feeConfig,
+    effectiveStaffList
+  ]);
 
   // Otomatis Check-Out 1 jam (60 menit) setelah jam akhir shift berakhir (misal 08.00–14.00 -> batas akhir Check-Out 15.00 WIB)
   const addAuditLogRef = useRef(addAuditLog);

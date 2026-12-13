@@ -212,8 +212,9 @@ export const calculateSundayOvertimePay = (
   config: PayrollOvertimeConfig,
   staffSetting?: StaffSalarySetting
 ): SundayOvertimePayResult => {
-  // Strictly Sunday only!
-  const sunday = record.isSunday && isSundayDate(record.date);
+  // Strictly Sunday only (check date directly so un-normalized rows are never missed)
+  const recordYmd = String(record.date || '').slice(0, 10);
+  const sunday = Boolean(recordYmd) && isSundayDate(recordYmd);
   if (!sunday || record.status !== 'Lembur') {
     return {
       eligible: false,
@@ -244,10 +245,12 @@ export const calculateSundayOvertimePay = (
   const category: 'Lembur Terencana' | 'Lembur di Luar Jadwal' =
     record.overtimeType === 'Lembur Terencana' ? 'Lembur Terencana' : 'Lembur di Luar Jadwal';
 
+  const mealEffective = recordYmd >= '2026-12-10';
   const mealEnabled =
-    category === 'Lembur Terencana'
+    mealEffective &&
+    (category === 'Lembur Terencana'
       ? true
-      : Boolean(rule.unscheduledMealAllowanceEnabled);
+      : Boolean(rule.unscheduledMealAllowanceEnabled));
   const mealRaw =
     category === 'Lembur Terencana'
       ? toSafeMoney(

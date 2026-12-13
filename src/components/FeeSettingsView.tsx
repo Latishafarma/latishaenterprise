@@ -80,7 +80,7 @@ import {
   staffMatchesServiceRole,
   summarizeLedgerRevenueSplit
 } from '../utils/serviceFeeHelper';
-import { loadLocalAttendanceRecords } from '../utils/attendanceService';
+import { ATTENDANCE_UPDATED_EVENT, loadLocalAttendanceRecords } from '../utils/attendanceService';
 import { resolveRxTuslahEmbalaseConfig } from '../utils/rxFeeHelper';
 
 export interface FeeSettingsSyncResult {
@@ -870,13 +870,30 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     [feeConfig]
   );
 
-  const effectiveAttendanceRecords = useMemo(
-    () =>
-      Array.isArray(propAttendanceRecords)
-        ? propAttendanceRecords
-        : loadLocalAttendanceRecords(),
-    [propAttendanceRecords]
-  );
+  const [attendanceRefreshTick, setAttendanceRefreshTick] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onAttUpdated = () => setAttendanceRefreshTick((t) => t + 1);
+    window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
+    return () => window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttUpdated);
+  }, []);
+
+  const effectiveAttendanceRecords = useMemo(() => {
+    const localRecords = loadLocalAttendanceRecords();
+    if (Array.isArray(propAttendanceRecords) && propAttendanceRecords.length > 0) {
+      if (localRecords.length === 0) return propAttendanceRecords;
+      const byId = new Map<string, StaffAttendanceRecord>();
+      localRecords.forEach((r) => {
+        if (r?.id) byId.set(r.id, r);
+      });
+      propAttendanceRecords.forEach((r) => {
+        if (r?.id) byId.set(r.id, r);
+      });
+      return Array.from(byId.values());
+    }
+    return localRecords;
+  }, [propAttendanceRecords, attendanceRefreshTick, activeSection]);
 
   // ==================== REKAP FEE PETUGAS (LEDGER POS + LEMBUR LAUK/PAUK) ====================
 
@@ -1301,6 +1318,96 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
       }
     );
   }, [ledgerPerStaffSummary]);
+
+  const staffFeeOvertimeSummaryMap = useMemo(() => {
+    const byId = new Map<
+      string,
+      {
+        jasaFeeAmount: number;
+        lemburTotal: number;
+        uangLaukPaukAmount: number;
+        totalFee: number;
+        belumDibayar: number;
+        sudahDibayar: number;
+      }
+    >();
+    const byName = new Map<
+      string,
+      {
+        jasaFeeAmount: number;
+        lemburTotal: number;
+        uangLaukPaukAmount: number;
+        totalFee: number;
+        belumDibayar: number;
+        sudahDibayar: number;
+      }
+    >();
+
+    effectiveFeeLedger.forEach((entry) => {
+      if (entry.status_pembayaran === 'dibatalkan') return;
+      const ymd = normalizeTransactionDateToYMD(entry.transaction_date || entry.created_at);
+      if (ledgerStartDate && ymd && ymd < ledgerStartDate) return;
+      if (ledgerEndDate && ymd && ymd > ledgerEndDate) return;
+      if (
+        ledgerStatusFilter !== 'aktif' &&
+        ledgerStatusFilter !== 'semua' &&
+        entry.status_pembayaran !== ledgerStatusFilter
+      ) {
+        return;
+      }
+
+      const matchedStaff = resolveStaffMatch(entry.petugas_id, entry.nama_petugas, staffList);
+      const idKey = matchedStaff?.id || entry.petugas_id || '';
+      const nameKey = (matchedStaff?.name || entry.nama_petugas || '').trim().toLowerCase();
+      const targetKey = idKey || nameKey;
+      if (!targetKey) return;
+
+      const bucket = byId.get(targetKey) || {
+        jasaFeeAmount: 0,
+        lemburTotal: 0,
+        uangLaukPaukAmount: 0,
+        totalFee: 0,
+        belumDibayar: 0,
+        sudahDibayar: 0
+      };
+
+      const feeAmount = Number(entry.total_fee_item) || 0;
+      const isOvtPay = isOvertimePayLedgerEntry(entry);
+      const isOvtMealOnly = isOvertimeMealOnlyLedgerEntry(entry);
+
+      bucket.totalFee += feeAmount;
+      if (isOvtPay) {
+        bucket.lemburTotal += feeAmount;
+      } else if (isOvtMealOnly) {
+        bucket.uangLaukPaukAmount += feeAmount;
+      } else {
+        bucket.jasaFeeAmount += feeAmount;
+      }
+
+      if (entry.status_pembayaran === 'belum_dibayar') {
+        bucket.belumDibayar += feeAmount;
+      } else if (entry.status_pembayaran === 'dibayar') {
+        bucket.sudahDibayar += feeAmount;
+      }
+
+      byId.set(targetKey, bucket);
+      if (nameKey) {
+        byName.set(nameKey, bucket);
+      }
+    });
+
+    return { byId, byName };
+  }, [effectiveFeeLedger, ledgerStartDate, ledgerEndDate, ledgerStatusFilter, staffList]);
+
+  const totalStaffFeeOvertimeEstimate = useMemo(() => {
+    return resolvedStaffRows.reduce((acc, { staff }) => {
+      const nameKey = (staff.name || '').trim().toLowerCase();
+      const rec =
+        staffFeeOvertimeSummaryMap.byId.get(staff.id) ||
+        (nameKey ? staffFeeOvertimeSummaryMap.byName.get(nameKey) : undefined);
+      return acc + (rec?.totalFee || 0);
+    }, 0);
+  }, [resolvedStaffRows, staffFeeOvertimeSummaryMap]);
 
   const previewRecipientBreakdown = useMemo(
     () =>
@@ -2001,16 +2108,26 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   <span>C. Pengaturan Gaji & Komponen Tetap per Pegawai ({resolvedStaffRows.length} Pegawai)</span>
                 </h4>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Atur gaji pokok, tunjangan tetap, atau tarif lembur Minggu khusus per pegawai. Nonaktifkan gaji tetap jika dokter/petugas hanya menerima fee pasien.
+                  Atur gaji pokok dan tunjangan tetap per pegawai. Kolom <strong>Fee+Lembur+Uang Lauk</strong> otomatis mengikuti Total Hak Fee dari Rekap Fee Petugas ({ledgerStartDate} s.d. {ledgerEndDate}).
                 </p>
               </div>
-              <div className="text-right">
-                <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                  Estimasi Total Gaji Tetap / Bulan
-                </span>
-                <span className="font-mono font-black text-base text-emerald-700">
-                  Rp {totalMonthlyPayrollEstimate.toLocaleString('id-ID')}
-                </span>
+              <div className="flex flex-wrap items-center gap-5 text-right">
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-indigo-500 block">
+                    Total Fee+Lembur+Uang Lauk
+                  </span>
+                  <span className="font-mono font-black text-base text-indigo-700">
+                    Rp {totalStaffFeeOvertimeEstimate.toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                    Estimasi Total Gaji Tetap / Bulan
+                  </span>
+                  <span className="font-mono font-black text-base text-emerald-700">
+                    Rp {totalMonthlyPayrollEstimate.toLocaleString('id-ID')}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -2021,8 +2138,13 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                     <th className="p-3">Pegawai & Peran</th>
                     <th className="p-3 w-44">Gaji Pokok / Bln (Rp)</th>
                     <th className="p-3 w-44">Tunjangan Tetap (Rp)</th>
-                    <th className="p-3 w-44">Lembur Khusus/Jam (Opsional)</th>
-                    <th className="p-3 text-right w-36">Total Tetap/Bln</th>
+                    <th className="p-3 text-right w-52">
+                      <div>Fee+Lembur+Uang Lauk</div>
+                      <div className="text-[9px] font-medium normal-case text-slate-400">
+                        Otomatis dari Rekap Fee
+                      </div>
+                    </th>
+                    <th className="p-3 text-right w-40">Total Tetap/Bln</th>
                     <th className="p-3 text-center w-28">Gaji Tetap</th>
                   </tr>
                 </thead>
@@ -2031,10 +2153,25 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                     const rowTotal = setting.active
                       ? (setting.baseSalary || 0) + (setting.fixedAllowance || 0)
                       : 0;
+                    const staffNameKey = (staff.name || '').trim().toLowerCase();
+                    const feeSummary =
+                      staffFeeOvertimeSummaryMap.byId.get(staff.id) ||
+                      (staffNameKey ? staffFeeOvertimeSummaryMap.byName.get(staffNameKey) : undefined);
+                    const feeOvertimeTotal = feeSummary?.totalFee || 0;
+                    const breakdownParts: string[] = [];
+                    if (feeSummary?.jasaFeeAmount) {
+                      breakdownParts.push(`Fee Rp ${feeSummary.jasaFeeAmount.toLocaleString('id-ID')}`);
+                    }
+                    if (feeSummary?.lemburTotal) {
+                      breakdownParts.push(`Lembur Rp ${feeSummary.lemburTotal.toLocaleString('id-ID')}`);
+                    }
+                    if (feeSummary?.uangLaukPaukAmount) {
+                      breakdownParts.push(`Lauk Rp ${feeSummary.uangLaukPaukAmount.toLocaleString('id-ID')}`);
+                    }
                     return (
                       <tr
                         key={staff.id}
-                        className={`hover:bg-slate-50/80 ${!setting.active ? 'opacity-60 bg-slate-50/40' : ''}`}
+                        className={`hover:bg-slate-50/80 ${!setting.active ? 'bg-slate-50/40' : ''}`}
                       >
                         <td className="p-3">
                           <div className="font-extrabold text-slate-900">{staff.name}</div>
@@ -2050,7 +2187,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                             value={setting.baseSalary}
                             disabled={!setting.active}
                             onChangeValue={(val) => updateStaffSalaryRow(staff, { baseSalary: val })}
-                            className="w-full py-1.5 pr-2 border border-slate-300 rounded-xl font-mono font-bold text-xs bg-white disabled:bg-slate-100"
+                            className="w-full py-1.5 pr-2 border border-slate-300 rounded-xl font-mono font-bold text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400"
                           />
                         </td>
                         <td className="p-3">
@@ -2058,27 +2195,32 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                             value={setting.fixedAllowance}
                             disabled={!setting.active}
                             onChangeValue={(val) => updateStaffSalaryRow(staff, { fixedAllowance: val })}
-                            className="w-full py-1.5 pr-2 border border-slate-300 rounded-xl font-mono font-bold text-xs bg-white disabled:bg-slate-100"
+                            className="w-full py-1.5 pr-2 border border-slate-300 rounded-xl font-mono font-bold text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400"
                           />
                         </td>
-                        <td className="p-3">
-                          <RupiahInput
-                            value={setting.customOvertimeHourlyRate || 0}
-                            onChangeValue={(val) =>
-                              updateStaffSalaryRow(staff, {
-                                customOvertimeHourlyRate: val > 0 ? val : undefined
-                              })
-                            }
-                            className="w-full py-1.5 pr-2 border border-slate-300 rounded-xl font-mono font-bold text-xs bg-white"
-                          />
-                          <span className="text-[9px] text-slate-400 block mt-0.5">
-                            {setting.customOvertimeHourlyRate
-                              ? 'Override tarif/jam'
-                              : '0 = Ikuti tarif Minggu standar'}
+                        <td className="p-3 text-right">
+                          <div
+                            className={`font-mono font-black text-xs ${
+                              feeOvertimeTotal > 0 ? 'text-indigo-700' : 'text-slate-400'
+                            }`}
+                          >
+                            Rp {feeOvertimeTotal.toLocaleString('id-ID')}
+                          </div>
+                          <span className="text-[9px] text-slate-500 block mt-0.5">
+                            {breakdownParts.length > 0
+                              ? breakdownParts.join(' · ')
+                              : 'Belum ada fee/lembur'}
                           </span>
                         </td>
-                        <td className="p-3 text-right font-mono font-black text-emerald-700">
-                          Rp {rowTotal.toLocaleString('id-ID')}
+                        <td className="p-3 text-right">
+                          <div className="font-mono font-black text-emerald-700">
+                            Rp {rowTotal.toLocaleString('id-ID')}
+                          </div>
+                          {feeOvertimeTotal > 0 && (
+                            <span className="text-[9px] font-mono font-bold text-slate-500 block mt-0.5">
+                              +Fee: Rp {(rowTotal + feeOvertimeTotal).toLocaleString('id-ID')}
+                            </span>
+                          )}
                         </td>
                         <td className="p-3 text-center">
                           <button
@@ -2097,6 +2239,25 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                     );
                   })}
                 </tbody>
+                <tfoot className="bg-slate-50 border-t border-slate-200 font-bold text-xs">
+                  <tr>
+                    <td colSpan={3} className="p-3 text-slate-700 uppercase text-[10px] tracking-wide">
+                      Total Keseluruhan ({resolvedStaffRows.length} Pegawai)
+                    </td>
+                    <td className="p-3 text-right font-mono font-black text-indigo-700">
+                      Rp {totalStaffFeeOvertimeEstimate.toLocaleString('id-ID')}
+                    </td>
+                    <td className="p-3 text-right font-mono font-black text-emerald-700">
+                      <div>Rp {totalMonthlyPayrollEstimate.toLocaleString('id-ID')}</div>
+                      {totalStaffFeeOvertimeEstimate > 0 && (
+                        <div className="text-[9px] text-slate-500 font-bold">
+                          +Fee: Rp {(totalMonthlyPayrollEstimate + totalStaffFeeOvertimeEstimate).toLocaleString('id-ID')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3" />
+                  </tr>
+                </tfoot>
               </table>
             </div>
 

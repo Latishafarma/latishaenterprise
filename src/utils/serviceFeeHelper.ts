@@ -1432,8 +1432,9 @@ export const reconcileFeeLedgerWithTransactions = (
   const deletedTrxSet = options?.deletedTransactionIds || getDeletedIdsSet('transactions');
   const deletedLedgerSet = options?.deletedLedgerIds || getDeletedIdsSet('fee_ledger');
   const pruneMissing = Boolean(options?.pruneMissingTransactions);
-  const hasAttendanceList = Array.isArray(options?.attendanceRecords);
-  const overtimeMealEntries = hasAttendanceList
+  const hasAuthoritativeAttendance =
+    Array.isArray(options?.attendanceRecords) && options!.attendanceRecords!.length > 0;
+  const overtimeMealEntries = hasAuthoritativeAttendance
     ? buildOvertimeMealLedgerEntries(options!.attendanceRecords!, feeConfig, staffList)
     : [];
   const activeOvertimeById = new Map<string, StaffFeeLedgerEntry>(
@@ -1455,14 +1456,14 @@ export const reconcileFeeLedgerWithTransactions = (
     if (!entry || !entry.id) return;
     const cleanEntryId = String(entry.id).trim();
     const cleanTrxId = String(entry.transaction_id || '').trim();
-    if (deletedLedgerSet.has(cleanEntryId)) return;
-    if (cleanTrxId && deletedTrxSet.has(cleanTrxId)) return;
-
     const isOvtMeal = isOvertimeMealLedgerEntry(entry);
+    if (!isOvtMeal && deletedLedgerSet.has(cleanEntryId)) return;
+    if (!isOvtMeal && cleanTrxId && deletedTrxSet.has(cleanTrxId)) return;
+
     if (isOvtMeal) {
       const matchedActiveOvt = activeOvertimeById.get(cleanEntryId);
-      if (hasAttendanceList && !matchedActiveOvt && entry.status_pembayaran !== 'dibayar') {
-        // Checkbox disabled or attendance deleted/rejected while still unpaid -> omit from active ledger
+      if (hasAuthoritativeAttendance && !matchedActiveOvt && entry.status_pembayaran !== 'dibayar') {
+        // Attendance deleted/rejected or outside active policy while still unpaid -> omit from active ledger
         return;
       }
       const effectiveRole = resolveEffectiveEntryRole(entry, staffList);
@@ -1551,7 +1552,6 @@ export const reconcileFeeLedgerWithTransactions = (
   });
 
   overtimeMealEntries.forEach((entry) => {
-    if (deletedLedgerSet.has(String(entry.id).trim())) return;
     if (byId.has(entry.id)) return;
     byId.set(entry.id, entry);
   });
