@@ -8064,6 +8064,13 @@ export function facilityProfilesToSupabaseRow(bundle: {
         ? { branchLocations: pharmacy.branchLocations }
         : {}),
       allowPosZeroOrNegativeStock: Boolean(pharmacy.allowPosZeroOrNegativeStock),
+      ...(typeof pharmacy.allowPosZeroOrNegativeStockUpdatedAt === 'string' &&
+      pharmacy.allowPosZeroOrNegativeStockUpdatedAt.trim()
+        ? {
+            allowPosZeroOrNegativeStockUpdatedAt:
+              pharmacy.allowPosZeroOrNegativeStockUpdatedAt.trim()
+          }
+        : {}),
       edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : [],
       ...(Array.isArray(pharmacy.paymentMethods) ? { paymentMethods: pharmacy.paymentMethods } : {}),
       ...(Array.isArray(pharmacy.liveQueue) ? { liveQueue: pharmacy.liveQueue } : {}),
@@ -8413,7 +8420,7 @@ export async function syncFacilityProfilesToSupabase(
     rolePermissions?: Record<string, string[]>;
   },
   timeoutMs = 8000,
-  options?: { preserveCloudPolicySettings?: boolean }
+  options?: { preserveCloudPolicySettings?: boolean; explicitPolicyUpdate?: boolean }
 ): Promise<{
   success: boolean;
   needsTableSetup?: boolean;
@@ -8477,22 +8484,22 @@ export async function syncFacilityProfilesToSupabase(
       let resolvedAllowZeroStock = Boolean(bundle.pharmacy.allowPosZeroOrNegativeStock);
       let resolvedAllowZeroStockTs = localPolicyTs || cloudPolicyTs || undefined;
 
-      if (options?.preserveCloudPolicySettings) {
-        if (typeof cloudPharm.allowPosZeroOrNegativeStock === 'boolean') {
-          resolvedAllowZeroStock = cloudPharm.allowPosZeroOrNegativeStock;
-          resolvedAllowZeroStockTs = cloudPolicyTs || localPolicyTs || undefined;
-        }
-      } else if (localPolicyTs && cloudPolicyTs) {
-        if (cloudPolicyTs > localPolicyTs) {
+      if (options?.explicitPolicyUpdate) {
+        // Explicit toggle from Pengaturan Sistem & Profil Fasilitas: always honor local toggle unless cloud has a strictly newer timestamp
+        if (localPolicyTs && cloudPolicyTs && cloudPolicyTs > localPolicyTs) {
           resolvedAllowZeroStock = Boolean(cloudPharm.allowPosZeroOrNegativeStock);
           resolvedAllowZeroStockTs = cloudPolicyTs;
         } else {
           resolvedAllowZeroStock = Boolean(bundle.pharmacy.allowPosZeroOrNegativeStock);
-          resolvedAllowZeroStockTs = localPolicyTs;
+          resolvedAllowZeroStockTs = localPolicyTs || new Date().toISOString();
         }
-      } else if (cloudPolicyTs && !localPolicyTs) {
-        resolvedAllowZeroStock = Boolean(cloudPharm.allowPosZeroOrNegativeStock);
-        resolvedAllowZeroStockTs = cloudPolicyTs;
+      } else if (typeof cloudPharm.allowPosZeroOrNegativeStock === 'boolean') {
+        // Non-policy syncs (liveQueue, payment methods, profile edits, background syncs) MUST NEVER overwrite the cloud stock policy
+        resolvedAllowZeroStock = cloudPharm.allowPosZeroOrNegativeStock;
+        resolvedAllowZeroStockTs = cloudPolicyTs || localPolicyTs || undefined;
+      } else if (options?.preserveCloudPolicySettings) {
+        resolvedAllowZeroStock = Boolean(bundle.pharmacy.allowPosZeroOrNegativeStock);
+        resolvedAllowZeroStockTs = localPolicyTs || cloudPolicyTs || undefined;
       }
 
       mergedBundle = {

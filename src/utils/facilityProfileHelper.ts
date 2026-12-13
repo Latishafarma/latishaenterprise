@@ -536,17 +536,25 @@ export const resolveAllowPosZeroOrNegativeStock = (
     };
   }
 
-  if (localTs && !remoteTs) {
-    return {
-      allowPosZeroOrNegativeStock: Boolean(localPharm?.allowPosZeroOrNegativeStock),
-      allowPosZeroOrNegativeStockUpdatedAt: localTs
-    };
-  }
-
   if (remoteTs && !localTs) {
     return {
       allowPosZeroOrNegativeStock: Boolean(remotePharm?.allowPosZeroOrNegativeStock),
       allowPosZeroOrNegativeStockUpdatedAt: remoteTs
+    };
+  }
+
+  if (localTs && !remoteTs) {
+    const localMs = Date.parse(localTs);
+    const isVeryRecentLocalToggle =
+      Number.isFinite(localMs) && Date.now() - localMs >= -5000 && Date.now() - localMs < 60000;
+    if (isVeryRecentLocalToggle || typeof remotePharm?.allowPosZeroOrNegativeStock !== 'boolean') {
+      return {
+        allowPosZeroOrNegativeStock: Boolean(localPharm?.allowPosZeroOrNegativeStock),
+        allowPosZeroOrNegativeStockUpdatedAt: localTs
+      };
+    }
+    return {
+      allowPosZeroOrNegativeStock: remotePharm.allowPosZeroOrNegativeStock
     };
   }
 

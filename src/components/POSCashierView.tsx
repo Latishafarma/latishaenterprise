@@ -1623,7 +1623,17 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         }, 0);
       return sum + matched;
     }, 0);
-    return directQty + racikanQty + erepQty;
+    const labQty = cartList.reduce((sum, c) => {
+      if (!c.labConsumedProducts || c.labConsumedProducts.length === 0) return sum;
+      const matched = c.labConsumedProducts
+        .filter((lp) => lp.medicineId === medId)
+        .reduce((s, lp) => {
+          const mult = med ? getMedUnitMultiplier(med, lp.unit) : 1;
+          return s + Math.max(0, Number(lp.qty) || 0) * Math.max(1, Number(c.qty) || 1) * mult;
+        }, 0);
+      return sum + matched;
+    }, 0);
+    return directQty + racikanQty + erepQty + labQty;
   };
 
   const validatePosStockForAdd = (
@@ -1665,7 +1675,24 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     if (allowZeroOrNegativeStock) return [] as Array<{ id: string; name: string; stock: number; requested: number; unit: string }>;
     const requestedByMed = new Map<string, { name: string; requested: number }>();
     cart.forEach((item) => {
-      if (item.id.startsWith('JASA-') || item.id.startsWith('LAB-FEE-')) return;
+      if (item.id.startsWith('JASA-')) return;
+      if (item.labConsumedProducts && item.labConsumedProducts.length > 0) {
+        item.labConsumedProducts.forEach((lp) => {
+          const med = posMedPoolMap.get(lp.medicineId);
+          if (!med) return;
+          const addUnits =
+            Math.max(0, Number(lp.qty) || 0) *
+            Math.max(1, Number(item.qty) || 1) *
+            getMedUnitMultiplier(med, lp.unit);
+          const prev = requestedByMed.get(med.id);
+          requestedByMed.set(med.id, {
+            name: med.name || lp.medicineName,
+            requested: (prev?.requested || 0) + addUnits
+          });
+        });
+        return;
+      }
+      if (item.id.startsWith('LAB-FEE-')) return;
       if (item.racikanConsumedProducts && item.racikanConsumedProducts.length > 0) {
         item.racikanConsumedProducts.forEach((rc) => {
           const med = posMedPoolMap.get(rc.medicineId);
@@ -2096,19 +2123,37 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   const handleUpdateCartItemQty = (cartIdx: number, nextQty: number) => {
     const cleanQty = Math.max(1, Math.floor(Number(nextQty) || 1));
     const targetItem = cart[cartIdx];
-    if (
-      targetItem &&
-      !allowZeroOrNegativeStock &&
-      !isJasaCartItem(targetItem) &&
-      !targetItem.id.startsWith('LAB-FEE-')
-    ) {
-      const med = posMedPoolMap.get(targetItem.id);
-      if (med) {
-        const otherCart = cart.filter((_, idx) => idx !== cartIdx);
-        const check = validatePosStockForAdd(med, cleanQty, targetItem.unit, otherCart);
-        if (!check.ok) {
-          setCheckoutValidationError(check.message || 'Stok produk tidak mencukupi.');
-          return;
+    if (targetItem && !allowZeroOrNegativeStock && !isJasaCartItem(targetItem)) {
+      const otherCart = cart.filter((_, idx) => idx !== cartIdx);
+      const compositeConsumed =
+        targetItem.labConsumedProducts ||
+        targetItem.racikanConsumedProducts ||
+        targetItem.prescriptionConsumedProducts;
+      if (compositeConsumed && compositeConsumed.length > 0) {
+        for (const comp of compositeConsumed) {
+          const med = posMedPoolMap.get(comp.medicineId);
+          if (!med) continue;
+          const compAddQty = Math.max(0, Number(comp.qty) || 0) * cleanQty;
+          if (compAddQty <= 0) continue;
+          const check = validatePosStockForAdd(
+            med,
+            compAddQty,
+            comp.unit || med.satuanKecil || med.unit || 'Pcs',
+            otherCart
+          );
+          if (!check.ok) {
+            setCheckoutValidationError(check.message || 'Stok produk tidak mencukupi.');
+            return;
+          }
+        }
+      } else if (!targetItem.id.startsWith('LAB-FEE-')) {
+        const med = posMedPoolMap.get(targetItem.id);
+        if (med) {
+          const check = validatePosStockForAdd(med, cleanQty, targetItem.unit, otherCart);
+          if (!check.ok) {
+            setCheckoutValidationError(check.message || 'Stok produk tidak mencukupi.');
+            return;
+          }
         }
       }
     }
@@ -2789,7 +2834,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       return;
     }
 
-    const med =
+    const rawMed =
       selectedMed ||
       posMedPool.find(
         (m) =>
@@ -2798,10 +2843,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
           m.id.toLowerCase() === pluInput.trim().toLowerCase()
       );
 
-    if (!med) {
+    if (!rawMed) {
       setCheckoutValidationError(`Produk "${pluInput.trim()}" tidak ditemukan di Master Obat.`);
       return;
     }
+
+    // Selalu baca stok terkini dari master obat (menghindari snapshot selectedMed yang usang)
+    const med = posMedPoolMap.get(rawMed.id) || rawMed;
 
     const fallbackUnit = unit || med.satuanKecil || med.unit || 'Strip';
     const requestedQty = Math.max(1, Number(qty) || 1);

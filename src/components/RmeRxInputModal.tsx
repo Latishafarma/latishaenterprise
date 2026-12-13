@@ -30,6 +30,7 @@ import {
   resolvePrescriptionItemFees,
   summarizePrescriptionTotals
 } from '../utils/rxFeeHelper';
+import { useFacilityProfiles } from '../utils/facilityProfileHelper';
 
 export const COMMON_SIGNA_SUGGESTIONS = [
   '3x1 Tablet',
@@ -132,6 +133,8 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   modalTitle = 'Form Input Resep (Rx) — Terapi Obat Pasien',
   saveButtonLabel = 'Simpan Resep (Rx)'
 }) => {
+  const { pharmacyProfile } = useFacilityProfiles();
+  const allowZeroOrNegativeStock = Boolean(pharmacyProfile.allowPosZeroOrNegativeStock);
   const [draftRows, setDraftRows] = useState<PrescriptionItem[]>([]);
   const [activeSearchRowIdx, setActiveSearchRowIdx] = useState<number | null>(null);
   const [highlightedMedIdx, setHighlightedMedIdx] = useState<number>(0);
@@ -350,6 +353,17 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
   };
 
   const handleSelectMedicineForRow = (rowIdx: number, med: Medicine) => {
+    if (!allowZeroOrNegativeStock) {
+      const liveMed = medicines.find((m) => m.id === med.id) || med;
+      const avail = Number(liveMed.stock) || 0;
+      const unitLabel = liveMed.satuanKecil || liveMed.unit || 'Tablet';
+      if (avail <= 0) {
+        setValidationError(
+          `Obat "${liveMed.name}" diblokir: stok saat ini ${avail} ${unitLabel}. Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
+        );
+        return;
+      }
+    }
     setValidationError(null);
     const resolvedUnit = med.satuanKecil || med.unit || 'Tablet';
     const resolvedPrice = resolveMedPriceByTier(med, priceTier, resolvedUnit);
@@ -505,6 +519,54 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         embalase: resolvedFees.embalase
       };
     });
+
+    if (!allowZeroOrNegativeStock) {
+      const requestedByMed = new Map<string, { med: Medicine; requested: number }>();
+      const addReq = (med: Medicine | undefined, reqQty: number, reqUnit?: string) => {
+        if (!med || reqQty <= 0) return;
+        const factor = Math.max(1, resolveMedicineUnitFactor(med, reqUnit));
+        const prev = requestedByMed.get(med.id);
+        requestedByMed.set(med.id, {
+          med,
+          requested: (prev?.requested || 0) + reqQty * factor
+        });
+      };
+
+      cleanedItems.forEach((item) => {
+        if (item.isRacikan && Array.isArray(item.racikanIngredients) && item.racikanIngredients.length > 0) {
+          item.racikanIngredients.forEach((ing) => {
+            const matchedIng = medicines.find(
+              (m) =>
+                (ing.medicineId && m.id === ing.medicineId) ||
+                m.name.toLowerCase().trim() === (ing.name || '').toLowerCase().trim()
+            );
+            addReq(matchedIng, Math.max(0, Number(ing.totalQty) || 0), ing.unit);
+          });
+          return;
+        }
+        const matchedMed = medicines.find(
+          (m) =>
+            (item.medicineId && m.id === item.medicineId) ||
+            m.name.toLowerCase().trim() === (item.name || '').toLowerCase().trim()
+        );
+        addReq(matchedMed, Math.max(0, Number(item.qty) || 0), item.unit);
+      });
+
+      const insufficient: string[] = [];
+      requestedByMed.forEach(({ med, requested }) => {
+        const avail = Number(med.stock) || 0;
+        const unitLabel = med.satuanKecil || med.unit || 'Tablet';
+        if (avail <= 0 || requested > avail) {
+          insufficient.push(`${med.name} (stok: ${avail}, diminta: ${requested} ${unitLabel})`);
+        }
+      });
+      if (insufficient.length > 0) {
+        setValidationError(
+          `Simpan Resep diblokir (Stok 0/Minus OFF): ${insufficient.join('; ')}.`
+        );
+        return;
+      }
+    }
 
     onSave(cleanedItems);
     onClose();
@@ -1373,10 +1435,12 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                     handleSelectMedicineForRow(activeSearchRowIdx, m);
                   }}
                   onMouseEnter={() => setHighlightedMedIdx(mIdx)}
-                  className={`w-full text-left px-4 py-2.5 flex items-start justify-between gap-4 transition cursor-pointer ${
-                    isHighlighted
-                      ? 'bg-indigo-50 text-indigo-950'
-                      : 'hover:bg-slate-50 text-slate-800'
+                  className={`w-full text-left px-4 py-2.5 flex items-start justify-between gap-4 transition ${
+                    !allowZeroOrNegativeStock && (Number(m.stock) || 0) <= 0
+                      ? 'bg-rose-50/50 opacity-70 cursor-not-allowed text-slate-700 hover:bg-rose-50'
+                      : isHighlighted
+                      ? 'bg-indigo-50 text-indigo-950 cursor-pointer'
+                      : 'hover:bg-slate-50 text-slate-800 cursor-pointer'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
@@ -1385,6 +1449,11 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
                       <p className="font-extrabold text-xs text-slate-900 whitespace-normal break-words leading-snug">
                         {m.name}
                       </p>
+                      {!allowZeroOrNegativeStock && (Number(m.stock) || 0) <= 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[9px] font-extrabold shrink-0">
+                          Terkunci
+                        </span>
+                      )}
                     </div>
                     <p className="text-[10px] text-slate-500 whitespace-normal break-words mt-0.5 pl-5 leading-snug">
                       {m.category}

@@ -30,6 +30,8 @@ import {
   ClipboardCheck
 } from 'lucide-react';
 import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
+import { useFacilityProfiles } from '../utils/facilityProfileHelper';
+import { resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
 import {
   Patient,
   PatientQueue,
@@ -142,6 +144,9 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   onAddIcd10,
   onReloadIcd10FromSupabase
 }) => {
+  const { pharmacyProfile } = useFacilityProfiles();
+  const allowZeroOrNegativeStock = Boolean(pharmacyProfile.allowPosZeroOrNegativeStock);
+
   const activeQueue = useMemo(
     () =>
       (queue || []).filter(
@@ -874,6 +879,18 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
   };
 
   const handleAddMedToPrescription = (med: Medicine) => {
+    if (!allowZeroOrNegativeStock) {
+      const liveMed = medicines.find((m) => m.id === med.id) || med;
+      const avail = Number(liveMed.stock) || 0;
+      const unitLabel = liveMed.satuanKecil || liveMed.unit || 'Tablet';
+      if (avail <= 0) {
+        showRmeToast(
+          'warning',
+          `Obat "${liveMed.name}" diblokir: stok saat ini ${avail} ${unitLabel}. Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
+        );
+        return;
+      }
+    }
     // Check allergy contraindication
     if (
       patientAllergy &&
@@ -1014,6 +1031,56 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
           .join(', ')}.`
       );
       return;
+    }
+
+    if (!allowZeroOrNegativeStock && presItems.length > 0) {
+      const requestedByMed = new Map<string, { med: Medicine; requested: number }>();
+      const addReq = (med: Medicine | undefined, reqQty: number, reqUnit?: string) => {
+        if (!med || reqQty <= 0) return;
+        const factor = Math.max(1, resolveMedicineUnitFactor(med, reqUnit));
+        const prev = requestedByMed.get(med.id);
+        requestedByMed.set(med.id, {
+          med,
+          requested: (prev?.requested || 0) + reqQty * factor
+        });
+      };
+
+      presItems.forEach((item) => {
+        if (item.isRacikan && Array.isArray(item.racikanIngredients) && item.racikanIngredients.length > 0) {
+          item.racikanIngredients.forEach((ing) => {
+            const matchedIng = medicines.find(
+              (m) =>
+                (ing.medicineId && m.id === ing.medicineId) ||
+                m.name.toLowerCase().trim() === (ing.name || '').toLowerCase().trim()
+            );
+            addReq(matchedIng, Math.max(0, Number(ing.totalQty) || 0), ing.unit);
+          });
+          return;
+        }
+        const matchedMed = medicines.find(
+          (m) =>
+            (item.medicineId && m.id === item.medicineId) ||
+            m.name.toLowerCase().trim() === (item.name || '').toLowerCase().trim()
+        );
+        addReq(matchedMed, Math.max(0, Number(item.qty) || 0), item.unit);
+      });
+
+      const insufficient: string[] = [];
+      requestedByMed.forEach(({ med, requested }) => {
+        const avail = Number(med.stock) || 0;
+        const unitLabel = med.satuanKecil || med.unit || 'Tablet';
+        if (avail <= 0 || requested > avail) {
+          insufficient.push(`${med.name} (stok: ${avail}, diminta: ${requested} ${unitLabel})`);
+        }
+      });
+
+      if (insufficient.length > 0) {
+        showRmeToast(
+          'warning',
+          `Terbitkan E-Resep diblokir (Stok 0/Minus OFF): ${insufficient.join('; ')}.`
+        );
+        return;
+      }
     }
 
     const key = getDoctorDraftKey(currentPatient);

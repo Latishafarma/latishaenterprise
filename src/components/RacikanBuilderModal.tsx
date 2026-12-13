@@ -28,6 +28,8 @@ import {
   resolveMedicineEarliestExpDate
 } from '../utils/racikanBudHelper';
 import { getDefaultFeesForRxType, resolvePrescriptionItemFees } from '../utils/rxFeeHelper';
+import { useFacilityProfiles } from '../utils/facilityProfileHelper';
+import { resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
 
 type RacikanType = 'Puyer' | 'Kapsul Racikan' | 'Salep Racikan' | 'Sirup Racikan';
 type CalcTabMode = 'puyer' | 'sirup';
@@ -197,6 +199,8 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
   feeConfig,
   onSaveRacikan
 }) => {
+  const { pharmacyProfile } = useFacilityProfiles();
+  const allowZeroOrNegativeStock = Boolean(pharmacyProfile.allowPosZeroOrNegativeStock);
   const [racikanType, setRacikanType] = useState<RacikanType>('Puyer');
   const [racikanName, setRacikanName] = useState('');
   const [qty, setQty] = useState<number>(10);
@@ -514,6 +518,17 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
   };
 
   const addMedicineIngredient = (med: Medicine, bypassAllergyCheck = false) => {
+    if (!allowZeroOrNegativeStock) {
+      const liveMed = medicines.find((m) => m.id === med.id) || med;
+      const avail = Number(liveMed.stock) || 0;
+      const unitLabel = liveMed.satuanKecil || liveMed.unit || 'Tablet';
+      if (avail <= 0) {
+        setFormError(
+          `Bahan obat "${liveMed.name}" diblokir: stok saat ini ${avail} ${unitLabel}. Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
+        );
+        return;
+      }
+    }
     if (
       !bypassAllergyCheck &&
       patientAllergy &&
@@ -1026,6 +1041,39 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
       return;
     }
 
+    if (!allowZeroOrNegativeStock) {
+      const requestedByMed = new Map<string, { med: Medicine; requested: number }>();
+      ingredients.forEach((ing) => {
+        const matchedMed = medicines.find(
+          (m) =>
+            (ing.medicineId && m.id === ing.medicineId) ||
+            m.name.toLowerCase().trim() === (ing.name || '').toLowerCase().trim()
+        );
+        if (!matchedMed) return;
+        const factor = Math.max(1, resolveMedicineUnitFactor(matchedMed, ing.unit));
+        const addSmall = Math.max(0, Number(ing.totalQty) || 0) * factor;
+        const prev = requestedByMed.get(matchedMed.id);
+        requestedByMed.set(matchedMed.id, {
+          med: matchedMed,
+          requested: (prev?.requested || 0) + addSmall
+        });
+      });
+      const insufficient: string[] = [];
+      requestedByMed.forEach(({ med, requested }) => {
+        const avail = Number(med.stock) || 0;
+        const unitLabel = med.satuanKecil || med.unit || 'Tablet';
+        if (avail <= 0 || requested > avail) {
+          insufficient.push(`${med.name} (stok: ${avail}, diminta: ${requested} ${unitLabel})`);
+        }
+      });
+      if (insufficient.length > 0) {
+        setFormError(
+          `Simpan Puyer / Racikan diblokir (Stok 0/Minus OFF): ${insufficient.join('; ')}.`
+        );
+        return;
+      }
+    }
+
     const cleanIngredients: CompoundIngredientItem[] = ingredients.map(
       ({ qtyPerDoseInput: _a, totalQtyInput: _b, autoFilledFromCalc: _c, ...rest }) => rest
     );
@@ -1291,21 +1339,34 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
                 <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-52 overflow-y-auto divide-y">
                   {filteredIngredients.map((med) => {
                     const medEarliestEd = resolveMedicineEarliestExpDate(med);
+                    const isBlockedOutOfStock =
+                      !allowZeroOrNegativeStock && (Number(med.stock) || 0) <= 0;
                     return (
                       <button
                         key={med.id}
                         type="button"
                         onMouseDown={(ev) => ev.preventDefault()}
                         onClick={() => addMedicineIngredient(med)}
-                        className="w-full text-left p-2.5 hover:bg-sky-50 cursor-pointer flex items-center justify-between gap-2 transition"
+                        className={`w-full text-left p-2.5 flex items-center justify-between gap-2 transition ${
+                          isBlockedOutOfStock
+                            ? 'bg-rose-50/50 opacity-70 cursor-not-allowed hover:bg-rose-50'
+                            : 'hover:bg-sky-50 cursor-pointer'
+                        }`}
                       >
                         <div>
-                          <strong className="text-slate-900 block">{med.name}</strong>
+                          <strong className="text-slate-900 flex items-center gap-1.5">
+                            <span>{med.name}</span>
+                            {isBlockedOutOfStock && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[9px] font-extrabold">
+                                Terkunci
+                              </span>
+                            )}
+                          </strong>
                           <span className="text-[10px] text-slate-500 inline-flex items-center gap-1.5 mt-0.5 flex-wrap">
                             <MedicineCategorySymbol category={med.category} size="xs" />
                             <span>
                               Stok:{' '}
-                              <strong className="text-emerald-700">
+                              <strong className={med.stock <= 0 ? 'text-rose-600' : 'text-emerald-700'}>
                                 {med.stock} {med.satuanKecil || med.unit}
                               </strong>
                             </span>
@@ -1325,10 +1386,16 @@ export const RacikanBuilderModal: React.FC<RacikanBuilderModalProps> = ({
                           <span className="font-mono font-bold text-sky-700">
                             Rp {(med.sellPriceKlinik || med.sellPrice).toLocaleString('id-ID')}
                           </span>
-                          <span className="px-2 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[10px] inline-flex items-center gap-1">
-                            <Plus className="w-3 h-3" />
-                            <span>Pilih</span>
-                          </span>
+                          {isBlockedOutOfStock ? (
+                            <span className="px-2 py-1 rounded-lg bg-rose-100 text-rose-700 font-bold text-[10px] inline-flex items-center gap-1">
+                              <span>Stok Habis</span>
+                            </span>
+                          ) : (
+                            <span className="px-2 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[10px] inline-flex items-center gap-1">
+                              <Plus className="w-3 h-3" />
+                              <span>Pilih</span>
+                            </span>
+                          )}
                         </div>
                       </button>
                     );

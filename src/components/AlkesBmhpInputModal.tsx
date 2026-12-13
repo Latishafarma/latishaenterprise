@@ -12,6 +12,7 @@ import {
 import { Medicine, PrescriptionItem } from '../types';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
 import { getMedicineUnitOptions, resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
+import { useFacilityProfiles } from '../utils/facilityProfileHelper';
 
 export const isAlkesOrBmhpMedicine = (
   med?: Pick<Medicine, 'category' | 'kelas' | 'form' | 'name'> | null
@@ -97,6 +98,8 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
   initialItem = null,
   onSaveAlkesItems
 }) => {
+  const { pharmacyProfile } = useFacilityProfiles();
+  const allowZeroOrNegativeStock = Boolean(pharmacyProfile.allowPosZeroOrNegativeStock);
   const [rows, setRows] = useState<PrescriptionItem[]>([]);
   const [onlyAlkesCategory, setOnlyAlkesCategory] = useState(true);
   const [activeSearchRowIdx, setActiveSearchRowIdx] = useState<number | null>(null);
@@ -298,6 +301,17 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
   };
 
   const handleSelectProductForRow = (rowIdx: number, med: Medicine) => {
+    if (!allowZeroOrNegativeStock) {
+      const liveMed = medicines.find((m) => m.id === med.id) || med;
+      const avail = Number(liveMed.stock) || 0;
+      const unitLabel = liveMed.satuanKecil || liveMed.unit || 'Pcs';
+      if (avail <= 0) {
+        setValidationError(
+          `ALK / BMHP "${liveMed.name}" diblokir: stok saat ini ${avail} ${unitLabel}. Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
+        );
+        return;
+      }
+    }
     setValidationError(null);
     const resolvedUnit = med.satuanKecil || med.unit || 'Pcs';
     const resolvedPrice = resolveAlkesPriceByTier(med, priceTier, resolvedUnit);
@@ -391,6 +405,40 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
         isAlkesBmhp: true
       };
     });
+
+    if (!allowZeroOrNegativeStock) {
+      const requestedByMed = new Map<string, { med: Medicine; requested: number }>();
+      cleaned.forEach((item) => {
+        const matchedMed = (medicines || []).find(
+          (m) =>
+            (item.medicineId && m.id === item.medicineId) ||
+            m.name.toLowerCase().trim() === (item.name || '').toLowerCase().trim()
+        );
+        if (!matchedMed) return;
+        const factor = Math.max(1, resolveMedicineUnitFactor(matchedMed, item.unit));
+        const addSmall = Math.max(0, Number(item.qty) || 0) * factor;
+        const prev = requestedByMed.get(matchedMed.id);
+        requestedByMed.set(matchedMed.id, {
+          med: matchedMed,
+          requested: (prev?.requested || 0) + addSmall
+        });
+      });
+
+      const insufficient: string[] = [];
+      requestedByMed.forEach(({ med, requested }) => {
+        const avail = Number(med.stock) || 0;
+        const unitLabel = med.satuanKecil || med.unit || 'Pcs';
+        if (avail <= 0 || requested > avail) {
+          insufficient.push(`${med.name} (stok: ${avail}, diminta: ${requested} ${unitLabel})`);
+        }
+      });
+      if (insufficient.length > 0) {
+        setValidationError(
+          `Input ALK / BMHP diblokir (Stok 0/Minus OFF): ${insufficient.join('; ')}.`
+        );
+        return;
+      }
+    }
 
     onSaveAlkesItems(cleaned);
     onClose();
@@ -956,10 +1004,12 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
                     handleSelectProductForRow(activeSearchRowIdx, m);
                   }}
                   onMouseEnter={() => setHighlightedIdx(mIdx)}
-                  className={`w-full text-left px-4 py-2.5 flex items-start justify-between gap-4 transition cursor-pointer ${
-                    isHighlighted
-                      ? 'bg-teal-50 text-teal-950'
-                      : 'hover:bg-slate-50 text-slate-800'
+                  className={`w-full text-left px-4 py-2.5 flex items-start justify-between gap-4 transition ${
+                    !allowZeroOrNegativeStock && (Number(m.stock) || 0) <= 0
+                      ? 'bg-rose-50/50 opacity-70 cursor-not-allowed text-slate-700 hover:bg-rose-50'
+                      : isHighlighted
+                      ? 'bg-teal-50 text-teal-950 cursor-pointer'
+                      : 'hover:bg-slate-50 text-slate-800 cursor-pointer'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
@@ -968,6 +1018,11 @@ export const AlkesBmhpInputModal: React.FC<AlkesBmhpInputModalProps> = ({
                       <p className="font-extrabold text-xs text-slate-900 whitespace-normal break-words leading-snug">
                         {m.name}
                       </p>
+                      {!allowZeroOrNegativeStock && (Number(m.stock) || 0) <= 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[9px] font-extrabold shrink-0">
+                          Terkunci
+                        </span>
+                      )}
                     </div>
                     <p className="text-[10px] text-slate-500 whitespace-normal break-words mt-0.5 pl-5 leading-snug">
                       {m.category}

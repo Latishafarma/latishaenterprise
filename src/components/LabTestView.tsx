@@ -53,6 +53,7 @@ import {
 } from '../utils/facilityProfileHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
+import { resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
 import {
   SUPABASE_LAB_TEST_SQL_SCHEMA,
   DEFAULT_LAB_TEST_TABLE,
@@ -138,6 +139,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
   const pharmacyProfile = propPharmacyProfile || savedPharm;
   const dpjProfile = propDpjProfile || savedDpj;
   const pharmacyFullAddress = formatPharmacyAddress(pharmacyProfile);
+  const allowZeroOrNegativeStock = Boolean(pharmacyProfile.allowPosZeroOrNegativeStock);
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -591,6 +593,18 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
 
   // Pilih atau hapus produk Master Data Produk pada baris parameter (otomatis isi Harga = sellPrice * QTY & total biaya)
   const handleSelectProductForRow = (rowId: string, med: Medicine | null) => {
+    if (med && !allowZeroOrNegativeStock) {
+      const liveMed = medicines.find((m) => m.id === med.id) || med;
+      const avail = Number(liveMed.stock) || 0;
+      const unitLabel = liveMed.satuanKecil || liveMed.unit || 'Pcs';
+      if (avail <= 0) {
+        setFormError(
+          `Produk "${liveMed.name}" diblokir: stok saat ini ${avail} ${unitLabel}. Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
+        );
+        return;
+      }
+    }
+    setFormError(null);
     setTestItems((prev) => {
       const next = prev.map((item) => {
         if (item.id !== rowId) return item;
@@ -766,14 +780,80 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     const hasItems = testItems.length > 0;
     const missingProductCount = testItems.filter((it) => !hasValidProductSelection(it)).length;
     const invalidQtyCount = testItems.filter((it) => !hasValidProductQty(it)).length;
-    const canSubmit = hasItems && missingProductCount === 0 && invalidQtyCount === 0;
+
+    const insufficientStockItems: Array<{
+      id: string;
+      name: string;
+      stock: number;
+      requested: number;
+      unit: string;
+    }> = [];
+
+    if (!allowZeroOrNegativeStock) {
+      const requestedByMed = new Map<string, { name: string; requested: number }>();
+      testItems.forEach((it) => {
+        if (!it.productId) return;
+        const med = medicines.find((m) => m.id === it.productId);
+        if (!med) return;
+        const qtyVal = Math.max(0, Number(it.productQty) || 0);
+        if (qtyVal <= 0) return;
+        const factor = Math.max(1, resolveMedicineUnitFactor(med, it.productUnit));
+        const prev = requestedByMed.get(med.id);
+        requestedByMed.set(med.id, {
+          name: med.name || it.productName || med.id,
+          requested: (prev?.requested || 0) + qtyVal * factor
+        });
+      });
+
+      const prevRequestedByMed = new Map<string, number>();
+      if (editingRecord && Array.isArray(editingRecord.items)) {
+        editingRecord.items.forEach((it) => {
+          if (!it.productId) return;
+          const med = medicines.find((m) => m.id === it.productId);
+          const qtyVal = Math.max(0, Number(it.productQty) || 0);
+          if (qtyVal <= 0) return;
+          const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, it.productUnit)) : 1;
+          prevRequestedByMed.set(
+            it.productId,
+            (prevRequestedByMed.get(it.productId) || 0) + qtyVal * factor
+          );
+        });
+      }
+
+      requestedByMed.forEach((entry, medId) => {
+        const med = medicines.find((m) => m.id === medId);
+        if (!med) return;
+        const avail = Number(med.stock) || 0;
+        const alreadyOnEditedRecord = prevRequestedByMed.get(medId) || 0;
+        const deltaRequested = editingRecord
+          ? Math.max(0, entry.requested - alreadyOnEditedRecord)
+          : entry.requested;
+        if (deltaRequested <= 0) return;
+        if (avail <= 0 || deltaRequested > avail) {
+          insufficientStockItems.push({
+            id: medId,
+            name: entry.name,
+            stock: avail,
+            requested: entry.requested,
+            unit: med.satuanKecil || med.unit || 'Pcs'
+          });
+        }
+      });
+    }
+
+    const canSubmit =
+      hasItems &&
+      missingProductCount === 0 &&
+      invalidQtyCount === 0 &&
+      insufficientStockItems.length === 0;
     return {
       hasItems,
       missingProductCount,
       invalidQtyCount,
+      insufficientStockItems,
       canSubmit
     };
-  }, [testItems]);
+  }, [testItems, medicines, allowZeroOrNegativeStock, editingRecord]);
 
   // Save Record
   const handleSaveForm = (e: React.FormEvent) => {
@@ -793,6 +873,15 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     }
     if (testItems.some((it) => !hasValidProductQty(it))) {
       setFormError('Kolom QTY wajib diisi minimal 1 pada setiap baris parameter.');
+      return;
+    }
+    if (!allowZeroOrNegativeStock && labFormValidation.insufficientStockItems.length > 0) {
+      const detail = labFormValidation.insufficientStockItems
+        .map((it) => `${it.name} (stok: ${it.stock}, diminta: ${it.requested} ${it.unit})`)
+        .join('; ');
+      setFormError(
+        `Penyimpanan Cek Lab diblokir: produk stok 0/minus atau tidak mencukupi (${detail}). Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
+      );
       return;
     }
 
@@ -2047,38 +2136,53 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                         Produk tidak ditemukan di Master Data Produk.
                       </div>
                     ) : (
-                      filteredLabProducts.map((med) => (
-                        <button
-                          key={med.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            handleSelectProductForRow(activeProductDropdown.rowId, med);
-                          }}
-                          className="w-full text-left px-3 py-2 hover:bg-purple-50 transition flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-bold text-slate-900 truncate">{med.name}</div>
-                            <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
-                              <MedicineCategorySymbol category={med.category} size="xs" />
-                              <span>· Stok:</span>{' '}
-                              <span
-                                className={`font-mono font-bold ${
-                                  med.stock <= 0 ? 'text-rose-600' : 'text-emerald-700'
-                                }`}
-                              >
-                                {med.stock} {med.satuanKecil || med.unit}
-                              </span>
+                      filteredLabProducts.map((med) => {
+                        const isBlockedOutOfStock =
+                          !allowZeroOrNegativeStock && (Number(med.stock) || 0) <= 0;
+                        return (
+                          <button
+                            key={med.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectProductForRow(activeProductDropdown.rowId, med);
+                            }}
+                            className={`w-full text-left px-3 py-2 transition flex items-center justify-between gap-2 text-xs ${
+                              isBlockedOutOfStock
+                                ? 'bg-rose-50/50 opacity-70 cursor-not-allowed hover:bg-rose-50'
+                                : 'hover:bg-purple-50 cursor-pointer'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                <span className="truncate">{med.name}</span>
+                                {isBlockedOutOfStock && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[9px] font-extrabold shrink-0">
+                                    Terkunci
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
+                                <MedicineCategorySymbol category={med.category} size="xs" />
+                                <span>· Stok:</span>{' '}
+                                <span
+                                  className={`font-mono font-bold ${
+                                    med.stock <= 0 ? 'text-rose-600' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {med.stock} {med.satuanKecil || med.unit}
+                                </span>
+                              </div>
                             </div>
-                          </div>
-                          <div className="text-right shrink-0 font-mono text-purple-700">
-                            <div className="font-extrabold text-[11px]">
-                              Rp {(Number(med.sellPriceKlinik) || Number(med.sellPrice) || 0).toLocaleString('id-ID')}
+                            <div className="text-right shrink-0 font-mono text-purple-700">
+                              <div className="font-extrabold text-[11px]">
+                                Rp {(Number(med.sellPriceKlinik) || Number(med.sellPrice) || 0).toLocaleString('id-ID')}
+                              </div>
+                              <div className="text-[9px] font-sans text-slate-500">Harga Klinik</div>
                             </div>
-                            <div className="text-[9px] font-sans text-slate-500">Harga Klinik</div>
-                          </div>
-                        </button>
-                      ))
+                          </button>
+                        );
+                      })
                     )}
                   </div>
                 )}
@@ -2247,6 +2351,10 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                       <span>
                         {!labFormValidation.hasItems
                           ? 'Tambahkan minimal 1 parameter uji untuk mengaktifkan tombol simpan.'
+                          : labFormValidation.insufficientStockItems.length > 0
+                          ? `Diblokir (Stok 0/Minus OFF): ${labFormValidation.insufficientStockItems
+                              .map((it) => `${it.name} [stok: ${it.stock}, diminta: ${it.requested} ${it.unit}]`)
+                              .join('; ')}.`
                           : labFormValidation.missingProductCount > 0 && labFormValidation.invalidQtyCount > 0
                           ? `Wajib pilih Nama Produk (Master Data) (${labFormValidation.missingProductCount} baris) & isi QTY minimal 1 (${labFormValidation.invalidQtyCount} baris).`
                           : labFormValidation.missingProductCount > 0

@@ -276,7 +276,8 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
   const pushProfilesToSupabase = async (
     nextPharm: PharmacyProfile,
     nextApj: APJProfile,
-    nextDpj: DPJProfile
+    nextDpj: DPJProfile,
+    options?: { explicitPolicyUpdate?: boolean }
   ) => {
     if (isDemoMode()) {
       setFacilitySyncStatus('demo');
@@ -290,12 +291,16 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
     }
 
     setFacilitySyncStatus('syncing');
-    const res = await syncFacilityProfilesToSupabase({
-      pharmacy: nextPharm,
-      apj: nextApj,
-      dpj: nextDpj,
-      rolePermissions: normalizeRolePermissionsMap(rolePermissions)
-    });
+    const res = await syncFacilityProfilesToSupabase(
+      {
+        pharmacy: nextPharm,
+        apj: nextApj,
+        dpj: nextDpj,
+        rolePermissions: normalizeRolePermissionsMap(rolePermissions)
+      },
+      8000,
+      { explicitPolicyUpdate: Boolean(options?.explicitPolicyUpdate) }
+    );
     if (res.success) {
       setFacilitySyncStatus('synced');
       setFacilitySyncMessage('Tersinkron 2-arah ke Supabase (tabel profil_fasilitas).');
@@ -511,7 +516,7 @@ export const PharmacySettingsModal: React.FC<PharmacySettingsModalProps> = ({
           clearTimeout(debounceSyncTimerRef.current);
           debounceSyncTimerRef.current = null;
         }
-        void pushProfilesToSupabase(next, apj, dpj);
+        void pushProfilesToSupabase(next, apj, dpj, { explicitPolicyUpdate: true });
       } else {
         scheduleDebouncedSupabaseSync(next, apj, dpj);
       }
