@@ -297,10 +297,20 @@ export const sanitizeLegacyDummyPharmacy = (raw: Partial<PharmacyProfile>): Phar
       typeof raw.allowPosZeroOrNegativeStock === 'boolean'
         ? raw.allowPosZeroOrNegativeStock
         : Boolean(DEFAULT_PHARMACY_PROFILE.allowPosZeroOrNegativeStock),
+    ...(typeof raw.allowPosZeroOrNegativeStockUpdatedAt === 'string' &&
+    raw.allowPosZeroOrNegativeStockUpdatedAt.trim()
+      ? { allowPosZeroOrNegativeStockUpdatedAt: raw.allowPosZeroOrNegativeStockUpdatedAt.trim() }
+      : {}),
     ...(Array.isArray(raw.edAlertThresholds) ? { edAlertThresholds: raw.edAlertThresholds } : {}),
     ...(Array.isArray(raw.paymentMethods) ? { paymentMethods: raw.paymentMethods } : {}),
+    ...(typeof raw.paymentMethodsUpdatedAt === 'string' && raw.paymentMethodsUpdatedAt.trim()
+      ? { paymentMethodsUpdatedAt: raw.paymentMethodsUpdatedAt.trim() }
+      : {}),
     ...(Array.isArray(raw.liveQueue) ? { liveQueue: raw.liveQueue } : {}),
     ...(typeof raw.liveQueueUpdatedAt === 'string' ? { liveQueueUpdatedAt: raw.liveQueueUpdatedAt } : {}),
+    ...(raw.liveQueueTombstones && typeof raw.liveQueueTombstones === 'object'
+      ? { liveQueueTombstones: pruneExpiredQueueTombstones(raw.liveQueueTombstones) }
+      : {}),
     ...(Array.isArray(raw.customDebtTerms) ? { customDebtTerms: raw.customDebtTerms } : {}),
     ...(raw.customAccountingCategories && typeof raw.customAccountingCategories === 'object'
       ? { customAccountingCategories: raw.customAccountingCategories }
@@ -478,6 +488,7 @@ export const computeFacilityBundleHash = (
         allowPosZeroOrNegativeStockUpdatedAt: pharmacy.allowPosZeroOrNegativeStockUpdatedAt || null,
         edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : [],
         paymentMethods: Array.isArray(pharmacy.paymentMethods) ? pharmacy.paymentMethods : null,
+        paymentMethodsUpdatedAt: pharmacy.paymentMethodsUpdatedAt || null,
         liveQueue: Array.isArray(pharmacy.liveQueue) ? pharmacy.liveQueue : null,
         liveQueueUpdatedAt: pharmacy.liveQueueUpdatedAt || null,
         liveQueueTombstones: pharmacy.liveQueueTombstones
@@ -565,7 +576,71 @@ export const resolveAllowPosZeroOrNegativeStock = (
   return { allowPosZeroOrNegativeStock: fallbackVal };
 };
 
-export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
+export const resolvePaymentMethods = (
+  localPharm?: Partial<PharmacyProfile> | null,
+  remotePharm?: Partial<PharmacyProfile> | null
+): { paymentMethods?: PharmacyProfile['paymentMethods']; paymentMethodsUpdatedAt?: string } => {
+  const localHasArr = Array.isArray(localPharm?.paymentMethods);
+  const remoteHasArr = Array.isArray(remotePharm?.paymentMethods);
+  const localTs =
+    typeof localPharm?.paymentMethodsUpdatedAt === 'string'
+      ? localPharm.paymentMethodsUpdatedAt.trim()
+      : '';
+  const remoteTs =
+    typeof remotePharm?.paymentMethodsUpdatedAt === 'string'
+      ? remotePharm.paymentMethodsUpdatedAt.trim()
+      : '';
+
+  if (localTs && remoteTs) {
+    if (localTs > remoteTs && localHasArr) {
+      return {
+        paymentMethods: localPharm?.paymentMethods,
+        paymentMethodsUpdatedAt: localTs
+      };
+    }
+    if (remoteHasArr) {
+      return {
+        paymentMethods: remotePharm?.paymentMethods,
+        paymentMethodsUpdatedAt: remoteTs
+      };
+    }
+  }
+
+  if (remoteTs && !localTs && remoteHasArr) {
+    return {
+      paymentMethods: remotePharm?.paymentMethods,
+      paymentMethodsUpdatedAt: remoteTs
+    };
+  }
+
+  if (localTs && !remoteTs && localHasArr) {
+    // Jangan pernah biarkan snapshot lama tanpa timestamp (mis. facility-profile.json / tab lama)
+    // menimpa perubahan metode pembayaran yang sudah memiliki timestamp resmi.
+    return {
+      paymentMethods: localPharm?.paymentMethods,
+      paymentMethodsUpdatedAt: localTs
+    };
+  }
+
+  if (remoteHasArr) {
+    return {
+      paymentMethods: remotePharm?.paymentMethods,
+      ...(remoteTs ? { paymentMethodsUpdatedAt: remoteTs } : {})
+    };
+  }
+  if (localHasArr) {
+    return {
+      paymentMethods: localPharm?.paymentMethods,
+      ...(localTs ? { paymentMethodsUpdatedAt: localTs } : {})
+    };
+  }
+  return {};
+};
+
+export const applyRemoteFacilityProfiles = (
+  bundle: FacilityProfileBundle,
+  options?: { skipServerEcho?: boolean }
+): {
   changed: boolean;
   pharmacy: PharmacyProfile;
   apj: APJProfile;
@@ -609,6 +684,7 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
     : null;
 
   const resolvedZeroStockPolicy = resolveAllowPosZeroOrNegativeStock(currentPharm, incomingPharm);
+  const resolvedPaymentMethodsState = resolvePaymentMethods(currentPharm, incomingPharm);
 
   const mergedPharmRaw: Partial<PharmacyProfile> = {
     ...currentPharm,
@@ -624,10 +700,11 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
       Array.isArray(incomingPharm.bankAccounts) && incomingPharm.bankAccounts.length > 0
         ? incomingPharm.bankAccounts
         : currentPharm.bankAccounts,
-    ...(Array.isArray(incomingPharm.paymentMethods)
-      ? { paymentMethods: incomingPharm.paymentMethods }
-      : Array.isArray(currentPharm.paymentMethods)
-      ? { paymentMethods: currentPharm.paymentMethods }
+    ...(Array.isArray(resolvedPaymentMethodsState.paymentMethods)
+      ? { paymentMethods: resolvedPaymentMethodsState.paymentMethods }
+      : {}),
+    ...(resolvedPaymentMethodsState.paymentMethodsUpdatedAt
+      ? { paymentMethodsUpdatedAt: resolvedPaymentMethodsState.paymentMethodsUpdatedAt }
       : {}),
     ...(mergedQueueState
       ? {
@@ -713,7 +790,9 @@ export const applyRemoteFacilityProfiles = (bundle: FacilityProfileBundle): {
       demoSetItem('latisha_pharmacy_profile', JSON.stringify(nextPharm));
       demoSetItem('latisha_apj_profile', JSON.stringify(nextApj));
       demoSetItem('latisha_dpj_profile', JSON.stringify(nextDpj));
-      syncFacilityProfileToServer({ pharmacy: nextPharm, apj: nextApj, dpj: nextDpj });
+      if (!options?.skipServerEcho) {
+        syncFacilityProfileToServer({ pharmacy: nextPharm, apj: nextApj, dpj: nextDpj });
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('latisha_profile_updated', { detail: { source: 'supabase' } }));
       }
@@ -742,17 +821,6 @@ export const useFacilityProfiles = () => {
 
     if (!facilityProfilesHydratedOnce && !isDemoMode() && typeof window !== 'undefined') {
       facilityProfilesHydratedOnce = true;
-      const localPharm = getSavedPharmacyProfile();
-      const localApj = getSavedAPJProfile();
-      const localDpj = getSavedDPJProfile();
-
-      if (localPharm.logoUrl) {
-        syncFacilityProfileToServer({
-          pharmacy: localPharm,
-          apj: localApj,
-          dpj: localDpj
-        });
-      }
 
       safeBackendFetch('/api/facility-profile')
         .then((r) => (r && r.ok ? r.json() : null))

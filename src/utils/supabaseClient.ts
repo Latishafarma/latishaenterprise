@@ -8073,6 +8073,9 @@ export function facilityProfilesToSupabaseRow(bundle: {
         : {}),
       edAlertThresholds: Array.isArray(pharmacy.edAlertThresholds) ? pharmacy.edAlertThresholds : [],
       ...(Array.isArray(pharmacy.paymentMethods) ? { paymentMethods: pharmacy.paymentMethods } : {}),
+      ...(typeof pharmacy.paymentMethodsUpdatedAt === 'string' && pharmacy.paymentMethodsUpdatedAt.trim()
+        ? { paymentMethodsUpdatedAt: pharmacy.paymentMethodsUpdatedAt.trim() }
+        : {}),
       ...(Array.isArray(pharmacy.liveQueue) ? { liveQueue: pharmacy.liveQueue } : {}),
       ...(typeof pharmacy.liveQueueUpdatedAt === 'string' ? { liveQueueUpdatedAt: pharmacy.liveQueueUpdatedAt } : {}),
       ...(pharmacy.liveQueueTombstones && typeof pharmacy.liveQueueTombstones === 'object'
@@ -8208,6 +8211,10 @@ export function supabaseRowToFacilityProfiles(row: Record<string, any>): Facilit
       : {}),
     ...(Array.isArray(pharmJson?.paymentMethods)
       ? { paymentMethods: pharmJson.paymentMethods }
+      : {}),
+    ...(typeof pharmJson?.paymentMethodsUpdatedAt === 'string' &&
+    pharmJson.paymentMethodsUpdatedAt.trim()
+      ? { paymentMethodsUpdatedAt: pharmJson.paymentMethodsUpdatedAt.trim() }
       : {}),
     ...(Array.isArray(pharmJson?.liveQueue)
       ? { liveQueue: pharmJson.liveQueue }
@@ -8420,7 +8427,11 @@ export async function syncFacilityProfilesToSupabase(
     rolePermissions?: Record<string, string[]>;
   },
   timeoutMs = 8000,
-  options?: { preserveCloudPolicySettings?: boolean; explicitPolicyUpdate?: boolean }
+  options?: {
+    preserveCloudPolicySettings?: boolean;
+    explicitPolicyUpdate?: boolean;
+    explicitPaymentMethodsUpdate?: boolean;
+  }
 ): Promise<{
   success: boolean;
   needsTableSetup?: boolean;
@@ -8502,6 +8513,42 @@ export async function syncFacilityProfilesToSupabase(
         resolvedAllowZeroStockTs = localPolicyTs || cloudPolicyTs || undefined;
       }
 
+      const localPmTs =
+        typeof bundle.pharmacy.paymentMethodsUpdatedAt === 'string'
+          ? bundle.pharmacy.paymentMethodsUpdatedAt.trim()
+          : '';
+      const cloudPmTs =
+        typeof cloudPharm.paymentMethodsUpdatedAt === 'string'
+          ? cloudPharm.paymentMethodsUpdatedAt.trim()
+          : '';
+
+      let resolvedPaymentMethods = Array.isArray(bundle.pharmacy.paymentMethods)
+        ? bundle.pharmacy.paymentMethods
+        : Array.isArray(cloudPharm.paymentMethods)
+        ? cloudPharm.paymentMethods
+        : undefined;
+      let resolvedPaymentMethodsTs = localPmTs || cloudPmTs || undefined;
+
+      if (options?.explicitPaymentMethodsUpdate) {
+        if (localPmTs && cloudPmTs && cloudPmTs > localPmTs && Array.isArray(cloudPharm.paymentMethods)) {
+          resolvedPaymentMethods = cloudPharm.paymentMethods;
+          resolvedPaymentMethodsTs = cloudPmTs;
+        } else if (Array.isArray(bundle.pharmacy.paymentMethods)) {
+          resolvedPaymentMethods = bundle.pharmacy.paymentMethods;
+          resolvedPaymentMethodsTs = localPmTs || new Date().toISOString();
+        }
+      } else if (Array.isArray(cloudPharm.paymentMethods)) {
+        // Non-payment-method syncs (liveQueue, profile edits, ED thresholds, role permissions, background syncs)
+        // MUST NEVER overwrite cloud paymentMethods unless local explicitly carries a strictly newer timestamp.
+        if (localPmTs && (!cloudPmTs || localPmTs > cloudPmTs) && Array.isArray(bundle.pharmacy.paymentMethods)) {
+          resolvedPaymentMethods = bundle.pharmacy.paymentMethods;
+          resolvedPaymentMethodsTs = localPmTs;
+        } else {
+          resolvedPaymentMethods = cloudPharm.paymentMethods;
+          resolvedPaymentMethodsTs = cloudPmTs || localPmTs || undefined;
+        }
+      }
+
       mergedBundle = {
         ...bundle,
         pharmacy: {
@@ -8518,8 +8565,11 @@ export async function syncFacilityProfilesToSupabase(
           cloudPharm.edAlertThresholds.length > 0
             ? { edAlertThresholds: cloudPharm.edAlertThresholds }
             : {}),
-          ...(!Array.isArray(bundle.pharmacy.paymentMethods) && Array.isArray(cloudPharm.paymentMethods)
-            ? { paymentMethods: cloudPharm.paymentMethods }
+          ...(Array.isArray(resolvedPaymentMethods)
+            ? { paymentMethods: resolvedPaymentMethods }
+            : {}),
+          ...(resolvedPaymentMethodsTs
+            ? { paymentMethodsUpdatedAt: resolvedPaymentMethodsTs }
             : {}),
           ...(!Array.isArray(bundle.pharmacy.customDebtTerms) && Array.isArray(cloudPharm.customDebtTerms)
             ? { customDebtTerms: cloudPharm.customDebtTerms }

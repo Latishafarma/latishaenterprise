@@ -388,7 +388,8 @@ export const persistPaymentMethodsToSystem = async (
   const currentPharm = getSavedPharmacyProfile();
   const updatedPharm: PharmacyProfile = {
     ...currentPharm,
-    paymentMethods: normalized
+    paymentMethods: normalized,
+    paymentMethodsUpdatedAt: new Date().toISOString()
   };
   const apj = getSavedAPJProfile();
   const dpj = getSavedDPJProfile();
@@ -400,11 +401,15 @@ export const persistPaymentMethodsToSystem = async (
       window.dispatchEvent(new Event('latisha_profile_updated'));
     }
     if (!options?.isDemoSandbox && !isDemoMode()) {
-      const res = await syncFacilityProfilesToSupabase({
-        pharmacy: updatedPharm,
-        apj,
-        dpj
-      });
+      const res = await syncFacilityProfilesToSupabase(
+        {
+          pharmacy: updatedPharm,
+          apj,
+          dpj
+        },
+        8000,
+        { explicitPaymentMethodsUpdate: true }
+      );
       return {
         syncedCloud: Boolean(res.success),
         error: res.error,

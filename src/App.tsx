@@ -3478,16 +3478,16 @@ function LatishaMainApp() {
         const srvProfile = await fetchFacilityProfileFromServer();
         if (effectDisposed || isDemoMode()) return;
         if (srvProfile && (srvProfile.pharmacy || srvProfile.apj || srvProfile.dpj)) {
-          const applied = applyRemoteFacilityProfiles(srvProfile as any);
+          const applied = applyRemoteFacilityProfiles(srvProfile as any, { skipServerEcho: true });
           if (applied.rolePermissions) {
             setRolePermissions(applied.rolePermissions);
           }
           if (applied.changed) {
             syncAppStatesFromProfiles();
           }
-          return;
         }
-        // One-time fallback if internal server profile file has never been initialized yet
+        // Selalu cocokkan dengan Supabase (probe ringan ~120 byte jika tidak berubah) agar container restart
+        // dengan facility-profile.json lama tidak pernah mengembalikan metode pembayaran / kebijakan lama.
         const res = await fetchFacilityProfilesFromSupabase();
         if (effectDisposed || isDemoMode()) return;
         if (res.data) {
@@ -3499,12 +3499,12 @@ function LatishaMainApp() {
             syncAppStatesFromProfiles();
           }
           void saveFacilityProfileToServer({
-            pharmacy: res.data.pharmacy,
-            apj: res.data.apj,
-            dpj: res.data.dpj,
-            rolePermissions: res.data.rolePermissions
+            pharmacy: applied.pharmacy,
+            apj: applied.apj,
+            dpj: applied.dpj,
+            rolePermissions: applied.rolePermissions ?? res.data.rolePermissions
           });
-        } else if (res.isEmpty) {
+        } else if (res.isEmpty && !srvProfile) {
           const localBundle = {
             pharmacy: getSavedPharmacyProfile(),
             apj: getSavedAPJProfile(),
@@ -4749,7 +4749,7 @@ function LatishaMainApp() {
         onFacilityUpdated: () => {
           fetchFacilityProfileFromServer().then((srvProfile) => {
             if (!srvProfile || effectDisposed || isDemoMode()) return;
-            const applied = applyRemoteFacilityProfiles(srvProfile as any);
+            const applied = applyRemoteFacilityProfiles(srvProfile as any, { skipServerEcho: true });
             if (applied.rolePermissions) setRolePermissions(applied.rolePermissions);
             if (applied.changed) syncAppStatesFromProfiles();
           });

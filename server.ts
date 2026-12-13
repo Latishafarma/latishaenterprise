@@ -613,8 +613,46 @@ async function startServer() {
   app.post('/api/facility-profile', (req, res) => {
     try {
       const { pharmacy, apj, dpj, rolePermissions } = req.body || {};
+      const existingPharm = memoryFacilityData.pharmacy || {};
+      let mergedPharmacy = pharmacy !== undefined ? pharmacy : memoryFacilityData.pharmacy;
+      if (pharmacy && typeof pharmacy === 'object') {
+        const nextPharm = { ...existingPharm, ...pharmacy };
+        const existingPmTs =
+          typeof existingPharm.paymentMethodsUpdatedAt === 'string'
+            ? existingPharm.paymentMethodsUpdatedAt.trim()
+            : '';
+        const incomingPmTs =
+          typeof pharmacy.paymentMethodsUpdatedAt === 'string'
+            ? pharmacy.paymentMethodsUpdatedAt.trim()
+            : '';
+        if (
+          existingPmTs &&
+          (!incomingPmTs || existingPmTs > incomingPmTs) &&
+          Array.isArray(existingPharm.paymentMethods)
+        ) {
+          nextPharm.paymentMethods = existingPharm.paymentMethods;
+          nextPharm.paymentMethodsUpdatedAt = existingPmTs;
+        }
+        const existingStockTs =
+          typeof existingPharm.allowPosZeroOrNegativeStockUpdatedAt === 'string'
+            ? existingPharm.allowPosZeroOrNegativeStockUpdatedAt.trim()
+            : '';
+        const incomingStockTs =
+          typeof pharmacy.allowPosZeroOrNegativeStockUpdatedAt === 'string'
+            ? pharmacy.allowPosZeroOrNegativeStockUpdatedAt.trim()
+            : '';
+        if (
+          existingStockTs &&
+          (!incomingStockTs || existingStockTs > incomingStockTs) &&
+          typeof existingPharm.allowPosZeroOrNegativeStock === 'boolean'
+        ) {
+          nextPharm.allowPosZeroOrNegativeStock = existingPharm.allowPosZeroOrNegativeStock;
+          nextPharm.allowPosZeroOrNegativeStockUpdatedAt = existingStockTs;
+        }
+        mergedPharmacy = nextPharm;
+      }
       const nextFacility: StoredFacilityData = sanitizeLegacyTenantFacilityData({
-        pharmacy: pharmacy !== undefined ? pharmacy : memoryFacilityData.pharmacy,
+        pharmacy: mergedPharmacy,
         apj: apj !== undefined ? apj : memoryFacilityData.apj,
         dpj: dpj !== undefined ? dpj : memoryFacilityData.dpj,
         rolePermissions:

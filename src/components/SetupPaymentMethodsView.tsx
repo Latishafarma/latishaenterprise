@@ -373,10 +373,12 @@ export const SetupPaymentMethodsView: React.FC<SetupPaymentMethodsViewProps> = (
     }
     setIsSyncing(true);
     try {
-      const res = await fetchFacilityProfilesFromSupabase();
+      const res = await fetchFacilityProfilesFromSupabase(10000, { forceFull: true });
       if (res.data) {
         applyRemoteFacilityProfiles(res.data);
         showToast('success', 'Data metode pembayaran berhasil disinkronkan dari Cloud Supabase.');
+      } else if (res.unchanged) {
+        showToast('info', 'Data metode pembayaran sudah sesuai dengan Cloud Supabase.');
       } else {
         showToast('error', res.error || 'Gagal menyinkronkan data dari Cloud.');
       }

@@ -1576,6 +1576,7 @@ export interface PharmacyProfile {
   allowPosZeroOrNegativeStockUpdatedAt?: string;
   edAlertThresholds?: EdAlertThreshold[];
   paymentMethods?: PaymentMethodConfig[];
+  paymentMethodsUpdatedAt?: string;
   liveQueue?: PatientQueue[];
   liveQueueUpdatedAt?: string;
   liveQueueTombstones?: Record<string, string>;
