@@ -625,7 +625,7 @@ import {
   PORTAL_ACTIVITY_CHANNEL_NAME,
   PORTAL_ACTIVITY_STORAGE_KEY
 } from './utils/portalActivityLogger';
-import { Lock, ShieldCheck, KeyRound, IdCard, User, AlertCircle, AlertTriangle, ArrowRight, ClipboardCheck, CheckCircle, Globe, Store, FlaskConical, RotateCcw, Copy, Check, LogOut, Sparkles, Siren, Volume2, VolumeX, Eye, FolderArchive, X, QrCode, LogIn, UserPlus, ExternalLink, Bell, Clock, Handshake, Smartphone, Monitor } from 'lucide-react';
+import { Lock, ShieldCheck, KeyRound, IdCard, User, AlertCircle, AlertTriangle, ArrowRight, ClipboardCheck, CheckCircle, Globe, Store, FlaskConical, RotateCcw, RefreshCw, Copy, Check, LogOut, Sparkles, Siren, Volume2, VolumeX, Eye, FolderArchive, X, QrCode, LogIn, UserPlus, ExternalLink, Bell, Clock, Handshake, Smartphone, Monitor } from 'lucide-react';
 import {
   RBAC_BROADCAST_CHANNEL_BASE,
   ROLE_PERMISSIONS_UPDATED_EVENT,
@@ -678,8 +678,19 @@ const verifyStaffCredentials = (inputName: string, inputId: string, list: Staff[
   const cleanName = inputName.trim();
   if (!cleanId || !cleanName) return null;
 
-  // Find staff where ID matches
-  const staffById = list.find((s) => s.id.toLowerCase() === cleanId);
+  // Find staff where ID matches (exact trimmed match first, then unambiguous space/hyphen-insensitive fallback)
+  let staffById = list.find((s) => String(s?.id || '').trim().toLowerCase() === cleanId);
+  if (!staffById) {
+    const compactId = cleanId.replace(/[\s-]+/g, '');
+    if (compactId.length >= 4) {
+      const compactMatches = list.filter(
+        (s) => String(s?.id || '').trim().toLowerCase().replace(/[\s-]+/g, '') === compactId
+      );
+      if (compactMatches.length === 1) {
+        staffById = compactMatches[0];
+      }
+    }
+  }
   if (!staffById) return null;
 
   const normInput = normalizeStr(cleanName);
@@ -1361,6 +1372,9 @@ function LatishaMainApp() {
   const [loginNameInput, setLoginNameInput] = useState('');
   const [loginIdInput, setLoginIdInput] = useState('');
   const [loginErrorMessage, setLoginErrorMessage] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isVerifyingLoginStaff, setIsVerifyingLoginStaff] = useState(false);
+  const lastLoginCloudLookupAtRef = useRef<number>(0);
 
   const [queue, setQueue] = useState<PatientQueue[]>(() => {
     const saved = demoGetItem('latisha_queue');
@@ -3280,6 +3294,63 @@ function LatishaMainApp() {
       document.removeEventListener('visibilitychange', refreshClock);
     };
   }, [isDemoActive, showPublicPortal, showMitraPortal]);
+
+  // On-demand debounced staff verification on Login screen:
+  // Hanya berjalan jika pengguna sudah mengetik Nama & ID yang belum ada di cache lokal (tetap 0 kuota saat standby).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (isDemoActive || isDemoMode()) {
+      setIsVerifyingLoginStaff(false);
+      return;
+    }
+    if (isLoggedIn || showStaffRegistration || showPublicPortal || showMitraPortal) {
+      setIsVerifyingLoginStaff(false);
+      return;
+    }
+    const cleanName = loginNameInput.trim();
+    const cleanId = loginIdInput.trim();
+    if (cleanName.length < 2 || cleanId.length < 3) {
+      setIsVerifyingLoginStaff(false);
+      return;
+    }
+    if (verifyStaffCredentials(cleanName, cleanId, staffList)) {
+      setIsVerifyingLoginStaff(false);
+      return;
+    }
+    const now = Date.now();
+    if (now - lastLoginCloudLookupAtRef.current < 12_000) {
+      return;
+    }
+
+    let cancelled = false;
+    setIsVerifyingLoginStaff(true);
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      lastLoginCloudLookupAtRef.current = Date.now();
+      refreshStaffFromCloud({ silent: true })
+        .catch(() => null)
+        .finally(() => {
+          if (!cancelled) {
+            setIsVerifyingLoginStaff(false);
+          }
+        });
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    isDemoActive,
+    isLoggedIn,
+    showStaffRegistration,
+    showPublicPortal,
+    showMitraPortal,
+    loginNameInput,
+    loginIdInput,
+    staffList,
+    refreshStaffFromCloud
+  ]);
 
   // Two-way Supabase Real-time Integration (STRICTLY DISABLED during Demo Sandbox Mode, Idle Login Screen, & Non-APJ After-Hours Lock)
   useEffect(() => {
@@ -21715,6 +21786,7 @@ function LatishaMainApp() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (isLoggingIn) return;
                   const demoBypass = isDemoActive || isDemoMode();
 
                   // Fast-path hemat kuota: jika akun non-APJ sudah terdeteksi secara lokal di luar jam operasional (07.00 - 20.30 WIB),
@@ -21736,109 +21808,136 @@ function LatishaMainApp() {
                     }
                   }
 
-                  let candidateList = staffList;
-                  let latestRolePerms = rolePermissions;
-                  if (!demoBypass) {
-                    const refreshedStaff = await refreshStaffFromCloud({ silent: true }).catch(() => null);
-                    if (refreshedStaff && refreshedStaff.length > 0) {
-                      candidateList = refreshedStaff;
-                    }
-                  }
-                  const matched = verifyStaffCredentials(loginNameInput, loginIdInput, candidateList);
-                  if (!matched) {
-                    setLoginErrorMessage(
-                      'Nama atau ID tidak ditemukan. Pastikan nama petugas (boleh nama saja atau dengan gelar) dan ID pegawai sesuai dengan data yang tersimpan di sistem.'
-                    );
-                    return;
-                  }
-                  if (matched.status === 'Menunggu Validasi') {
-                    setLoginErrorMessage(
-                      `Akun pegawai ${matched.name} (${matched.id}) sedang menunggu validasi oleh APJ / Owner. Anda baru dapat login ke sistem setelah data divalidasi.`
-                    );
-                    return;
-                  }
-                  if (matched.status !== 'Aktif') {
-                    setLoginErrorMessage(
-                      `Akun pegawai ${matched.name} (${matched.id}) saat ini berstatus Non-Aktif. Silakan hubungi APJ / Owner.`
-                    );
-                    return;
-                  }
-
-                  const roles = getStaffActiveRoles(matched, matched.role);
-                  const primaryRole: StaffRole = roles.some((r) => isOwnerAdminRole(r))
-                    ? 'APJ / Owner'
-                    : roles[0];
-
-                  // Enforce aturan jam operasional petugas non-APJ (07.00 - 20.30 WIB) sebelum mengunduh profil fasilitas / membuka sesi ERP
-                  const loginHoursCheck = evaluateOperationalHoursAccess({
-                    role: primaryRole,
-                    roles,
-                    staff: matched,
-                    isDemo: demoBypass
-                  });
-                  if (loginHoursCheck.isLocked) {
-                    setLoginErrorMessage(loginHoursCheck.lockReason);
-                    return;
-                  }
-
-                  if (!demoBypass) {
-                    const remoteProfiles = await fetchFacilityProfilesFromSupabase().catch(() => null);
-                    if (remoteProfiles?.data) {
-                      const applied = applyRemoteFacilityProfiles(remoteProfiles.data);
-                      if (applied.rolePermissions) {
-                        latestRolePerms = applied.rolePermissions;
-                        setRolePermissions(applied.rolePermissions);
-                      }
-                      if (
-                        Array.isArray(remoteProfiles.data.pharmacy?.liveQueue) ||
-                        remoteProfiles.data.pharmacy?.liveQueueTombstones
-                      ) {
-                        const merged = mergeLiveQueues({
-                          localQueue: queueRef.current,
-                          remoteQueue: remoteProfiles.data.pharmacy?.liveQueue,
-                          localTombstones: queueTombstonesRef.current,
-                          remoteTombstones: remoteProfiles.data.pharmacy?.liveQueueTombstones,
-                          localUpdatedAt: lastLocalQueueUpdatedAtRef.current,
-                          remoteUpdatedAt: remoteProfiles.data.pharmacy?.liveQueueUpdatedAt
-                        });
-                        queueTombstonesRef.current = merged.tombstones;
-                        const cleanedRemote = pruneCompletedQueueItems(
-                          merged.queue,
-                          rmeRecordsRef.current
-                        );
-                        lastRemoteQueueJsonRef.current = JSON.stringify(cleanedRemote);
-                        if (merged.updatedAt) {
-                          lastLocalQueueUpdatedAtRef.current = merged.updatedAt;
-                        }
-                        setQueue(cleanedRemote);
-                      }
-                    }
-                  }
-
-                  const nextPerms = resolveStaffEffectivePermissions(
-                    matched,
-                    primaryRole,
-                    latestRolePerms
-                  );
-
-                  stripStaleMobileUrlParamOnTabletOrDesktop();
-                  const shouldLockToMobile = isPhoneDevice();
-                  lastDomainSyncAtRef.current = {};
+                  setIsLoggingIn(true);
                   setLoginErrorMessage('');
-                  setActiveStaffId(matched.id);
-                  setUserName(matched.name);
-                  setActiveRole(primaryRole);
-                  if (!nextPerms.includes(activeTab)) {
-                    setActiveTab(nextPerms[0] || 'dashboard');
+                  try {
+                    let candidateList = staffList;
+                    let latestRolePerms = rolePermissions;
+                    let cloudStaffFetchFailed = false;
+                    if (!demoBypass) {
+                      const refreshedStaff = await refreshStaffFromCloud({ silent: true }).catch(() => null);
+                      if (refreshedStaff && refreshedStaff.length > 0) {
+                        candidateList = refreshedStaff;
+                      } else if (!refreshedStaff) {
+                        cloudStaffFetchFailed = true;
+                      }
+                    }
+                    const matched = verifyStaffCredentials(loginNameInput, loginIdInput, candidateList);
+                    if (!matched) {
+                      if (cloudStaffFetchFailed && candidateList.length <= 1) {
+                        setLoginErrorMessage(
+                          'Gagal terhubung ke server Supabase untuk memverifikasi data pegawai. Periksa koneksi internet Anda lalu coba login kembali.'
+                        );
+                      } else {
+                        setLoginErrorMessage(
+                          'Nama atau ID tidak ditemukan. Pastikan nama petugas (boleh nama saja atau dengan gelar) dan ID pegawai sesuai dengan data yang tersimpan di sistem.'
+                        );
+                      }
+                      return;
+                    }
+                    if (matched.status === 'Menunggu Validasi') {
+                      setLoginErrorMessage(
+                        `Akun pegawai ${matched.name} (${matched.id}) sedang menunggu validasi oleh APJ / Owner. Anda baru dapat login ke sistem setelah data divalidasi.`
+                      );
+                      return;
+                    }
+                    if (matched.status !== 'Aktif') {
+                      setLoginErrorMessage(
+                        `Akun pegawai ${matched.name} (${matched.id}) saat ini berstatus Non-Aktif. Silakan hubungi APJ / Owner.`
+                      );
+                      return;
+                    }
+
+                    const roles = getStaffActiveRoles(matched, matched.role);
+                    const primaryRole: StaffRole = roles.some((r) => isOwnerAdminRole(r))
+                      ? 'APJ / Owner'
+                      : roles[0];
+
+                    // Enforce aturan jam operasional petugas non-APJ (07.00 - 20.30 WIB) sebelum mengunduh profil fasilitas / membuka sesi ERP
+                    const loginHoursCheck = evaluateOperationalHoursAccess({
+                      role: primaryRole,
+                      roles,
+                      staff: matched,
+                      isDemo: demoBypass
+                    });
+                    if (loginHoursCheck.isLocked) {
+                      setLoginErrorMessage(loginHoursCheck.lockReason);
+                      return;
+                    }
+
+                    if (!demoBypass) {
+                      try {
+                        const remoteProfiles = await fetchFacilityProfilesFromSupabase().catch(() => null);
+                        if (remoteProfiles?.data) {
+                          const applied = applyRemoteFacilityProfiles(remoteProfiles.data);
+                          if (applied.rolePermissions) {
+                            latestRolePerms = applied.rolePermissions;
+                            setRolePermissions(applied.rolePermissions);
+                          }
+                          if (
+                            Array.isArray(remoteProfiles.data.pharmacy?.liveQueue) ||
+                            remoteProfiles.data.pharmacy?.liveQueueTombstones
+                          ) {
+                            const merged = mergeLiveQueues({
+                              localQueue: queueRef.current,
+                              remoteQueue: remoteProfiles.data.pharmacy?.liveQueue,
+                              localTombstones: queueTombstonesRef.current,
+                              remoteTombstones: remoteProfiles.data.pharmacy?.liveQueueTombstones,
+                              localUpdatedAt: lastLocalQueueUpdatedAtRef.current,
+                              remoteUpdatedAt: remoteProfiles.data.pharmacy?.liveQueueUpdatedAt
+                            });
+                            queueTombstonesRef.current = merged.tombstones;
+                            const cleanedRemote = pruneCompletedQueueItems(
+                              merged.queue,
+                              rmeRecordsRef.current
+                            );
+                            lastRemoteQueueJsonRef.current = JSON.stringify(cleanedRemote);
+                            if (merged.updatedAt) {
+                              lastLocalQueueUpdatedAtRef.current = merged.updatedAt;
+                            }
+                            setQueue(cleanedRemote);
+                          }
+                        }
+                      } catch (profileErr) {
+                        console.warn('[Login] Sinkronisasi profil fasilitas dilewati:', profileErr);
+                      }
+                    }
+
+                    const nextPerms = resolveStaffEffectivePermissions(
+                      matched,
+                      primaryRole,
+                      latestRolePerms
+                    );
+
+                    stripStaleMobileUrlParamOnTabletOrDesktop();
+                    const shouldLockToMobile = isPhoneDevice();
+                    lastDomainSyncAtRef.current = {};
+                    demoSetItem('latisha_active_staff_id', matched.id);
+                    demoSetItem('latisha_user_name', matched.name);
+                    demoSetItem('latisha_active_role', primaryRole);
+                    demoSetItem('latisha_is_logged_in', 'true');
+                    setLoginErrorMessage('');
+                    setActiveStaffId(matched.id);
+                    setUserName(matched.name);
+                    setActiveRole(primaryRole);
+                    if (!hasTabPermission(nextPerms, activeTab)) {
+                      setActiveTab(resolveFirstAccessibleTab(nextPerms));
+                    }
+                    setIsMobileMode(shouldLockToMobile);
+                    setMobileInitialTab(undefined);
+                    setIsLoggedIn(true);
+                    addAuditLog(
+                      'Auth',
+                      `Pengguna ${matched.name} (ID: ${matched.id}) berhasil masuk dengan peran ${primaryRole} (${shouldLockToMobile ? 'Mode Mobile HP' : 'Mode Browser Komputer'})`
+                    );
+                  } catch (err: any) {
+                    console.error('[Login Error]:', err);
+                    setLoginErrorMessage(
+                      `Terjadi kendala saat memproses login (${err?.message || 'Kesalahan sistem'}). Silakan coba lagi.`
+                    );
+                  } finally {
+                    setIsLoggingIn(false);
                   }
-                  setIsMobileMode(shouldLockToMobile);
-                  setMobileInitialTab(undefined);
-                  setIsLoggedIn(true);
-                  demoSetItem('latisha_is_logged_in', 'true');
-                  addAuditLog(
-                    'Auth',
-                    `Pengguna ${matched.name} (ID: ${matched.id}) berhasil masuk dengan peran ${primaryRole} (${shouldLockToMobile ? 'Mode Mobile HP' : 'Mode Browser Komputer'})`
-                  );
                 }}
                 className="md:col-span-7 p-4 sm:p-6 lg:p-7 space-y-4 text-xs"
               >
@@ -21948,7 +22047,11 @@ function LatishaMainApp() {
                         matchedLoginStaff
                           ? getStaffActiveRoles(matchedLoginStaff, matchedLoginStaff.role).join(', ')
                           : loginNameInput.trim() && loginIdInput.trim()
-                          ? 'Nama atau ID tidak ditemukan'
+                          ? isVerifyingLoginStaff
+                            ? 'Memeriksa data pegawai di server...'
+                            : cloudStaffSyncError && staffList.length <= 1
+                            ? 'Gagal memeriksa server (klik Masuk untuk coba lagi)'
+                            : 'Nama atau ID tidak ditemukan'
                           : 'Otomatis terisi saat Nama & ID valid...'
                       }
                       readOnly
@@ -21961,7 +22064,11 @@ function LatishaMainApp() {
                             ? 'bg-amber-50 text-amber-900 border-amber-300'
                             : 'bg-rose-50 text-rose-800 border-rose-200'
                           : loginNameInput.trim() && loginIdInput.trim()
-                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                          ? isVerifyingLoginStaff
+                            ? 'bg-sky-50 text-sky-800 border-sky-200'
+                            : cloudStaffSyncError && staffList.length <= 1
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-rose-50 text-rose-800 border-rose-200'
                           : 'bg-slate-100 text-slate-500 border-slate-200'
                       }`}
                     />
@@ -21973,6 +22080,8 @@ function LatishaMainApp() {
                             : matchedLoginStaff.status === 'Menunggu Validasi'
                             ? 'text-amber-600'
                             : 'text-rose-600'
+                          : loginNameInput.trim() && loginIdInput.trim() && isVerifyingLoginStaff
+                          ? 'text-sky-600 animate-pulse'
                           : 'text-slate-400'
                       }`}
                     />
@@ -22012,10 +22121,22 @@ function LatishaMainApp() {
                       </div>
                     )
                   ) : loginNameInput.trim() && loginIdInput.trim() ? (
-                    <div className="mt-1.5 flex items-start gap-1.5 text-[11px] font-bold text-rose-600">
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
-                      <span>Nama atau ID tidak ditemukan di data sistem</span>
-                    </div>
+                    isVerifyingLoginStaff ? (
+                      <div className="mt-1.5 flex items-start gap-1.5 text-[11px] font-bold text-sky-700">
+                        <RefreshCw className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5 animate-spin" />
+                        <span>Memeriksa data pegawai terdaftar di server...</span>
+                      </div>
+                    ) : cloudStaffSyncError && staffList.length <= 1 ? (
+                      <div className="mt-1.5 flex items-start gap-1.5 text-[11px] font-bold text-amber-700">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <span>Server belum merespons. Klik tombol Masuk untuk memverifikasi ulang.</span>
+                      </div>
+                    ) : (
+                      <div className="mt-1.5 flex items-start gap-1.5 text-[11px] font-bold text-rose-600">
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                        <span>Nama atau ID tidak ditemukan di data sistem</span>
+                      </div>
+                    )
                   ) : (
                     <p className="text-[10px] text-slate-400 mt-1">
                       Kolom ini otomatis mendeteksi peran resmi pegawai terdaftar dan terkunci untuk
@@ -22026,9 +22147,11 @@ function LatishaMainApp() {
 
                 <button
                   type="submit"
-                  className="w-full min-h-[46px] py-3 px-4 bg-sky-600 hover:bg-sky-700 text-white font-black rounded-xl shadow-lg transition text-xs tracking-wider uppercase cursor-pointer active:scale-[0.99] mt-1"
+                  disabled={isLoggingIn}
+                  className="w-full min-h-[46px] py-3 px-4 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 disabled:cursor-wait text-white font-black rounded-xl shadow-lg transition text-xs tracking-wider uppercase cursor-pointer active:scale-[0.99] mt-1 flex items-center justify-center gap-2"
                 >
-                  Masuk ke Sistem Latisha Farma
+                  {isLoggingIn && <RefreshCw className="w-4 h-4 animate-spin shrink-0" />}
+                  <span>{isLoggingIn ? 'Memverifikasi Akun...' : 'Masuk ke Sistem Latisha Farma'}</span>
                 </button>
 
                 {/* Link Registrasi Akun Pegawai */}

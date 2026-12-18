@@ -3161,10 +3161,27 @@ export async function fetchStaffFromSupabase(): Promise<{ data: Staff[] | null; 
   const resolvedFallback = fallbackStaff.length > 0 ? fallbackStaff : [primaryOwner];
 
   try {
-    const { data, error } = await client
+    const STAFF_FETCH_TIMEOUT_MS = 8000;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+      timeoutHandle = setTimeout(() => {
+        resolve({
+          data: null,
+          error: { message: 'Timeout mengambil data pegawai dari Supabase (8 detik)' }
+        });
+      }, STAFF_FETCH_TIMEOUT_MS);
+    });
+
+    const queryPromise = client
       .from(staffTable)
       .select('*')
       .order('id', { ascending: true });
+
+    const { data, error } = (await Promise.race([queryPromise, timeoutPromise])) as {
+      data: any[] | null;
+      error: { message: string } | null;
+    };
+    if (timeoutHandle) clearTimeout(timeoutHandle);
 
     if (error) {
       console.warn('[Supabase Fetch Staff Error]:', error.message);
