@@ -1,0 +1,238 @@
+import { CashFlowRecord, DebtPaymentRecord, PurchaseInvoice } from '../types';
+import { demoGetItem, demoSetItem } from './demoSandbox';
+import { getDeletedIdsSet, recordRemoteDeletedId } from './deletionRegistry';
+import { deleteCachedTableIds } from './supabaseSyncCache';
+import {
+  DEFAULT_CASH_FLOW_TABLE,
+  DEFAULT_DEBT_PAYMENT_TABLE,
+  getSupabaseConfig
+} from './supabaseClient';
+
+export const CLEANED_DUPLICATE_DEBT_PAYMENT_IDS = [
+  'PAY-HUTANG-376646',
+  'PAY-HUTANG-543283',
+  'PAY-HUTANG-879291'
+] as const;
+
+export const CLEANED_DUPLICATE_CASH_FLOW_IDS = [
+  'CSH-376647',
+  'CSH-543285',
+  'CSH-879291'
+] as const;
+
+let duplicateLedgerPurgedInSession = false;
+
+/**
+ * Ensures known duplicated overpayment entries that were already removed from Supabase
+ * are permanently tombstoned and stripped from local browser caches so stale clients
+ * cannot re-upload them back into Supabase.
+ */
+export function purgeCleanedDuplicateDebtAndCashRows(): void {
+  if (duplicateLedgerPurgedInSession) return;
+  duplicateLedgerPurgedInSession = true;
+
+  const dpSet = new Set<string>(CLEANED_DUPLICATE_DEBT_PAYMENT_IDS);
+  const cfSet = new Set<string>(CLEANED_DUPLICATE_CASH_FLOW_IDS);
+
+  CLEANED_DUPLICATE_DEBT_PAYMENT_IDS.forEach((id) => recordRemoteDeletedId('debt_payments', id));
+  CLEANED_DUPLICATE_CASH_FLOW_IDS.forEach((id) => recordRemoteDeletedId('cash_flows', id));
+
+  try {
+    const { debtPaymentTable, cashFlowTable } = getSupabaseConfig();
+    deleteCachedTableIds(debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE, [...CLEANED_DUPLICATE_DEBT_PAYMENT_IDS]);
+    deleteCachedTableIds(cashFlowTable || DEFAULT_CASH_FLOW_TABLE, [...CLEANED_DUPLICATE_CASH_FLOW_IDS]);
+  } catch {}
+
+  const pruneArrayKey = (key: string, badIds: Set<string>) => {
+    try {
+      const raw = demoGetItem(key);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      const next = parsed.filter((item: any) => item?.id && !badIds.has(String(item.id).trim()));
+      if (next.length !== parsed.length) {
+        demoSetItem(key, JSON.stringify(next));
+      }
+    } catch {}
+  };
+
+  pruneArrayKey('latisha_debt_payments', dpSet);
+  pruneArrayKey('latisha_cash_flow', cfSet);
+  pruneArrayKey('latisha_cash_flows', cfSet);
+}
+
+export function normalizePurchaseInvoiceSettlementState(inv: PurchaseInvoice): PurchaseInvoice {
+  const total = Math.max(0, Number(inv.totalTagihan) || 0);
+  if (total <= 0) return inv;
+
+  const rawPaid =
+    inv.paidAmount !== undefined && inv.paidAmount !== null
+      ? Number(inv.paidAmount) || 0
+      : inv.status === 'Lunas'
+      ? total
+      : 0;
+  const rawRemaining =
+    inv.remainingAmount !== undefined && inv.remainingAmount !== null
+      ? Math.max(0, Number(inv.remainingAmount) || 0)
+      : Math.max(0, total - rawPaid);
+
+  const isSettled = inv.status === 'Lunas' || rawRemaining <= 0 || rawPaid >= total;
+  if (isSettled) {
+    const finalPaid = Math.max(rawPaid, total);
+    if (inv.status === 'Lunas' && inv.paidAmount === finalPaid && inv.remainingAmount === 0) {
+      return inv;
+    }
+    return {
+      ...inv,
+      status: 'Lunas',
+      paidAmount: finalPaid,
+      remainingAmount: 0
+    };
+  }
+
+  const nextPaid = Math.max(0, Math.min(total, rawPaid));
+  const nextRemaining = Math.max(0, total - nextPaid);
+  const nextStatus: PurchaseInvoice['status'] =
+    nextRemaining <= 0 ? 'Lunas' : nextPaid > 0 ? 'Sebagian' : 'Belum Lunas';
+
+  if (inv.status === nextStatus && inv.paidAmount === nextPaid && inv.remainingAmount === nextRemaining) {
+    return inv;
+  }
+  return {
+    ...inv,
+    status: nextStatus,
+    paidAmount: nextPaid,
+    remainingAmount: nextRemaining
+  };
+}
+
+/**
+ * Protects settled (`Lunas`) and more-progressed local payment states from being
+ * downgraded by stale remote snapshots during inbound sync or realtime updates.
+ */
+export function mergePurchaseInvoiceProtectingLunas(
+  remoteInv: PurchaseInvoice,
+  localInv?: PurchaseInvoice
+): { merged: PurchaseInvoice; needsUpload: boolean } {
+  const normRemote = normalizePurchaseInvoiceSettlementState(remoteInv);
+  if (!localInv) {
+    return { merged: normRemote, needsUpload: false };
+  }
+  const normLocal = normalizePurchaseInvoiceSettlementState(localInv);
+  const sameTotal = Math.abs((Number(normRemote.totalTagihan) || 0) - (Number(normLocal.totalTagihan) || 0)) < 1;
+
+  if (sameTotal && normLocal.status === 'Lunas' && normRemote.status !== 'Lunas') {
+    return {
+      merged: {
+        ...normRemote,
+        status: 'Lunas',
+        paidAmount: Math.max(Number(normLocal.paidAmount) || 0, Number(normRemote.totalTagihan) || 0),
+        remainingAmount: 0
+      },
+      needsUpload: true
+    };
+  }
+
+  const remotePaid = Number(normRemote.paidAmount) || 0;
+  const localPaid = Number(normLocal.paidAmount) || 0;
+  if (sameTotal && localPaid > remotePaid && normLocal.processingStatus !== 'DRAFT') {
+    const total = Number(normRemote.totalTagihan) || 0;
+    const nextRemaining = Math.max(0, total - localPaid);
+    return {
+      merged: {
+        ...normRemote,
+        status: nextRemaining <= 0 && total > 0 ? 'Lunas' : localPaid > 0 ? 'Sebagian' : 'Belum Lunas',
+        paidAmount: localPaid,
+        remainingAmount: nextRemaining
+      },
+      needsUpload: true
+    };
+  }
+
+  return { merged: normRemote, needsUpload: false };
+}
+
+/**
+ * Ensures invoice settlement fields stay consistent with recorded `pembayaran_hutang` entries
+ * so an invoice already paid in full is never left as `Belum Lunas` or `Sebagian`.
+ */
+export function reconcilePurchaseInvoicesWithPayments(
+  invoices: PurchaseInvoice[],
+  debtPayments: DebtPaymentRecord[]
+): { invoices: PurchaseInvoice[]; repairedInvoices: PurchaseInvoice[] } {
+  const deletedDp = getDeletedIdsSet('debt_payments');
+  const paidSumByInvoice = new Map<string, number>();
+
+  for (const dp of debtPayments) {
+    const invId = String(dp?.invoiceId || '').trim();
+    const dpId = String(dp?.id || '').trim();
+    if (!invId || !dpId || deletedDp.has(dpId)) continue;
+    const amt = Math.max(0, Number(dp.amount) || 0);
+    if (amt <= 0) continue;
+    paidSumByInvoice.set(invId, (paidSumByInvoice.get(invId) || 0) + amt);
+  }
+
+  const repairedInvoices: PurchaseInvoice[] = [];
+  const nextInvoices = invoices.map((rawInv) => {
+    const inv = normalizePurchaseInvoiceSettlementState(rawInv);
+    if (inv.processingStatus === 'DRAFT') return inv;
+    const total = Math.max(0, Number(inv.totalTagihan) || 0);
+    if (total <= 0) return inv;
+
+    const recordedSum = paidSumByInvoice.get(inv.id) || 0;
+    if (recordedSum <= 0) return inv;
+
+    const currentPaid = Number(inv.paidAmount) || 0;
+    if (inv.status === 'Lunas' && currentPaid >= total && inv.remainingAmount === 0) {
+      return inv;
+    }
+
+    if (recordedSum > currentPaid || (recordedSum >= total && inv.status !== 'Lunas')) {
+      const nextPaid = Math.max(currentPaid, Math.min(total, recordedSum));
+      const nextRemaining = Math.max(0, total - nextPaid);
+      const nextStatus: PurchaseInvoice['status'] =
+        nextRemaining <= 0 ? 'Lunas' : nextPaid > 0 ? 'Sebagian' : 'Belum Lunas';
+
+      const repaired: PurchaseInvoice = {
+        ...inv,
+        status: nextStatus,
+        paidAmount: nextPaid,
+        remainingAmount: nextRemaining
+      };
+      repairedInvoices.push(repaired);
+      return repaired;
+    }
+
+    return inv;
+  });
+
+  return { invoices: nextInvoices, repairedInvoices };
+}
+
+export function deduplicateDebtPayments(list: DebtPaymentRecord[]): DebtPaymentRecord[] {
+  const deleted = getDeletedIdsSet('debt_payments');
+  const map = new Map<string, DebtPaymentRecord>();
+  for (const item of list) {
+    const id = String(item?.id || '').trim();
+    if (!id || deleted.has(id)) continue;
+    map.set(id, item);
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    (b.createdAt || b.paymentDate || '').localeCompare(a.createdAt || a.paymentDate || '')
+  );
+}
+
+export function deduplicateCashFlows(list: CashFlowRecord[]): CashFlowRecord[] {
+  const deleted = getDeletedIdsSet('cash_flows');
+  const map = new Map<string, CashFlowRecord>();
+  for (const item of list) {
+    const id = String(item?.id || '').trim();
+    if (!id || deleted.has(id)) continue;
+    map.set(id, item);
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    (b.createdAt || `${b.date || ''} ${b.time || ''}`).localeCompare(
+      a.createdAt || `${a.date || ''} ${a.time || ''}`
+    )
+  );
+}

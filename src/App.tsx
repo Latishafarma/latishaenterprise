@@ -550,6 +550,13 @@ import {
   reconcileProcessedPurchaseInvoiceCorrection
 } from './utils/apjCorrectionHelper';
 import {
+  purgeCleanedDuplicateDebtAndCashRows,
+  mergePurchaseInvoiceProtectingLunas,
+  reconcilePurchaseInvoicesWithPayments,
+  deduplicateDebtPayments,
+  deduplicateCashFlows
+} from './utils/debtSyncHelper';
+import {
   getDeletedIdsSet,
   getPendingDeleteIds,
   getPendingSyncIdsSet,
@@ -5877,12 +5884,35 @@ function LatishaMainApp() {
         const localValid = purchaseInvoicesRef.current.filter(
           (inv) => inv.id && !isDemoPurchaseInvoiceId(inv.id) && !deletedSet.has(inv.id)
         );
-        const localToUpload = localValid.filter(
-          (inv) =>
-            pendingSyncSet.has(inv.id) ||
-            (!syncedOnceBefore && !remoteIds.has(inv.id)) ||
-            (epochChanged && !remoteIds.has(inv.id))
-        );
+        const localMap = new Map<string, PurchaseInvoice>();
+        localValid.forEach((inv) => localMap.set(inv.id, inv));
+
+        const downgradedToReupload: PurchaseInvoice[] = [];
+        const map = new Map<string, PurchaseInvoice>();
+        remoteClean.forEach((inv) => {
+          const { merged, needsUpload } = mergePurchaseInvoiceProtectingLunas(inv, localMap.get(inv.id));
+          map.set(inv.id, merged);
+          if (needsUpload) {
+            downgradedToReupload.push(merged);
+          }
+        });
+
+        const localToUploadMap = new Map<string, PurchaseInvoice>();
+        localValid
+          .filter(
+            (inv) =>
+              pendingSyncSet.has(inv.id) ||
+              (!syncedOnceBefore && !remoteIds.has(inv.id)) ||
+              (epochChanged && !remoteIds.has(inv.id))
+          )
+          .forEach((inv) => localToUploadMap.set(inv.id, inv));
+        downgradedToReupload.forEach((inv) => {
+          if (!localToUploadMap.has(inv.id)) {
+            localToUploadMap.set(inv.id, inv);
+          }
+        });
+
+        const localToUpload = Array.from(localToUploadMap.values());
         if (localToUpload.length > 0) {
           seedPurchaseInvoicesToSupabase(localToUpload)
             .then((seedRes) => {
@@ -5896,10 +5926,10 @@ function LatishaMainApp() {
             .catch(() => {});
         }
 
-        const map = new Map<string, PurchaseInvoice>();
-        remoteClean.forEach((inv) => map.set(inv.id, inv));
         localToUpload.forEach((inv) => {
-          if (!map.has(inv.id) || pendingSyncSet.has(inv.id) || epochChanged) map.set(inv.id, inv);
+          if (!map.has(inv.id) || pendingSyncSet.has(inv.id) || epochChanged) {
+            map.set(inv.id, inv);
+          }
         });
         const authoritative = Array.from(map.values()).sort((a, b) =>
           (b.date || '').localeCompare(a.date || '')
@@ -5915,9 +5945,11 @@ function LatishaMainApp() {
             if (isDemoMode() || isDemoPurchaseInvoiceId(newInv.id)) return;
             if (getDeletedIdsSet('purchase_invoices').has(newInv.id)) return;
             setPurchaseInvoices((prev) => {
-              const next = prev.some((i) => i.id === newInv.id)
-                ? prev.map((i) => (i.id === newInv.id ? newInv : i))
-                : [newInv, ...prev];
+              const existing = prev.find((i) => i.id === newInv.id);
+              const { merged } = mergePurchaseInvoiceProtectingLunas(newInv, existing);
+              const next = existing
+                ? prev.map((i) => (i.id === newInv.id ? merged : i))
+                : [merged, ...prev];
               persistPurchaseInvoicesNow(next);
               return next;
             });
@@ -5926,7 +5958,11 @@ function LatishaMainApp() {
             if (isDemoMode() || isDemoPurchaseInvoiceId(updatedInv.id)) return;
             if (getDeletedIdsSet('purchase_invoices').has(updatedInv.id)) return;
             setPurchaseInvoices((prev) => {
-              const next = prev.map((i) => (i.id === updatedInv.id ? updatedInv : i));
+              const next = prev.map((i) =>
+                i.id === updatedInv.id
+                  ? mergePurchaseInvoiceProtectingLunas(updatedInv, i).merged
+                  : i
+              );
               persistPurchaseInvoicesNow(next);
               return next;
             });
@@ -7156,14 +7192,19 @@ function LatishaMainApp() {
   const handleSyncDebtReceivableCashFlowSupabase = useCallback(async () => {
     if (isDemoActive || isDemoMode()) return;
     try {
+      purgeCleanedDuplicateDebtAndCashRows();
+
       const [dpRes, rpRes, cfRes] = await Promise.all([
         fetchDebtPaymentsFromSupabase(),
         fetchReceivablePaymentsFromSupabase(),
         fetchCashFlowsFromSupabase()
       ]);
 
+      let latestDebtPayments: DebtPaymentRecord[] = [];
       if (!dpRes.needsTableSetup && !dpRes.error && dpRes.data) {
         const deletedSet = getDeletedIdsSet('debt_payments');
+        const pendingSet = getPendingSyncIdsSet('debt_payments');
+        const syncedOnce = hasCompletedInitialCloudSync('debt_payments');
         let localPayments: any[] = [];
         try {
           const raw = demoGetItem('latisha_debt_payments');
@@ -7172,22 +7213,51 @@ function LatishaMainApp() {
             if (Array.isArray(parsed)) localPayments = parsed;
           }
         } catch {}
+
+        const remoteIds = new Set(
+          dpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
+        );
+        const localValid = localPayments.filter(
+          (p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim())
+        );
+        const localToUpload = localValid.filter((p) => {
+          const id = String(p.id).trim();
+          return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
+        });
+
         const map = new Map<string, any>();
-        localPayments
-          .filter((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
-          .forEach((p) => map.set(String(p.id).trim(), p));
+        localToUpload.forEach((p) => map.set(String(p.id).trim(), p));
         dpRes.data
           .filter((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
-          .forEach((p) => map.set(String(p.id).trim(), p));
-        const merged = Array.from(map.values());
+          .forEach((p) => {
+            const id = String(p.id).trim();
+            if (!pendingSet.has(id) || !map.has(id)) {
+              map.set(id, p);
+            }
+          });
+        const merged = deduplicateDebtPayments(Array.from(map.values()));
+        latestDebtPayments = merged;
         demoSetItem('latisha_debt_payments', JSON.stringify(merged));
-        if (merged.length > dpRes.data.length) {
-          void seedDebtPaymentsToSupabase(merged).catch(() => {});
+        markInitialCloudSyncCompleted('debt_payments');
+
+        if (localToUpload.length > 0) {
+          void seedDebtPaymentsToSupabase(localToUpload)
+            .then((res) => {
+              if (res.success) {
+                confirmCloudSync(
+                  'debt_payments',
+                  localToUpload.map((p) => String(p.id).trim())
+                );
+              }
+            })
+            .catch(() => {});
         }
       }
 
       if (!rpRes.needsTableSetup && !rpRes.error && rpRes.data) {
         const deletedSet = getDeletedIdsSet('receivable_payments');
+        const pendingSet = getPendingSyncIdsSet('receivable_payments');
+        const syncedOnce = hasCompletedInitialCloudSync('receivable_payments');
         let localPayments: any[] = [];
         try {
           const raw = demoGetItem('latisha_receivable_payments');
@@ -7196,43 +7266,118 @@ function LatishaMainApp() {
             if (Array.isArray(parsed)) localPayments = parsed;
           }
         } catch {}
+
+        const remoteIds = new Set(
+          rpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
+        );
+        const localValid = localPayments.filter(
+          (p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim())
+        );
+        const localToUpload = localValid.filter((p) => {
+          const id = String(p.id).trim();
+          return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
+        });
+
         const map = new Map<string, any>();
-        localPayments
-          .filter((p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
-          .forEach((p) => map.set(String(p.id).trim(), p));
+        localToUpload.forEach((p) => map.set(String(p.id).trim(), p));
         rpRes.data
           .filter((p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
-          .forEach((p) => map.set(String(p.id).trim(), p));
+          .forEach((p) => {
+            const id = String(p.id).trim();
+            if (!pendingSet.has(id) || !map.has(id)) {
+              map.set(id, p);
+            }
+          });
         const merged = Array.from(map.values());
         demoSetItem('latisha_receivable_payments', JSON.stringify(merged));
-        if (merged.length > rpRes.data.length) {
-          void seedReceivablePaymentsToSupabase(merged).catch(() => {});
+        markInitialCloudSyncCompleted('receivable_payments');
+
+        if (localToUpload.length > 0) {
+          void seedReceivablePaymentsToSupabase(localToUpload)
+            .then((res) => {
+              if (res.success) {
+                confirmCloudSync(
+                  'receivable_payments',
+                  localToUpload.map((p) => String(p.id).trim())
+                );
+              }
+            })
+            .catch(() => {});
         }
       }
 
       if (!cfRes.needsTableSetup && !cfRes.error && cfRes.data) {
         const deletedSet = getDeletedIdsSet('cash_flows');
+        const pendingSet = getPendingSyncIdsSet('cash_flows');
+        const syncedOnce = hasCompletedInitialCloudSync('cash_flows');
         let localFlows: any[] = [];
         try {
-          const raw = demoGetItem('latisha_cash_flows');
+          const raw = demoGetItem('latisha_cash_flow') || demoGetItem('latisha_cash_flows');
           if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) localFlows = parsed;
           }
         } catch {}
+
+        const remoteIds = new Set(
+          cfRes.data.map((c) => String(c?.id || '').trim()).filter(Boolean)
+        );
+        const localValid = localFlows.filter(
+          (c) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim())
+        );
+        const localToUpload = localValid.filter((c) => {
+          const id = String(c.id).trim();
+          return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
+        });
+
         const map = new Map<string, any>();
-        localFlows
-          .filter((c) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim()))
-          .forEach((c) => map.set(String(c.id).trim(), c));
+        localToUpload.forEach((c) => map.set(String(c.id).trim(), c));
         cfRes.data
           .filter((c) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim()))
-          .forEach((c) => map.set(String(c.id).trim(), c));
-        const merged = Array.from(map.values()).sort((a, b) =>
-          String(b.date || '').localeCompare(String(a.date || ''))
+          .forEach((c) => {
+            const id = String(c.id).trim();
+            if (!pendingSet.has(id) || !map.has(id)) {
+              map.set(id, c);
+            }
+          });
+        const merged = deduplicateCashFlows(Array.from(map.values()));
+        demoSetItem('latisha_cash_flow', JSON.stringify(merged));
+        markInitialCloudSyncCompleted('cash_flows');
+
+        if (localToUpload.length > 0) {
+          void seedCashFlowsToSupabase(localToUpload)
+            .then((res) => {
+              if (res.success) {
+                confirmCloudSync(
+                  'cash_flows',
+                  localToUpload.map((c) => String(c.id).trim())
+                );
+              }
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (latestDebtPayments.length > 0 && purchaseInvoicesRef.current.length > 0) {
+        const { invoices: reconciledInvoices, repairedInvoices } = reconcilePurchaseInvoicesWithPayments(
+          purchaseInvoicesRef.current,
+          latestDebtPayments
         );
-        demoSetItem('latisha_cash_flows', JSON.stringify(merged));
-        if (merged.length > cfRes.data.length) {
-          void seedCashFlowsToSupabase(merged).catch(() => {});
+        if (repairedInvoices.length > 0) {
+          purchaseInvoicesMutationEpochRef.current += 1;
+          setPurchaseInvoices(reconciledInvoices);
+          persistPurchaseInvoicesNow(reconciledInvoices);
+          const repairedIds = repairedInvoices
+            .map((inv) => inv.id)
+            .filter((id) => Boolean(id) && !isDemoPurchaseInvoiceId(id));
+          if (repairedIds.length > 0) {
+            markIdsPendingSync('purchase_invoices', repairedIds);
+            void seedPurchaseInvoicesToSupabase(repairedInvoices)
+              .then((res) => {
+                if (res.success) confirmCloudSync('purchase_invoices', repairedIds);
+              })
+              .catch(() => {});
+          }
         }
       }
 
@@ -10870,9 +11015,12 @@ function LatishaMainApp() {
           if (res.needsTableSetup) setConsignmentNeedsTableSetup(true);
         })
         .catch((err) => console.warn('Supabase consignment settlement sync error:', err));
-      syncCashFlowToSupabase(cashFlowEntry).catch((err) =>
-        console.warn('Supabase consignment cashflow sync error:', err)
-      );
+      markIdsPendingSync('cash_flows', [cashFlowEntry.id]);
+      syncCashFlowToSupabase(cashFlowEntry)
+        .then((res) => {
+          if (res.success) confirmCloudSync('cash_flows', [cashFlowEntry.id]);
+        })
+        .catch((err) => console.warn('Supabase consignment cashflow sync error:', err));
     }
 
     addAuditLog(
@@ -18750,17 +18898,32 @@ function LatishaMainApp() {
     const localValid = purchaseInvoicesRef.current.filter(
       (inv) => inv.id && !isDemoPurchaseInvoiceId(inv.id) && !deletedSet.has(inv.id)
     );
-    const localToUpload = localValid.filter(
-      (inv) => pendingSyncSet.has(inv.id) || (epochChanged && !remoteIds.has(inv.id))
-    );
+    const localMap = new Map<string, PurchaseInvoice>();
+    localValid.forEach((inv) => localMap.set(inv.id, inv));
+
+    const downgradedToReupload: PurchaseInvoice[] = [];
+    const map = new Map<string, PurchaseInvoice>();
+    remoteClean.forEach((inv) => {
+      const { merged, needsUpload } = mergePurchaseInvoiceProtectingLunas(inv, localMap.get(inv.id));
+      map.set(inv.id, merged);
+      if (needsUpload) downgradedToReupload.push(merged);
+    });
+
+    const localToUploadMap = new Map<string, PurchaseInvoice>();
+    localValid
+      .filter((inv) => pendingSyncSet.has(inv.id) || (epochChanged && !remoteIds.has(inv.id)))
+      .forEach((inv) => localToUploadMap.set(inv.id, inv));
+    downgradedToReupload.forEach((inv) => {
+      if (!localToUploadMap.has(inv.id)) localToUploadMap.set(inv.id, inv);
+    });
+
+    const localToUpload = Array.from(localToUploadMap.values());
     if (localToUpload.length > 0) {
       const seedRes = await seedPurchaseInvoicesToSupabase(localToUpload);
       if (seedRes.success) {
         confirmCloudSync('purchase_invoices', localToUpload.map((inv) => inv.id));
       }
     }
-    const map = new Map<string, PurchaseInvoice>();
-    remoteClean.forEach((inv) => map.set(inv.id, inv));
     localToUpload.forEach((inv) => {
       if (!map.has(inv.id) || pendingSyncSet.has(inv.id) || epochChanged) map.set(inv.id, inv);
     });
@@ -24391,6 +24554,7 @@ function LatishaMainApp() {
                   branches={branches}
                   currentBranch={currentBranch}
                   onUpdatePurchaseInvoices={(updated, options) => {
+                    purchaseInvoicesMutationEpochRef.current += 1;
                     const prevMap = new Map(purchaseInvoicesRef.current.map((inv) => [inv.id, inv]));
                     setPurchaseInvoices(updated);
                     persistPurchaseInvoicesNow(updated);

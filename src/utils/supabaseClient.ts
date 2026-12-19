@@ -15713,6 +15713,7 @@ export function isDraftPurchaseInvoice(inv?: Partial<PurchaseInvoice> | null): b
 const purchaseInvoiceExtendedColsMissingTables = new Set<string>();
 
 const PURCHASE_INVOICE_EXTENDED_COLS = [
+  'transaction_no',
   'po_number',
   'received_by',
   'processing_status',
@@ -15784,13 +15785,15 @@ export function purchaseInvoiceToSupabaseRow(
   const trimmedPoNumber = (inv.poNumber || '').trim();
   const trimmedReceivedBy = (inv.receivedBy || '').trim();
   const trimmedInvoiceDate = (inv.invoiceDate || '').trim();
+  const trimmedTransactionNo = (inv.transactionNo || '').trim();
   const hasProcessingMeta =
     inv.processingStatus === 'DRAFT' ||
     inv.processingStatus === 'PROCESSED' ||
     Boolean(inv.processedAt) ||
     Boolean(trimmedPoNumber) ||
     Boolean(trimmedReceivedBy) ||
-    Boolean(trimmedInvoiceDate);
+    Boolean(trimmedInvoiceDate) ||
+    Boolean(trimmedTransactionNo);
   const serializedItems: any[] =
     openingDebt || trimmedNotes || hasProcessingMeta
       ? [
@@ -15803,14 +15806,14 @@ export function purchaseInvoiceToSupabaseRow(
             ...(inv.processedAt ? { processedAt: inv.processedAt } : {}),
             ...(trimmedPoNumber ? { poNumber: trimmedPoNumber } : {}),
             ...(trimmedReceivedBy ? { receivedBy: trimmedReceivedBy } : {}),
-            ...(trimmedInvoiceDate ? { invoiceDate: trimmedInvoiceDate } : {})
+            ...(trimmedInvoiceDate ? { invoiceDate: trimmedInvoiceDate } : {}),
+            ...(trimmedTransactionNo ? { transactionNo: trimmedTransactionNo } : {})
           }
         ]
       : cleanItems;
 
   const baseRow: Record<string, any> = {
     id: inv.id,
-    transaction_no: inv.transactionNo || inv.id || `TRM-${Date.now().toString().slice(-6)}`,
     pbf_name: inv.pbfName || '',
     invoice_no: inv.invoiceNo || '',
     date: inv.date || new Date().toISOString().split('T')[0],
@@ -15852,6 +15855,7 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
   let metaPoNumber: string | undefined;
   let metaReceivedBy: string | undefined;
   let metaInvoiceDate: string | undefined;
+  let metaTransactionNo: string | undefined;
 
   const rawItems = row.items;
   if (rawItems) {
@@ -15880,6 +15884,9 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
             }
             if (typeof entry.invoiceDate === 'string' && entry.invoiceDate.trim()) {
               metaInvoiceDate = entry.invoiceDate.trim();
+            }
+            if (typeof entry.transactionNo === 'string' && entry.transactionNo.trim()) {
+              metaTransactionNo = entry.transactionNo.trim();
             }
           } else if (entry) {
             const parsedRack =
@@ -15966,7 +15973,7 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
 
   return {
     id: idStr,
-    transactionNo: String(row.transaction_no ?? row.transactionNo ?? idStr),
+    transactionNo: String(metaTransactionNo ?? row.transaction_no ?? row.transactionNo ?? idStr),
     pbfName: String(row.pbf_name ?? row.pbfName ?? ''),
     invoiceNo: String(row.invoice_no ?? row.invoiceNo ?? ''),
     ...(invoiceDate ? { invoiceDate } : {}),
@@ -16433,7 +16440,7 @@ export async function fetchPurchaseInvoicesFromSupabase(options?: {
     getId: (inv) => String(inv?.id || '').trim(),
     filterItem: (inv) => Boolean(inv.id) && !isDemoPurchaseInvoiceId(inv.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull)
+    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh)
   });
   if (res.error || !res.items) {
     return {
@@ -16543,6 +16550,9 @@ export async function seedPurchaseInvoicesToSupabase(
         if (needsTableSetup) missingTablesInSession.add(tableName);
         return { success: false, count: i, needsTableSetup, error: error.message };
       }
+      batch.forEach((inv) => {
+        upsertCachedTableItem(tableName, String(inv.id || '').trim(), inv);
+      });
     }
     return { success: true, count: valid.length };
   } catch (err: any) {
@@ -16651,7 +16661,7 @@ export async function fetchDebtPaymentsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoDebtPaymentId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull)
+    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh)
   });
   if (res.error || !res.items) {
     return {
@@ -16739,6 +16749,7 @@ export async function seedDebtPaymentsToSupabase(
   const CHUNK_SIZE = 500;
   try {
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+      const batch = valid.slice(i, i + CHUNK_SIZE);
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
       if (error) {
@@ -16746,6 +16757,9 @@ export async function seedDebtPaymentsToSupabase(
         if (needsTableSetup) missingTablesInSession.add(tableName);
         return { success: false, count: i, needsTableSetup, error: error.message };
       }
+      batch.forEach((rec) => {
+        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+      });
     }
     return { success: true, count: rows.length };
   } catch (err: any) {
@@ -16815,7 +16829,7 @@ export async function fetchReceivablePaymentsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoReceivablePaymentId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull)
+    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh)
   });
   if (res.error || !res.items) {
     return {
@@ -16903,6 +16917,7 @@ export async function seedReceivablePaymentsToSupabase(
   const CHUNK_SIZE = 500;
   try {
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+      const batch = valid.slice(i, i + CHUNK_SIZE);
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
       if (error) {
@@ -16910,6 +16925,9 @@ export async function seedReceivablePaymentsToSupabase(
         if (needsTableSetup) missingTablesInSession.add(tableName);
         return { success: false, count: i, needsTableSetup, error: error.message };
       }
+      batch.forEach((rec) => {
+        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+      });
     }
     return { success: true, count: rows.length };
   } catch (err: any) {
@@ -16979,7 +16997,7 @@ export async function fetchCashFlowsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoCashFlowId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull)
+    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh)
   });
   if (res.error || !res.items) {
     return {
@@ -17067,6 +17085,7 @@ export async function seedCashFlowsToSupabase(
   const CHUNK_SIZE = 500;
   try {
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+      const batch = valid.slice(i, i + CHUNK_SIZE);
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
       if (error) {
@@ -17074,6 +17093,9 @@ export async function seedCashFlowsToSupabase(
         if (needsTableSetup) missingTablesInSession.add(tableName);
         return { success: false, count: i, needsTableSetup, error: error.message };
       }
+      batch.forEach((rec) => {
+        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+      });
     }
     return { success: true, count: rows.length };
   } catch (err: any) {
