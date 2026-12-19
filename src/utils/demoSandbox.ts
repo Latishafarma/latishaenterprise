@@ -63,8 +63,9 @@ export function demoGetItem(baseKey: string): string | null {
 const QUOTA_EVICTABLE_CACHE_KEYS: string[] = [
   'latisha_icd10_list',
   'latisha_interaksi_obat_v2',
-  'latisha_patients',
   'latisha_audit_logs',
+  'latisha_patients',
+  'latisha_stock_mutations',
   'latisha_medicines'
 ];
 

@@ -11307,7 +11307,7 @@ export async function fetchTransactionsFromSupabase(options?: {
   const txColdWindowDays =
     options?.forceFull || options?.fetchAllHistory
       ? 0
-      : Math.max(0, Number(options?.sinceDays ?? 45));
+      : Math.max(0, Number(options?.sinceDays ?? 0));
   const txCutoffIso =
     txColdWindowDays > 0
       ? new Date(Date.now() - txColdWindowDays * 24 * 60 * 60 * 1000).toISOString()
@@ -11370,7 +11370,7 @@ export async function fetchTransactionsFromSupabase(options?: {
     }
     const mapped = Array.from(uniqueMap.values());
 
-    if (mapped.length > 0) {
+    if (mapped.length > 0 && !txCutoffIso) {
       const preferredCursor = allRows.some((r) => Boolean(r?.updated_at)) ? 'updated_at' : 'created_at';
       commitFullTableSnapshot<Transaction>(tableName, mapped, (trx) => trx.id, allRows, preferredCursor);
     }
@@ -18440,8 +18440,8 @@ export async function upsertFeeLedgerEntriesToSupabase(
   const { feeLedgerTable } = getSupabaseConfig();
   const tableName = feeLedgerTable || DEFAULT_FEE_LEDGER_TABLE;
 
-  const runUpsert = async (includeExtendedCols: boolean) => {
-    const rows = entries.map((e) => feeLedgerEntryToSupabaseRow(e, includeExtendedCols));
+  const runUpsertBatch = async (batchEntries: StaffFeeLedgerEntry[], includeExtendedCols: boolean) => {
+    const rows = batchEntries.map((e) => feeLedgerEntryToSupabaseRow(e, includeExtendedCols));
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<{ error: { message: string; code?: string } }>((resolve) => {
       timeoutHandle = setTimeout(() => {
@@ -18456,22 +18456,28 @@ export async function upsertFeeLedgerEntriesToSupabase(
   };
 
   try {
-    let { error } = await runUpsert(true);
-    if (
-      error &&
-      (error.message.includes('fee_fasilitas') ||
-        error.message.includes('allocation_id') ||
-        error.code === 'PGRST204')
-    ) {
-      // Fallback aman bila tabel Supabase lama belum menjalankan ALTER TABLE kolom baru
-      const retry = await runUpsert(false);
-      error = retry.error;
-    }
+    const CHUNK_SIZE = 100;
+    let useExtendedCols = true;
+    for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+      const chunk = entries.slice(i, i + CHUNK_SIZE);
+      let { error } = await runUpsertBatch(chunk, useExtendedCols);
+      if (
+        error &&
+        useExtendedCols &&
+        (error.message.includes('fee_fasilitas') ||
+          error.message.includes('allocation_id') ||
+          error.code === 'PGRST204')
+      ) {
+        useExtendedCols = false;
+        const retry = await runUpsertBatch(chunk, false);
+        error = retry.error;
+      }
 
-    if (error) {
-      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
-      console.warn(`[Supabase Log Fee Petugas] Upsert error (${tableName}):`, error.message);
-      return { success: false, needsTableSetup, error: error.message };
+      if (error) {
+        const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+        console.warn(`[Supabase Log Fee Petugas] Upsert error (${tableName}):`, error.message);
+        return { success: false, needsTableSetup, error: error.message };
+      }
     }
 
     return { success: true };

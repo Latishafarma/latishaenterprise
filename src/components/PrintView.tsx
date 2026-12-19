@@ -44,8 +44,11 @@ import {
   getDefaultKwitansiKeterangan
 } from '../utils/transactionPrintHelper';
 import {
+  isOvertimeMealLedgerEntry,
   loadLocalFeeLedger,
   normalizeTransactionDateToYMD,
+  reconcileFeeLedgerWithTransactions,
+  resolveStaffMatch,
   resolveTransactionStaffFees,
   summarizeLedgerRevenueSplit
 } from '../utils/serviceFeeHelper';
@@ -4003,7 +4006,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     const filteredTrx = transactions.filter((t) => {
       if (!t?.id || deletedTrxIdsGlobal.has(String(t.id).trim())) return false;
       if (isOpeningReceivableTransaction(t)) return false;
-      if (t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
+      if (t.status === 'Draft' || t.status === 'Dibatalkan' || t.status === 'Diretur') return false;
       const d = normalizeTransactionDateToYMD(t.date);
       return (!startDate || d >= startDate) && (!endDate || d <= endDate);
     });
@@ -4121,6 +4124,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       totalFeeFasilitas: 0
     };
 
+    const attendanceRecordsPrint = loadLocalAttendanceRecords();
+
     if (tabParam === 'fee-medis' || tabParam === 'laba-rugi') {
       const deletedLedgerIds = getDeletedIdsSet('fee_ledger');
       const activeNonCancelledTrxIds = new Set(
@@ -4128,15 +4133,22 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
           .filter(
             (t) =>
               t?.id &&
+              t.status !== 'Draft' &&
               t.status !== 'Dibatalkan' &&
               t.status !== 'Diretur' &&
               !deletedTrxIdsGlobal.has(String(t.id).trim())
           )
           .map((t) => String(t.id).trim())
       );
-      const feeLedgerEntries = loadLocalFeeLedger();
+      const feeLedgerEntries = reconcileFeeLedgerWithTransactions(
+        loadLocalFeeLedger(),
+        transactions,
+        savedFeeConfigObj || undefined,
+        staffList,
+        { pruneMissingTransactions: true, attendanceRecords: attendanceRecordsPrint }
+      );
       const activeLedgerEntries = feeLedgerEntries.filter((e) => {
-        if (!e?.id) return false;
+        if (!e?.id || isOvertimeMealLedgerEntry(e)) return false;
         const cleanId = String(e.id).trim();
         const cleanTrxId = String(e.transaction_id || '').trim();
         if (deletedLedgerIds.has(cleanId) || (cleanTrxId && deletedTrxIdsGlobal.has(cleanTrxId))) {
@@ -4171,17 +4183,22 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
           activeLedgerTrxIds.has(t.id)
       );
       const matchedTrxIds = new Set<string>();
+      const allowUnmatchedRmeFeePrint = Boolean(savedFeeConfigObj?.rmeStaffFeeEnabled);
       const feeMap = new Map<
         string,
         { staffId: string; staffName: string; role: string; patientCount: number; totalFee: number }
       >();
 
       const addFee = (item: StaffFeeItem) => {
-        const key = item.staffId || item.staffName;
+        const matched = resolveStaffMatch(item.staffId, item.staffName, staffList);
+        const resolvedId = matched?.id || String(item.staffId || '').trim();
+        const resolvedName = matched?.name || item.staffName;
+        const resolvedRole = matched?.role || item.role;
+        const key = resolvedId || resolvedName;
         const prev = feeMap.get(key) || {
-          staffId: item.staffId,
-          staffName: item.staffName,
-          role: item.role,
+          staffId: resolvedId,
+          staffName: resolvedName,
+          role: resolvedRole,
           patientCount: 0,
           totalFee: 0
         };
@@ -4191,13 +4208,27 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       };
 
       filteredRme.forEach((rme) => {
-        const matchedTrx = serviceTrx.find(
-          (t) =>
-            !matchedTrxIds.has(t.id) &&
-            ((t.rmId && t.rmId === rme.rmId) ||
-              t.customerName.toLowerCase() === rme.patientName.toLowerCase() ||
-              (t.description && t.description.includes(rme.id)))
-        );
+        const rmeDate = normalizeTransactionDateToYMD(rme.date);
+        const rmePatientLow = String(rme.patientName || '').trim().toLowerCase();
+        const matchedTrx =
+          serviceTrx.find(
+            (t) => !matchedTrxIds.has(t.id) && t.description && t.description.includes(rme.id)
+          ) ||
+          serviceTrx.find(
+            (t) =>
+              !matchedTrxIds.has(t.id) &&
+              normalizeTransactionDateToYMD(t.date) === rmeDate &&
+              ((Boolean(rme.rmId) && t.rmId === rme.rmId) ||
+                (Boolean(rmePatientLow) &&
+                  String(t.customerName || '').trim().toLowerCase() === rmePatientLow))
+          ) ||
+          serviceTrx.find(
+            (t) =>
+              !matchedTrxIds.has(t.id) &&
+              ((Boolean(rme.rmId) && t.rmId === rme.rmId) ||
+                (Boolean(rmePatientLow) &&
+                  String(t.customerName || '').trim().toLowerCase() === rmePatientLow))
+          );
         if (matchedTrx) matchedTrxIds.add(matchedTrx.id);
         const posResolved = matchedTrx
           ? resolveTransactionStaffFees(matchedTrx, feeLedgerEntries, staffList)
@@ -4205,18 +4236,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         const assigned: StaffFeeItem[] =
           posResolved.length > 0
             ? posResolved
-            : rme.assignedStaff && rme.assignedStaff.length > 0
+            : allowUnmatchedRmeFeePrint && rme.assignedStaff && rme.assignedStaff.length > 0
             ? rme.assignedStaff
-            : [
-                {
-                  staffId:
-                    staffList.find((s) => s.role === 'Dokter' || s.name === rme.doctorName)?.id ||
-                    'STF-02',
-                  staffName: rme.doctorName || dpjProfile.name || staffList[0]?.name || '-',
-                  role: 'Dokter',
-                  fee: rme.doctorFee || 20000
-                }
-              ];
+            : [];
         assigned.forEach(addFee);
       });
 
@@ -4265,46 +4287,30 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         );
       };
 
-      totalDoctorFeePrint =
-        totalStaffFeesAcc > 0
-          ? feeSummaryList.filter((s) => isDocFeeRole(s.role)).reduce((acc, s) => acc + s.totalFee, 0)
-          : filteredRme.reduce((acc, r) => acc + (r.doctorFee || 20000), 0);
-      totalSupportFeePrint =
-        totalStaffFeesAcc > 0
-          ? feeSummaryList
-              .filter((s) => !isDocFeeRole(s.role) && isSupportFeeRole(s.role))
-              .reduce((acc, s) => acc + s.totalFee, 0)
-          : filteredRme.reduce((acc, r) => acc + (r.medicalSupportFee || 5000), 0);
-      totalPharmacistFeePrint =
-        totalStaffFeesAcc > 0
-          ? feeSummaryList
-              .filter((s) => !isDocFeeRole(s.role) && !isSupportFeeRole(s.role) && isPharmacistFeeRole(s.role))
-              .reduce((acc, s) => acc + s.totalFee, 0)
-          : 0;
-      totalAdminFeePrint =
-        totalStaffFeesAcc > 0
-          ? feeSummaryList
-              .filter(
-                (s) =>
-                  !isDocFeeRole(s.role) &&
-                  !isSupportFeeRole(s.role) &&
-                  !isPharmacistFeeRole(s.role)
-              )
-              .reduce((acc, s) => acc + s.totalFee, 0)
-          : filteredRme.reduce((acc, r) => acc + (r.adminFee || 1000), 0);
-      totalMedicalExpensesPrint =
-        totalStaffFeesAcc > 0
-          ? totalStaffFeesAcc
-          : filteredRme.reduce(
-              (acc, r) => acc + (r.doctorFee || 20000) + (r.medicalSupportFee || 5000) + (r.adminFee || 1000),
-              0
-            );
+      totalDoctorFeePrint = feeSummaryList
+        .filter((s) => isDocFeeRole(s.role))
+        .reduce((acc, s) => acc + s.totalFee, 0);
+      totalSupportFeePrint = feeSummaryList
+        .filter((s) => !isDocFeeRole(s.role) && isSupportFeeRole(s.role))
+        .reduce((acc, s) => acc + s.totalFee, 0);
+      totalPharmacistFeePrint = feeSummaryList
+        .filter((s) => !isDocFeeRole(s.role) && !isSupportFeeRole(s.role) && isPharmacistFeeRole(s.role))
+        .reduce((acc, s) => acc + s.totalFee, 0);
+      totalAdminFeePrint = feeSummaryList
+        .filter(
+          (s) =>
+            !isDocFeeRole(s.role) &&
+            !isSupportFeeRole(s.role) &&
+            !isPharmacistFeeRole(s.role)
+        )
+        .reduce((acc, s) => acc + s.totalFee, 0);
+      totalMedicalExpensesPrint = totalStaffFeesAcc;
 
       if (tabParam === 'fee-medis') {
         const rawPayroll = buildStaffPayrollSummary({
           staffList,
           payrollConfig: loadLocalPayrollConfig(savedFeeConfigObj),
-          attendanceRecords: loadLocalAttendanceRecords(),
+          attendanceRecords: attendanceRecordsPrint,
           schedules,
           staffFeeInputs: feeSummaryList,
           startDate,

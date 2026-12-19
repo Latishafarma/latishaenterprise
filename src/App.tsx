@@ -78,6 +78,7 @@ import {
   clearAllTableDeltaCaches,
   deleteCachedTableIds,
   invalidateBootDomainFreshness,
+  invalidatePersistedDeltaCursorOnly,
   isBootDomainFresh,
   markBootDomainSynced
 } from './utils/supabaseSyncCache';
@@ -566,6 +567,7 @@ import {
   markInitialCloudSyncCompleted,
   markIdsDeleted,
   recordRemoteDeletedId,
+  removeDeletedIds,
   confirmCloudDeletes,
   markIdsPendingSync,
   confirmCloudSync,
@@ -2219,9 +2221,15 @@ function LatishaMainApp() {
     prevPersistedRefs.current['latisha_transactions'] = nextList;
     pendingPersistMapRef.current.delete('latisha_transactions');
     try {
-      demoSetItem('latisha_transactions', JSON.stringify(nextList));
+      const saved = demoSetItem('latisha_transactions', JSON.stringify(nextList));
+      if (!saved) {
+        const salesTbl = getSupabaseConfig().salesTable || 'riwayat_penjualan';
+        invalidatePersistedDeltaCursorOnly(salesTbl);
+      }
       notifyCrossTabStateSync('latisha_transactions');
     } catch (err) {
+      const salesTbl = getSupabaseConfig().salesTable || 'riwayat_penjualan';
+      invalidatePersistedDeltaCursorOnly(salesTbl);
       console.warn('Immediate persist failed for latisha_transactions:', err);
     }
   }, [notifyCrossTabStateSync]);
@@ -2450,46 +2458,61 @@ function LatishaMainApp() {
     (txList: Transaction[], isAuthoritative: boolean) => {
       const deletedTrxSet = getDeletedIdsSet('transactions');
       const deletedFeeSet = getDeletedIdsSet('fee_ledger');
-      const pendingSyncTrxSet = getPendingSyncIdsSet('transactions');
       const validTrxIds = new Set(
         (txList || [])
           .filter((t) => t?.id && !deletedTrxSet.has(String(t.id).trim()))
           .map((t) => String(t.id).trim())
       );
 
-      const removedEntries: StaffFeeLedgerEntry[] = [];
+      const healedFeeIds: string[] = [];
+      const explicitlyDeletedEntries: StaffFeeLedgerEntry[] = [];
       const currentLedger = feeLedgerRef.current || [];
       const nextLedger = currentLedger.filter((entry) => {
         if (!entry?.id) return false;
         const cleanId = String(entry.id).trim();
         const cleanTrxId = String(entry.transaction_id || '').trim();
-        if (deletedFeeSet.has(cleanId) || (cleanTrxId && deletedTrxSet.has(cleanTrxId))) {
-          removedEntries.push(entry);
+
+        // Entri lembur & uang lauk pauk bersumber dari absensi, TIDAK pernah di-prune oleh transaksi POS
+        if (isOvertimeMealLedgerEntry(entry)) {
+          return true;
+        }
+
+        // Hanya hapus entri ledger apabila transaksi induknya benar-benar masuk daftar penghapusan permanen
+        if (cleanTrxId && deletedTrxSet.has(cleanTrxId)) {
+          explicitlyDeletedEntries.push(entry);
           return false;
         }
-        if (
-          isAuthoritative &&
-          (!cleanTrxId || (!validTrxIds.has(cleanTrxId) && !pendingSyncTrxSet.has(cleanTrxId)))
-        ) {
-          removedEntries.push(entry);
-          return false;
+
+        // Self-heal tombstone fee_ledger yang teracuni apabila transaksi induknya aktif di daftar transaksi
+        if (deletedFeeSet.has(cleanId)) {
+          if (cleanTrxId && validTrxIds.has(cleanTrxId)) {
+            healedFeeIds.push(cleanId);
+            return true;
+          }
+          if (isAuthoritative && entry.status_pembayaran !== 'dibayar') {
+            explicitlyDeletedEntries.push(entry);
+            return false;
+          }
         }
+
         return true;
       });
 
-      if (removedEntries.length > 0) {
+      if (healedFeeIds.length > 0) {
+        removeDeletedIds('fee_ledger', healedFeeIds);
+      }
+
+      if (explicitlyDeletedEntries.length > 0) {
         setFeeLedger(nextLedger);
         persistFeeLedgerNow(nextLedger);
-        const orphanIds = removedEntries.map((e) => String(e.id).trim()).filter(Boolean);
+        const orphanIds = explicitlyDeletedEntries.map((e) => String(e.id).trim()).filter(Boolean);
         const orphanTrxIds = Array.from(
-          new Set(removedEntries.map((e) => String(e.transaction_id || '').trim()).filter(Boolean))
+          new Set(
+            explicitlyDeletedEntries
+              .map((e) => String(e.transaction_id || '').trim())
+              .filter((tid) => Boolean(tid) && deletedTrxSet.has(tid))
+          )
         );
-        if (orphanIds.length > 0) {
-          markIdsDeleted('fee_ledger', orphanIds);
-        }
-        if (orphanTrxIds.length > 0) {
-          addPendingDeleteFeeLedgerTrxIds(orphanTrxIds);
-        }
         if (!isDemoActive && !isDemoMode()) {
           if (orphanTrxIds.length > 0) {
             deleteFeeLedgerByTransactionsInSupabase(orphanTrxIds)
@@ -2500,13 +2523,6 @@ function LatishaMainApp() {
                 } else if (res.needsTableSetup) {
                   setFeeLedgerNeedsTableSetup(true);
                 }
-              })
-              .catch(() => {});
-          } else if (orphanIds.length > 0) {
-            deleteFeeLedgerByIdsInSupabase(orphanIds)
-              .then((res) => {
-                if (res.success) confirmCloudDeletes('fee_ledger', orphanIds);
-                else if (res.needsTableSetup) setFeeLedgerNeedsTableSetup(true);
               })
               .catch(() => {});
           }
@@ -2592,7 +2608,11 @@ function LatishaMainApp() {
           const [key, serialize] = nextIter.value;
           pendingPersistMapRef.current.delete(key);
           try {
-            demoSetItem(key, serialize());
+            const wrote = demoSetItem(key, serialize());
+            if (!wrote && key === 'latisha_transactions') {
+              const salesTbl = getSupabaseConfig().salesTable || 'riwayat_penjualan';
+              invalidatePersistedDeltaCursorOnly(salesTbl);
+            }
             notifyCrossTabStateSync(key);
           } catch (err) {
             console.warn(`Local cache write skipped for ${key}:`, err);
@@ -5065,8 +5085,6 @@ function LatishaMainApp() {
         const deletedFeeSet = getDeletedIdsSet('fee_ledger');
         const deletedTrxSet = getDeletedIdsSet('transactions');
         const pendingSyncFeeSet = getPendingSyncIdsSet('fee_ledger');
-        const pendingSyncTrxSet = getPendingSyncIdsSet('transactions');
-        const trxIsAuthoritative = transactionsAuthoritativeRef.current;
         const activeTrxIds = new Set(
           transactionsRef.current
             .filter((t) => t?.id && !deletedTrxSet.has(String(t.id).trim()))
@@ -5074,55 +5092,55 @@ function LatishaMainApp() {
         );
 
         const remoteAll = res.data || [];
+        const healedFeeIds: string[] = [];
         const stubbornDeletedIds: string[] = [];
-        const orphanTrxIdsToClean = new Set<string>();
+        const confirmedDeletedTrxIdsToClean = new Set<string>();
+
         remoteAll.forEach((e) => {
           const cleanId = String(e?.id || '').trim();
           const cleanTrxId = String(e?.transaction_id || '').trim();
           if (!cleanId || isDemoFeeLedgerId(cleanId)) return;
-          const isDeleted =
-            deletedFeeSet.has(cleanId) || (cleanTrxId !== '' && deletedTrxSet.has(cleanTrxId));
-          const isOrphan =
-            trxIsAuthoritative &&
-            !isOvertimeMealLedgerEntry(e) &&
-            (!cleanTrxId || (!activeTrxIds.has(cleanTrxId) && !pendingSyncTrxSet.has(cleanTrxId)));
-          if (isDeleted || isOrphan) {
+          if (isOvertimeMealLedgerEntry(e)) return;
+
+          const trxExplicitlyDeleted = cleanTrxId !== '' && deletedTrxSet.has(cleanTrxId);
+          if (trxExplicitlyDeleted) {
             stubbornDeletedIds.push(cleanId);
-            if (cleanTrxId) orphanTrxIdsToClean.add(cleanTrxId);
+            confirmedDeletedTrxIdsToClean.add(cleanTrxId);
+            return;
+          }
+          if (deletedFeeSet.has(cleanId)) {
+            if (cleanTrxId && activeTrxIds.has(cleanTrxId)) {
+              // Self-heal stale tombstone whose parent transaction is active
+              healedFeeIds.push(cleanId);
+            } else if (e.status_pembayaran !== 'dibayar') {
+              stubbornDeletedIds.push(cleanId);
+            }
           }
         });
 
-        if (stubbornDeletedIds.length > 0) {
-          if (orphanTrxIdsToClean.size > 0) {
-            deleteFeeLedgerByTransactionsInSupabase(Array.from(orphanTrxIdsToClean))
-              .then((cleanupRes) => {
-                if (cleanupRes.success) {
-                  confirmFeeLedgerTrxDeletes(Array.from(orphanTrxIdsToClean));
-                  confirmCloudDeletes('fee_ledger', stubbornDeletedIds);
-                }
-              })
-              .catch(() => {});
-          } else {
-            deleteFeeLedgerByIdsInSupabase(stubbornDeletedIds)
-              .then((cleanupRes) => {
-                if (cleanupRes.success) {
-                  confirmCloudDeletes('fee_ledger', stubbornDeletedIds);
-                }
-              })
-              .catch(() => {});
-          }
+        if (healedFeeIds.length > 0) {
+          removeDeletedIds('fee_ledger', healedFeeIds);
         }
 
+        if (confirmedDeletedTrxIdsToClean.size > 0) {
+          deleteFeeLedgerByTransactionsInSupabase(Array.from(confirmedDeletedTrxIdsToClean))
+            .then((cleanupRes) => {
+              if (cleanupRes.success) {
+                confirmFeeLedgerTrxDeletes(Array.from(confirmedDeletedTrxIdsToClean));
+                confirmCloudDeletes('fee_ledger', stubbornDeletedIds);
+              }
+            })
+            .catch(() => {});
+        }
+
+        const healedSet = new Set(healedFeeIds);
         const remoteClean = remoteAll.filter((e) => {
           const cleanId = String(e?.id || '').trim();
           const cleanTrxId = String(e?.transaction_id || '').trim();
           if (!cleanId || isDemoFeeLedgerId(cleanId)) return false;
-          if (deletedFeeSet.has(cleanId) || (cleanTrxId && deletedTrxSet.has(cleanTrxId))) return false;
-          if (
-            trxIsAuthoritative &&
-            !isOvertimeMealLedgerEntry(e) &&
-            (!cleanTrxId || (!activeTrxIds.has(cleanTrxId) && !pendingSyncTrxSet.has(cleanTrxId)))
-          ) {
+          if (isOvertimeMealLedgerEntry(e)) return true;
+          if (cleanTrxId && deletedTrxSet.has(cleanTrxId)) return false;
+          if (deletedFeeSet.has(cleanId) && !healedSet.has(cleanId) && e.status_pembayaran !== 'dibayar') {
             return false;
           }
           return true;
@@ -5132,12 +5150,9 @@ function LatishaMainApp() {
           const cleanId = String(e?.id || '').trim();
           const cleanTrxId = String(e?.transaction_id || '').trim();
           if (!cleanId || isDemoFeeLedgerId(cleanId)) return false;
-          if (deletedFeeSet.has(cleanId) || (cleanTrxId && deletedTrxSet.has(cleanTrxId))) return false;
-          if (
-            trxIsAuthoritative &&
-            !isOvertimeMealLedgerEntry(e) &&
-            (!cleanTrxId || (!activeTrxIds.has(cleanTrxId) && !pendingSyncTrxSet.has(cleanTrxId)))
-          ) {
+          if (isOvertimeMealLedgerEntry(e)) return true;
+          if (cleanTrxId && deletedTrxSet.has(cleanTrxId)) return false;
+          if (deletedFeeSet.has(cleanId) && !healedSet.has(cleanId) && e.status_pembayaran !== 'dibayar') {
             return false;
           }
           return true;
@@ -5159,7 +5174,13 @@ function LatishaMainApp() {
 
         const mergedMap = new Map<string, StaffFeeLedgerEntry>();
         remoteClean.forEach((e) => mergedMap.set(e.id, e));
-        localToUpload.forEach((e) => mergedMap.set(e.id, e));
+        localToUpload.forEach((e) => {
+          const prev = mergedMap.get(e.id);
+          if (prev?.status_pembayaran === 'dibayar' && e.status_pembayaran !== 'dibayar') {
+            return;
+          }
+          mergedMap.set(e.id, e);
+        });
         const merged = Array.from(mergedMap.values()).sort((a, b) =>
           (b.created_at || b.transaction_date).localeCompare(a.created_at || a.transaction_date)
         );
@@ -5174,19 +5195,14 @@ function LatishaMainApp() {
           if (isDemoMode() || !remoteEntry?.id || isDemoFeeLedgerId(remoteEntry.id)) return;
           const cleanId = String(remoteEntry.id).trim();
           const cleanTrxId = String(remoteEntry.transaction_id || '').trim();
-          if (
-            getDeletedIdsSet('fee_ledger').has(cleanId) ||
-            (cleanTrxId && getDeletedIdsSet('transactions').has(cleanTrxId))
-          ) {
+          if (cleanTrxId && getDeletedIdsSet('transactions').has(cleanTrxId)) {
             return;
           }
-          if (
-            transactionsAuthoritativeRef.current &&
-            (!cleanTrxId ||
-              (!transactionsRef.current.some((t) => t.id === cleanTrxId) &&
-                !getPendingSyncIdsSet('transactions').has(cleanTrxId)))
-          ) {
-            return;
+          if (getDeletedIdsSet('fee_ledger').has(cleanId)) {
+            const parentActive =
+              Boolean(cleanTrxId) && transactionsRef.current.some((t) => String(t.id).trim() === cleanTrxId);
+            if (!parentActive) return;
+            removeDeletedIds('fee_ledger', [cleanId]);
           }
           setFeeLedger((prev) => {
             const exists = prev.some((item) => item.id === cleanId);
@@ -5200,7 +5216,17 @@ function LatishaMainApp() {
         (deletedId) => {
           const cleanId = String(deletedId || '').trim();
           if (isDemoMode() || !cleanId) return;
-          recordRemoteDeletedId('fee_ledger', cleanId);
+          // Hanya catat tombstone jika transaksi induknya tidak lagi aktif di lokal
+          const matchingLocal = feeLedgerRef.current.find((item) => String(item.id).trim() === cleanId);
+          const matchingTrxId = String(matchingLocal?.transaction_id || '').trim();
+          const parentActive =
+            Boolean(matchingTrxId) &&
+            transactionsRef.current.some(
+              (t) => String(t.id).trim() === matchingTrxId && !getDeletedIdsSet('transactions').has(matchingTrxId)
+            );
+          if (!parentActive) {
+            recordRemoteDeletedId('fee_ledger', cleanId);
+          }
           setFeeLedger((prev) => {
             const next = prev.filter((item) => item.id !== cleanId);
             persistFeeLedgerNow(next);
@@ -15188,15 +15214,22 @@ function LatishaMainApp() {
       }
     }
 
-    // 2. Fetch authoritative transactions snapshot so deleted/empty riwayat_penjualan prunes log_fee_petugas
+    // 2. Fetch authoritative FULL-HISTORY transactions snapshot
     const deletedTrxSet = getDeletedIdsSet('transactions');
     const pendingSyncTrxSet = getPendingSyncIdsSet('transactions');
     const demoTrxIds = ['TRX-1001', 'TRX-1002', 'FPJ-202610-1003', 'TRX-1004'];
     let authoritativeTransactions: Transaction[] = transactionsRef.current.filter(
       (t) => t?.id && !demoTrxIds.includes(t.id) && !deletedTrxSet.has(String(t.id).trim())
     );
-    const trxFetchRes = await fetchTransactionsFromSupabase({ forceRefresh: true }).catch(() => null);
-    if (trxFetchRes && !trxFetchRes.needsTableSetup && !trxFetchRes.error && trxFetchRes.data !== null) {
+    const trxFetchRes = await fetchTransactionsFromSupabase({
+      forceRefresh: true,
+      forceFull: true,
+      fetchAllHistory: true
+    }).catch(() => null);
+    const hasFullAuthoritativeTransactions = Boolean(
+      trxFetchRes && !trxFetchRes.needsTableSetup && !trxFetchRes.error && trxFetchRes.data !== null
+    );
+    if (hasFullAuthoritativeTransactions && trxFetchRes?.data) {
       const trxMap = new Map<string, Transaction>();
       (trxFetchRes.data || [])
         .filter((t) => t?.id && !demoTrxIds.includes(t.id) && !deletedTrxSet.has(String(t.id).trim()))
@@ -15221,7 +15254,7 @@ function LatishaMainApp() {
       authoritativeTransactions.map((t) => String(t.id).trim()).filter(Boolean)
     );
 
-    // 3. Fetch remote log_fee_petugas rows and delete any deleted or orphaned entries on Supabase
+    // 3. Fetch remote log_fee_petugas rows, self-heal stale tombstones, and prune ONLY confirmed deleted/unpaid-orphan entries
     const fetchRes = await fetchFeeLedgerFromSupabase();
     setFeeLedgerNeedsTableSetup(Boolean(fetchRes.needsTableSetup));
     if (fetchRes.needsTableSetup || fetchRes.error) {
@@ -15236,6 +15269,7 @@ function LatishaMainApp() {
     const remoteAll = fetchRes.data || [];
     const orphanRemoteIds: string[] = [];
     const orphanRemoteTrxIds = new Set<string>();
+    const healedFeeIds: string[] = [];
     const remoteClean: StaffFeeLedgerEntry[] = [];
 
     let localAttendance = loadLocalAttendanceRecords();
@@ -15258,21 +15292,57 @@ function LatishaMainApp() {
       const cleanTrxId = String(e?.transaction_id || '').trim();
       if (!cleanId || isDemoFeeLedgerId(cleanId)) return;
       const isOvtMeal = isOvertimeMealLedgerEntry(e);
-      const isDeleted = isOvtMeal
-        ? false
-        : deletedFeeSet.has(cleanId) || (cleanTrxId !== '' && deletedTrxSet.has(cleanTrxId));
-      const isMissingTrx = isOvtMeal
-        ? hasAuthoritativeAttendance &&
+      if (isOvtMeal) {
+        const isOrphanOvt =
+          hasAuthoritativeAttendance &&
           !activeOvertimeMealIds.has(cleanId) &&
-          e.status_pembayaran !== 'dibayar'
-        : !cleanTrxId || !activeTrxIds.has(cleanTrxId);
-      if (isDeleted || isMissingTrx) {
+          e.status_pembayaran !== 'dibayar';
+        if (isOrphanOvt) {
+          orphanRemoteIds.push(cleanId);
+        } else {
+          remoteClean.push(e);
+        }
+        return;
+      }
+
+      const trxExplicitlyDeleted = cleanTrxId !== '' && deletedTrxSet.has(cleanTrxId);
+      if (trxExplicitlyDeleted) {
+        orphanRemoteIds.push(cleanId);
+        orphanRemoteTrxIds.add(cleanTrxId);
+        return;
+      }
+
+      const parentActive = Boolean(cleanTrxId) && activeTrxIds.has(cleanTrxId);
+      if (deletedFeeSet.has(cleanId)) {
+        if (parentActive) {
+          healedFeeIds.push(cleanId);
+          remoteClean.push(e);
+          return;
+        }
+        if (e.status_pembayaran !== 'dibayar') {
+          orphanRemoteIds.push(cleanId);
+          return;
+        }
+      }
+
+      // Jangan pernah hapus baris 'dibayar', atau ketika transaksi belum berhasil ditarik penuh
+      const isMissingTrx =
+        hasFullAuthoritativeTransactions &&
+        authoritativeTransactions.length > 0 &&
+        (!cleanTrxId || !activeTrxIds.has(cleanTrxId)) &&
+        e.status_pembayaran !== 'dibayar';
+
+      if (isMissingTrx) {
         orphanRemoteIds.push(cleanId);
         if (cleanTrxId) orphanRemoteTrxIds.add(cleanTrxId);
       } else {
         remoteClean.push(e);
       }
     });
+
+    if (healedFeeIds.length > 0) {
+      removeDeletedIds('fee_ledger', healedFeeIds);
+    }
 
     if (orphanRemoteIds.length > 0) {
       if (orphanRemoteTrxIds.size > 0) {
@@ -15283,6 +15353,9 @@ function LatishaMainApp() {
     }
 
     // 4. Reconcile local & remote ledger strictly against activeTransactions & active overtime meal entries
+    const effectiveDeletedLedgerIds = new Set<string>(
+      Array.from(getDeletedIdsSet('fee_ledger')).filter((id) => !healedFeeIds.includes(id))
+    );
     const mergedSeedPoolMap = new Map<string, StaffFeeLedgerEntry>();
     remoteClean.forEach((e) => mergedSeedPoolMap.set(e.id, e));
     feeLedgerRef.current.forEach((e) => {
@@ -15290,7 +15363,6 @@ function LatishaMainApp() {
       const cleanTrxId = String(e?.transaction_id || '').trim();
       if (!cleanId || isDemoFeeLedgerId(cleanId)) return;
       const isOvtMeal = isOvertimeMealLedgerEntry(e);
-      if (!isOvtMeal && deletedFeeSet.has(cleanId)) return;
       if (isOvtMeal) {
         if (
           hasAuthoritativeAttendance &&
@@ -15299,8 +15371,11 @@ function LatishaMainApp() {
         ) {
           return;
         }
-      } else if (!cleanTrxId || deletedTrxSet.has(cleanTrxId) || !activeTrxIds.has(cleanTrxId)) {
-        return;
+      } else {
+        if (cleanTrxId && deletedTrxSet.has(cleanTrxId)) return;
+        if (hasFullAuthoritativeTransactions && (!cleanTrxId || !activeTrxIds.has(cleanTrxId))) {
+          if (e.status_pembayaran !== 'dibayar') return;
+        }
       }
       if (!mergedSeedPoolMap.has(cleanId)) mergedSeedPoolMap.set(cleanId, e);
     });
@@ -15311,16 +15386,30 @@ function LatishaMainApp() {
       activeFeeConfig,
       effectiveStaffList,
       {
-        pruneMissingTransactions: true,
+        deletedLedgerIds: effectiveDeletedLedgerIds,
+        pruneMissingTransactions: hasFullAuthoritativeTransactions && authoritativeTransactions.length > 0,
         attendanceRecords: hasAuthoritativeAttendance ? localAttendance : undefined
       }
     ).filter((e) => e?.id && !isDemoFeeLedgerId(e.id));
 
-    const remoteCleanIds = new Set(remoteClean.map((e) => e.id));
+    // Heal any remaining tombstones that were regenerated from active transactions
+    const activeRegeneratedIds = reconciled
+      .filter((r) => effectiveDeletedLedgerIds.has(r.id))
+      .map((r) => r.id);
+    if (activeRegeneratedIds.length > 0) {
+      removeDeletedIds('fee_ledger', activeRegeneratedIds);
+    }
+
+    const remoteCleanById = new Map(remoteClean.map((e) => [e.id, e]));
     const pendingSyncFeeSet = getPendingSyncIdsSet('fee_ledger');
-    const toUpload = reconciled.filter(
-      (e) => pendingSyncFeeSet.has(e.id) || !remoteCleanIds.has(e.id)
-    );
+    const toUpload = reconciled.filter((e) => {
+      const rem = remoteCleanById.get(e.id);
+      if (!rem) return true;
+      if (pendingSyncFeeSet.has(e.id)) return true;
+      if (rem.petugas_id !== e.petugas_id || rem.nama_petugas !== e.nama_petugas) return true;
+      if (e.status_pembayaran === 'dibatalkan' && rem.status_pembayaran !== 'dibatalkan') return true;
+      return false;
+    });
     if (toUpload.length > 0) {
       const pushRes = await upsertFeeLedgerEntriesToSupabase(toUpload);
       if (!pushRes.success) {
@@ -17681,7 +17770,11 @@ function LatishaMainApp() {
       }
     }
 
-    const res = await fetchTransactionsFromSupabase({ forceRefresh: true });
+    const res = await fetchTransactionsFromSupabase({
+      forceRefresh: true,
+      forceFull: true,
+      fetchAllHistory: true
+    });
     setTransactionsNeedsTableSetup(Boolean(res.needsTableSetup));
 
     if (res.needsTableSetup) {
@@ -20351,6 +20444,87 @@ function LatishaMainApp() {
     effectiveStaffList
   ]);
 
+  // Auto-backfill & self-heal entri log_fee_petugas dari riwayat transaksi POS yang masih kurang di cloud/lokal
+  const lastAutoBackfillFeeSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!isLoggedIn || isDemoActive || isDemoMode() || isOperationalHoursLocked) return;
+    if (!transactionsAuthoritativeRef.current || !hasCompletedInitialCloudSync('fee_ledger')) return;
+    if (effectiveStaffList.length === 0 || transactions.length === 0) return;
+
+    const currentLedger = feeLedgerRef.current || [];
+    const activeAttendance =
+      globalAttendanceRecords.length > 0 ? globalAttendanceRecords : loadLocalAttendanceRecords();
+    const activeCfg = feeConfigRef.current || feeConfig;
+
+    const reconciled = reconcileFeeLedgerWithTransactions(
+      currentLedger,
+      transactions,
+      activeCfg,
+      effectiveStaffList,
+      {
+        pruneMissingTransactions: true,
+        attendanceRecords: activeAttendance.length > 0 ? activeAttendance : undefined
+      }
+    ).filter((e) => e?.id && !isDemoFeeLedgerId(e.id));
+
+    const currentById = new Map(currentLedger.map((e) => [e.id, e]));
+    const rowsToSync: StaffFeeLedgerEntry[] = [];
+    reconciled.forEach((entry) => {
+      if (isOvertimeMealLedgerEntry(entry)) return;
+      const prev = currentById.get(entry.id);
+      if (
+        !prev ||
+        prev.petugas_id !== entry.petugas_id ||
+        prev.nama_petugas !== entry.nama_petugas ||
+        (entry.status_pembayaran === 'dibatalkan' && prev.status_pembayaran !== 'dibatalkan')
+      ) {
+        rowsToSync.push(entry);
+      }
+    });
+
+    if (rowsToSync.length === 0) return;
+
+    const sig = rowsToSync
+      .map((e) => `${e.id}:${e.petugas_id}:${e.total_fee_item}:${e.status_pembayaran}`)
+      .sort()
+      .join('|');
+    if (sig === lastAutoBackfillFeeSigRef.current) return;
+    lastAutoBackfillFeeSigRef.current = sig;
+
+    const deletedLedgerSet = getDeletedIdsSet('fee_ledger');
+    const healedIds = rowsToSync
+      .filter((e) => deletedLedgerSet.has(String(e.id).trim()))
+      .map((e) => String(e.id).trim());
+    if (healedIds.length > 0) {
+      removeDeletedIds('fee_ledger', healedIds);
+    }
+
+    setFeeLedger(reconciled);
+    persistFeeLedgerNow(reconciled);
+
+    if (!shouldBlockNonApjNetworkSync()) {
+      const syncIds = rowsToSync.map((e) => e.id);
+      markIdsPendingSync('fee_ledger', syncIds);
+      upsertFeeLedgerEntriesToSupabase(rowsToSync)
+        .then((res) => {
+          if (res.needsTableSetup) setFeeLedgerNeedsTableSetup(true);
+          if (res.success) confirmCloudSync('fee_ledger', syncIds);
+        })
+        .catch(() => {});
+    }
+  }, [
+    isLoggedIn,
+    isDemoActive,
+    isOperationalHoursLocked,
+    shouldBlockNonApjNetworkSync,
+    transactions,
+    feeLedger.length,
+    feeConfig,
+    effectiveStaffList,
+    globalAttendanceRecords,
+    persistFeeLedgerNow
+  ]);
+
   // Otomatis Check-Out 1 jam (60 menit) setelah jam akhir shift berakhir (misal 08.00–14.00 -> batas akhir Check-Out 15.00 WIB)
   const addAuditLogRef = useRef(addAuditLog);
   addAuditLogRef.current = addAuditLog;
@@ -21206,7 +21380,20 @@ function LatishaMainApp() {
       };
 
       const regDomain = registryByDomain[domain];
-      if (regDomain) {
+      if (regDomain === 'fee_ledger') {
+        const deletedTrxSet = getDeletedIdsSet('transactions');
+        const safeLedgerDeleteIds = cleanIds.filter((id) => {
+          const matchedLocal = feeLedgerRef.current.find((e) => String(e.id).trim() === id);
+          const trxId = String(matchedLocal?.transaction_id || '').trim();
+          const parentActive =
+            Boolean(trxId) &&
+            transactionsRef.current.some(
+              (t) => String(t.id).trim() === trxId && !deletedTrxSet.has(trxId)
+            );
+          return !parentActive;
+        });
+        safeLedgerDeleteIds.forEach((id) => recordRemoteDeletedId('fee_ledger', id));
+      } else if (regDomain) {
         cleanIds.forEach((id) => recordRemoteDeletedId(regDomain, id));
       } else if (domain === 'patientsFrontOffice') {
         const lowerTbl = tableName.toLowerCase();

@@ -73,7 +73,10 @@ import {
 import { getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
 import { isJasaCartItem } from '../utils/transactionPrintHelper';
 import {
+  isOvertimeMealLedgerEntry,
   loadLocalFeeLedger,
+  reconcileFeeLedgerWithTransactions,
+  resolveStaffMatch,
   resolveTransactionStaffFees,
   summarizeLedgerRevenueSplit
 } from '../utils/serviceFeeHelper';
@@ -139,7 +142,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   initialTab,
   onNavigateToPencatatan
 }) => {
-  const effectiveFeeLedger = useMemo(
+  const rawFeeLedger = useMemo(
     () => (propFeeLedger !== undefined ? propFeeLedger : loadLocalFeeLedger()),
     [propFeeLedger]
   );
@@ -186,6 +189,14 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   // Lazy-loaded Attendance & Payroll Config state (only syncs Supabase when tab 'fee-medis' is opened)
   const [attendanceRecords, setAttendanceRecords] = useState<StaffAttendanceRecord[]>(() =>
     loadLocalAttendanceRecords()
+  );
+  const effectiveFeeLedger = useMemo(
+    () =>
+      reconcileFeeLedgerWithTransactions(rawFeeLedger, transactions, feeConfig, staffList, {
+        pruneMissingTransactions: true,
+        attendanceRecords
+      }),
+    [rawFeeLedger, transactions, feeConfig, staffList, attendanceRecords]
   );
   const [attendanceSyncedOnce, setAttendanceSyncedOnce] = useState(false);
   const [payrollRefreshTick, setPayrollRefreshTick] = useState(0);
@@ -378,6 +389,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     );
     return effectiveFeeLedger.filter((e) => {
       if (!e?.id) return false;
+      if (isOvertimeMealLedgerEntry(e)) return false;
       const cleanId = String(e.id).trim();
       const cleanTrxId = String(e.transaction_id || '').trim();
       if (deletedLedgerIds.has(cleanId) || (cleanTrxId && deletedTrxIds.has(cleanTrxId))) {
@@ -391,17 +403,47 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     });
   }, [effectiveFeeLedger, transactions, startDate, endDate]);
 
+  const activeOvertimeLedgerEntries = useMemo(() => {
+    const deletedLedgerIds = getDeletedIdsSet('fee_ledger');
+    return effectiveFeeLedger.filter((e) => {
+      if (!e?.id || !isOvertimeMealLedgerEntry(e)) return false;
+      const cleanId = String(e.id).trim();
+      if (deletedLedgerIds.has(cleanId)) return false;
+      if (e.status_pembayaran === 'dibatalkan') return false;
+      if ((Number(e.total_fee_item) || 0) <= 0) return false;
+      const d = normalizeDateToYMD(e.transaction_date || e.transaction_datetime);
+      return (!startDate || d >= startDate) && (!endDate || d <= endDate);
+    });
+  }, [effectiveFeeLedger, startDate, endDate]);
+
   const ledgerStatusTotals = useMemo(() => {
-    return activeLedgerEntries.reduce(
+    const base = activeLedgerEntries.reduce(
       (acc, e) => {
         const amt = Number(e.total_fee_item) || 0;
-        if (e.status_pembayaran === 'dibayar') acc.paid += amt;
-        else acc.unpaid += amt;
+        if (e.status_pembayaran === 'dibayar') {
+          acc.posPaid += amt;
+          acc.paid += amt;
+        } else {
+          acc.posUnpaid += amt;
+          acc.unpaid += amt;
+        }
         return acc;
       },
-      { unpaid: 0, paid: 0 }
+      { posUnpaid: 0, posPaid: 0, overtimeUnpaid: 0, overtimePaid: 0, overtimeTotal: 0, unpaid: 0, paid: 0 }
     );
-  }, [activeLedgerEntries]);
+    return activeOvertimeLedgerEntries.reduce((acc, e) => {
+      const amt = Number(e.total_fee_item) || 0;
+      acc.overtimeTotal += amt;
+      if (e.status_pembayaran === 'dibayar') {
+        acc.overtimePaid += amt;
+        acc.paid += amt;
+      } else {
+        acc.overtimeUnpaid += amt;
+        acc.unpaid += amt;
+      }
+      return acc;
+    }, base);
+  }, [activeLedgerEntries, activeOvertimeLedgerEntries]);
 
   const ledgerRevenueSplit = useMemo(
     () => summarizeLedgerRevenueSplit(activeLedgerEntries),
@@ -428,16 +470,31 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   const clinicalServiceEvents = useMemo(() => {
     const events: ClinicalServiceEvent[] = [];
     const matchedTrxIds = new Set<string>();
+    const allowUnmatchedRmeFee = Boolean(feeConfig?.rmeStaffFeeEnabled);
 
     // Step A: Process each examination from Ruang Periksa Dokter (RME)
     filteredRmeRecords.forEach((rme) => {
-      const matchedTrx = completedServiceTransactions.find(
-        (t) =>
-          !matchedTrxIds.has(t.id) &&
-          ((t.rmId && t.rmId === rme.rmId) ||
-            t.customerName.toLowerCase() === rme.patientName.toLowerCase() ||
-            (t.description && t.description.includes(rme.id)))
-      );
+      const rmeDate = normalizeDateToYMD(rme.date);
+      const rmePatientLow = String(rme.patientName || '').trim().toLowerCase();
+      const matchedTrx =
+        completedServiceTransactions.find(
+          (t) => !matchedTrxIds.has(t.id) && t.description && t.description.includes(rme.id)
+        ) ||
+        completedServiceTransactions.find(
+          (t) =>
+            !matchedTrxIds.has(t.id) &&
+            normalizeDateToYMD(t.date) === rmeDate &&
+            ((Boolean(rme.rmId) && t.rmId === rme.rmId) ||
+              (Boolean(rmePatientLow) &&
+                String(t.customerName || '').trim().toLowerCase() === rmePatientLow))
+        ) ||
+        completedServiceTransactions.find(
+          (t) =>
+            !matchedTrxIds.has(t.id) &&
+            ((Boolean(rme.rmId) && t.rmId === rme.rmId) ||
+              (Boolean(rmePatientLow) &&
+                String(t.customerName || '').trim().toLowerCase() === rmePatientLow))
+        );
 
       if (matchedTrx) {
         matchedTrxIds.add(matchedTrx.id);
@@ -450,7 +507,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
       let staffAssigned: StaffFeeItem[] = [];
       if (posResolved.length > 0) {
         staffAssigned = posResolved;
-      } else if (rme.assignedStaff && rme.assignedStaff.length > 0) {
+      } else if (allowUnmatchedRmeFee && rme.assignedStaff && rme.assignedStaff.length > 0) {
         staffAssigned = rme.assignedStaff;
       }
 
@@ -541,7 +598,8 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
     completedServiceTransactions,
     activeLedgerEntries,
     effectiveFeeLedger,
-    staffList
+    staffList,
+    feeConfig
   ]);
 
   // 5. Aggregated Fee per Staff Member (Data Pegawai) from Unified Clinical Events
@@ -580,20 +638,25 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
       });
     });
 
-    // Accumulate fees from each clinical event
+    // Accumulate fees from each clinical event (canonicalize staff ID/name)
     clinicalServiceEvents.forEach((ev) => {
       ev.assignedStaff.forEach((st) => {
-        let entry = map.get(st.staffId);
-        if (!entry) {
-          // Check by name
-          const foundKey = Array.from(map.keys()).find((k) => map.get(k)?.staffName.toLowerCase() === st.staffName.toLowerCase());
+        const matched = resolveStaffMatch(st.staffId, st.staffName, baseStaff);
+        const resolvedId = matched?.id || String(st.staffId || '').trim();
+        const resolvedName = matched?.name || st.staffName;
+        const resolvedRole = matched?.role || st.role;
+        let entry = resolvedId ? map.get(resolvedId) : undefined;
+        if (!entry && resolvedName) {
+          const foundKey = Array.from(map.keys()).find(
+            (k) => map.get(k)?.staffName.toLowerCase() === resolvedName.toLowerCase()
+          );
           if (foundKey) entry = map.get(foundKey);
         }
         if (!entry) {
           entry = {
-            staffId: st.staffId || `STF-${Math.random().toString().slice(2, 5)}`,
-            staffName: st.staffName,
-            role: st.role,
+            staffId: resolvedId || `STF-${Math.random().toString().slice(2, 5)}`,
+            staffName: resolvedName,
+            role: resolvedRole,
             patientCount: 0,
             totalFee: 0,
             transactions: []
@@ -2200,10 +2263,13 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                 <span className="text-[10px] text-indigo-700/80 font-medium mt-0.5 block">
                   {filteredPayrollTotals.totalPatients} Alokasi Pasien · {clinicalServiceEvents.length} Layanan
                 </span>
-                {activeLedgerEntries.length > 0 && (
+                {(activeLedgerEntries.length > 0 || activeOvertimeLedgerEntries.length > 0) && (
                   <span className="text-[9px] text-indigo-800 font-semibold mt-0.5 block">
-                    Ledger POS — Belum: Rp {ledgerStatusTotals.unpaid.toLocaleString('id-ID')} · Lunas: Rp{' '}
-                    {ledgerStatusTotals.paid.toLocaleString('id-ID')}
+                    Ledger Jasa POS — Belum: Rp {ledgerStatusTotals.posUnpaid.toLocaleString('id-ID')} · Lunas: Rp{' '}
+                    {ledgerStatusTotals.posPaid.toLocaleString('id-ID')}
+                    {ledgerStatusTotals.overtimeTotal > 0 && (
+                      <> · Total Hak Ledger (+Lembur): Belum Rp {ledgerStatusTotals.unpaid.toLocaleString('id-ID')}</>
+                    )}
                   </span>
                 )}
               </div>

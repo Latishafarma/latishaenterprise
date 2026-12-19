@@ -20,8 +20,10 @@ import {
 import { demoGetItem, demoSetItem } from './demoSandbox';
 import { isJasaCartItem } from './transactionPrintHelper';
 import {
+  isOvertimeMealLedgerEntry,
   normalizeTransactionDateToYMD,
-  resolveTransactionStaffFees
+  reconcileFeeLedgerWithTransactions,
+  resolveStaffMatch
 } from './serviceFeeHelper';
 import { getDeletedIdsSet } from './deletionRegistry';
 import { isOpeningReceivableTransaction } from './supabaseClient';
@@ -657,9 +659,8 @@ export function calculatePph21Breakdown(params: {
   const filterByBranch = scopeMode === 'per_unit' && branchId && branchId !== 'ALL';
   const payrollConfig = loadLocalPayrollConfig(feeConfig);
 
-  // 1. Ambil hak fee layanan aktif dari log_fee_petugas + snapshot transaksi POS aktif (non-batal/non-retur)
+  // 1. Ambil hak fee layanan aktif dari log_fee_petugas + rekonsiliasi transaksi POS aktif (non-batal/non-retur)
   const deletedTrxIds = getDeletedIdsSet('transactions');
-  const deletedLedgerIds = getDeletedIdsSet('fee_ledger');
   const activeNonCancelledTrxIds = new Set(
     (transactions || [])
       .filter(
@@ -672,13 +673,18 @@ export function calculatePph21Breakdown(params: {
       .map((t) => String(t.id).trim())
   );
 
-  const activeLedgerInPeriod = (feeLedger || []).filter((e) => {
+  const reconciledLedger = reconcileFeeLedgerWithTransactions(
+    feeLedger,
+    transactions,
+    feeConfig,
+    staffList,
+    { pruneMissingTransactions: true }
+  );
+
+  const activeLedgerInPeriod = reconciledLedger.filter((e) => {
     if (!e?.id) return false;
-    const cleanId = String(e.id).trim();
+    if (isOvertimeMealLedgerEntry(e)) return false;
     const cleanTrxId = String(e.transaction_id || '').trim();
-    if (deletedLedgerIds.has(cleanId) || (cleanTrxId && deletedTrxIds.has(cleanTrxId))) {
-      return false;
-    }
     if (!cleanTrxId || !activeNonCancelledTrxIds.has(cleanTrxId)) return false;
     if (e.status_pembayaran === 'dibatalkan') return false;
     if ((Number(e.total_fee_item) || 0) <= 0) return false;
@@ -689,11 +695,10 @@ export function calculatePph21Breakdown(params: {
   });
 
   const feeByStaffId = new Map<string, { name: string; role: string; fee: number; count: number }>();
-  const trxIdsCoveredByLedger = new Set<string>();
 
   activeLedgerInPeriod.forEach((entry) => {
-    trxIdsCoveredByLedger.add(entry.transaction_id);
-    const pid = String(entry.petugas_id || '').trim();
+    const matched = resolveStaffMatch(entry.petugas_id, entry.nama_petugas, staffList);
+    const pid = String(matched?.id || entry.petugas_id || '').trim();
     if (!pid) return;
     const prev = feeByStaffId.get(pid);
     const feeAmt = Math.max(0, Number(entry.total_fee_item) || 0);
@@ -702,40 +707,12 @@ export function calculatePph21Breakdown(params: {
       prev.count += 1;
     } else {
       feeByStaffId.set(pid, {
-        name: entry.nama_petugas || 'Petugas',
-        role: entry.role_petugas || String(entry.penerima_role || 'Petugas'),
+        name: matched?.name || entry.nama_petugas || 'Petugas',
+        role: matched?.role || entry.role_petugas || String(entry.penerima_role || 'Petugas'),
         fee: feeAmt,
         count: 1
       });
     }
-  });
-
-  // Fallback untuk transaksi POS aktif dalam periode yang belum tercatat di ledger
-  (transactions || []).forEach((trx) => {
-    if (!trx?.id || deletedTrxIds.has(String(trx.id).trim())) return;
-    if (isOpeningReceivableTransaction(trx)) return;
-    if (trx.status === 'Dibatalkan' || trx.status === 'Diretur') return;
-    if (trxIdsCoveredByLedger.has(trx.id)) return;
-    const d = normalizeTransactionDateToYMD(trx.date);
-    if (d < periodStart || d > periodEnd) return;
-    if (filterByBranch && (trx.branchId || 'BR-01') !== branchId) return;
-
-    const resolved = resolveTransactionStaffFees(trx, [], staffList);
-    resolved.forEach((sf) => {
-      if (!sf.staffId || sf.fee <= 0) return;
-      const prev = feeByStaffId.get(sf.staffId);
-      if (prev) {
-        prev.fee += sf.fee;
-        prev.count += 1;
-      } else {
-        feeByStaffId.set(sf.staffId, {
-          name: sf.staffName,
-          role: sf.role,
-          fee: sf.fee,
-          count: 1
-        });
-      }
-    });
   });
 
   // Hanya pegawai aktif (atau yang punya fee/gaji aktif pada periode) & sesuai filter cabang

@@ -367,6 +367,19 @@ export function recordRemoteDeletedId(domain: SyncRegistryDomain, id: string): v
 }
 
 /**
+ * Removes stale tombstones when an item's parent record is verified active (self-healing).
+ */
+export function removeDeletedIds(domain: SyncRegistryDomain, ids: string[]): void {
+  const removeSet = new Set(ids.map((id) => String(id || '').trim()).filter(Boolean));
+  if (removeSet.size === 0) return;
+  const keys = STORAGE_KEYS[domain];
+  const deleted = readIdList(keys.deleted).filter((existing) => !removeSet.has(existing));
+  writeIdList(keys.deleted, deleted);
+  const pendingDelete = readIdList(keys.pendingDelete).filter((existing) => !removeSet.has(existing));
+  writeIdList(keys.pendingDelete, pendingDelete);
+}
+
+/**
  * Marks IDs as confirmed deleted on Supabase (clears them from pendingDelete queue
  * while keeping them in deleted tombstones for non-reusable ID domains).
  * For 'staff', IDs are sequential & reusable, so confirmed cloud deletes also lift the tombstone.

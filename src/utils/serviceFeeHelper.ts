@@ -930,7 +930,7 @@ export const resolveStaffMatch = (
   const cleanId = String(staffId || '').trim();
   const cleanName = String(staffName || '').trim().toLowerCase();
   if (cleanId) {
-    const byId = (staffList || []).find((s) => s.id === cleanId);
+    const byId = (staffList || []).find((s) => String(s.id || '').trim() === cleanId);
     if (byId) return byId;
   }
   if (cleanName) {
@@ -938,6 +938,17 @@ export const resolveStaffMatch = (
       (s) => String(s.name || '').trim().toLowerCase() === cleanName
     );
     if (byName) return byName;
+
+    // Fallback: unique token/prefix match for shorthand names (e.g. "Angga" -> "Angga Faryanto")
+    if (cleanName.length >= 4) {
+      const partialMatches = (staffList || []).filter((s) => {
+        const sLow = String(s.name || '').trim().toLowerCase();
+        if (!sLow) return false;
+        const words = sLow.split(/[\s,.\-\/]+/).filter((w) => w.length >= 3);
+        return words.includes(cleanName) || sLow.startsWith(`${cleanName} `);
+      });
+      if (partialMatches.length === 1) return partialMatches[0];
+    }
   }
   return undefined;
 };
@@ -1045,10 +1056,11 @@ export const buildFeeLedgerEntriesForTransaction = (
           item.fee_allocations!.length === 1
             ? `FEE-${trx.id}-${idx + 1}`
             : `FEE-${trx.id}-${idx + 1}-${x.allocIdx + 1}`;
-        const namaPetugas = x.alloc.nama_petugas || x.matchedStaff?.name || 'Petugas';
+        const canonicalStaffId = x.matchedStaff?.id || x.petugasId;
+        const namaPetugas = x.matchedStaff?.name || x.alloc.nama_petugas || 'Petugas';
         const rolePetugas =
-          x.alloc.role_petugas ||
           x.matchedStaff?.role ||
+          x.alloc.role_petugas ||
           getServiceFeeRoleMeta(x.role).shortLabel;
         entries.push({
           id: entryId,
@@ -1069,7 +1081,7 @@ export const buildFeeLedgerEntriesForTransaction = (
           total_fee_item: x.totalFeeItem,
           fee_fasilitas: feeFasilitasItem,
           allocation_id: x.alloc.rule_id,
-          petugas_id: x.petugasId,
+          petugas_id: canonicalStaffId,
           nama_petugas: namaPetugas,
           role_petugas: rolePetugas,
           status_pembayaran: isCancelled ? 'dibatalkan' : 'belum_dibayar',
@@ -1127,9 +1139,10 @@ export const buildFeeLedgerEntriesForTransaction = (
       if (resolvedFallback !== 'non_petugas') penerimaRole = resolvedFallback;
     }
     const feeFasilitasItem = Math.max(0, subtotalLayanan - totalFeeItem);
-    const namaPetugas = item.nama_petugas || matchedStaff?.name || 'Petugas';
+    const canonicalStaffId = matchedStaff?.id || petugasId;
+    const namaPetugas = matchedStaff?.name || item.nama_petugas || 'Petugas';
     const rolePetugas =
-      item.role_petugas || matchedStaff?.role || getServiceFeeRoleMeta(penerimaRole).shortLabel;
+      matchedStaff?.role || item.role_petugas || getServiceFeeRoleMeta(penerimaRole).shortLabel;
 
     entries.push({
       id: `FEE-${trx.id}-${idx + 1}`,
@@ -1149,7 +1162,7 @@ export const buildFeeLedgerEntriesForTransaction = (
       nominal_fee_satuan: unitFee,
       total_fee_item: totalFeeItem,
       fee_fasilitas: feeFasilitasItem,
-      petugas_id: petugasId,
+      petugas_id: canonicalStaffId,
       nama_petugas: namaPetugas,
       role_petugas: rolePetugas,
       status_pembayaran: isCancelled ? 'dibatalkan' : 'belum_dibayar',
@@ -1448,17 +1461,31 @@ export const reconcileFeeLedgerWithTransactions = (
     }
   });
 
+  const extractLineSlot = (entryId: string, trxId: string): string | null => {
+    const cleanId = String(entryId || '').trim();
+    const cleanTrx = String(trxId || '').trim();
+    if (!cleanId || !cleanTrx) return null;
+    const prefix = `FEE-${cleanTrx}-`;
+    if (!cleanId.startsWith(prefix)) return null;
+    const rest = cleanId.slice(prefix.length);
+    const slotMatch = rest.match(/^(\d+)(?:-\d+)?$/);
+    return slotMatch ? slotMatch[1] : null;
+  };
+
   const byId = new Map<string, StaffFeeLedgerEntry>();
-  const persistedTrxStaffIds = new Set<string>();
-  const persistedTrxStaffNames = new Set<string>();
+  const persistedSlotStaffKeys = new Set<string>();
+  const persistedLegacyServiceStaffKeys = new Set<string>();
+  const persistedAsPaidTrxStaffKeys = new Set<string>();
 
   (feeLedger || []).forEach((entry) => {
     if (!entry || !entry.id) return;
     const cleanEntryId = String(entry.id).trim();
     const cleanTrxId = String(entry.transaction_id || '').trim();
     const isOvtMeal = isOvertimeMealLedgerEntry(entry);
-    if (!isOvtMeal && deletedLedgerSet.has(cleanEntryId)) return;
+    const matchedTrx = cleanTrxId ? trxMap.get(cleanTrxId) : undefined;
     if (!isOvtMeal && cleanTrxId && deletedTrxSet.has(cleanTrxId)) return;
+    // Hanya hormati tombstone fee_ledger apabila transaksi induknya TIDAK aktif di trxMap
+    if (!isOvtMeal && deletedLedgerSet.has(cleanEntryId) && !matchedTrx) return;
 
     if (isOvtMeal) {
       const matchedActiveOvt = activeOvertimeById.get(cleanEntryId);
@@ -1472,6 +1499,7 @@ export const reconcileFeeLedgerWithTransactions = (
       const keepPaidAmount = entry.status_pembayaran === 'dibayar';
       byId.set(cleanEntryId, {
         ...baseOvt,
+        petugas_id: matchedStaff?.id || baseOvt.petugas_id || entry.petugas_id,
         penerima_role:
           effectiveRole !== 'non_petugas' ? effectiveRole : baseOvt.penerima_role,
         nama_petugas: matchedStaff?.name || baseOvt.nama_petugas || 'Petugas',
@@ -1494,7 +1522,6 @@ export const reconcileFeeLedgerWithTransactions = (
       return;
     }
 
-    const matchedTrx = cleanTrxId ? trxMap.get(cleanTrxId) : undefined;
     if (pruneMissing && !matchedTrx) return;
     // Abaikan entri sintetis lama (-AS-) yang belum dibayar karena fee kini wajib berasal dari item Jasa Layanan pada transaksi
     if (/-AS-/i.test(cleanEntryId) && entry.status_pembayaran !== 'dibayar' && matchedTrx) {
@@ -1505,14 +1532,17 @@ export const reconcileFeeLedgerWithTransactions = (
       matchedTrx && (matchedTrx.status === 'Dibatalkan' || matchedTrx.status === 'Diretur');
     const effectiveRole = resolveEffectiveEntryRole(entry, staffList);
     const matchedStaff = resolveStaffMatch(entry.petugas_id, entry.nama_petugas, staffList);
+    const canonStaffId = matchedStaff?.id || String(entry.petugas_id || '').trim();
+    const canonStaffName = String(matchedStaff?.name || entry.nama_petugas || '').trim().toLowerCase();
 
     const normalizedEntry: StaffFeeLedgerEntry = {
       ...entry,
+      petugas_id: canonStaffId,
       penerima_role: effectiveRole !== 'non_petugas' ? effectiveRole : entry.penerima_role,
-      nama_petugas: entry.nama_petugas || matchedStaff?.name || 'Petugas',
+      nama_petugas: matchedStaff?.name || entry.nama_petugas || 'Petugas',
       role_petugas:
-        entry.role_petugas ||
         matchedStaff?.role ||
+        entry.role_petugas ||
         (effectiveRole !== 'non_petugas' ? getServiceFeeRoleMeta(effectiveRole).shortLabel : 'Petugas'),
       ...(trxCancelled && entry.status_pembayaran !== 'dibatalkan'
         ? {
@@ -1524,27 +1554,56 @@ export const reconcileFeeLedgerWithTransactions = (
     };
 
     byId.set(entry.id, normalizedEntry);
-    if (entry.transaction_id) {
-      if (entry.petugas_id) {
-        persistedTrxStaffIds.add(`${entry.transaction_id}__${String(entry.petugas_id).trim()}`);
-      }
-      if (entry.nama_petugas) {
-        persistedTrxStaffNames.add(
-          `${entry.transaction_id}__${String(entry.nama_petugas).trim().toLowerCase()}`
-        );
+    if (cleanTrxId) {
+      const slot = extractLineSlot(cleanEntryId, cleanTrxId);
+      const cleanServiceId = String(entry.service_id || '').trim();
+      if (/-AS-/i.test(cleanEntryId) && entry.status_pembayaran === 'dibayar') {
+        if (canonStaffId) persistedAsPaidTrxStaffKeys.add(`${cleanTrxId}__${canonStaffId}`);
+        if (canonStaffName) persistedAsPaidTrxStaffKeys.add(`${cleanTrxId}__${canonStaffName}`);
+      } else if (slot) {
+        if (canonStaffId) persistedSlotStaffKeys.add(`${cleanTrxId}__${slot}__${canonStaffId}`);
+        if (canonStaffName) persistedSlotStaffKeys.add(`${cleanTrxId}__${slot}__${canonStaffName}`);
+      } else {
+        if (canonStaffId) {
+          persistedLegacyServiceStaffKeys.add(`${cleanTrxId}__${cleanServiceId}__${canonStaffId}`);
+        }
+        if (canonStaffName) {
+          persistedLegacyServiceStaffKeys.add(`${cleanTrxId}__${cleanServiceId}__${canonStaffName}`);
+        }
       }
     }
   });
 
   (transactions || []).forEach((trx) => {
     if (!trx || !trx.id || deletedTrxSet.has(String(trx.id).trim())) return;
+    const cleanTrxId = String(trx.id).trim();
     const derived = buildFeeLedgerEntriesForTransaction(trx, feeConfig, staffList);
     derived.forEach((entry) => {
-      if (deletedLedgerSet.has(String(entry.id).trim())) return;
       if (byId.has(entry.id)) return;
-      const trxIdKey = `${trx.id}__${String(entry.petugas_id || '').trim()}`;
-      const trxNameKey = `${trx.id}__${String(entry.nama_petugas || '').trim().toLowerCase()}`;
-      if (persistedTrxStaffIds.has(trxIdKey) || persistedTrxStaffNames.has(trxNameKey)) {
+      const canonStaffId = String(entry.petugas_id || '').trim();
+      const canonStaffName = String(entry.nama_petugas || '').trim().toLowerCase();
+      const cleanServiceId = String(entry.service_id || '').trim();
+      const derivedSlot = extractLineSlot(entry.id, cleanTrxId);
+
+      if (
+        (canonStaffId && persistedAsPaidTrxStaffKeys.has(`${cleanTrxId}__${canonStaffId}`)) ||
+        (canonStaffName && persistedAsPaidTrxStaffKeys.has(`${cleanTrxId}__${canonStaffName}`))
+      ) {
+        return;
+      }
+      if (
+        derivedSlot &&
+        ((canonStaffId && persistedSlotStaffKeys.has(`${cleanTrxId}__${derivedSlot}__${canonStaffId}`)) ||
+          (canonStaffName && persistedSlotStaffKeys.has(`${cleanTrxId}__${derivedSlot}__${canonStaffName}`)))
+      ) {
+        return;
+      }
+      if (
+        (canonStaffId &&
+          persistedLegacyServiceStaffKeys.has(`${cleanTrxId}__${cleanServiceId}__${canonStaffId}`)) ||
+        (canonStaffName &&
+          persistedLegacyServiceStaffKeys.has(`${cleanTrxId}__${cleanServiceId}__${canonStaffName}`))
+      ) {
         return;
       }
       byId.set(entry.id, entry);
@@ -1579,11 +1638,12 @@ export const loadLocalFeeLedger = (): StaffFeeLedgerEntry[] => {
   }
 };
 
-export const saveLocalFeeLedger = (entries: StaffFeeLedgerEntry[]): void => {
+export const saveLocalFeeLedger = (entries: StaffFeeLedgerEntry[]): boolean => {
   try {
-    demoSetItem(FEE_LEDGER_STORAGE_KEY, JSON.stringify(entries));
+    return demoSetItem(FEE_LEDGER_STORAGE_KEY, JSON.stringify(entries));
   } catch (err) {
     console.warn('Gagal menyimpan log_fee_petugas ke storage lokal:', err);
+    return false;
   }
 };
 
@@ -1608,7 +1668,8 @@ export const resolveTransactionStaffFees = (
 
   if (activeLedgerRows.length > 0) {
     activeLedgerRows.forEach((row) => {
-      const pid = String(row.petugas_id || '').trim();
+      const matched = resolveStaffMatch(row.petugas_id, row.nama_petugas, staffList);
+      const pid = String(matched?.id || row.petugas_id || '').trim();
       if (!pid) return;
       const prev = byStaffId.get(pid);
       if (prev) {
@@ -1616,8 +1677,8 @@ export const resolveTransactionStaffFees = (
       } else {
         byStaffId.set(pid, {
           staffId: pid,
-          staffName: row.nama_petugas || 'Petugas',
-          role: row.role_petugas || getServiceFeeRoleMeta(row.penerima_role).shortLabel,
+          staffName: matched?.name || row.nama_petugas || 'Petugas',
+          role: matched?.role || row.role_petugas || getServiceFeeRoleMeta(row.penerima_role).shortLabel,
           fee: Number(row.total_fee_item) || 0
         });
       }
@@ -1627,7 +1688,8 @@ export const resolveTransactionStaffFees = (
     (trx.items || []).forEach((item) => {
       if (Array.isArray(item.fee_allocations) && item.fee_allocations.length > 0) {
         item.fee_allocations.forEach((alloc) => {
-          const pid = String(alloc.petugas_id || '').trim();
+          const matched = resolveStaffMatch(alloc.petugas_id, alloc.nama_petugas, staffList);
+          const pid = String(matched?.id || alloc.petugas_id || '').trim();
           const allocFee = Math.max(0, Number(alloc.total_fee_item) || 0);
           if (!pid || allocFee <= 0 || normalizeServiceFeeRole(alloc.penerima_role) === 'non_petugas') {
             return;
@@ -1638,8 +1700,8 @@ export const resolveTransactionStaffFees = (
           } else {
             byStaffId.set(pid, {
               staffId: pid,
-              staffName: alloc.nama_petugas || 'Petugas',
-              role: alloc.role_petugas || getServiceFeeRoleMeta(alloc.penerima_role).shortLabel,
+              staffName: matched?.name || alloc.nama_petugas || 'Petugas',
+              role: matched?.role || alloc.role_petugas || getServiceFeeRoleMeta(alloc.penerima_role).shortLabel,
               fee: allocFee
             });
           }
@@ -1647,7 +1709,8 @@ export const resolveTransactionStaffFees = (
         return;
       }
 
-      const pid = String(item.petugas_id || '').trim();
+      const matched = resolveStaffMatch(item.petugas_id, item.nama_petugas, staffList);
+      const pid = String(matched?.id || item.petugas_id || '').trim();
       const itemFee = Math.max(0, Number(item.total_fee_item) || 0);
       if (!pid || itemFee <= 0) return;
       const prev = byStaffId.get(pid);
@@ -1656,8 +1719,8 @@ export const resolveTransactionStaffFees = (
       } else {
         byStaffId.set(pid, {
           staffId: pid,
-          staffName: item.nama_petugas || 'Petugas',
-          role: item.role_petugas || getServiceFeeRoleMeta(item.penerima_role).shortLabel,
+          staffName: matched?.name || item.nama_petugas || 'Petugas',
+          role: matched?.role || item.role_petugas || getServiceFeeRoleMeta(item.penerima_role).shortLabel,
           fee: itemFee
         });
       }
@@ -1667,9 +1730,18 @@ export const resolveTransactionStaffFees = (
   // Merge Petugas Bertugas (assignedStaff) yang dipilih pada transaksi dan belum terwakili oleh item jasa (fee: 0)
   if (Array.isArray(trx.assignedStaff) && trx.assignedStaff.length > 0) {
     trx.assignedStaff.forEach((st) => {
-      if (!st || !st.staffId) return;
-      if (!byStaffId.has(st.staffId)) {
-        byStaffId.set(st.staffId, { ...st, fee: 0 });
+      if (!st || (!st.staffId && !st.staffName)) return;
+      const matched = resolveStaffMatch(st.staffId, st.staffName, staffList);
+      const pid = String(matched?.id || st.staffId || '').trim();
+      if (!pid) return;
+      if (!byStaffId.has(pid)) {
+        byStaffId.set(pid, {
+          ...st,
+          staffId: pid,
+          staffName: matched?.name || st.staffName,
+          role: matched?.role || st.role,
+          fee: 0
+        });
       }
     });
   }
