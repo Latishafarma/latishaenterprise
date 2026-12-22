@@ -76,6 +76,7 @@ import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
 import { hasLocalServerBackend, safeBackendFetch } from '../utils/serverBridgeHelper';
 import { resolveExaminerCredentials } from '../utils/examinerHelper';
 import { setPrintDocumentTitle } from '../utils/printHelper';
+import { resolveCombinedAllSpNumber } from '../utils/poNumberingHelper';
 
 interface PrintViewProps {
   mode: string;
@@ -442,7 +443,10 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             const itemsToUse = matchedItems.length > 0 ? matchedItems : foundPo.items;
 
             spData = {
-              spNumber: foundPo.spNumbers?.[currentSpType] || foundPo.poNumber,
+              spNumber:
+                currentSpType === 'ALL' || currentSpType === 'SEMUA'
+                  ? resolveCombinedAllSpNumber(foundPo)
+                  : foundPo.spNumbers?.[currentSpType] || foundPo.poNumber,
               spType: currentSpType,
               supplierName: foundPo.supplierName,
               supplierAddress: foundPo.supplierAddress,

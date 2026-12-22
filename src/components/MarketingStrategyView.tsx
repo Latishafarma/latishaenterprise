@@ -82,6 +82,11 @@ import {
 } from '../utils/medicineRegulation';
 import { SUPABASE_MARKETING_SQL_SCHEMA } from '../utils/supabaseClient';
 import {
+  allocateSpNumbersForOrder,
+  extractPoSequenceForPeriod,
+  getNextPoNumber
+} from '../utils/poNumberingHelper';
+import {
   buildActivePoByMedicineMap,
   lookupMedicineActivePo,
   formatActivePoTooltip,
@@ -1053,18 +1058,7 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
 
     setIsCreatingPoDraft(true);
     try {
-      const now = new Date();
-      const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
       const workingOrders: PurchaseOrder[] = [...purchaseOrders];
-      let maxSeq = workingOrders.reduce((max, existingPo) => {
-        const poNumMatch = existingPo.poNumber?.match(/(\d{3,})(?:-[A-Za-z0-9-]+)?$/);
-        const poIdMatch = existingPo.id?.match(/-(\d{3,})(?:-[A-Za-z0-9-]+)*$/);
-        const num = Math.max(
-          poNumMatch ? parseInt(poNumMatch[1], 10) : 0,
-          poIdMatch ? parseInt(poIdMatch[1], 10) : 0
-        );
-        return Math.max(max, isNaN(num) ? 0 : num);
-      }, 0);
 
       let createdCount = 0;
       let mergedCount = 0;
@@ -1123,8 +1117,8 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
           });
 
         if (existingDraftPo) {
-          const existingSeqMatch = existingDraftPo.poNumber?.match(/-(\d{3,})(?:-|$)/);
-          const seqStr = existingSeqMatch?.[1] || String(maxSeq + 1).padStart(3, '0');
+          const existingSeqNum = extractPoSequenceForPeriod(existingDraftPo.poNumber);
+          const seqStr = String(existingSeqNum || 1).padStart(3, '0');
           const incomingItems = buildItemsForMeds(seqStr);
           const mergedItems: PurchaseOrderItem[] = [...(existingDraftPo.items || [])];
 
@@ -1171,24 +1165,27 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
             }
           });
 
-          const existingSp = existingDraftPo.spNumbers;
-          const mergedSpNumbers: Record<SPGroupType, string> = {
-            REG: existingSp?.REG || '',
-            ALK: existingSp?.ALK || '',
-            PRE: existingSp?.PRE || '',
-            OOT: existingSp?.OOT || '',
-            PSI: existingSp?.PSI || '',
-            NAR: existingSp?.NAR || ''
-          };
-          mergedItems.forEach((it) => {
-            const spType = it.spType || resolveSPGroupFromMed({
-              category: it.category,
-              nappza: it.nappza
-            } as Medicine);
-            if (!mergedSpNumbers[spType]) {
-              mergedSpNumbers[spType] = `SP-${spType}-${ym}-${seqStr}`;
+          const mergedActiveSpTypes = Array.from(
+            new Set(
+              mergedItems.map(
+                (it) =>
+                  (it.spType ||
+                    resolveSPGroupFromMed({
+                      category: it.category,
+                      nappza: it.nappza
+                    } as Medicine)) as SPGroupType
+              )
+            )
+          );
+          const mergedSpNumbers = allocateSpNumbersForOrder(
+            workingOrders,
+            mergedActiveSpTypes,
+            existingDraftPo.date || todayYmd,
+            {
+              existingSpNumbers: existingDraftPo.spNumbers,
+              excludePoId: existingDraftPo.id
             }
-          });
+          );
 
           const totalEstimatedCost = mergedItems.reduce(
             (s, it) => s + (Number(it.subtotal) || 0),
@@ -1229,28 +1226,17 @@ export const MarketingStrategyView: React.FC<MarketingStrategyViewProps> = ({
           mergedCount++;
           affectedPoNumbers.push(updatedDraftPo.poNumber);
         } else {
-          maxSeq += 1;
-          const nextSeq = String(maxSeq).padStart(3, '0');
+          const { poNumber, seq: nextPoSeq, yyyyMm } = getNextPoNumber(workingOrders, todayYmd);
+          const nextSeq = String(nextPoSeq).padStart(3, '0');
           const timeSlug = Date.now().toString(36).toUpperCase();
           const randSlug = Math.random().toString(36).slice(2, 6).toUpperCase();
-          const poId = `${isDemoSandbox ? 'PO-DEMO-' : 'PO-'}${ym}-${nextSeq}-${timeSlug}-${randSlug}`;
-          const poNumber = `PO-MKT-${ym}-${nextSeq}-${Math.floor(Math.random() * 900 + 100)}`;
-
-          const spNumbers: Record<SPGroupType, string> = {
-            REG: '',
-            ALK: '',
-            PRE: '',
-            OOT: '',
-            PSI: '',
-            NAR: ''
-          };
+          const poId = isDemoSandbox
+            ? `PO-DEMO-${yyyyMm}-${nextSeq}-${timeSlug}-${randSlug}`
+            : `${poNumber}-${timeSlug}-${randSlug}`;
 
           const poItems = buildItemsForMeds(nextSeq);
-          poItems.forEach((it) => {
-            if (!spNumbers[it.spType]) {
-              spNumbers[it.spType] = `SP-${it.spType}-${ym}-${nextSeq}`;
-            }
-          });
+          const activeSpTypes = Array.from(new Set(poItems.map((it) => it.spType)));
+          const spNumbers = allocateSpNumbersForOrder(workingOrders, activeSpTypes, todayYmd);
 
           const totalEstimatedCost = poItems.reduce((s, it) => s + (Number(it.subtotal) || 0), 0);
           const newPo: PurchaseOrder = {

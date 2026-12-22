@@ -117,6 +117,7 @@ import {
   isWithinNonApjOperationalHours
 } from './utils/operationalHoursGuard';
 import { useStaffPresenceMonitor } from './utils/staffPresenceClient';
+import { ensureUniquePoAndSpNumbersOnCreate } from './utils/poNumberingHelper';
 import {
   fetchPortalOrdersFromServer,
   savePortalOrderToServer,
@@ -18683,7 +18684,7 @@ function LatishaMainApp() {
       Number.isFinite(prevUpdatedMs) && baseMaxMs <= prevUpdatedMs ? prevUpdatedMs + 1 : baseMaxMs
     ).toISOString();
 
-    const enrichedPo: PurchaseOrder = {
+    const baseEnrichedPo: PurchaseOrder = {
       ...po,
       branchId: po.branchId || currentExisting?.branchId || currentBranch?.id || 'BR-01',
       petugas: po.petugas || currentExisting?.petugas || userName,
@@ -18691,12 +18692,16 @@ function LatishaMainApp() {
       updatedAt: monotonicUpdatedAt
     };
 
+    const isUpdate = Boolean(currentExisting);
+    const enrichedPo: PurchaseOrder = isUpdate
+      ? baseEnrichedPo
+      : ensureUniquePoAndSpNumbersOnCreate(baseEnrichedPo, purchaseOrdersRef.current);
+
     purchaseOrdersMutationEpochRef.current += 1;
     if (!isDemoActive && !isDemoMode() && !isDemoPurchaseOrderId(enrichedPo.id)) {
       markIdsPendingSync('purchase_orders', [enrichedPo.id]);
     }
 
-    const isUpdate = Boolean(currentExisting);
     const nextList = isUpdate
       ? purchaseOrdersRef.current.map((item) => (item.id === enrichedPo.id ? enrichedPo : item))
       : [enrichedPo, ...purchaseOrdersRef.current];

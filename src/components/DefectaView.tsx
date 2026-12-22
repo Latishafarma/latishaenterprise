@@ -63,6 +63,13 @@ import {
   formatActivePoTooltip,
   lookupMedicineActivePo
 } from '../utils/activePoHelper';
+import {
+  allocateSpNumbersForOrder,
+  formatSpNumber,
+  getNextPoNumber,
+  isCorruptedLegacyPoOrSpNumber,
+  resolveCombinedAllSpNumber
+} from '../utils/poNumberingHelper';
 const CameraBarcodeScannerModal = lazy(() =>
   import('./CameraBarcodeScannerModal').then((m) => ({ default: m.CameraBarcodeScannerModal }))
 );
@@ -224,12 +231,7 @@ export const getSPGroupMeta = (spType: SPGroupType | 'ALL') => {
 };
 
 export const generateSPNumber = (spType: SPGroupType, orderIndex: number, dateStr?: string): string => {
-  const d = dateStr ? new Date(dateStr) : new Date();
-  const validD = isNaN(d.getTime()) ? new Date() : d;
-  const romanMonth = ROMAN_MONTHS[validD.getMonth()] || 'I';
-  const year = validD.getFullYear();
-  const seq = String(orderIndex).padStart(3, '0');
-  return `ALF/${spType}/${romanMonth}/${year}/${seq}`;
+  return formatSpNumber(spType, orderIndex, dateStr);
 };
 
 const formatTimestampShort = (iso?: string): string => {
@@ -1585,36 +1587,20 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
 
     setIsSavingOrder(true);
     try {
-      const orderDateObj = new Date(orderForm.date);
-      const validOrderDate = isNaN(orderDateObj.getTime()) ? new Date() : orderDateObj;
-      const yyyyMm = `${validOrderDate.getFullYear()}${String(validOrderDate.getMonth() + 1).padStart(2, '0')}`;
-
-      const maxSeq = purchaseOrders.reduce((max, existingPo) => {
-        const poNumMatch = existingPo.poNumber?.match(/(\d{3,})(?:-[A-Za-z0-9-]+)?$/);
-        const poIdMatch = existingPo.id?.match(/-(\d{3,})(?:-[A-Za-z0-9-]+)*$/);
-        const num = Math.max(
-          poNumMatch ? parseInt(poNumMatch[1], 10) : 0,
-          poIdMatch ? parseInt(poIdMatch[1], 10) : 0
-        );
-        return Math.max(max, isNaN(num) ? 0 : num);
-      }, 0);
+      const activeSpTypesInOrder = Array.from(
+        new Set(
+          orderForm.items.map(
+            (it) =>
+              (it.spType ||
+                detectSPGroup({ category: it.category, nappza: it.nappza }) ||
+                'REG') as SPGroupType
+          )
+        )
+      );
 
       const existingEditingPo = editingOrderId
         ? purchaseOrders.find((p) => p.id === editingOrderId)
         : undefined;
-      const existingSeqMatch = existingEditingPo?.poNumber?.match(/(\d{3,})(?:-[A-Za-z0-9-]+)?$/);
-      const orderIndex = editingOrderId
-        ? (existingSeqMatch ? parseInt(existingSeqMatch[1], 10) : NaN) || maxSeq + 1
-        : maxSeq + 1;
-
-      const spNumbers: Record<SPGroupType, string> = {
-        REG: generateSPNumber('REG', orderIndex, orderForm.date),
-        ALK: generateSPNumber('ALK', orderIndex, orderForm.date),
-        PRE: generateSPNumber('PRE', orderIndex, orderForm.date),
-        OOT: generateSPNumber('OOT', orderIndex, orderForm.date),
-        PSI: generateSPNumber('PSI', orderIndex, orderForm.date),
-        NAR: generateSPNumber('NAR', orderIndex, orderForm.date)
-      };
 
       const totalCost = orderForm.items.reduce((sum, it) => sum + it.subtotal, 0);
       const nowIso = new Date().toISOString();
@@ -1622,17 +1608,41 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
       let savedPo: PurchaseOrder;
       if (editingOrderId) {
         const existing = existingEditingPo;
+        const existingPoNum = String(existing?.poNumber || '').trim();
+        const isExistingPoDuplicate = Boolean(
+          existingPoNum &&
+            purchaseOrders.some(
+              (p) =>
+                p.id !== editingOrderId &&
+                String(p.poNumber || '').trim().toUpperCase() === existingPoNum.toUpperCase()
+            )
+        );
+        const resolvedPoNumber =
+          existingPoNum && !isCorruptedLegacyPoOrSpNumber(existingPoNum) && !isExistingPoDuplicate
+            ? existingPoNum
+            : getNextPoNumber(purchaseOrders, orderForm.date, { excludePoId: editingOrderId }).poNumber;
+
+        const spNumbers = allocateSpNumbersForOrder(
+          purchaseOrders,
+          activeSpTypesInOrder,
+          orderForm.date,
+          {
+            existingSpNumbers: existing?.spNumbers,
+            excludePoId: editingOrderId
+          }
+        );
+
         savedPo = {
           ...(existing || ({} as PurchaseOrder)),
           id: editingOrderId,
-          poNumber: existing?.poNumber || editingOrderId,
+          poNumber: resolvedPoNumber,
           date: orderForm.date,
           supplierId: orderForm.supplierId,
           supplierName: orderForm.supplierName,
           supplierAddress: orderForm.supplierAddress,
           supplierPhone: orderForm.supplierPhone,
           supplierLicenseNo: orderForm.supplierLicenseNo,
-          spNumbers: existing?.spNumbers || spNumbers,
+          spNumbers,
           status: existing?.status || 'Diproses',
           items: orderForm.items,
           notes: orderForm.notes,
@@ -1644,12 +1654,20 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
           updatedAt: nowIso
         };
       } else {
-        // Always assign a globally unique immutable ID so deleted PO tombstones never collide with new POs
-        const generatedPoNumber = `PO-${yyyyMm}-${String(orderIndex).padStart(3, '0')}`;
+        // Always assign strictly sequential, collision-free PO & SP numbers and globally unique ID
+        const { poNumber: generatedPoNumber, seq: nextPoSeq, yyyyMm } = getNextPoNumber(
+          purchaseOrders,
+          orderForm.date
+        );
+        const spNumbers = allocateSpNumbersForOrder(
+          purchaseOrders,
+          activeSpTypesInOrder,
+          orderForm.date
+        );
         const timeSlug = Date.now().toString(36).toUpperCase();
         const randSlug = Math.random().toString(36).slice(2, 6).toUpperCase();
         const finalId = isDemoSandbox
-          ? `PO-DEMO-${yyyyMm}-${String(orderIndex).padStart(3, '0')}-${timeSlug}-${randSlug}`
+          ? `PO-DEMO-${yyyyMm}-${String(nextPoSeq).padStart(3, '0')}-${timeSlug}-${randSlug}`
           : `${generatedPoNumber}-${timeSlug}-${randSlug}`;
 
         savedPo = {
@@ -1852,12 +1870,8 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
       return;
     }
 
-    const romanMonth = ROMAN_MONTHS[new Date(latestPo.date).getMonth()] || 'I';
-    const year = new Date(latestPo.date).getFullYear() || new Date().getFullYear();
     const spNumber = isAll
-      ? latestPo.spNumbers?.REG
-        ? latestPo.spNumbers.REG.replace('/REG/', '/ALL/')
-        : `ALF/ALL/${romanMonth}/${year}/001`
+      ? resolveCombinedAllSpNumber(latestPo)
       : latestPo.spNumbers?.[spType as SPGroupType] || generateSPNumber(spType as SPGroupType, 1, latestPo.date);
 
     const spData = {
@@ -3623,41 +3637,42 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                 </p>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {(['REG', 'ALK', 'PRE', 'OOT', 'PSI', 'NAR'] as SPGroupType[]).map((type) => {
-                    const items = formSPGroups[type] || [];
-                    const meta = getSPGroupMeta(type);
+                  {(() => {
                     const editingPo = editingOrderId
                       ? purchaseOrders.find((p) => p.id === editingOrderId)
                       : undefined;
-                    const maxPreviewSeq = purchaseOrders.reduce((max, existingPo) => {
-                      const poNumMatch = existingPo.poNumber?.match(/(\d{3,})(?:-[A-Za-z0-9-]+)?$/);
-                      const poIdMatch = existingPo.id?.match(/-(\d{3,})(?:-[A-Za-z0-9-]+)*$/);
-                      const num = Math.max(
-                        poNumMatch ? parseInt(poNumMatch[1], 10) : 0,
-                        poIdMatch ? parseInt(poIdMatch[1], 10) : 0
-                      );
-                      return Math.max(max, isNaN(num) ? 0 : num);
-                    }, 0);
-                    const previewSpNumber =
-                      editingPo?.spNumbers?.[type] ||
-                      generateSPNumber(type, maxPreviewSeq + 1, orderForm.date);
-
-                    if (items.length === 0) return null;
-
-                    return (
-                      <div key={type} className="p-2.5 bg-white border border-indigo-200 rounded-xl space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className={`px-2 py-0.5 rounded text-[9px] font-black border ${meta.badgeClass}`}>
-                            {type} ({meta.label})
-                          </span>
-                          <span className="text-[10px] font-bold text-indigo-900">{items.length} Obat</span>
-                        </div>
-                        <div className="text-[10px] font-mono font-bold text-slate-800 truncate" title={previewSpNumber}>
-                          {previewSpNumber}
-                        </div>
-                      </div>
+                    const activePreviewTypes = (['REG', 'ALK', 'PRE', 'OOT', 'PSI', 'NAR'] as SPGroupType[]).filter(
+                      (type) => (formSPGroups[type] || []).length > 0
                     );
-                  })}
+                    const previewSpMap = allocateSpNumbersForOrder(
+                      purchaseOrders,
+                      activePreviewTypes,
+                      orderForm.date,
+                      {
+                        existingSpNumbers: editingPo?.spNumbers,
+                        excludePoId: editingOrderId || undefined
+                      }
+                    );
+                    return activePreviewTypes.map((type) => {
+                      const items = formSPGroups[type] || [];
+                      const meta = getSPGroupMeta(type);
+                      const previewSpNumber = previewSpMap[type];
+
+                      return (
+                        <div key={type} className="p-2.5 bg-white border border-indigo-200 rounded-xl space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className={`px-2 py-0.5 rounded text-[9px] font-black border ${meta.badgeClass}`}>
+                              {type} ({meta.label})
+                            </span>
+                            <span className="text-[10px] font-bold text-indigo-900">{items.length} Obat</span>
+                          </div>
+                          <div className="text-[10px] font-mono font-bold text-slate-800 truncate" title={previewSpNumber}>
+                            {previewSpNumber}
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
                 </div>
               </div>
 
