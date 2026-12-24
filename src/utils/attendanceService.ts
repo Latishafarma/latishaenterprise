@@ -2509,4 +2509,74 @@ export const evaluateAttendanceAccessGate = (params: {
   };
 };
 
+export const renameStaffIdInAttendanceRecords = async (
+  oldStaffId: string,
+  newStaffId: string,
+  newStaffName?: string
+): Promise<{ updatedLocalCount: number; syncedToCloud: boolean }> => {
+  const cleanOldId = String(oldStaffId || '').trim();
+  const cleanNewId = String(newStaffId || '').trim();
+  const cleanNewName = String(newStaffName || '').trim();
+  if (!cleanOldId || !cleanNewId || cleanOldId === cleanNewId) {
+    return { updatedLocalCount: 0, syncedToCloud: false };
+  }
+
+  const nowIso = new Date().toISOString();
+  const tableName = getAttendanceTableName();
+  const current = loadLocalAttendanceRecords();
+  const changedRecords: StaffAttendanceRecord[] = [];
+  const nextList = current.map((rec) => {
+    if (String(rec.staffId || '').trim() !== cleanOldId) return rec;
+    const updated: StaffAttendanceRecord = {
+      ...rec,
+      staffId: cleanNewId,
+      ...(cleanNewName ? { staffName: cleanNewName } : {}),
+      updatedAt: nowIso
+    };
+    changedRecords.push(updated);
+    return updated;
+  });
+
+  if (changedRecords.length > 0) {
+    saveLocalAttendanceRecords(nextList);
+    for (const rec of changedRecords) {
+      upsertCachedTableItem<StaffAttendanceRecord>(tableName, rec.id, rec);
+    }
+  }
+
+  let syncedToCloud = false;
+  if (!isDemoMode()) {
+    try {
+      const client = getSupabaseClient();
+      if (client && !missingAttendanceTables.has(tableName)) {
+        const updatePayload: Record<string, any> = {
+          staff_id: cleanNewId,
+          updated_at: nowIso
+        };
+        if (cleanNewName) updatePayload.staff_name = cleanNewName;
+        const { error } = await client
+          .from(tableName)
+          .update(updatePayload)
+          .eq('staff_id', cleanOldId);
+        if (!error) {
+          syncedToCloud = true;
+        }
+      }
+    } catch {
+      // ignore cloud error; local fallback already updated
+    }
+
+    if (changedRecords.length > 0) {
+      try {
+        await pushBulkAttendanceToServer(nextList);
+      } catch {
+        // ignore server bridge fallback error
+      }
+    }
+  }
+
+  return { updatedLocalCount: changedRecords.length, syncedToCloud };
+};
+
+
 

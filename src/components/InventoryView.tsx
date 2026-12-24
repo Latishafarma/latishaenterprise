@@ -229,6 +229,7 @@ interface InventoryViewProps {
     isDemo?: boolean;
     error?: string;
   }>;
+  onSyncStockMutations?: () => Promise<any>;
   needsTableSetup?: boolean;
   isDemoSandbox?: boolean;
 }
@@ -246,6 +247,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onDeleteMedicine,
   onClearMedicines,
   onSyncSupabase,
+  onSyncStockMutations,
   needsTableSetup = false,
   isDemoSandbox = false
 }) => {
@@ -5230,6 +5232,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           <MedicineStockHistoryModal
             medicine={activeStockHistoryMedicine}
             stockMutations={stockMutations}
+            onSyncStockMutations={onSyncStockMutations}
             onClose={handleCloseStockHistoryModal}
           />
         </Suspense>

@@ -675,6 +675,32 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     [records]
   );
 
+  const resolveCanonicalStaff = useCallback(
+    (staffId?: string, staffName?: string): Staff | null => {
+      const cleanId = String(staffId || '').trim();
+      if (cleanId) {
+        const byId = staffList.find((s) => String(s.id || '').trim() === cleanId);
+        if (byId) return byId;
+      }
+      const normName = String(staffName || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+      if (normName) {
+        const byName = staffList.find(
+          (s) =>
+            String(s.name || '')
+              .trim()
+              .toLowerCase()
+              .replace(/\s+/g, ' ') === normName
+        );
+        if (byName) return byName;
+      }
+      return null;
+    },
+    [staffList]
+  );
+
   // Filtered Daily Attendance Log (for 'kehadiran' mode)
   const filteredAttendanceLog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -682,14 +708,18 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
       if (filterMonth && !rec.date.startsWith(filterMonth)) return false;
       if (filterStatus !== 'SEMUA' && rec.status !== filterStatus) return false;
       if (filterOvertimeType !== 'SEMUA' && rec.overtimeType !== filterOvertimeType) return false;
-      if (filterStaffId !== 'SEMUA' && rec.staffId !== filterStaffId) return false;
+      if (filterStaffId !== 'SEMUA') {
+        const canonical = resolveCanonicalStaff(rec.staffId, rec.staffName);
+        const effectiveStaffId = canonical?.id || rec.staffId;
+        if (effectiveStaffId !== filterStaffId) return false;
+      }
       if (q) {
         const hay = `${rec.staffName} ${rec.staffRole} ${rec.dayName} ${rec.status} ${rec.overtimeType || ''} ${rec.leaveReason || ''} ${rec.notes || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [records, filterMonth, filterStatus, filterOvertimeType, filterStaffId, searchQuery]);
+  }, [records, filterMonth, filterStatus, filterOvertimeType, filterStaffId, searchQuery, resolveCanonicalStaff]);
 
   // Quick KPI stats for 'kehadiran' mode (active month)
   const monthKpi = useMemo(() => {
@@ -784,24 +814,39 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
       if (reportDateFrom && rec.date < reportDateFrom) continue;
       if (reportDateTo && rec.date > reportDateTo) continue;
       if (rec.approvalStatus === 'Menunggu Persetujuan') {
-        const row = map.get(rec.staffId);
+        const canonical = resolveCanonicalStaff(rec.staffId, rec.staffName);
+        const targetId = canonical?.id || rec.staffId;
+        const row = map.get(targetId);
         if (row) row.pendingCount++;
       }
     }
 
     // Accumulate approved (or included) attendance metrics
     for (const rec of reportPeriodRecords) {
+      const canonical = resolveCanonicalStaff(rec.staffId, rec.staffName);
+      const effectiveStaffId = canonical?.id || rec.staffId;
+      const effectiveStaffName = canonical?.name || rec.staffName;
+      const effectiveStaffRole = canonical?.role || rec.staffRole;
+
       const recMatchesRole =
         reportRoleFilter === 'SEMUA' ||
+        effectiveStaffRole === reportRoleFilter ||
+        normalizeStaffRole(effectiveStaffRole, 'Apoteker') === reportRoleFilter ||
         rec.staffRole === reportRoleFilter ||
-        normalizeStaffRole(rec.staffRole, 'Apoteker') === reportRoleFilter;
+        normalizeStaffRole(rec.staffRole, 'Apoteker') === reportRoleFilter ||
+        (Array.isArray(canonical?.roles) &&
+          canonical.roles.some(
+            (r) =>
+              r === reportRoleFilter || normalizeStaffRole(r, 'Apoteker') === reportRoleFilter
+          ));
       if (!recMatchesRole) continue;
-      let row = map.get(rec.staffId);
+
+      let row = map.get(effectiveStaffId);
       if (!row) {
         row = {
-          staffId: rec.staffId,
-          staffName: rec.staffName,
-          staffRole: rec.staffRole,
+          staffId: effectiveStaffId,
+          staffName: effectiveStaffName,
+          staffRole: effectiveStaffRole,
           hadirCount: 0,
           cutiCount: 0,
           lemburTerencanaCount: 0,
@@ -813,7 +858,7 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
           totalWorkMinutes: 0,
           pendingCount: 0
         };
-        map.set(rec.staffId, row);
+        map.set(effectiveStaffId, row);
       }
 
       row.totalWorkMinutes += rec.workDurationMinutes || 0;
@@ -837,7 +882,7 @@ export const StaffAttendancePanel: React.FC<StaffAttendancePanelProps> = ({
     }
 
     return Array.from(map.values()).sort((a, b) => a.staffId.localeCompare(b.staffId));
-  }, [staffList, reportPeriodRecords, records, reportDateFrom, reportDateTo, reportRoleFilter]);
+  }, [staffList, reportPeriodRecords, records, reportDateFrom, reportDateTo, reportRoleFilter, resolveCanonicalStaff]);
 
   const reportTotals = useMemo(() => {
     return staffReportRows.reduce(

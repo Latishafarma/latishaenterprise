@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Search,
@@ -6,6 +6,8 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   RotateCcw,
+  RefreshCw,
+  Loader2,
   Package
 } from 'lucide-react';
 import { Medicine, StockMutation } from '../types';
@@ -14,6 +16,7 @@ import { PaginationControls } from './PaginationControls';
 interface MedicineStockHistoryModalProps {
   medicine: Medicine;
   stockMutations: StockMutation[];
+  onSyncStockMutations?: () => Promise<any>;
   onClose: () => void;
 }
 
@@ -134,13 +137,42 @@ function formatNumber(n: number): string {
 }
 
 export const MedicineStockHistoryModal: React.FC<MedicineStockHistoryModalProps> = React.memo(
-  ({ medicine, stockMutations, onClose }) => {
+  ({ medicine, stockMutations, onSyncStockMutations, onClose }) => {
     const [searchQuery, setSearchQuery] = useState('');
     const [typeFilter, setTypeFilter] = useState<string>('SEMUA');
     const [startDate, setStartDate] = useState('');
     const [endDate, setEndDate] = useState('');
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState<number>(20);
+    const [isSyncingHistory, setIsSyncingHistory] = useState(false);
+    const syncedMedicineKeyRef = useRef<string>('');
+
+    // Auto-hydrate stock mutations from Supabase when modal opens so data appears immediately without visiting Mutasi & Kartu Stok first
+    useEffect(() => {
+      if (!onSyncStockMutations) return;
+      const key = String(medicine.id || '').trim();
+      if (syncedMedicineKeyRef.current === key) return;
+      syncedMedicineKeyRef.current = key;
+
+      let active = true;
+      setIsSyncingHistory(true);
+      Promise.resolve(onSyncStockMutations())
+        .catch(() => {})
+        .finally(() => {
+          if (active) setIsSyncingHistory(false);
+        });
+      return () => {
+        active = false;
+      };
+    }, [medicine.id, onSyncStockMutations]);
+
+    const handleManualRefreshHistory = () => {
+      if (!onSyncStockMutations || isSyncingHistory) return;
+      setIsSyncingHistory(true);
+      Promise.resolve(onSyncStockMutations())
+        .catch(() => {})
+        .finally(() => setIsSyncingHistory(false));
+    };
 
     // Close modal with Escape key
     useEffect(() => {
@@ -298,14 +330,30 @@ export const MedicineStockHistoryModal: React.FC<MedicineStockHistoryModalProps>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
-              aria-label="Tutup riwayat stok"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onSyncStockMutations && (
+                <button
+                  type="button"
+                  onClick={handleManualRefreshHistory}
+                  disabled={isSyncingHistory}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold transition cursor-pointer disabled:opacity-60"
+                  title="Muat ulang riwayat stok dari server"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingHistory ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">
+                    {isSyncingHistory ? 'Memuat...' : 'Muat Ulang'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
+                aria-label="Tutup riwayat stok"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           {/* Summary Strip */}
@@ -416,11 +464,18 @@ export const MedicineStockHistoryModal: React.FC<MedicineStockHistoryModalProps>
                 {paginatedRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
-                      <p className="font-bold text-slate-500 text-xs">
-                        {medicineHistoryRows.length === 0
-                          ? 'Belum ada riwayat pergerakan stok untuk obat ini.'
-                          : 'Tidak ada riwayat stok yang cocok dengan filter pencarian.'}
-                      </p>
+                      {isSyncingHistory ? (
+                        <div className="inline-flex items-center gap-2 text-sky-600 font-bold text-xs">
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Memuat riwayat pergerakan stok terbaru...</span>
+                        </div>
+                      ) : (
+                        <p className="font-bold text-slate-500 text-xs">
+                          {medicineHistoryRows.length === 0
+                            ? 'Belum ada riwayat pergerakan stok untuk obat ini.'
+                            : 'Tidak ada riwayat stok yang cocok dengan filter pencarian.'}
+                        </p>
+                      )}
                     </td>
                   </tr>
                 ) : (

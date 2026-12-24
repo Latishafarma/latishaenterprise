@@ -626,7 +626,8 @@ import {
   hasCompletedInitialAttendanceCloudSync,
   markInitialAttendanceCloudSyncCompleted,
   mergeIncomingAttendanceRecord,
-  getAttendanceTableName
+  getAttendanceTableName,
+  renameStaffIdInAttendanceRecords
 } from './utils/attendanceService';
 import { getMergedPrintSearchParams } from './utils/printHelper';
 import { buildRestrictedSaleAlarm, RestrictedSaleAlarm } from './utils/medicineRegulation';
@@ -14594,7 +14595,201 @@ function LatishaMainApp() {
     }
   };
 
+  const cascadeCustomerRenameAcrossRecords = useCallback(
+    (params: {
+      oldName?: string;
+      newName?: string;
+      mitraId?: string;
+      rmId?: string;
+    }) => {
+      const cleanOld = String(params.oldName || '').trim();
+      const cleanNew = String(params.newName || '').trim();
+      const normOld = cleanOld.toLowerCase().replace(/\s+/g, ' ');
+      const normNew = cleanNew.toLowerCase().replace(/\s+/g, ' ');
+      if (
+        !cleanOld ||
+        !cleanNew ||
+        normOld === normNew ||
+        normOld === 'reguler' ||
+        normOld === 'pelanggan umum' ||
+        normOld === 'umum'
+      ) {
+        return;
+      }
+
+      const escapedOld = cleanOld.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const oldNameRegex = new RegExp(escapedOld, 'gi');
+      const replaceInText = (text?: string): string => {
+        if (!text) return '';
+        if (!text.toLowerCase().includes(cleanOld.toLowerCase())) return text;
+        return text.replace(oldNameRegex, cleanNew);
+      };
+
+      const cleanMitraId = String(params.mitraId || '').trim();
+      const cleanRmId = String(params.rmId || '').trim().toLowerCase();
+      const nowIso = new Date().toISOString();
+
+      // 1. Update Pesanan Mitra yang cocok (mitraId atau nama lama) & kumpulkan ID faktur terkait
+      const linkedTrxIds = new Set<string>();
+      const changedOrders: MitraOrder[] = [];
+      const currentOrders = mitraOrdersRef.current || [];
+      let ordersChanged = false;
+      const nextOrders = currentOrders.map((ord) => {
+        const ordMitraNorm = String(ord.mitraName || '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+        const matchById = Boolean(cleanMitraId && ord.mitraId === cleanMitraId);
+        const matchByName = ordMitraNorm === normOld;
+        if (!matchById && !matchByName) return ord;
+        if (ord.convertedTrxId) linkedTrxIds.add(String(ord.convertedTrxId).trim());
+        if (ord.mitraName === cleanNew && (!cleanMitraId || ord.mitraId === cleanMitraId)) {
+          return ord;
+        }
+        ordersChanged = true;
+        const updatedOrd: MitraOrder = {
+          ...ord,
+          mitraName: cleanNew,
+          ...(cleanMitraId && !ord.mitraId ? { mitraId: cleanMitraId } : {}),
+          updatedAt: nowIso
+        };
+        changedOrders.push(updatedOrd);
+        return updatedOrd;
+      });
+
+      if (ordersChanged) {
+        setMitraOrders(nextOrders);
+        persistMitraOrdersNow(nextOrders);
+        if (!isDemoActive && !isDemoMode()) {
+          markIdsPendingSync(
+            'mitra_orders',
+            changedOrders.map((o) => o.id)
+          );
+          changedOrders.forEach((ord) => {
+            savePortalOrderToServer(ord)
+              .then((res) => {
+                if (res.success && res.cloudSynced !== false) {
+                  confirmCloudSync('mitra_orders', [ord.id]);
+                }
+              })
+              .catch(() => {});
+            broadcastMitraOrderEvent({ type: 'ORDER_UPSERT', order: ord });
+          });
+        }
+      }
+
+      // 2. Update Riwayat & Faktur Penjualan yang cocok
+      const changedTransactions: Transaction[] = [];
+      const affectedTrxIds = new Set<string>(linkedTrxIds);
+      const currentTransactions = transactionsRef.current || [];
+      let trxChanged = false;
+      const nextTransactions = currentTransactions.map((trx) => {
+        const trxCustNorm = String(trx.customerName || '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+        const trxRmNorm = String(trx.rmId || '').trim().toLowerCase();
+        const matchByLinkedOrder = linkedTrxIds.has(String(trx.id || '').trim());
+        const matchByRm = Boolean(cleanRmId && trxRmNorm && trxRmNorm === cleanRmId);
+        const matchByName = trxCustNorm === normOld;
+        if (!matchByLinkedOrder && !matchByRm && !matchByName) return trx;
+
+        const nextDesc = replaceInText(trx.description);
+        if (trx.customerName === cleanNew && nextDesc === (trx.description || '')) {
+          affectedTrxIds.add(String(trx.id || '').trim());
+          return trx;
+        }
+        trxChanged = true;
+        affectedTrxIds.add(String(trx.id || '').trim());
+        const updatedTrx: Transaction = {
+          ...trx,
+          customerName: cleanNew,
+          description: nextDesc
+        };
+        changedTransactions.push(updatedTrx);
+        return updatedTrx;
+      });
+
+      if (trxChanged) {
+        setTransactions(nextTransactions);
+        persistTransactionsNow(nextTransactions);
+        if (!isDemoActive && !isDemoMode()) {
+          const changedIds = changedTransactions.map((t) => t.id);
+          markIdsPendingSync('transactions', changedIds);
+          seedTransactionsToSupabase(changedTransactions)
+            .then((res) => {
+              if (res.success) confirmCloudSync('transactions', changedIds);
+            })
+            .catch(() => {});
+        }
+      }
+
+      // 3. Update Riwayat Pelunasan Piutang & Buku Kas lokal + Supabase bila ada
+      try {
+        const rawRec = demoGetItem('latisha_receivable_payments');
+        if (rawRec) {
+          const parsedRec = JSON.parse(rawRec) as ReceivablePaymentRecord[];
+          if (Array.isArray(parsedRec)) {
+            const changedRec: ReceivablePaymentRecord[] = [];
+            const nextRec = parsedRec.map((r) => {
+              const normCust = String(r.customerName || '')
+                .trim()
+                .toLowerCase()
+                .replace(/\s+/g, ' ');
+              const match =
+                normCust === normOld || affectedTrxIds.has(String(r.transactionId || '').trim());
+              if (!match || r.customerName === cleanNew) return r;
+              const upd = { ...r, customerName: cleanNew };
+              changedRec.push(upd);
+              return upd;
+            });
+            if (changedRec.length > 0) {
+              demoSetItem('latisha_receivable_payments', JSON.stringify(nextRec));
+              if (!isDemoActive && !isDemoMode()) {
+                seedReceivablePaymentsToSupabase(changedRec).catch(() => {});
+              }
+            }
+          }
+        }
+      } catch {}
+
+      try {
+        const rawCf = demoGetItem('latisha_cash_flow');
+        if (rawCf) {
+          const parsedCf = JSON.parse(rawCf) as CashFlowRecord[];
+          if (Array.isArray(parsedCf)) {
+            const changedCf: CashFlowRecord[] = [];
+            const nextCf = parsedCf.map((c) => {
+              const normParty = String(c.partyName || '')
+                .trim()
+                .toLowerCase()
+                .replace(/\s+/g, ' ');
+              const match =
+                normParty === normOld ||
+                affectedTrxIds.has(String(c.referenceId || '').trim()) ||
+                affectedTrxIds.has(String(c.referenceNo || '').trim());
+              if (!match) return c;
+              const nextDesc = replaceInText(c.description);
+              if (c.partyName === cleanNew && nextDesc === (c.description || '')) return c;
+              const upd = { ...c, partyName: cleanNew, description: nextDesc };
+              changedCf.push(upd);
+              return upd;
+            });
+            if (changedCf.length > 0) {
+              demoSetItem('latisha_cash_flow', JSON.stringify(nextCf));
+              if (!isDemoActive && !isDemoMode()) {
+                seedCashFlowsToSupabase(changedCf).catch(() => {});
+              }
+            }
+          }
+        }
+      } catch {}
+    },
+    [isDemoActive, persistMitraOrdersNow, persistTransactionsNow]
+  );
+
   const handleUpdateMitra = (m: Mitra) => {
+    const prevMitra = mitraListRef.current.find((item) => item.id === m.id);
     if (m.id && m.licenseFileUrl && m.licenseFileUrl.startsWith('data:')) {
       cacheMitraLicenseFile(m.id, {
         dataUrl: m.licenseFileUrl,
@@ -14608,6 +14803,13 @@ function LatishaMainApp() {
       persistMitraListNow(next);
       return next;
     });
+    if (prevMitra && prevMitra.name && m.name && prevMitra.name.trim() !== m.name.trim()) {
+      cascadeCustomerRenameAcrossRecords({
+        oldName: prevMitra.name,
+        newName: m.name,
+        mitraId: m.id
+      });
+    }
     addAuditLog('Setup Mitra', `Update data faskes mitra: ${m.name} (${m.id}) — Status: ${m.validationStatus || 'Tervalidasi'}`);
     try {
       if (typeof BroadcastChannel !== 'undefined') {
@@ -21267,7 +21469,7 @@ function LatishaMainApp() {
           return ['transactions', 'medicines', 'mitra', 'mitraOrders', 'promoDiscount', 'patientsFrontOffice', 'rme', 'staff', 'cashierShifts', 'facilityProfiles'];
         case 'inv-master':
         case 'inv-stok':
-          return ['medicines', 'suppliers'];
+          return ['medicines', 'suppliers', 'stockMutations'];
         case 'inv-kelola-produk':
           return ['medicines', 'disposalHistory', 'purchaseReturns', 'purchaseInvoices', 'suppliers'];
         case 'inv-kartu-stok':
@@ -23867,6 +24069,7 @@ function LatishaMainApp() {
                     return syncRes;
                   }}
                   onUpdatePatient={async (p) => {
+                    const prevPatient = patients.find((item) => isSamePatientRecord(item, p));
                     setPatients((prev) => {
                       const matched = prev.some((item) => isSamePatientRecord(item, p));
                       const next = matched
@@ -23874,6 +24077,18 @@ function LatishaMainApp() {
                         : [p, ...prev];
                       return deduplicatePatients(next);
                     });
+                    if (
+                      prevPatient &&
+                      prevPatient.name &&
+                      p.name &&
+                      prevPatient.name.trim() !== p.name.trim()
+                    ) {
+                      cascadeCustomerRenameAcrossRecords({
+                        oldName: prevPatient.name,
+                        newName: p.name,
+                        rmId: p.noRm || p.id
+                      });
+                    }
                     addAuditLog('Master Pasien', `Update data pasien ${p.name} (${p.id})`);
                     if (isDemoActive || isDemoMode()) return { success: true };
                     // Outbound strict in-place update to Supabase
@@ -24402,6 +24617,7 @@ function LatishaMainApp() {
                   purchaseOrders={purchaseOrders}
                   activeRole={activeRole}
                   onSyncSupabase={handleSyncMedicinesSupabase}
+                  onSyncStockMutations={handleSyncStockMutationsSupabase}
                   needsTableSetup={medicinesNeedsTableSetup}
                   isDemoSandbox={isDemoActive}
                   onAddMedicine={async (m, options) => {
@@ -25234,18 +25450,26 @@ function LatishaMainApp() {
               demoSetItem('latisha_active_staff_id', enriched.id);
             }
 
-            // Re-link local duty schedules & payroll salary rows without triggering extra Supabase bulk writes
-            setSchedules((prev) => {
-              let changed = false;
-              const next = prev.map((sch) => {
-                if (sch.staffId === cleanPrevId) {
-                  changed = true;
-                  return { ...sch, staffId: enriched.id, staffName: enriched.name };
-                }
-                return sch;
-              });
-              return changed ? next : prev;
-            });
+            // Re-link duty schedules, attendance records & payroll salary rows to new staff ID
+            const renamedSchedules: DutySchedule[] = schedules
+              .filter((sch) => sch.staffId === cleanPrevId)
+              .map((sch) => ({ ...sch, staffId: enriched.id, staffName: enriched.name }));
+            if (renamedSchedules.length > 0) {
+              setSchedules((prev) =>
+                prev.map((sch) =>
+                  sch.staffId === cleanPrevId
+                    ? { ...sch, staffId: enriched.id, staffName: enriched.name }
+                    : sch
+                )
+              );
+              if (!isDemoActive && !isDemoMode()) {
+                seedSchedulesToSupabase(renamedSchedules).catch(() => {});
+              }
+            }
+
+            void renameStaffIdInAttendanceRecords(cleanPrevId, enriched.id, enriched.name).catch(
+              () => {}
+            );
 
             try {
               const currentPayroll = loadLocalPayrollConfig(feeConfig);
