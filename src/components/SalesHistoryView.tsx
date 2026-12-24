@@ -36,7 +36,11 @@ import {
   ShieldCheck,
   Edit2,
   Save,
-  CalendarClock
+  CalendarClock,
+  MessageCircle,
+  Send,
+  Download,
+  Loader2
 } from 'lucide-react';
 import {
   Transaction,
@@ -88,6 +92,13 @@ import {
   setSupabaseConfig,
   isOpeningReceivableTransaction
 } from '../utils/supabaseClient';
+import { normalizeWhatsappPhone } from '../utils/purchaseOrderWhatsapp';
+import {
+  SalesInvoicePdfPreviewData,
+  createSalesInvoicePdfPreview,
+  downloadSalesInvoicePdf,
+  sendSalesInvoiceViaWhatsapp
+} from '../utils/salesInvoiceWhatsapp';
 
 interface SalesHistoryViewProps {
   transactions: Transaction[];
@@ -276,6 +287,147 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   );
   const [invoiceErrorMsg, setInvoiceErrorMsg] = useState<string | null>(null);
   const [cancelErrorMsg, setCancelErrorMsg] = useState<string | null>(null);
+
+  // WhatsApp PDF Faktur Penjualan Preview & Delivery States
+  const [sendingWaTrxId, setSendingWaTrxId] = useState<string | null>(null);
+  const [waInvoiceModal, setWaInvoiceModal] = useState<SalesInvoicePdfPreviewData | null>(null);
+  const [waInvoicePhoneInput, setWaInvoicePhoneInput] = useState('');
+  const [waInvoiceMessageInput, setWaInvoiceMessageInput] = useState('');
+  const [waInvoiceMessageEdited, setWaInvoiceMessageEdited] = useState(false);
+  const [waInvoiceTab, setWaInvoiceTab] = useState<'pdf' | 'summary'>('pdf');
+  const [isSendingWaInvoice, setIsSendingWaInvoice] = useState(false);
+  const [isRefreshingWaPdf, setIsRefreshingWaPdf] = useState(false);
+
+  useEffect(() => {
+    const activeUrl = waInvoiceModal?.previewUrl;
+    return () => {
+      if (activeUrl) {
+        URL.revokeObjectURL(activeUrl);
+      }
+    };
+  }, [waInvoiceModal?.previewUrl]);
+
+  const handleOpenWaInvoicePreview = async (trx: Transaction) => {
+    if (sendingWaTrxId === trx.id) return;
+    setSendingWaTrxId(trx.id);
+    try {
+      // Selalu ambil snapshot transaksi terbaru dari state transactions agar PDF sesuai update terakhir
+      const latestTrx = transactions.find((item) => item.id === trx.id) || trx;
+      const preview = await createSalesInvoicePdfPreview(latestTrx, {
+        pharmacyProfile,
+        apjProfile,
+        fallbackCashierName: userName,
+        mitraList,
+        patients
+      });
+      setWaInvoiceModal(preview);
+      setWaInvoicePhoneInput(preview.rawPhone);
+      setWaInvoiceMessageInput(preview.defaultMessage);
+      setWaInvoiceMessageEdited(false);
+      setWaInvoiceTab('pdf');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal membuat pratinjau PDF faktur penjualan.';
+      setSyncToast({
+        type: 'error',
+        message: `Gagal menyiapkan PDF Faktur Penjualan: ${msg}`
+      });
+    } finally {
+      setSendingWaTrxId(null);
+    }
+  };
+
+  const handleRefreshWaInvoicePdf = async () => {
+    if (!waInvoiceModal || isRefreshingWaPdf) return;
+    setIsRefreshingWaPdf(true);
+    try {
+      const latestTrx =
+        transactions.find((item) => item.id === waInvoiceModal.trx.id) || waInvoiceModal.trx;
+      const refreshed = await createSalesInvoicePdfPreview(latestTrx, {
+        pharmacyProfile,
+        apjProfile,
+        fallbackCashierName: userName,
+        mitraList,
+        patients
+      });
+      setWaInvoiceModal(refreshed);
+      if (!waInvoiceMessageEdited) {
+        setWaInvoiceMessageInput(refreshed.defaultMessage);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal memperbarui pratinjau PDF faktur penjualan.';
+      setSyncToast({
+        type: 'error',
+        message: msg
+      });
+    } finally {
+      setIsRefreshingWaPdf(false);
+    }
+  };
+
+  const handleCloseWaInvoiceModal = () => {
+    if (isSendingWaInvoice) return;
+    setWaInvoiceModal(null);
+    setWaInvoicePhoneInput('');
+    setWaInvoiceMessageInput('');
+    setWaInvoiceMessageEdited(false);
+  };
+
+  const handleConfirmSendWaInvoice = async () => {
+    if (!waInvoiceModal || isSendingWaInvoice) return;
+    setIsSendingWaInvoice(true);
+    try {
+      // Regenerasi PDF segar dari data transaksi & profil apotek/rekening terbaru tepat sebelum dikirim
+      const latestTrx =
+        transactions.find((item) => item.id === waInvoiceModal.trx.id) || waInvoiceModal.trx;
+      const result = await sendSalesInvoiceViaWhatsapp(latestTrx, {
+        pharmacyProfile,
+        apjProfile,
+        fallbackCashierName: userName,
+        mitraList,
+        patients,
+        customPhone: waInvoicePhoneInput,
+        customMessage: waInvoiceMessageInput
+      });
+
+      if (result.mode === 'cancelled') {
+        return;
+      }
+
+      const custLabel = waInvoiceModal.resolvedCustomerName;
+      setWaInvoiceModal(null);
+      setWaInvoicePhoneInput('');
+      setWaInvoiceMessageInput('');
+      setWaInvoiceMessageEdited(false);
+
+      if (result.mode === 'web-share') {
+        setSyncToast({
+          type: 'success',
+          message: `PDF ${result.fileName} siap dibagikan ke ${custLabel} melalui WhatsApp.`
+        });
+      } else if (result.phone) {
+        setSyncToast({
+          type: 'success',
+          message: `PDF ${result.fileName} otomatis diunduh & WhatsApp ke ${custLabel} (${result.displayPhone || result.phone}) dibuka. Lampirkan/seret file PDF ke chat pelanggan.`
+        });
+      } else {
+        setSyncToast({
+          type: 'warning',
+          message: `PDF ${result.fileName} diunduh & WhatsApp dibuka, namun nomor WA pelanggan "${custLabel}" belum diisi. Pilih kontak pelanggan di WhatsApp lalu lampirkan PDF.`
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal mengirim faktur penjualan ke WhatsApp.';
+      setSyncToast({
+        type: 'error',
+        message: `Gagal mengirim ke WhatsApp: ${msg}`
+      });
+    } finally {
+      setIsSendingWaInvoice(false);
+    }
+  };
 
   const handleRunSupabaseSync = async () => {
     if (!onSyncSupabase) return;
@@ -2727,6 +2879,22 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                 <Printer className="w-3.5 h-3.5" />
                               </button>
 
+                              {/* Kirim WA (PDF Faktur Penjualan Terbaru) */}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenWaInvoicePreview(t)}
+                                disabled={sendingWaTrxId === t.id}
+                                title="Kirim Faktur Penjualan (PDF) via WhatsApp"
+                                className="px-2 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[10px] font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              >
+                                {sendingWaTrxId === t.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                )}
+                                <span>WA</span>
+                              </button>
+
                               {/* Ubah Tanggal Transaksi (Khusus APJ / Owner) */}
                               {isSuperAdmin && onChangeTransactionDate && (
                                 <button
@@ -3715,6 +3883,19 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                 >
                   <Printer className="w-4 h-4" />
                   <span>Cetak Faktur</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetTrx = selectedTrxForPrint;
+                    setSelectedTrxForPrint(null);
+                    void handleOpenWaInvoicePreview(targetTrx);
+                  }}
+                  className="px-4 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 shadow transition cursor-pointer"
+                  title="Kirim Faktur Penjualan (PDF) via WhatsApp"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Kirim WA (PDF)</span>
                 </button>
                 <button
                   type="button"
@@ -4957,6 +5138,316 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                   className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-sm transition cursor-pointer"
                 >
                   Ya, Hapus Draft
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Pratinjau PDF Faktur Penjualan & Kirim via WhatsApp */}
+      {waInvoiceModal && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-3 sm:p-4 no-print">
+          <div className="bg-white rounded-3xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+            {/* Header Modal */}
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2 rounded-2xl bg-emerald-500/20 text-emerald-400 shrink-0">
+                  <MessageCircle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-extrabold text-sm sm:text-base tracking-wide truncate">
+                    Kirim PDF Faktur Penjualan via WhatsApp — {waInvoiceModal.trx.id}
+                  </h3>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    Dokumen PDF disusun otomatis dari data faktur penjualan, profil apotek &amp; rekening resmi terbaru.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseWaInvoiceModal}
+                disabled={isSendingWaInvoice}
+                className="p-1.5 text-slate-400 hover:text-white rounded-xl transition cursor-pointer disabled:opacity-50"
+                title="Tutup Pratinjau"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50 grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* Panel Kiri: Pratinjau PDF / Ringkasan */}
+              <div className="lg:col-span-7 flex flex-col bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="px-3.5 py-2.5 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setWaInvoiceTab('pdf')}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        waInvoiceTab === 'pdf'
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Pratinjau PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWaInvoiceTab('summary')}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        waInvoiceTab === 'summary'
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Ringkasan ({waInvoiceModal.trx.items.length} Item)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={handleRefreshWaInvoicePdf}
+                      disabled={isRefreshingWaPdf}
+                      className="px-2 py-1 rounded-lg text-[10px] font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      title="Muat ulang PDF dengan data faktur terbaru"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isRefreshingWaPdf ? 'animate-spin' : ''}`} />
+                      <span>Muat Ulang</span>
+                    </button>
+                    <span className="text-[10px] font-mono text-slate-500 truncate max-w-[190px]">
+                      {waInvoiceModal.fileName}
+                    </span>
+                  </div>
+                </div>
+
+                {waInvoiceTab === 'pdf' ? (
+                  <div className="flex-1 min-h-[420px] sm:min-h-[520px] bg-slate-200/70">
+                    <iframe
+                      src={waInvoiceModal.previewUrl}
+                      title={`Pratinjau PDF Faktur ${waInvoiceModal.trx.id}`}
+                      className="w-full h-[460px] sm:h-[540px] border-0 bg-white"
+                    />
+                  </div>
+                ) : (
+                  <div className="p-4 space-y-3 max-h-[540px] overflow-y-auto text-xs">
+                    <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                          No. Faktur &amp; Tanggal
+                        </span>
+                        <strong className="font-mono text-slate-900 block">
+                          {waInvoiceModal.trx.id}
+                        </strong>
+                        <span className="text-[11px] text-slate-600">
+                          {waInvoiceModal.trx.date}
+                          {waInvoiceModal.trx.dueDate ? ` · Tempo ${waInvoiceModal.trx.dueDate}` : ''}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                          Pemesan / Faskes
+                        </span>
+                        <strong className="text-slate-900 block">
+                          {waInvoiceModal.resolvedCustomerName}
+                        </strong>
+                        <span className="text-[11px] text-slate-600 line-clamp-2">
+                          {waInvoiceModal.trx.customerAddress || 'Alamat belum diisi'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-left text-[11px] border-collapse">
+                        <thead className="bg-slate-100 font-bold uppercase text-[10px] text-slate-600">
+                          <tr>
+                            <th className="p-2 border-b text-center w-8">No</th>
+                            <th className="p-2 border-b">Nama Obat / Layanan</th>
+                            <th className="p-2 border-b text-center">Batch / ED</th>
+                            <th className="p-2 border-b text-center">Qty</th>
+                            <th className="p-2 border-b text-right">Total</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {waInvoiceModal.trx.items.map((item, idx) => (
+                            <tr key={`${item.id}-${idx}`} className="hover:bg-slate-50">
+                              <td className="p-2 text-center font-mono text-slate-400">{idx + 1}</td>
+                              <td className="p-2">
+                                <span className="font-bold text-slate-900 block">{item.name}</span>
+                                <span className="text-[10px] text-slate-500">
+                                  Rp {(item.price || 0).toLocaleString('id-ID')} / {item.unit}
+                                </span>
+                              </td>
+                              <td className="p-2 text-center font-mono text-[10px] text-slate-600">
+                                {item.batchNo || '-'}
+                                {item.expDate ? ` · ${item.expDate}` : ''}
+                              </td>
+                              <td className="p-2 text-center font-mono font-bold text-slate-800">
+                                {item.qty} {item.unit}
+                              </td>
+                              <td className="p-2 text-right font-mono font-bold text-slate-900">
+                                Rp {(item.subtotal || 0).toLocaleString('id-ID')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span>DPP:</span>
+                        <span className="font-mono font-bold">
+                          Rp {waInvoiceModal.resolvedDpp.toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      {waInvoiceModal.trx.ppn ? (
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span>PPN 11%:</span>
+                          <span className="font-mono font-bold">
+                            Rp {waInvoiceModal.trx.ppn.toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      ) : null}
+                      {waInvoiceModal.trx.shippingFee ? (
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span>Est. Ongkir:</span>
+                          <span className="font-mono font-bold">
+                            Rp {waInvoiceModal.trx.shippingFee.toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      ) : null}
+                      <div className="flex items-center justify-between font-black text-sm pt-1 border-t border-emerald-200">
+                        <span>TOTAL FAKTUR:</span>
+                        <span className="font-mono">
+                          Rp {waInvoiceModal.trx.total.toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Panel Kanan: Detail Tujuan & Pesan WhatsApp */}
+              <div className="lg:col-span-5 flex flex-col gap-3 text-xs">
+                <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+                  <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                        Pelanggan / Faskes Tujuan
+                      </span>
+                      <h4 className="font-extrabold text-sm text-slate-900">
+                        {waInvoiceModal.resolvedCustomerName}
+                      </h4>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {waInvoiceModal.trx.customerAddress || 'Alamat pelanggan belum diisi'}
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[10px] shrink-0">
+                      Rp {waInvoiceModal.trx.total.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Nomor WhatsApp Pelanggan / Faskes</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={waInvoicePhoneInput}
+                      onChange={(e) => setWaInvoicePhoneInput(e.target.value)}
+                      placeholder="Contoh: 081234567890 atau 6281234567890"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold text-slate-900 bg-white outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    {(() => {
+                      const normalized = normalizeWhatsappPhone(waInvoicePhoneInput);
+                      return normalized ? (
+                        <p className="text-[10px] text-emerald-700 font-semibold mt-1">
+                          Siap dikirim ke WhatsApp: <span className="font-mono">+{normalized}</span>
+                        </p>
+                      ) : (
+                        <p className="text-[10px] text-amber-700 font-semibold mt-1">
+                          Nomor belum diisi/valid. Anda tetap bisa mengirim dan memilih kontak pelanggan secara manual di WhatsApp.
+                        </p>
+                      );
+                    })()}
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-bold text-slate-700">
+                        Pesan Pengantar WhatsApp
+                      </label>
+                      {waInvoiceMessageEdited && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWaInvoiceMessageInput(waInvoiceModal.defaultMessage);
+                            setWaInvoiceMessageEdited(false);
+                          }}
+                          className="text-[10px] font-bold text-sky-700 hover:underline cursor-pointer"
+                        >
+                          Sesuaikan Pesan Otomatis
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      rows={8}
+                      value={waInvoiceMessageInput}
+                      onChange={(e) => {
+                        setWaInvoiceMessageInput(e.target.value);
+                        setWaInvoiceMessageEdited(true);
+                      }}
+                      className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-[11px] font-sans text-slate-800 leading-relaxed outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-[11px] text-emerald-950 space-y-1">
+                  <p className="font-bold">Info Pengiriman PDF via WhatsApp:</p>
+                  <p className="leading-relaxed text-emerald-900">
+                    Saat menekan <strong>Kirim via WhatsApp</strong>, file PDF disusun ulang dari versi faktur terbaru. Pada perangkat mobile file PDF langsung dilampirkan ke WhatsApp, sedangkan pada komputer file PDF otomatis terunduh dan chat WhatsApp langsung terbuka agar tinggal dilampirkan.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer Modal */}
+            <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadSalesInvoicePdf(waInvoiceModal.blob, waInvoiceModal.fileName)
+                }
+                className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Unduh PDF</span>
+              </button>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={handleCloseWaInvoiceModal}
+                  disabled={isSendingWaInvoice}
+                  className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer disabled:opacity-60"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSendWaInvoice}
+                  disabled={isSendingWaInvoice}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold rounded-xl text-xs shadow-md transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isSendingWaInvoice ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isSendingWaInvoice ? 'Menyiapkan...' : 'Kirim via WhatsApp'}</span>
                 </button>
               </div>
             </div>

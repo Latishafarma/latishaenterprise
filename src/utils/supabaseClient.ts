@@ -16472,7 +16472,7 @@ export async function syncPurchaseInvoiceToSupabase(
 
   const { purchaseInvoiceTable } = getSupabaseConfig();
   const tableName = purchaseInvoiceTable || DEFAULT_PURCHASE_INVOICE_TABLE;
-  const available = await isSupabaseTableAvailable(tableName);
+  const available = await isSupabaseTableAvailable(tableName, missingTablesInSession.has(tableName));
   if (available === false) {
     return {
       success: false,
@@ -16496,6 +16496,7 @@ export async function syncPurchaseInvoiceToSupabase(
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    missingTablesInSession.delete(tableName);
     upsertCachedTableItem(tableName, String(inv.id || '').trim(), inv);
     return { success: true };
   } catch (err: any) {
@@ -16521,7 +16522,7 @@ export async function seedPurchaseInvoicesToSupabase(
 
   const { purchaseInvoiceTable } = getSupabaseConfig();
   const tableName = purchaseInvoiceTable || DEFAULT_PURCHASE_INVOICE_TABLE;
-  const available = await isSupabaseTableAvailable(tableName);
+  const available = await isSupabaseTableAvailable(tableName, missingTablesInSession.has(tableName));
   if (available === false) {
     return {
       success: false,
@@ -16554,6 +16555,7 @@ export async function seedPurchaseInvoicesToSupabase(
         upsertCachedTableItem(tableName, String(inv.id || '').trim(), inv);
       });
     }
+    missingTablesInSession.delete(tableName);
     return { success: true, count: valid.length };
   } catch (err: any) {
     return { success: false, count: 0, error: err?.message || String(err) };
@@ -16561,9 +16563,12 @@ export async function seedPurchaseInvoicesToSupabase(
 }
 
 export async function deletePurchaseInvoiceFromSupabase(
-  id: string
+  id: string,
+  options?: { onlyIfDraft?: boolean }
 ): Promise<{
   success: boolean;
+  alreadyProcessed?: boolean;
+  remoteInvoice?: PurchaseInvoice;
   needsTableSetup?: boolean;
   isDemo?: boolean;
   error?: string;
@@ -16576,7 +16581,7 @@ export async function deletePurchaseInvoiceFromSupabase(
 
   const { purchaseInvoiceTable } = getSupabaseConfig();
   const tableName = purchaseInvoiceTable || DEFAULT_PURCHASE_INVOICE_TABLE;
-  const available = await isSupabaseTableAvailable(tableName);
+  const available = await isSupabaseTableAvailable(tableName, missingTablesInSession.has(tableName));
   if (available === false) {
     return {
       success: false,
@@ -16586,12 +16591,34 @@ export async function deletePurchaseInvoiceFromSupabase(
   }
 
   try {
+    // Protect against a stale device deleting a DRAFT that has already been confirmed (PROCESSED) elsewhere
+    if (options?.onlyIfDraft) {
+      const { data: existingRow, error: checkErr } = await client
+        .from(tableName)
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+      if (!checkErr && existingRow) {
+        const mapped = supabaseRowToPurchaseInvoice(existingRow);
+        if (mapped.processingStatus !== 'DRAFT') {
+          upsertCachedTableItem(tableName, String(mapped.id || '').trim(), mapped);
+          return {
+            success: false,
+            alreadyProcessed: true,
+            remoteInvoice: mapped,
+            error: `Faktur #${mapped.invoiceNo} sudah diproses di perangkat lain dan tidak dapat dihapus sebagai draft.`
+          };
+        }
+      }
+    }
+
     const { error } = await client.from(tableName).delete().eq('id', id);
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
+    missingTablesInSession.delete(tableName);
     deleteCachedTableIds(tableName, [id]);
     return { success: true };
   } catch (err: any) {

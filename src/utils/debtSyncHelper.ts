@@ -119,6 +119,15 @@ export function mergePurchaseInvoiceProtectingLunas(
     return { merged: normRemote, needsUpload: false };
   }
   const normLocal = normalizePurchaseInvoiceSettlementState(localInv);
+
+  // Never downgrade a locally confirmed PROCESSED invoice back to a stale remote DRAFT
+  if (normLocal.processingStatus !== 'DRAFT' && normRemote.processingStatus === 'DRAFT') {
+    return {
+      merged: normLocal,
+      needsUpload: true
+    };
+  }
+
   const sameTotal = Math.abs((Number(normRemote.totalTagihan) || 0) - (Number(normLocal.totalTagihan) || 0)) < 1;
 
   if (sameTotal && normLocal.status === 'Lunas' && normRemote.status !== 'Lunas') {

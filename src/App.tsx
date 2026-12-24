@@ -12916,6 +12916,35 @@ function LatishaMainApp() {
     };
   };
 
+  // Reliable retry-backed cloud sync for purchase invoices so confirmed invoices never silently drop
+  const syncPurchaseInvoiceWithRetry = (inv: PurchaseInvoice, label: string) => {
+    if (isDemoActive || isDemoMode() || !inv?.id || isDemoPurchaseInvoiceId(inv.id)) return;
+    markIdsPendingSync('purchase_invoices', [inv.id]);
+    const delays = [0, 1500, 4000];
+    const attempt = (idx: number) => {
+      syncPurchaseInvoiceToSupabase(inv)
+        .then((res) => {
+          if (res.success) {
+            confirmCloudSync('purchase_invoices', [inv.id]);
+            return;
+          }
+          if (idx + 1 < delays.length) {
+            setTimeout(() => attempt(idx + 1), delays[idx + 1]);
+          } else {
+            console.warn(`Supabase purchase invoice ${label} sync queued after retries:`, res.error);
+          }
+        })
+        .catch((err) => {
+          if (idx + 1 < delays.length) {
+            setTimeout(() => attempt(idx + 1), delays[idx + 1]);
+          } else {
+            console.warn(`Supabase purchase invoice ${label} sync error:`, err);
+          }
+        });
+    };
+    attempt(0);
+  };
+
   // Handler: Add Purchase Invoice (only increments stock when PROCESSED; DRAFT saves temporarily without stock impact)
   const handleAddPurchaseInvoice = (
     invoice: PurchaseInvoice,
@@ -12928,14 +12957,7 @@ function LatishaMainApp() {
     persistPurchaseInvoicesNow(nextInvoices);
 
     if (isDraft) {
-      if (!isDemoActive && !isDemoMode()) {
-        markIdsPendingSync('purchase_invoices', [invoice.id]);
-        syncPurchaseInvoiceToSupabase(invoice)
-          .then((res) => {
-            if (res.success) confirmCloudSync('purchase_invoices', [invoice.id]);
-          })
-          .catch((err) => console.warn('Supabase purchase invoice draft sync error:', err));
-      }
+      syncPurchaseInvoiceWithRetry(invoice, 'draft add');
       addAuditLog('Faktur PBF', `Simpan sementara (Draft) faktur pembelian #${invoice.invoiceNo} dari ${invoice.pbfName}`);
       return;
     }
@@ -13034,12 +13056,7 @@ function LatishaMainApp() {
 
     setStockMutations((prev) => [...newMutations, ...prev]);
     if (!isDemoActive && !isDemoMode()) {
-      markIdsPendingSync('purchase_invoices', [invoice.id]);
-      syncPurchaseInvoiceToSupabase(invoice)
-        .then((res) => {
-          if (res.success) confirmCloudSync('purchase_invoices', [invoice.id]);
-        })
-        .catch((err) => console.warn('Supabase purchase invoice add sync error:', err));
+      syncPurchaseInvoiceWithRetry(invoice, 'add');
       updatedMedicinesToSync.forEach((med) => {
         syncMedicineWithTracking(med).catch((err) =>
           console.warn('Supabase medicine update after purchase sync error:', err)
@@ -13166,18 +13183,14 @@ function LatishaMainApp() {
 
     if (isSavingAsDraft) {
       purchaseInvoicesMutationEpochRef.current += 1;
-      const nextInvoices = purchaseInvoicesRef.current.map((i) => (i.id === updated.id ? updated : i));
+      const existsInCurrent = purchaseInvoicesRef.current.some((i) => i.id === updated.id);
+      const nextInvoices = existsInCurrent
+        ? purchaseInvoicesRef.current.map((i) => (i.id === updated.id ? updated : i))
+        : [updated, ...purchaseInvoicesRef.current];
       setPurchaseInvoices(nextInvoices);
       persistPurchaseInvoicesNow(nextInvoices);
 
-      if (!isDemoActive && !isDemoMode()) {
-        markIdsPendingSync('purchase_invoices', [updated.id]);
-        syncPurchaseInvoiceToSupabase(updated)
-          .then((res) => {
-            if (res.success) confirmCloudSync('purchase_invoices', [updated.id]);
-          })
-          .catch((err) => console.warn('Supabase purchase invoice draft update sync error:', err));
-      }
+      syncPurchaseInvoiceWithRetry(updated, 'draft update');
       addAuditLog('Faktur PBF', `Update draft faktur pembelian #${updated.invoiceNo} (${updated.pbfName})`);
       return;
     }
@@ -13273,7 +13286,10 @@ function LatishaMainApp() {
     }
 
     purchaseInvoicesMutationEpochRef.current += 1;
-    const nextInvoices = purchaseInvoicesRef.current.map((i) => (i.id === updated.id ? updated : i));
+    const existsInList = purchaseInvoicesRef.current.some((i) => i.id === updated.id);
+    const nextInvoices = existsInList
+      ? purchaseInvoicesRef.current.map((i) => (i.id === updated.id ? updated : i))
+      : [updated, ...purchaseInvoicesRef.current];
     setPurchaseInvoices(nextInvoices);
     persistPurchaseInvoicesNow(nextInvoices);
 
@@ -13339,12 +13355,7 @@ function LatishaMainApp() {
     }
 
     if (!isDemoActive && !isDemoMode()) {
-      markIdsPendingSync('purchase_invoices', [updated.id]);
-      syncPurchaseInvoiceToSupabase(updated)
-        .then((res) => {
-          if (res.success) confirmCloudSync('purchase_invoices', [updated.id]);
-        })
-        .catch((err) => console.warn('Supabase purchase invoice update sync error:', err));
+      syncPurchaseInvoiceWithRetry(updated, 'confirm/update');
       updatedMedicinesToSync.forEach((med) => {
         syncMedicineWithTracking(med).catch((err) =>
           console.warn('Supabase medicine update after invoice edit error:', err)
@@ -13383,14 +13394,32 @@ function LatishaMainApp() {
       persistPurchaseInvoicesNow(nextInvoices);
 
       if (isDraft) {
-        markIdsDeleted('purchase_invoices', [id]);
         if (!isDemoActive && !isDemoMode()) {
-          deletePurchaseInvoiceFromSupabase(id)
+          deletePurchaseInvoiceFromSupabase(id, { onlyIfDraft: true })
             .then((res) => {
+              if (res.alreadyProcessed && res.remoteInvoice) {
+                const restored = res.remoteInvoice;
+                purchaseInvoicesMutationEpochRef.current += 1;
+                setPurchaseInvoices((prev) => {
+                  const without = prev.filter((i) => i.id !== restored.id);
+                  const merged = [restored, ...without];
+                  persistPurchaseInvoicesNow(merged);
+                  return merged;
+                });
+                alert(
+                  `Faktur #${restored.invoiceNo} (${restored.pbfName}) ternyata sudah dikonfirmasi/diproses di perangkat lain sehingga penghapusan draft dibatalkan untuk melindungi data faktur.`
+                );
+                return;
+              }
+              markIdsDeleted('purchase_invoices', [id]);
               if (res.success) confirmCloudDeletes('purchase_invoices', [id]);
             })
-            .catch((err) => console.warn('Supabase purchase invoice draft delete sync error:', err));
+            .catch((err) => {
+              markIdsDeleted('purchase_invoices', [id]);
+              console.warn('Supabase purchase invoice draft delete sync error:', err);
+            });
         } else {
+          markIdsDeleted('purchase_invoices', [id]);
           confirmCloudDeletes('purchase_invoices', [id]);
         }
         addAuditLog('Faktur PBF', `Hapus draft faktur pembelian #${inv.invoiceNo}`);
@@ -19661,8 +19690,20 @@ function LatishaMainApp() {
         void syncPurchaseReturnsFnRef.current();
       }
     };
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      retryIfPending();
+    };
     window.addEventListener('online', retryIfPending);
-    return () => window.removeEventListener('online', retryIfPending);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const pendingInterval = setInterval(retryIfPending, 30000);
+    return () => {
+      window.removeEventListener('online', retryIfPending);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      clearInterval(pendingInterval);
+    };
   }, [isDemoActive]);
 
   // ================================================================
