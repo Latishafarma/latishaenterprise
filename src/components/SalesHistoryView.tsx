@@ -882,6 +882,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     customerLicense: '',
     rmId: '',
     paymentMethod: preferredInvoicePaymentValue,
+    paymentStatus: (preferredInvoiceTerm.isTempo ? 'Belum Lunas' : 'Lunas') as 'Lunas' | 'Belum Lunas',
     usePpn: false,
     shippingFee: 0,
     description: ''
@@ -1597,6 +1598,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       customerLicense: '',
       rmId: '',
       paymentMethod: preferredInvoicePaymentValue,
+      paymentStatus: preferredInvoiceTerm.isTempo ? 'Belum Lunas' : 'Lunas',
       usePpn: false,
       shippingFee: 0,
       description: ''
@@ -1678,6 +1680,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       customerLicense: matchedMitra?.licenseNo || '',
       rmId: draftTrx.rmId || '',
       paymentMethod: draftTrx.paymentMethod || preferredInvoicePaymentValue,
+      paymentStatus:
+        draftTrx.paymentStatus && draftTrx.paymentStatus !== 'Lunas'
+          ? 'Belum Lunas'
+          : parsePaymentTermDays(resolvedTerm) > 0
+          ? 'Belum Lunas'
+          : 'Lunas',
       usePpn: Boolean(draftTrx.usePpn),
       shippingFee: Number(draftTrx.shippingFee) || 0,
       description: draftTrx.description || ''
@@ -1788,6 +1796,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     const isTempoInvoice =
       parsePaymentTermDays(invoiceForm.term) > 0 ||
       isTempoPaymentMethodConfig(matchedInvoicePaymentOpt?.method, resolvedPaymentMethod);
+    const isUnpaidInvoice = isTempoInvoice || invoiceForm.paymentStatus === 'Belum Lunas';
 
     const payloadTrx: Transaction = {
       id: cleanInvoiceNo,
@@ -1800,9 +1809,9 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       rmId: resolvedInvoiceRmId,
       dueDate: invoiceForm.dueDate,
       term: invoiceForm.term,
-      paymentStatus: isTempoInvoice ? 'Tempo' : 'Lunas',
-      paidAmount: isTempoInvoice ? 0 : invoiceGrandTotal,
-      remainingAmount: isTempoInvoice ? invoiceGrandTotal : 0,
+      paymentStatus: isUnpaidInvoice ? (isTempoInvoice ? 'Tempo' : 'Belum Lunas') : 'Lunas',
+      paidAmount: isUnpaidInvoice ? 0 : invoiceGrandTotal,
+      remainingAmount: isUnpaidInvoice ? invoiceGrandTotal : 0,
       usePpn: invoiceForm.usePpn,
       dpp: invoiceDpp,
       ppn: invoicePpn,
@@ -1813,7 +1822,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       pembulatan: invoicePembulatan,
       chargeCC: 0,
       total: invoiceGrandTotal,
-      payAmount: isTempoInvoice ? 0 : invoiceGrandTotal,
+      payAmount: isUnpaidInvoice ? 0 : invoiceGrandTotal,
       change: 0,
       hppTotal: invoiceTotalHpp,
       profit: invoiceDpp - invoiceTotalHpp,
@@ -3114,10 +3123,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                     value={invoiceForm.term}
                     onChange={(e) => {
                       const newTerm = e.target.value;
+                      const isNewTermTempo = parsePaymentTermDays(newTerm) > 0;
                       setInvoiceForm((prev) => ({
                         ...prev,
                         term: newTerm,
-                        dueDate: calculateDueDateFromTerm(prev.date, newTerm)
+                        dueDate: calculateDueDateFromTerm(prev.date, newTerm),
+                        paymentStatus: isNewTermTempo ? 'Belum Lunas' : prev.paymentStatus
                       }));
                     }}
                     className="w-full p-2 border rounded-lg font-medium bg-white focus:ring-1 focus:ring-indigo-500"
@@ -3146,12 +3157,23 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                         matchedOpt?.method,
                         nextMethodValue
                       );
-                      setInvoiceForm((prev) => ({
-                        ...prev,
-                        paymentMethod: nextMethodValue,
-                        term: nextTermInfo.termLabel,
-                        dueDate: calculateDueDateFromTerm(prev.date, nextTermInfo.termLabel)
-                      }));
+                      setInvoiceForm((prev) => {
+                        const prevIsTempo = parsePaymentTermDays(prev.term) > 0;
+                        const shouldAdoptMethodTerm = nextTermInfo.isTempo || !prevIsTempo;
+                        const resolvedNextTerm = shouldAdoptMethodTerm
+                          ? nextTermInfo.termLabel
+                          : prev.term;
+                        return {
+                          ...prev,
+                          paymentMethod: nextMethodValue,
+                          term: resolvedNextTerm,
+                          dueDate: shouldAdoptMethodTerm
+                            ? calculateDueDateFromTerm(prev.date, resolvedNextTerm)
+                            : prev.dueDate,
+                          paymentStatus:
+                            nextTermInfo.isTempo || prevIsTempo ? 'Belum Lunas' : prev.paymentStatus
+                        };
+                      });
                     }}
                     className="w-full p-2 border rounded-lg font-bold bg-white focus:ring-1 focus:ring-indigo-500"
                   >
@@ -3180,7 +3202,33 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center pt-5">
+                <div className="space-y-2">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Status Pembayaran</label>
+                    <select
+                      value={
+                        parsePaymentTermDays(invoiceForm.term) > 0
+                          ? 'Belum Lunas'
+                          : invoiceForm.paymentStatus
+                      }
+                      disabled={parsePaymentTermDays(invoiceForm.term) > 0}
+                      onChange={(e) =>
+                        setInvoiceForm((prev) => ({
+                          ...prev,
+                          paymentStatus: e.target.value as 'Lunas' | 'Belum Lunas'
+                        }))
+                      }
+                      className={`w-full p-2 border rounded-lg font-bold focus:ring-1 focus:ring-indigo-500 ${
+                        parsePaymentTermDays(invoiceForm.term) > 0 ||
+                        invoiceForm.paymentStatus === 'Belum Lunas'
+                          ? 'bg-amber-50 border-amber-300 text-amber-900'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                      }`}
+                    >
+                      <option value="Belum Lunas">Belum Lunas (Masuk Piutang)</option>
+                      <option value="Lunas">Lunas (Sudah Dibayar)</option>
+                    </select>
+                  </div>
                   <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700 select-none">
                     <input
                       type="checkbox"
