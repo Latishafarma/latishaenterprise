@@ -225,6 +225,7 @@ import {
   findMatchingPatient,
   isPlaceholderNik
 } from './utils/patientHelper';
+import { cascadeMedicineMasterUpdate } from './utils/medicineMasterSyncHelper';
 import { INITIAL_INTERAKSI_OBAT } from './data/drugInteractions';
 import { RoleAccessProvider } from './utils/roleAccess';
 import {
@@ -11261,6 +11262,7 @@ function LatishaMainApp() {
         'Pengaturan Konsinyasi'
       );
     }
+    cascadeMedicineMasterUpdateRef.current?.(existing, updatedMed);
     saveLocalMedicineConsignmentMeta(updatedMed.id, {
       ownershipType: updatedMed.ownershipType || 'MILIK_SENDIRI',
       consignorId: updatedMed.consignorId,
@@ -14787,6 +14789,340 @@ function LatishaMainApp() {
     },
     [isDemoActive, persistMitraOrdersNow, persistTransactionsNow]
   );
+
+  const cascadeMedicineMasterUpdateRef = React.useRef<
+    | ((
+        prevMed: Medicine | undefined,
+        nextMed: Medicine,
+        options?: { skipBackgroundHydration?: boolean }
+      ) => { totalUpdatedRecords: number; summaryText: string })
+    | null
+  >(null);
+
+  const cascadeMedicineMasterUpdateAcrossModules = useCallback(
+    (
+      prevMed: Medicine | undefined,
+      nextMed: Medicine,
+      options?: { skipBackgroundHydration?: boolean }
+    ): { totalUpdatedRecords: number; summaryText: string } => {
+      const result = cascadeMedicineMasterUpdate({
+        prevMed,
+        nextMed,
+        transactions: transactionsRef.current || [],
+        purchaseInvoices: purchaseInvoicesRef.current || [],
+        purchaseOrders: purchaseOrdersRef.current || [],
+        mitraOrders: mitraOrdersRef.current || [],
+        stockMutations: stockMutationsRef.current || [],
+        opnameRecords: opnameRecordsRef.current || [],
+        purchaseReturns: purchaseReturnsRef.current || [],
+        disposalRecords: disposalRecordsRef.current || [],
+        transfers: transfersRef.current || [],
+        prescriptions: prescriptionsRef.current || [],
+        rmeRecords: rmeRecordsRef.current || [],
+        labRecords: labRecordsRef.current || [],
+        consignmentReceipts: consignmentReceiptsRef.current || [],
+        consignmentSalesLedger: consignmentSalesLedgerRef.current || [],
+        consignmentReturns: consignmentReturnsRef.current || []
+      });
+
+      const canCloudSync = !isDemoActive && !isDemoMode();
+
+      if (result.changedTransactions.length > 0) {
+        persistTransactionsNow(result.nextTransactions);
+        setTransactions(result.nextTransactions);
+        if (canCloudSync) {
+          const ids = result.changedTransactions.map((t) => t.id);
+          markIdsPendingSync('transactions', ids);
+          seedTransactionsToSupabase(result.changedTransactions)
+            .then((res) => {
+              if (res.success) confirmCloudSync('transactions', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedPurchaseInvoices.length > 0) {
+        persistPurchaseInvoicesNow(result.nextPurchaseInvoices);
+        setPurchaseInvoices(result.nextPurchaseInvoices);
+        if (canCloudSync) {
+          const ids = result.changedPurchaseInvoices.map((inv) => inv.id);
+          markIdsPendingSync('purchase_invoices', ids);
+          seedPurchaseInvoicesToSupabase(result.changedPurchaseInvoices)
+            .then((res) => {
+              if (res.success) confirmCloudSync('purchase_invoices', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedPurchaseOrders.length > 0) {
+        persistPurchaseOrdersNow(result.nextPurchaseOrders);
+        setPurchaseOrders(result.nextPurchaseOrders);
+        if (canCloudSync) {
+          const ids = result.changedPurchaseOrders.map((po) => po.id);
+          markIdsPendingSync('purchase_orders', ids);
+          seedPurchaseOrdersToSupabase(result.changedPurchaseOrders)
+            .then((res) => {
+              if (res.success) confirmCloudSync('purchase_orders', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedMitraOrders.length > 0) {
+        persistMitraOrdersNow(result.nextMitraOrders);
+        setMitraOrders(result.nextMitraOrders);
+        if (canCloudSync) {
+          markIdsPendingSync(
+            'mitra_orders',
+            result.changedMitraOrders.map((o) => o.id)
+          );
+          result.changedMitraOrders.forEach((ord) => {
+            savePortalOrderToServer(ord)
+              .then((res) => {
+                if (res.success && res.cloudSynced !== false) {
+                  confirmCloudSync('mitra_orders', [ord.id]);
+                }
+              })
+              .catch(() => {});
+            broadcastMitraOrderEvent({ type: 'ORDER_UPSERT', order: ord });
+          });
+        }
+      }
+
+      if (result.changedStockMutations.length > 0) {
+        persistStockMutationsNow(result.nextStockMutations);
+        setStockMutations(result.nextStockMutations);
+        if (canCloudSync) {
+          const ids = result.changedStockMutations.map((m) => m.id);
+          markIdsPendingSync('stock_mutations', ids);
+          seedStockMutationsToSupabase(result.changedStockMutations)
+            .then((res) => {
+              if (res.success) confirmCloudSync('stock_mutations', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedOpnameRecords.length > 0) {
+        persistOpnameNow(result.nextOpnameRecords);
+        setOpnameRecords(result.nextOpnameRecords);
+        if (canCloudSync) {
+          const ids = result.changedOpnameRecords.map((r) => r.id);
+          markIdsPendingSync('opname_records', ids);
+          seedOpnameRecordsToSupabase(result.changedOpnameRecords)
+            .then((res) => {
+              if (res.success) confirmCloudSync('opname_records', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedPurchaseReturns.length > 0) {
+        persistPurchaseReturnsNow(result.nextPurchaseReturns);
+        setPurchaseReturns(result.nextPurchaseReturns);
+        if (canCloudSync) {
+          const ids = result.changedPurchaseReturns.map((r) => r.id);
+          markIdsPendingSync('purchase_returns', ids);
+          seedPurchaseReturnsToSupabase(result.changedPurchaseReturns)
+            .then((res) => {
+              if (res.success) confirmCloudSync('purchase_returns', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedDisposalRecords.length > 0) {
+        persistDisposalRecordsNow(result.nextDisposalRecords);
+        setDisposalRecords(result.nextDisposalRecords);
+        if (canCloudSync) {
+          const ids = result.changedDisposalRecords.map((r) => r.id);
+          markIdsPendingSync('disposal_records', ids);
+          seedDisposalHistoryToSupabase(result.changedDisposalRecords)
+            .then((res) => {
+              if (res.success) confirmCloudSync('disposal_records', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedTransfers.length > 0) {
+        persistTransfersNow(result.nextTransfers);
+        setTransfers(result.nextTransfers);
+        if (canCloudSync) {
+          const ids = result.changedTransfers.map((tr) => tr.id);
+          markIdsPendingSync('branch_transfers', ids);
+          seedBranchTransfersToSupabase(result.changedTransfers)
+            .then((res) => {
+              if (res.success) confirmCloudSync('branch_transfers', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedPrescriptions.length > 0) {
+        persistPrescriptionsNow(result.nextPrescriptions);
+        setPrescriptions(result.nextPrescriptions);
+        if (canCloudSync) {
+          const ids = result.changedPrescriptions.map((rx) => rx.id);
+          markIdsPendingSync('prescriptions', ids);
+          seedPrescriptionsToSupabase(result.changedPrescriptions)
+            .then((res) => {
+              if (res.success) confirmCloudSync('prescriptions', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedRmeRecords.length > 0) {
+        persistRmeNow(result.nextRmeRecords);
+        setRmeRecords(result.nextRmeRecords);
+        if (canCloudSync) {
+          const ids = result.changedRmeRecords.map((r) => r.id);
+          markIdsPendingSync('rme_records', ids);
+          seedRmeToSupabase(result.changedRmeRecords)
+            .then((res) => {
+              if (res.success) confirmCloudSync('rme_records', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedLabRecords.length > 0) {
+        persistLabRecordsNow(result.nextLabRecords);
+        setLabRecords(result.nextLabRecords);
+        if (canCloudSync) {
+          const ids = result.changedLabRecords.map((l) => l.id);
+          markIdsPendingSync('lab_records', ids);
+          seedLabRecordsToSupabase(result.changedLabRecords)
+            .then((res) => {
+              if (res.success) confirmCloudSync('lab_records', ids);
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (result.changedConsignmentReceipts.length > 0) {
+        consignmentReceiptsRef.current = result.nextConsignmentReceipts;
+        setConsignmentReceipts(result.nextConsignmentReceipts);
+        saveLocalConsignmentList(
+          CONSIGNMENT_STORAGE_KEYS.RECEIPTS,
+          result.nextConsignmentReceipts
+        );
+        if (canCloudSync) {
+          result.changedConsignmentReceipts.forEach((rec) => {
+            syncConsignmentReceiptToSupabase(rec).catch(() => {});
+          });
+        }
+      }
+
+      if (result.changedConsignmentSalesLedger.length > 0) {
+        consignmentSalesLedgerRef.current = result.nextConsignmentSalesLedger;
+        setConsignmentSalesLedger(result.nextConsignmentSalesLedger);
+        saveLocalConsignmentList(
+          CONSIGNMENT_STORAGE_KEYS.SALES_LEDGER,
+          result.nextConsignmentSalesLedger
+        );
+        if (canCloudSync) {
+          syncConsignmentLedgerEntriesToSupabase(
+            result.changedConsignmentSalesLedger
+          ).catch(() => {});
+        }
+      }
+
+      if (result.changedConsignmentReturns.length > 0) {
+        consignmentReturnsRef.current = result.nextConsignmentReturns;
+        setConsignmentReturns(result.nextConsignmentReturns);
+        saveLocalConsignmentList(
+          CONSIGNMENT_STORAGE_KEYS.RETURNS,
+          result.nextConsignmentReturns
+        );
+        if (canCloudSync) {
+          result.changedConsignmentReturns.forEach((ret) => {
+            syncConsignmentReturnToSupabase(ret).catch(() => {});
+          });
+        }
+      }
+
+      if (result.totalUpdatedRecords > 0) {
+        addAuditLog(
+          'Master Obat',
+          `Sinkronisasi otomatis perubahan "${nextMed.name}" (${nextMed.id}) ke ${result.totalUpdatedRecords} dokumen terkait: ${result.summaryText}.`
+        );
+      }
+
+      // Jika ada modul terkait yang belum pernah di-hydrate dari Supabase pada sesi browser ini,
+      // tarik diam-diam di latar belakang lalu jalankan sinkronisasi ulang secara idempoten.
+      if (
+        !options?.skipBackgroundHydration &&
+        canCloudSync &&
+        isLoggedIn &&
+        getSupabaseClient()
+      ) {
+        const relatedDomains: SilentSyncDomainKey[] = [
+          'transactions',
+          'purchaseInvoices',
+          'purchaseOrders',
+          'mitraOrders',
+          'stockMutations',
+          'opnameRecords',
+          'purchaseReturns',
+          'disposalHistory',
+          'branchTransfers',
+          'prescriptions',
+          'rme',
+          'labRecords',
+          'consignment'
+        ];
+        const unhydratedDomains = relatedDomains.filter(
+          (domain) =>
+            !lastDomainSyncAtRef.current[domain] &&
+            !inFlightDomainSyncRef.current.has(domain)
+        );
+        if (unhydratedDomains.length > 0) {
+          const now = Date.now();
+          Promise.allSettled(
+            unhydratedDomains.map((domain) => {
+              lastDomainSyncAtRef.current[domain] = now;
+              inFlightDomainSyncRef.current.add(domain);
+              const fn = silentDomainSyncHandlersRef.current[domain];
+              return Promise.resolve(fn ? fn() : undefined).finally(() => {
+                inFlightDomainSyncRef.current.delete(domain);
+              });
+            })
+          )
+            .then(() => {
+              cascadeMedicineMasterUpdateRef.current?.(prevMed, nextMed, {
+                skipBackgroundHydration: true
+              });
+            })
+            .catch(() => {});
+        }
+      }
+
+      return {
+        totalUpdatedRecords: result.totalUpdatedRecords,
+        summaryText: result.summaryText
+      };
+    },
+    [
+      isDemoActive,
+      isLoggedIn,
+      persistTransactionsNow,
+      persistPurchaseInvoicesNow,
+      persistPurchaseOrdersNow,
+      persistMitraOrdersNow,
+      persistStockMutationsNow,
+      persistOpnameNow,
+      persistPurchaseReturnsNow,
+      persistDisposalRecordsNow,
+      persistTransfersNow,
+      persistPrescriptionsNow,
+      persistRmeNow,
+      persistLabRecordsNow
+    ]
+  );
+  cascadeMedicineMasterUpdateRef.current = cascadeMedicineMasterUpdateAcrossModules;
 
   const handleUpdateMitra = (m: Mitra) => {
     const prevMitra = mitraListRef.current.find((item) => item.id === m.id);
@@ -24723,6 +25059,11 @@ function LatishaMainApp() {
                       }
                     }
 
+                    const cascadeOutcome = cascadeMedicineMasterUpdateAcrossModules(
+                      prevMed,
+                      mergedMed
+                    );
+
                     saveLocalMedicineConsignmentMeta(mergedMed.id, {
                       ownershipType: mergedMed.ownershipType || 'MILIK_SENDIRI',
                       consignorId: mergedMed.consignorId,
@@ -24739,7 +25080,13 @@ function LatishaMainApp() {
                       return { success: false, error: err?.message || String(err) };
                     });
                     addAuditLog('Master Obat', `Update master obat ${mergedMed.name} (${mergedMed.id})`);
-                    return { ...res, syncedPendingOrdersCount, reconciledTransactionsCount };
+                    return {
+                      ...res,
+                      syncedPendingOrdersCount,
+                      reconciledTransactionsCount,
+                      cascadedRecordsCount: cascadeOutcome.totalUpdatedRecords,
+                      cascadedSummaryText: cascadeOutcome.summaryText
+                    };
                   }}
                   onDeleteMedicine={(id) => {
                     setMedicines((prev) => prev.filter((m) => m.id !== id));

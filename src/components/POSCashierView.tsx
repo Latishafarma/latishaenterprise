@@ -2334,6 +2334,98 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     }
   }, [posJalur]);
 
+  // Sinkronisasi otomatis item terpilih & keranjang POS aktif saat Master Obat diperbarui
+  useEffect(() => {
+    if (!medicines || medicines.length === 0) return;
+    const medById = new Map<string, Medicine>();
+    medicines.forEach((m) => {
+      if (m.id) medById.set(m.id, m);
+    });
+
+    if (selectedMed?.id) {
+      const latestSelected = medById.get(selectedMed.id);
+      if (latestSelected && latestSelected !== selectedMed) {
+        setSelectedMed(latestSelected);
+        if (pluInput.trim() === selectedMed.name.trim()) {
+          setPluInput(latestSelected.name);
+        }
+        setPrice(resolvePrice(latestSelected, choosePrice, unit));
+      }
+    }
+
+    setCart((prevCart) => {
+      if (!prevCart || prevCart.length === 0) return prevCart;
+      let anyChanged = false;
+      const nextCart = prevCart.map((item) => {
+        let updated = item;
+        let itemChanged = false;
+
+        const syncConsumed = (list?: LabConsumedProduct[]) => {
+          if (!Array.isArray(list) || list.length === 0) return { list, changed: false };
+          let listChanged = false;
+          const mapped = list.map((lp) => {
+            const latest = medById.get(lp.medicineId);
+            if (!latest || lp.medicineName === latest.name) return lp;
+            listChanged = true;
+            return { ...lp, medicineName: latest.name };
+          });
+          return { list: listChanged ? mapped : list, changed: listChanged };
+        };
+
+        const labRes = syncConsumed(item.labConsumedProducts);
+        if (labRes.changed) {
+          itemChanged = true;
+          updated = { ...updated, labConsumedProducts: labRes.list };
+        }
+        const racikRes = syncConsumed(item.racikanConsumedProducts);
+        if (racikRes.changed) {
+          itemChanged = true;
+          updated = { ...updated, racikanConsumedProducts: racikRes.list };
+        }
+        const rxRes = syncConsumed(item.prescriptionConsumedProducts);
+        if (rxRes.changed) {
+          itemChanged = true;
+          updated = { ...updated, prescriptionConsumedProducts: rxRes.list };
+        }
+
+        const latestMed = medById.get(item.id);
+        if (latestMed && !item.isRacikan && !item.isEresepSummary) {
+          const nextKekuatan = latestMed.kekuatan ?? item.kekuatan;
+          const nextHpp = resolveMedicineItemUnitHpp(latestMed, item.unit, item.hpp);
+          const nextOwnership = latestMed.ownershipType || 'MILIK_SENDIRI';
+          const nextConsignorId =
+            nextOwnership === 'KONSINYASI' ? latestMed.consignorId || '' : undefined;
+          const nextConsignorName =
+            nextOwnership === 'KONSINYASI' ? latestMed.consignorName || '' : undefined;
+
+          if (
+            updated.name !== latestMed.name ||
+            (updated.kekuatan || '') !== (nextKekuatan || '') ||
+            Math.round(Number(updated.hpp) || 0) !== Math.round(Number(nextHpp) || 0) ||
+            (updated.ownershipType || 'MILIK_SENDIRI') !== nextOwnership ||
+            (updated.consignorId || '') !== (nextConsignorId || '') ||
+            (updated.consignorName || '') !== (nextConsignorName || '')
+          ) {
+            itemChanged = true;
+            updated = {
+              ...updated,
+              name: latestMed.name,
+              ...(nextKekuatan !== undefined ? { kekuatan: nextKekuatan } : {}),
+              hpp: nextHpp,
+              ownershipType: nextOwnership,
+              consignorId: nextConsignorId,
+              consignorName: nextConsignorName
+            };
+          }
+        }
+
+        if (itemChanged) anyChanged = true;
+        return updated;
+      });
+      return anyChanged ? nextCart : prevCart;
+    });
+  }, [medicines]);
+
   // Helper to calculate fee rate per staff role based on feeConfig
   const getStaffFee = (staff: Staff): number => {
     const config = currentFees;

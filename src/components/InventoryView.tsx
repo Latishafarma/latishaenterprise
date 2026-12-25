@@ -1702,15 +1702,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           res && typeof res === 'object' && Number((res as any).reconciledTransactionsCount) > 0
             ? ` HPP & profit pada ${Number((res as any).reconciledTransactionsCount)} transaksi terdampak otomatis dihitung ulang.`
             : '';
+        const cascadedNotice =
+          res &&
+          typeof res === 'object' &&
+          Number((res as any).cascadedRecordsCount) > 0 &&
+          (res as any).cascadedSummaryText
+            ? ` Data terkait ikut diperbarui otomatis (${(res as any).cascadedSummaryText}).`
+            : '';
         if (!isDemoSandbox && isMedicineFormColumnMissingInSupabase(medicineTableInput)) {
           showBanner(
             'warning',
-            `Obat "${payload.name}" tersimpan, namun kolom "form" (Bentuk Sediaan) belum ada di tabel Supabase "${medicineTableInput}". Jalankan skrip Skema SQL agar kolom bentuk sediaan ikut tersimpan ke Supabase.${pendingSyncNotice}${reconciledTrxNotice}`
+            `Obat "${payload.name}" tersimpan, namun kolom "form" (Bentuk Sediaan) belum ada di tabel Supabase "${medicineTableInput}". Jalankan skrip Skema SQL agar kolom bentuk sediaan ikut tersimpan ke Supabase.${pendingSyncNotice}${reconciledTrxNotice}${cascadedNotice}`
           );
         } else {
           showBanner(
             'success',
-            `Data master obat "${payload.name}" berhasil diperbarui.${pendingSyncNotice}${reconciledTrxNotice}`
+            `Data master obat "${payload.name}" berhasil diperbarui.${pendingSyncNotice}${reconciledTrxNotice}${cascadedNotice}`
           );
         }
       } else {
