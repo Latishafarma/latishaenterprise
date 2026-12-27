@@ -311,17 +311,24 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     const cleanPayroll = normalizePayrollConfig(
       updatedConfig.payrollConfig || payrollDraft
     );
+    const cleanRxFee = resolveRxTuslahEmbalaseConfig({
+      ...updatedConfig,
+      rxFeeConfig: updatedConfig.rxFeeConfig || rxFeeDraft
+    });
     const fullConfig: FeeConfig = {
       ...updatedConfig,
       payrollConfig: {
         ...cleanPayroll,
         updatedAt: new Date().toISOString()
-      }
+      },
+      rxFeeConfig: cleanRxFee
     };
 
     setFeeConfig(fullConfig);
     setPayrollDraft(fullConfig.payrollConfig!);
     setPayrollDirty(false);
+    setRxFeeDraft(cleanRxFee);
+    setRxFeeDirty(false);
     demoSetItem('latisha_fee_config', JSON.stringify(fullConfig));
     saveLocalPayrollConfig(fullConfig.payrollConfig!);
     setIsSaved(true);
@@ -2302,9 +2309,16 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                 <input
                   type="checkbox"
                   checked={rxFeeDraft.autoApplyOnRx}
-                  onChange={(e) => {
-                    setRxFeeDirty(true);
-                    setRxFeeDraft((prev) => ({ ...prev, autoApplyOnRx: e.target.checked }));
+                  onChange={async (e) => {
+                    const nextDraft = { ...rxFeeDraft, autoApplyOnRx: e.target.checked };
+                    setRxFeeDraft(nextDraft);
+                    await handleSaveAll(
+                      {
+                        ...feeConfig,
+                        rxFeeConfig: nextDraft
+                      },
+                      'Tarif Tuslah & Embalase Resep'
+                    );
                   }}
                   className="w-4 h-4 rounded text-teal-600 focus:ring-teal-500 cursor-pointer"
                 />
@@ -2342,7 +2356,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   }}
                   className="w-full py-2 pr-3 border border-slate-300 rounded-xl text-xs font-mono font-black text-slate-900 focus:ring-2 focus:ring-teal-500 outline-none"
                 />
-                <span className="text-[10px] text-slate-400 block">Default: Rp 0 (opsional)</span>
+                <span className="text-[10px] text-slate-400 block">Default: Rp 1.000 / item obat</span>
               </div>
 
               <div className="bg-white p-3 rounded-xl border border-purple-200 space-y-1">
@@ -2390,23 +2404,33 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   ).toLocaleString('id-ID')}
                 </strong>
               </span>
-              <button
-                type="button"
-                onClick={async () => {
-                  await handleSaveAll(
-                    {
-                      ...feeConfig,
-                      rxFeeConfig: rxFeeDraft
-                    },
-                    'Tarif Tuslah & Embalase Resep'
-                  );
-                  setRxFeeDirty(false);
-                }}
-                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>Simpan Tarif Tuslah &amp; Embalase</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                {rxFeeDirty && (
+                  <span className="px-2 py-1 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                    Perubahan belum disimpan
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSaveAll(
+                      {
+                        ...feeConfig,
+                        rxFeeConfig: rxFeeDraft
+                      },
+                      'Tarif Tuslah & Embalase Resep'
+                    );
+                  }}
+                  className={`px-4 py-2 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer transition ${
+                    rxFeeDirty
+                      ? 'bg-amber-600 hover:bg-amber-700 ring-2 ring-amber-300'
+                      : 'bg-teal-600 hover:bg-teal-700'
+                  }`}
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Simpan Tarif Tuslah &amp; Embalase</span>
+                </button>
+              </div>
             </div>
           </div>
 

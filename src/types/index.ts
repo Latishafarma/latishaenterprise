@@ -1237,7 +1237,7 @@ export const DEFAULT_FEE_CONFIG: FeeConfig = {
   rxFeeConfig: {
     autoApplyOnRx: true,
     nonRacikTuslah: 1000,
-    nonRacikEmbalase: 0,
+    nonRacikEmbalase: 1000,
     racikTuslah: 2000,
     racikEmbalase: 3000
   }

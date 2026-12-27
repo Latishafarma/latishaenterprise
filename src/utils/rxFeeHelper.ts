@@ -3,7 +3,7 @@ import { FeeConfig, PrescriptionItem, RxTuslahEmbalaseConfig } from '../types';
 export const DEFAULT_RX_TUSLAH_EMBALASE_CONFIG: RxTuslahEmbalaseConfig = {
   autoApplyOnRx: true,
   nonRacikTuslah: 1000,
-  nonRacikEmbalase: 0,
+  nonRacikEmbalase: 1000,
   racikTuslah: 2000,
   racikEmbalase: 3000
 };

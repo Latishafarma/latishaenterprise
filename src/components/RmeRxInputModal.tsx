@@ -28,6 +28,7 @@ import { getMedicineUnitOptions, resolveMedicineUnitFactor } from '../utils/unit
 import {
   getDefaultFeesForRxType,
   resolvePrescriptionItemFees,
+  resolveRxTuslahEmbalaseConfig,
   summarizePrescriptionTotals
 } from '../utils/rxFeeHelper';
 import { useFacilityProfiles } from '../utils/facilityProfileHelper';
@@ -135,7 +136,19 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
 }) => {
   const { pharmacyProfile } = useFacilityProfiles();
   const allowZeroOrNegativeStock = Boolean(pharmacyProfile.allowPosZeroOrNegativeStock);
+  const activeRxFeeConfig = useMemo(
+    () => resolveRxTuslahEmbalaseConfig(feeConfig),
+    [feeConfig]
+  );
+  const rxFeeSignature = useMemo(
+    () =>
+      `${activeRxFeeConfig.autoApplyOnRx ? 1 : 0}:${activeRxFeeConfig.nonRacikTuslah}:${activeRxFeeConfig.nonRacikEmbalase}:${activeRxFeeConfig.racikTuslah}:${activeRxFeeConfig.racikEmbalase}`,
+    [activeRxFeeConfig]
+  );
+  const prevRxFeeRef = useRef(activeRxFeeConfig);
+  const manualFeeEditedRef = useRef<Set<string>>(new Set());
   const [draftRows, setDraftRows] = useState<PrescriptionItem[]>([]);
+  const [editingFeeInputs, setEditingFeeInputs] = useState<Record<string, string>>({});
   const [activeSearchRowIdx, setActiveSearchRowIdx] = useState<number | null>(null);
   const [highlightedMedIdx, setHighlightedMedIdx] = useState<number>(0);
   const [medDropdownRect, setMedDropdownRect] = useState<FloatingDropdownRect | null>(null);
@@ -238,6 +251,9 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
       setDraftRows([createEmptyPrescriptionRow(feeConfig)]);
       setActiveSearchRowIdx(openRacikanOnMount || openAlkesOnMount ? null : 0);
     }
+    manualFeeEditedRef.current.clear();
+    prevRxFeeRef.current = activeRxFeeConfig;
+    setEditingFeeInputs({});
     setHighlightedMedIdx(0);
     setValidationError(null);
     setMedDropdownRect(null);
@@ -262,6 +278,47 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
       }, 60);
     }
   }, [isOpen, items, openRacikanOnMount, openAlkesOnMount, updateMedDropdownPosition]);
+
+  // Sinkronisasi otomatis baris resep yang belum diubah manual apabila pengaturan
+  // Tuslah & Embalase Otomatis di submenu Gaji, Jasa, Fee & Lembur diperbarui secara realtime
+  useEffect(() => {
+    const prevCfg = prevRxFeeRef.current;
+    prevRxFeeRef.current = activeRxFeeConfig;
+    if (!isOpen) return;
+
+    const prevNonRacikT = prevCfg.autoApplyOnRx ? prevCfg.nonRacikTuslah : 0;
+    const prevNonRacikE = prevCfg.autoApplyOnRx ? prevCfg.nonRacikEmbalase : 0;
+    const prevRacikT = prevCfg.autoApplyOnRx ? prevCfg.racikTuslah : 0;
+    const prevRacikE = prevCfg.autoApplyOnRx ? prevCfg.racikEmbalase : 0;
+
+    const nextNonRacik = getDefaultFeesForRxType(false, feeConfig);
+    const nextRacik = getDefaultFeesForRxType(true, feeConfig);
+
+    setDraftRows((prev) =>
+      prev.map((row, idx) => {
+        if (row.isAlkesBmhp) return row;
+        const isRacik = isRacikanPrescriptionItem(row);
+        const prevDefT = isRacik ? prevRacikT : prevNonRacikT;
+        const prevDefE = isRacik ? prevRacikE : prevNonRacikE;
+        const nextDef = isRacik ? nextRacik : nextNonRacik;
+        const isBlankRow = !row.name.trim() && !row.medicineId;
+
+        const tuslahUntouched =
+          !manualFeeEditedRef.current.has(`${idx}-tuslah`) &&
+          (isBlankRow || row.tuslah === undefined || Number(row.tuslah) === prevDefT);
+        const embalaseUntouched =
+          !manualFeeEditedRef.current.has(`${idx}-embalase`) &&
+          (isBlankRow || row.embalase === undefined || Number(row.embalase) === prevDefE);
+
+        if (!tuslahUntouched && !embalaseUntouched) return row;
+        return {
+          ...row,
+          ...(tuslahUntouched ? { tuslah: nextDef.tuslah } : {}),
+          ...(embalaseUntouched ? { embalase: nextDef.embalase } : {})
+        };
+      })
+    );
+  }, [rxFeeSignature, isOpen, feeConfig, activeRxFeeConfig]);
 
   useEffect(() => {
     if (!isOpen || activeSearchRowIdx === null) {
@@ -334,8 +391,26 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
     }, 40);
   };
 
+  const handleApplyDefaultFeesToAllRows = () => {
+    manualFeeEditedRef.current.clear();
+    setEditingFeeInputs({});
+    setDraftRows((prev) =>
+      prev.map((row) => {
+        if (row.isAlkesBmhp) return row;
+        const def = getDefaultFeesForRxType(isRacikanPrescriptionItem(row), feeConfig);
+        return {
+          ...row,
+          tuslah: def.tuslah,
+          embalase: def.embalase
+        };
+      })
+    );
+  };
+
   const handleRemoveRow = (idx: number) => {
     setValidationError(null);
+    manualFeeEditedRef.current.clear();
+    setEditingFeeInputs({});
     setDraftRows((prev) => {
       const next = prev.filter((_, i) => i !== idx);
       return next;
@@ -692,8 +767,47 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
         {/* Body Table - Wide Layout */}
         <div
           ref={tableContainerRef}
-          className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-4 bg-slate-50/60"
+          className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-3 bg-slate-50/60"
         >
+          {/* Info Sinkronisasi Tarif Tuslah & Embalase Otomatis dari Submenu Gaji, Jasa, Fee & Lembur */}
+          <div className="px-3.5 py-2 rounded-xl bg-teal-50/80 border border-teal-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-teal-950">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide ${
+                  activeRxFeeConfig.autoApplyOnRx
+                    ? 'bg-teal-600 text-white'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {activeRxFeeConfig.autoApplyOnRx ? 'Tarif Otomatis Aktif' : 'Tarif Otomatis Nonaktif'}
+              </span>
+              {activeRxFeeConfig.autoApplyOnRx ? (
+                <span>
+                  Non-Racik: <strong className="font-mono">T Rp {activeRxFeeConfig.nonRacikTuslah.toLocaleString('id-ID')}</strong> ·{' '}
+                  <strong className="font-mono">E Rp {activeRxFeeConfig.nonRacikEmbalase.toLocaleString('id-ID')}</strong>
+                  <span className="mx-1.5 text-teal-400">|</span>
+                  Racikan: <strong className="font-mono">T Rp {activeRxFeeConfig.racikTuslah.toLocaleString('id-ID')}</strong> ·{' '}
+                  <strong className="font-mono">E Rp {activeRxFeeConfig.racikEmbalase.toLocaleString('id-ID')}</strong>
+                  <span className="ml-1.5 text-teal-700">(tersinkron dari Gaji, Jasa, Fee &amp; Lembur · tetap bisa diubah dinamis per item)</span>
+                </span>
+              ) : (
+                <span className="text-slate-600">
+                  Pengaturan Tuslah &amp; Embalase Otomatis sedang nonaktif (default Rp 0 — tetap dapat diisi manual per item).
+                </span>
+              )}
+            </div>
+            {draftRows.some((r) => !r.isAlkesBmhp) && (
+              <button
+                type="button"
+                onClick={handleApplyDefaultFeesToAllRows}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 text-[10px] font-extrabold transition cursor-pointer shrink-0"
+                title="Terapkan tarif Tuslah & Embalase terbaru dari menu Gaji, Jasa, Fee & Lembur ke semua baris obat"
+              >
+                Terapkan Tarif Default
+              </button>
+            )}
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-visible">
             <div className="overflow-x-auto overflow-y-visible">
               <table className="w-full text-left border-collapse min-w-[1140px]">
@@ -1217,46 +1331,90 @@ export const RmeRxInputModal: React.FC<RmeRxInputModalProps> = ({
 
                           {/* Kolom Tuslah & Embalase */}
                           <td className="py-3 px-3">
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-1">
-                                <span className="text-[10px] font-bold text-slate-500 w-14">Tuslah</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={100}
-                                  value={
-                                    row.tuslah !== undefined
-                                      ? row.tuslah
-                                      : resolvePrescriptionItemFees(row, feeConfig).tuslah
-                                  }
-                                  onChange={(e) =>
-                                    handleUpdateRow(idx, {
-                                      tuslah: Math.max(0, Math.round(Number(e.target.value) || 0))
-                                    })
-                                  }
-                                  className="w-20 px-2 py-1 bg-white border border-teal-300 rounded-lg text-[11px] font-mono font-bold text-right text-teal-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                                />
-                              </div>
-                              <div className="flex items-center gap-1">
-                                <span className="text-[10px] font-bold text-slate-500 w-14">Embalase</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={100}
-                                  value={
-                                    row.embalase !== undefined
-                                      ? row.embalase
-                                      : resolvePrescriptionItemFees(row, feeConfig).embalase
-                                  }
-                                  onChange={(e) =>
-                                    handleUpdateRow(idx, {
-                                      embalase: Math.max(0, Math.round(Number(e.target.value) || 0))
-                                    })
-                                  }
-                                  className="w-20 px-2 py-1 bg-white border border-teal-300 rounded-lg text-[11px] font-mono font-bold text-right text-teal-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                                />
-                              </div>
-                            </div>
+                            {(() => {
+                              const resolvedRowFees = resolvePrescriptionItemFees(row, feeConfig);
+                              const tuslahKey = `${idx}-tuslah`;
+                              const embalaseKey = `${idx}-embalase`;
+                              const currentTuslah =
+                                row.tuslah !== undefined ? row.tuslah : resolvedRowFees.tuslah;
+                              const currentEmbalase =
+                                row.embalase !== undefined ? row.embalase : resolvedRowFees.embalase;
+
+                              return (
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-[10px] font-bold text-slate-500 w-14">Tuslah</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={100}
+                                      value={
+                                        editingFeeInputs[tuslahKey] !== undefined
+                                          ? editingFeeInputs[tuslahKey]
+                                          : currentTuslah
+                                      }
+                                      onFocus={(e) => e.currentTarget.select()}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        manualFeeEditedRef.current.add(tuslahKey);
+                                        setEditingFeeInputs((prev) => ({
+                                          ...prev,
+                                          [tuslahKey]: raw
+                                        }));
+                                        const parsed =
+                                          raw.trim() === ''
+                                            ? 0
+                                            : Math.max(0, Math.round(Number(raw) || 0));
+                                        handleUpdateRow(idx, { tuslah: parsed });
+                                      }}
+                                      onBlur={() =>
+                                        setEditingFeeInputs((prev) => {
+                                          const next = { ...prev };
+                                          delete next[tuslahKey];
+                                          return next;
+                                        })
+                                      }
+                                      className="w-20 px-2 py-1 bg-white border border-teal-300 rounded-lg text-[11px] font-mono font-bold text-right text-teal-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-[10px] font-bold text-slate-500 w-14">Embalase</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={100}
+                                      value={
+                                        editingFeeInputs[embalaseKey] !== undefined
+                                          ? editingFeeInputs[embalaseKey]
+                                          : currentEmbalase
+                                      }
+                                      onFocus={(e) => e.currentTarget.select()}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        manualFeeEditedRef.current.add(embalaseKey);
+                                        setEditingFeeInputs((prev) => ({
+                                          ...prev,
+                                          [embalaseKey]: raw
+                                        }));
+                                        const parsed =
+                                          raw.trim() === ''
+                                            ? 0
+                                            : Math.max(0, Math.round(Number(raw) || 0));
+                                        handleUpdateRow(idx, { embalase: parsed });
+                                      }}
+                                      onBlur={() =>
+                                        setEditingFeeInputs((prev) => {
+                                          const next = { ...prev };
+                                          delete next[embalaseKey];
+                                          return next;
+                                        })
+                                      }
+                                      className="w-20 px-2 py-1 bg-white border border-teal-300 rounded-lg text-[11px] font-mono font-bold text-right text-teal-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           {/* Kolom Aksi */}

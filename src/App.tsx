@@ -1627,7 +1627,17 @@ function LatishaMainApp() {
     const saved = demoGetItem('latisha_fee_config');
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        return {
+          ...DEFAULT_FEE_CONFIG,
+          ...parsed,
+          rxFeeConfig: {
+            ...DEFAULT_FEE_CONFIG.rxFeeConfig!,
+            ...(parsed?.rxFeeConfig && typeof parsed.rxFeeConfig === 'object'
+              ? parsed.rxFeeConfig
+              : {})
+          }
+        };
       } catch (e) {
         return DEFAULT_FEE_CONFIG;
       }
@@ -1637,6 +1647,26 @@ function LatishaMainApp() {
   const [feeConfigNeedsTableSetup, setFeeConfigNeedsTableSetup] = useState(false);
   const feeConfigRef = React.useRef<FeeConfig>(feeConfig);
   feeConfigRef.current = feeConfig;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(getDemoBroadcastChannelName('latisha_fee_config_channel'));
+      bc.onmessage = (ev) => {
+        const payload = ev?.data;
+        if (payload?.type === 'FEE_CONFIG_UPDATE' && payload.config) {
+          feeConfigRef.current = payload.config;
+          setFeeConfig(payload.config);
+        }
+      };
+    } catch {}
+    return () => {
+      try {
+        bc?.close();
+      } catch {}
+    };
+  }, [isDemoActive]);
   const [feeLedger, setFeeLedger] = useState<StaffFeeLedgerEntry[]>(() => {
     const deletedLedgerSet = getDeletedIdsSet('fee_ledger');
     const deletedTrxSet = getDeletedIdsSet('transactions');
@@ -15592,14 +15622,28 @@ function LatishaMainApp() {
   }> => {
     feeConfigRef.current = updatedConfig;
     setFeeConfig(updatedConfig);
+    try {
+      demoSetItem('latisha_fee_config', JSON.stringify(updatedConfig));
+    } catch {}
     if (updatedConfig.payrollConfig) {
       try {
         demoSetItem('latisha_payroll_overtime_config', JSON.stringify(updatedConfig.payrollConfig));
       } catch {}
     }
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel(getDemoBroadcastChannelName('latisha_fee_config_channel'));
+        bc.postMessage({ type: 'FEE_CONFIG_UPDATE', config: updatedConfig });
+        bc.close();
+      }
+    } catch {}
+    const rxCfg = updatedConfig.rxFeeConfig;
+    const rxSummary = rxCfg
+      ? `, Rx Otomatis: ${rxCfg.autoApplyOnRx ? 'ON' : 'OFF'} (Non-Racik T:${rxCfg.nonRacikTuslah}/E:${rxCfg.nonRacikEmbalase}, Racik T:${rxCfg.racikTuslah}/E:${rxCfg.racikEmbalase})`
+      : '';
     addAuditLog(
       'Gaji, Jasa, Fee & Lembur',
-      `Memperbarui pengaturan gaji, lembur Minggu & tarif jasa medis (Dokter: Rp ${(updatedConfig.doctorFee || 0).toLocaleString('id-ID')}, Penunjang: Rp ${(updatedConfig.medicalSupportFee || 0).toLocaleString('id-ID')}, Apoteker: Rp ${(updatedConfig.pharmacistFee || 0).toLocaleString('id-ID')}, Layanan Khusus: ${(updatedConfig.customTariffs || []).length} item)`
+      `Memperbarui pengaturan gaji, lembur Minggu & tarif jasa medis (Dokter: Rp ${(updatedConfig.doctorFee || 0).toLocaleString('id-ID')}, Penunjang: Rp ${(updatedConfig.medicalSupportFee || 0).toLocaleString('id-ID')}, Apoteker: Rp ${(updatedConfig.pharmacistFee || 0).toLocaleString('id-ID')}, Layanan Khusus: ${(updatedConfig.customTariffs || []).length} item${rxSummary})`
     );
 
     if (isDemoActive || isDemoMode()) {
@@ -21837,7 +21881,7 @@ function LatishaMainApp() {
         case 'rme-pemeriksaan':
         case 'rme-dokter':
         case 'rme-riwayat':
-          return ['rme', 'labRecords', 'medicines', 'patientsFrontOffice', 'prescriptions', 'facilityProfiles', 'staff'];
+          return ['rme', 'labRecords', 'medicines', 'patientsFrontOffice', 'prescriptions', 'facilityProfiles', 'staff', 'feeConfig'];
         case 'rme-cek-lab':
         case 'rme-lab':
           return ['labRecords', 'medicines', 'patientsFrontOffice'];
@@ -21891,6 +21935,7 @@ function LatishaMainApp() {
         'patientsFrontOffice',
         'prescriptions',
         'facilityProfiles',
+        'feeConfig',
         'staff',
         'mitraOrders',
         'attendance'
