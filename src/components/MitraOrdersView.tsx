@@ -30,7 +30,9 @@ import {
   ZoomIn,
   QrCode,
   ClipboardPlus,
-  Edit2
+  Edit2,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import {
   Medicine,
@@ -170,6 +172,7 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
   const [editingPOOrder, setEditingPOOrder] = useState<MitraOrder | null>(null);
 
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
+  const [expandedOrderItemsIds, setExpandedOrderItemsIds] = useState<Record<string, boolean>>({});
   const [adminNotesDraft, setAdminNotesDraft] = useState('');
 
   const [validationOrderId, setValidationOrderId] = useState<string | null>(null);
@@ -828,12 +831,61 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
                       </td>
 
                       <td className="py-3 px-3 align-top">
-                        <div className="font-bold text-slate-800 font-mono tabular-nums">
-                          {ord.totalItems} produk · {ord.totalQtyBox} {ordRoom === 'REGULER' ? 'item' : 'kemasan'}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-slate-800 font-mono tabular-nums">
+                            {ord.totalItems} produk · {ord.totalQtyBox} {ordRoom === 'REGULER' ? 'item' : 'kemasan'}
+                          </span>
+                          {ord.items.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedOrderItemsIds((prev) => ({
+                                  ...prev,
+                                  [ord.id]: !prev[ord.id]
+                                }))
+                              }
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                                expandedOrderItemsIds[ord.id]
+                                  ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                              }`}
+                            >
+                              <span>{expandedOrderItemsIds[ord.id] ? 'Tutup' : 'Detail'}</span>
+                              {expandedOrderItemsIds[ord.id] ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
                         </div>
-                        <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
-                          {ord.items.map((it) => `${it.name} (${it.qtyBox} ${it.unitMode === 'KECIL' ? it.satuanKecil : it.satuanBesar})`).join(', ')}
-                        </div>
+                        {expandedOrderItemsIds[ord.id] ? (
+                          <div className="mt-1.5 space-y-1 max-w-[280px] bg-slate-50 border border-slate-200 rounded-lg p-2">
+                            {ord.items.map((it, itemIdx) => (
+                              <div
+                                key={`${ord.id}-item-${itemIdx}`}
+                                className="text-[11px] text-slate-700 flex items-start justify-between gap-2 border-b border-slate-100 last:border-b-0 pb-1 last:pb-0"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-slate-800">{itemIdx + 1}. {it.name}</span>
+                                  {it.kekuatan ? (
+                                    <span className="text-[10px] text-slate-500 ml-1">({it.kekuatan})</span>
+                                  ) : null}
+                                  <div className="text-[10px] text-slate-500">
+                                    {it.qtyBox} {it.unitMode === 'KECIL' ? it.satuanKecil : it.satuanBesar}
+                                  </div>
+                                </div>
+                                <span className="font-mono font-bold text-slate-800 whitespace-nowrap text-[10px]">
+                                  {formatRupiah(it.subtotal)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-slate-500 truncate max-w-[200px] mt-0.5">
+                            {ord.items.map((it) => `${it.name} (${it.qtyBox} ${it.unitMode === 'KECIL' ? it.satuanKecil : it.satuanBesar})`).join(', ')}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3 px-3 align-top text-right font-mono font-black text-slate-900 tabular-nums">

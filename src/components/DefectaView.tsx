@@ -578,6 +578,7 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
   const [spStatusFilter, setSpStatusFilter] = useState<string>('SEMUA');
   const [spStartDate, setSpStartDate] = useState('');
   const [spEndDate, setSpEndDate] = useState('');
+  const [expandedPoId, setExpandedPoId] = useState<string | null>(null);
   const [expandedSpKey, setExpandedSpKey] = useState<string | null>(null);
   const [spPage, setSpPage] = useState(1);
   const [spPageSize, setSpPageSize] = useState<number>(25);
@@ -2734,9 +2735,11 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                   ) : (
                     paginatedPurchaseOrders.map((po, idx) => {
                       const spTypesInPo = Array.from(new Set(po.items.map((i) => i.spType)));
+                      const isPoExpanded = expandedPoId === po.id;
 
                       return (
-                        <tr key={po.id} className="hover:bg-slate-50 transition-colors">
+                        <React.Fragment key={po.id}>
+                        <tr className={`hover:bg-slate-50 transition-colors ${isPoExpanded ? 'bg-indigo-50/30' : ''}`}>
                           <td className="p-3 text-center font-mono text-slate-400">
                             {(safeOrdersPage - 1) * ordersPageSize + idx + 1}
                           </td>
@@ -2762,8 +2765,28 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                           </td>
 
                           <td className="p-3">
-                            <span className="font-bold text-slate-800">{po.items.length} Macam Obat</span>
-                            <span className="text-[10px] text-slate-500 block truncate max-w-[240px]">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-800">{po.items.length} Macam Obat</span>
+                              {po.items.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedPoId(isPoExpanded ? null : po.id)}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-0.5 border transition-colors cursor-pointer ${
+                                    isPoExpanded
+                                      ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                                      : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                                  }`}
+                                >
+                                  <span>{isPoExpanded ? 'Tutup' : 'Detail'}</span>
+                                  {isPoExpanded ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-slate-500 block truncate max-w-[240px] mt-0.5">
                               {po.items
                                 .map(
                                   (it) =>
@@ -2871,6 +2894,95 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
                             </div>
                           </td>
                         </tr>
+                        {isPoExpanded && (
+                          <tr className="bg-slate-50/80">
+                            <td colSpan={8} className="p-4 border-t border-slate-200">
+                              <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                  <strong className="text-slate-800">
+                                    Rincian Lengkap Item Pesanan Pembelian {po.poNumber} ({po.items.length} Macam Obat)
+                                  </strong>
+                                  <div className="flex items-center gap-2">
+                                    {po.notes && (
+                                      <span className="text-slate-500 italic">
+                                        Catatan PO: {po.notes}
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedPoId(null)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-bold cursor-pointer"
+                                    >
+                                      <span>Tutup</span>
+                                      <ChevronUp className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="overflow-x-auto">
+                                  <table className="w-full text-left text-[11px] border-collapse">
+                                    <thead className="bg-slate-100 text-slate-600 uppercase text-[10px] font-bold">
+                                      <tr>
+                                        <th className="p-2 w-8 text-center">No</th>
+                                        <th className="p-2">Nama Obat / Alkes</th>
+                                        <th className="p-2 text-center">SP</th>
+                                        <th className="p-2">Bentuk &amp; Kemasan</th>
+                                        <th className="p-2 text-center">Jumlah Pesan</th>
+                                        <th className="p-2 text-right">Est. HNA</th>
+                                        <th className="p-2 text-right">Subtotal</th>
+                                        <th className="p-2">Ket</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {po.items.map((it, i) => {
+                                        const itemMeta = getSPGroupMeta(it.spType);
+                                        return (
+                                          <tr key={it.id || i}>
+                                            <td className="p-2 text-center font-mono text-slate-400">
+                                              {i + 1}
+                                            </td>
+                                            <td className="p-2 font-bold text-slate-800">
+                                              {it.name}
+                                              {it.kekuatan && (
+                                                <span className="ml-1 text-[10px] font-normal text-slate-500">
+                                                  ({it.kekuatan})
+                                                </span>
+                                              )}
+                                            </td>
+                                            <td className="p-2 text-center">
+                                              <span
+                                                className={`px-1.5 py-0.5 rounded text-[9px] font-black border ${itemMeta.badgeClass}`}
+                                              >
+                                                {it.spType}
+                                              </span>
+                                            </td>
+                                            <td className="p-2 text-slate-600">
+                                              {it.form ? `${it.form} · ` : ''}
+                                              {it.satuanBesar} @ {it.rasioKonversi} {it.satuanKecil}
+                                            </td>
+                                            <td className="p-2 text-center font-mono font-bold text-indigo-800">
+                                              {it.qtyBesar} {it.satuanBesar} ({it.qtyKecil}{' '}
+                                              {it.satuanKecil})
+                                            </td>
+                                            <td className="p-2 text-right font-mono">
+                                              Rp {(Number(it.estimatedHna) || 0).toLocaleString('id-ID')}
+                                            </td>
+                                            <td className="p-2 text-right font-mono font-bold text-slate-900">
+                                              Rp {(Number(it.subtotal) || 0).toLocaleString('id-ID')}
+                                            </td>
+                                            <td className="p-2 text-slate-500 italic">
+                                              {it.ket || '-'}
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
                       );
                     })
                   )}

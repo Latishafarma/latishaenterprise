@@ -40,7 +40,9 @@ import {
   MessageCircle,
   Send,
   Download,
-  Loader2
+  Loader2,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import {
   Transaction,
@@ -271,6 +273,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     setActiveSubTab(initialSubTab);
   }, [initialSubTab]);
   const [selectedTrxIds, setSelectedTrxIds] = useState<string[]>([]);
+  const [expandedRincianTrxIds, setExpandedRincianTrxIds] = useState<Record<string, boolean>>({});
+  const [expandedFixJalurTrxIds, setExpandedFixJalurTrxIds] = useState<Record<string, boolean>>({});
   const [confirmDeleteModalOpen, setConfirmDeleteModalOpen] = useState(false);
   const [isDeletingTrx, setIsDeletingTrx] = useState(false);
 
@@ -2594,9 +2598,12 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                       minimumFractionDigits: 1,
                       maximumFractionDigits: 1
                     });
+                  const isRincianExpanded = Boolean(expandedRincianTrxIds[t.id]);
+                  const hiddenItemCount = Math.max(0, t.items.length - 2);
 
                   return (
-                    <tr key={t.id} className="hover:bg-slate-50/80 transition-colors">
+                    <React.Fragment key={t.id}>
+                    <tr className={`hover:bg-slate-50/80 transition-colors ${isRincianExpanded ? 'bg-indigo-50/30' : ''}`}>
                       {isSuperAdmin && (
                         <td className="p-3 text-center">
                           <input
@@ -2712,11 +2719,11 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="p-3 max-w-[220px]">
+                      <td className="p-3 max-w-[240px]">
                         <div className="space-y-0.5">
                           {t.items.slice(0, 2).map((it, idx) => (
                             <div key={idx} className="text-[11px] text-slate-700">
-                              <div className="truncate">
+                              <div className="truncate" title={`${it.name} (${it.qty} ${it.unit})`}>
                                 • <span className="font-semibold">{it.name}</span>{' '}
                                 <span className="text-slate-400">({it.qty} {it.unit})</span>
                               </div>
@@ -2733,9 +2740,46 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                               )}
                             </div>
                           ))}
-                          {t.items.length > 2 && (
-                            <div className="text-[10px] text-indigo-600 font-bold">
-                              +{t.items.length - 2} item lainnya...
+                          {t.items.length > 0 && (
+                            <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedRincianTrxIds((prev) => ({
+                                    ...prev,
+                                    [t.id]: !prev[t.id]
+                                  }))
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                                  isRincianExpanded
+                                    ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                                    : hiddenItemCount > 0
+                                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                                    : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                                }`}
+                                title={
+                                  isRincianExpanded
+                                    ? 'Sembunyikan detail produk'
+                                    : `Lihat semua ${t.items.length} item pada transaksi ini`
+                                }
+                              >
+                                {isRincianExpanded ? (
+                                  <>
+                                    <span>Tutup Detail ({t.items.length} item)</span>
+                                    <ChevronUp className="w-3 h-3" />
+                                  </>
+                                ) : hiddenItemCount > 0 ? (
+                                  <>
+                                    <span>+{hiddenItemCount} produk lainnya · Detail</span>
+                                    <ChevronDown className="w-3 h-3" />
+                                  </>
+                                ) : (
+                                  <>
+                                    <span>Detail ({t.items.length})</span>
+                                    <ChevronDown className="w-3 h-3" />
+                                  </>
+                                )}
+                              </button>
                             </div>
                           )}
                         </div>
@@ -2961,6 +3005,139 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                         </div>
                       </td>
                     </tr>
+                    {isRincianExpanded && (
+                      <tr className="bg-indigo-50/40">
+                        <td
+                          colSpan={isSuperAdmin ? 13 : 12}
+                          className="p-3 sm:p-4 border-t border-indigo-100"
+                        >
+                          <div className="bg-white rounded-xl border border-indigo-200/80 shadow-xs overflow-hidden">
+                            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs">
+                                <Package className="w-4 h-4 text-indigo-600 shrink-0" />
+                                <strong className="text-slate-800">
+                                  Rincian Lengkap Obat &amp; Item —{' '}
+                                  <span className="font-mono text-indigo-700">{t.id}</span>
+                                </strong>
+                                <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-bold">
+                                  {t.items.length} Item
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedRincianTrxIds((prev) => ({
+                                    ...prev,
+                                    [t.id]: false
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold transition-colors cursor-pointer"
+                              >
+                                <span>Tutup</span>
+                                <ChevronUp className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-[11px] border-collapse">
+                                <thead className="bg-slate-50/80 text-slate-600 uppercase text-[10px] font-bold border-b border-slate-200">
+                                  <tr>
+                                    <th className="py-2 px-3 w-10 text-center">No</th>
+                                    <th className="py-2 px-3">Nama Obat / Produk</th>
+                                    <th className="py-2 px-3 text-center whitespace-nowrap">Qty &amp; Satuan</th>
+                                    <th className="py-2 px-3 text-right whitespace-nowrap">Harga Satuan</th>
+                                    <th className="py-2 px-3 text-right whitespace-nowrap">Diskon</th>
+                                    <th className="py-2 px-3 text-right whitespace-nowrap">Tuslah / Emb.</th>
+                                    <th className="py-2 px-3 text-right whitespace-nowrap">Subtotal</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {t.items.map((it, idx) => {
+                                    const tuslahEmb =
+                                      (Number(it.tuslah) || 0) + (Number(it.embalase) || 0);
+                                    const consumedList = [
+                                      ...(it.racikanConsumedProducts || []),
+                                      ...(it.labConsumedProducts || []),
+                                      ...(it.prescriptionConsumedProducts || [])
+                                    ];
+                                    return (
+                                      <tr
+                                        key={`${t.id}-detail-${idx}`}
+                                        className="hover:bg-slate-50/70"
+                                      >
+                                        <td className="py-2 px-3 text-center font-mono text-slate-400 align-top">
+                                          {idx + 1}
+                                        </td>
+                                        <td className="py-2 px-3 align-top">
+                                          <div className="font-bold text-slate-800">
+                                            {it.name}
+                                            {it.kekuatan ? (
+                                              <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                                                ({it.kekuatan})
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                          {(it.batchNo || it.expDate) && (
+                                            <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                                              {it.batchNo ? `Batch: ${it.batchNo}` : ''}
+                                              {it.batchNo && it.expDate ? ' · ' : ''}
+                                              {it.expDate ? `ED: ${it.expDate}` : ''}
+                                            </div>
+                                          )}
+                                          {it.nama_petugas && (
+                                            <div className="text-[10px] text-indigo-700 font-semibold mt-0.5">
+                                              Petugas: {it.nama_petugas}
+                                              {it.total_fee_item && it.total_fee_item > 0
+                                                ? ` · Fee Rp ${it.total_fee_item.toLocaleString('id-ID')}`
+                                                : ''}
+                                              {isJasaCartItem(it) && (it.total_fee_item || 0) > 0
+                                                ? ` · Faskes Rp ${calculateFacilityShareForCartItem(it).facilityShare.toLocaleString('id-ID')}`
+                                                : ''}
+                                            </div>
+                                          )}
+                                          {consumedList.length > 0 && (
+                                            <div className="mt-1 pl-2 border-l-2 border-indigo-200 space-y-0.5">
+                                              {consumedList.map((cp, cIdx) => (
+                                                <div
+                                                  key={cIdx}
+                                                  className="text-[10px] text-slate-500"
+                                                >
+                                                  ↳ {cp.medicineName} ({cp.qty}{' '}
+                                                  {cp.unit || 'Pcs'})
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="py-2 px-3 text-center font-mono font-bold text-slate-700 whitespace-nowrap align-top">
+                                          {it.qty} {it.unit}
+                                        </td>
+                                        <td className="py-2 px-3 text-right font-mono text-slate-700 whitespace-nowrap align-top">
+                                          Rp {(Number(it.price) || 0).toLocaleString('id-ID')}
+                                        </td>
+                                        <td className="py-2 px-3 text-right font-mono text-rose-600 whitespace-nowrap align-top">
+                                          {(Number(it.discount) || 0) > 0
+                                            ? `-Rp ${(Number(it.discount) || 0).toLocaleString('id-ID')}`
+                                            : '-'}
+                                        </td>
+                                        <td className="py-2 px-3 text-right font-mono text-slate-600 whitespace-nowrap align-top">
+                                          {tuslahEmb > 0
+                                            ? `Rp ${tuslahEmb.toLocaleString('id-ID')}`
+                                            : '-'}
+                                        </td>
+                                        <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap align-top">
+                                          Rp {(Number(it.subtotal) || 0).toLocaleString('id-ID')}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
                   );
                 })
               )}
@@ -4871,16 +5048,41 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                               </div>
                               <div className="text-[10px] text-slate-400 mt-0.5">{trx.date}</div>
                             </td>
-                            <td className="p-3 align-top max-w-[200px]">
-                              {trx.items.slice(0, 2).map((it, i) => (
-                                <div key={i} className="truncate text-[11px] text-slate-700">
+                            <td className="p-3 align-top max-w-[230px]">
+                              {(expandedFixJalurTrxIds[trx.id] ? trx.items : trx.items.slice(0, 2)).map((it, i) => (
+                                <div
+                                  key={i}
+                                  className={`${
+                                    expandedFixJalurTrxIds[trx.id] ? 'whitespace-normal break-words' : 'truncate'
+                                  } text-[11px] text-slate-700`}
+                                  title={`${it.name} (${it.qty} ${it.unit})`}
+                                >
                                   • {it.name} ({it.qty} {it.unit})
                                 </div>
                               ))}
                               {trx.items.length > 2 && (
-                                <div className="text-[10px] text-indigo-600 font-bold">
-                                  +{trx.items.length - 2} item lainnya
-                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedFixJalurTrxIds((prev) => ({
+                                      ...prev,
+                                      [trx.id]: !prev[trx.id]
+                                    }))
+                                  }
+                                  className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-bold cursor-pointer"
+                                >
+                                  {expandedFixJalurTrxIds[trx.id] ? (
+                                    <>
+                                      <span>Tutup</span>
+                                      <ChevronUp className="w-3 h-3" />
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span>+{trx.items.length - 2} produk lainnya · Detail</span>
+                                      <ChevronDown className="w-3 h-3" />
+                                    </>
+                                  )}
+                                </button>
                               )}
                             </td>
                             <td className="p-3 align-top text-right font-black text-slate-800 whitespace-nowrap">
