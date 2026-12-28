@@ -219,6 +219,19 @@ export function reconcilePurchaseInvoicesWithPayments(
   return { invoices: nextInvoices, repairedInvoices };
 }
 
+function normalizeTimeForSort(rawTime?: string): string {
+  const clean = String(rawTime || '').trim().replace(/\./g, ':');
+  const match = clean.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return clean;
+  return `${match[1].padStart(2, '0')}:${match[2]}:${(match[3] || '00').padStart(2, '0')}`;
+}
+
+function parseTimestampMs(raw?: string): number {
+  if (!raw) return 0;
+  const ms = Date.parse(String(raw).trim());
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
 export function deduplicateDebtPayments(list: DebtPaymentRecord[]): DebtPaymentRecord[] {
   const deleted = getDeletedIdsSet('debt_payments');
   const map = new Map<string, DebtPaymentRecord>();
@@ -227,9 +240,13 @@ export function deduplicateDebtPayments(list: DebtPaymentRecord[]): DebtPaymentR
     if (!id || deleted.has(id)) continue;
     map.set(id, item);
   }
-  return Array.from(map.values()).sort((a, b) =>
-    (b.createdAt || b.paymentDate || '').localeCompare(a.createdAt || a.paymentDate || '')
-  );
+  return Array.from(map.values()).sort((a, b) => {
+    const dateDiff = String(b.paymentDate || '').localeCompare(String(a.paymentDate || ''));
+    if (dateDiff !== 0) return dateDiff;
+    const tsDiff = parseTimestampMs(b.createdAt) - parseTimestampMs(a.createdAt);
+    if (tsDiff !== 0) return tsDiff;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
 }
 
 export function deduplicateCashFlows(list: CashFlowRecord[]): CashFlowRecord[] {
@@ -240,9 +257,13 @@ export function deduplicateCashFlows(list: CashFlowRecord[]): CashFlowRecord[] {
     if (!id || deleted.has(id)) continue;
     map.set(id, item);
   }
-  return Array.from(map.values()).sort((a, b) =>
-    (b.createdAt || `${b.date || ''} ${b.time || ''}`).localeCompare(
-      a.createdAt || `${a.date || ''} ${a.time || ''}`
-    )
-  );
+  return Array.from(map.values()).sort((a, b) => {
+    const dateDiff = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dateDiff !== 0) return dateDiff;
+    const timeDiff = normalizeTimeForSort(b.time).localeCompare(normalizeTimeForSort(a.time));
+    if (timeDiff !== 0) return timeDiff;
+    const tsDiff = parseTimestampMs(b.createdAt) - parseTimestampMs(a.createdAt);
+    if (tsDiff !== 0) return tsDiff;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
 }

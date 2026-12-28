@@ -490,9 +490,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       if (res.data && res.data.length > 0) {
         const remoteValid = res.data.filter((r) => r.id && !deletedDpSet.has(r.id));
         const remoteIds = new Set(remoteValid.map((r) => r.id));
-        const localOnly = localValid.filter(
-          (d) => pendingDpSet.has(d.id) || (!syncedDpOnce && !remoteIds.has(d.id))
-        );
+        const localOnly = localValid.filter((d) => pendingDpSet.has(d.id));
         if (localOnly.length > 0) {
           seedDebtPaymentsToSupabase(localOnly)
             .then((seedRes) => {
@@ -507,7 +505,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
               (d) =>
                 !isDemoDebtPaymentId(d.id) &&
                 !deletedDpSet.has(d.id) &&
-                (remoteIds.has(d.id) || pendingDpSet.has(d.id) || !syncedDpOnce)
+                (remoteIds.has(d.id) || pendingDpSet.has(d.id))
             )
             .forEach((d) => map.set(d.id, d));
           remoteValid.forEach((d) => {
@@ -568,9 +566,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       if (res.data && res.data.length > 0) {
         const remoteValid = res.data.filter((r) => r.id && !deletedRpSet.has(r.id));
         const remoteIds = new Set(remoteValid.map((r) => r.id));
-        const localOnly = localValid.filter(
-          (r) => pendingRpSet.has(r.id) || (!syncedRpOnce && !remoteIds.has(r.id))
-        );
+        const localOnly = localValid.filter((r) => pendingRpSet.has(r.id));
         if (localOnly.length > 0) {
           seedReceivablePaymentsToSupabase(localOnly)
             .then((seedRes) => {
@@ -585,7 +581,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
               (r) =>
                 !isDemoReceivablePaymentId(r.id) &&
                 !deletedRpSet.has(r.id) &&
-                (remoteIds.has(r.id) || pendingRpSet.has(r.id) || !syncedRpOnce)
+                (remoteIds.has(r.id) || pendingRpSet.has(r.id))
             )
             .forEach((r) => map.set(r.id, r));
           remoteValid.forEach((r) => {
@@ -656,9 +652,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       if (res.data && res.data.length > 0) {
         const remoteValid = res.data.filter((c) => c.id && !deletedCfSet.has(c.id));
         const remoteIds = new Set(remoteValid.map((c) => c.id));
-        const localOnly = localValid.filter(
-          (c) => pendingCfSet.has(c.id) || (!syncedCfOnce && !remoteIds.has(c.id))
-        );
+        const localOnly = localValid.filter((c) => pendingCfSet.has(c.id));
         if (localOnly.length > 0) {
           seedCashFlowsToSupabase(localOnly)
             .then((seedRes) => {
@@ -673,7 +667,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
               (c) =>
                 !isDemoCashFlowId(c.id) &&
                 !deletedCfSet.has(c.id) &&
-                (remoteIds.has(c.id) || pendingCfSet.has(c.id) || !syncedCfOnce)
+                (remoteIds.has(c.id) || pendingCfSet.has(c.id))
             )
             .forEach((c) => map.set(c.id, c));
           remoteValid.forEach((c) => {
@@ -731,6 +725,55 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       }
     };
   }, [isDemoSandbox]);
+
+  // Lightweight throttled delta-sync when switching to Buku Kas sub-tab (0 wasted egress when unchanged)
+  const lastCashSubTabSyncAtRef = useRef<number>(0);
+  useEffect(() => {
+    if (activeTab !== 'riwayat' || isDemoSandbox || isDemoMode()) return;
+    const now = Date.now();
+    if (now - lastCashSubTabSyncAtRef.current < 10_000) return;
+    lastCashSubTabSyncAtRef.current = now;
+
+    let cancelled = false;
+    fetchCashFlowsFromSupabase()
+      .then((res) => {
+        if (cancelled || isDemoMode() || res.error || !res.data || res.data.length === 0) return;
+        const deletedCfSet = getDeletedIdsSet('cash_flows');
+        const pendingCfSet = getPendingSyncIdsSet('cash_flows');
+        const remoteValid = res.data.filter((c) => c.id && !deletedCfSet.has(c.id));
+        const remoteIds = new Set(remoteValid.map((c) => c.id));
+        setCashFlowRecords((prev) => {
+          const map = new Map<string, CashFlowRecord>();
+          prev
+            .filter(
+              (c) =>
+                !isDemoCashFlowId(c.id) &&
+                !deletedCfSet.has(c.id) &&
+                (remoteIds.has(c.id) || pendingCfSet.has(c.id))
+            )
+            .forEach((c) => map.set(c.id, c));
+          remoteValid.forEach((c) => {
+            if (!pendingCfSet.has(c.id) || !map.has(c.id)) {
+              map.set(c.id, c);
+            }
+          });
+          const next = deduplicateCashFlows(Array.from(map.values()));
+          return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+        });
+        setLastSyncedAt(
+          new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          })
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, isDemoSandbox]);
 
   // Manual 2-way synchronization handler for all Hutang & Piutang tables
   const handleManualSyncSupabase = async () => {
@@ -943,18 +986,19 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         onUpdateTransactions(mergedTrx, { skipRemoteUpload: true });
       }
 
-      // 3. Merge & seed DebtPayments (pembayaran_hutang) secara tombstone-safe (hanya upload pendingSync/awal)
+      // 3. Merge & seed DebtPayments (pembayaran_hutang) secara tombstone-safe (hanya upload pendingSync/awal saat cloud kosong)
       const deletedDpSet = getDeletedIdsSet('debt_payments');
       const pendingDpSet = getPendingSyncIdsSet('debt_payments');
       const syncedDpOnce = hasCompletedInitialCloudSync('debt_payments');
       const remoteDpValid = (debtPayRes.data || []).filter((d) => d.id && !deletedDpSet.has(d.id));
       const remoteDpIds = new Set(remoteDpValid.map((d) => d.id));
+      const remoteDpHasData = remoteDpIds.size > 0;
       const dpLocalToUpload = debtPayments.filter(
         (d) =>
           d.id &&
           !isDemoDebtPaymentId(d.id) &&
           !deletedDpSet.has(d.id) &&
-          (pendingDpSet.has(d.id) || (!syncedDpOnce && !remoteDpIds.has(d.id)))
+          (pendingDpSet.has(d.id) || (!syncedDpOnce && !remoteDpHasData && !remoteDpIds.has(d.id)))
       );
       if (dpLocalToUpload.length > 0) {
         const seedDpRes = await seedDebtPaymentsToSupabase(dpLocalToUpload);
@@ -993,12 +1037,13 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       const syncedRpOnce = hasCompletedInitialCloudSync('receivable_payments');
       const remoteRpValid = (recPayRes.data || []).filter((r) => r.id && !deletedRpSet.has(r.id));
       const remoteRpIds = new Set(remoteRpValid.map((r) => r.id));
+      const remoteRpHasData = remoteRpIds.size > 0;
       const rpLocalToUpload = receivablePayments.filter(
         (r) =>
           r.id &&
           !isDemoReceivablePaymentId(r.id) &&
           !deletedRpSet.has(r.id) &&
-          (pendingRpSet.has(r.id) || (!syncedRpOnce && !remoteRpIds.has(r.id)))
+          (pendingRpSet.has(r.id) || (!syncedRpOnce && !remoteRpHasData && !remoteRpIds.has(r.id)))
       );
       if (rpLocalToUpload.length > 0) {
         const seedRpRes = await seedReceivablePaymentsToSupabase(rpLocalToUpload);
@@ -1033,8 +1078,10 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         mergedCashFlows = deduplicateCashFlows(localCfValid);
       } else {
         const remoteCfIds = new Set(remoteCfValid.map((c) => c.id));
+        const remoteCfHasData = remoteCfIds.size > 0;
         const cfLocalToUpload = localCfValid.filter(
-          (c) => pendingCfSet.has(c.id) || (!syncedCfOnce && !remoteCfIds.has(c.id))
+          (c) =>
+            pendingCfSet.has(c.id) || (!syncedCfOnce && !remoteCfHasData && !remoteCfIds.has(c.id))
         );
         if (cfLocalToUpload.length > 0) {
           const seedCfRes = await seedCashFlowsToSupabase(cfLocalToUpload);

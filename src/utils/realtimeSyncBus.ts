@@ -339,7 +339,8 @@ function teardownSupabaseChannel(): void {
 
 function connectSupabaseChannel(client: SupabaseClient, projectUrl: string): void {
   if (isDemoMode()) return;
-  const channelName = `latisha_data_sync_bus_v1_${hashShort(projectUrl || 'default')}`;
+  const normalizedUrl = (projectUrl || 'default').trim().replace(/\/+$/, '').toLowerCase();
+  const channelName = `latisha_data_sync_bus_v1_${hashShort(normalizedUrl)}`;
 
   if (activeChannel && activeClient === client && activeChannelName === channelName) {
     return;

@@ -16098,6 +16098,7 @@ export function cashFlowToSupabaseRow(rec: CashFlowRecord): Record<string, any> 
 }
 
 export function supabaseRowToCashFlow(row: Record<string, any>): CashFlowRecord {
+  const id = String(row.id || `CSH-${Date.now()}`);
   const rawCategory = String(row.category || 'Lainnya');
   const validCategories: CashFlowRecord['category'][] = [
     'Pembayaran Hutang PBF',
@@ -16106,14 +16107,19 @@ export function supabaseRowToCashFlow(row: Record<string, any>): CashFlowRecord 
     'Operasional',
     'Lainnya'
   ];
+  const isConsignmentCashFlow = id.startsWith('CF-KSN-');
   const category: CashFlowRecord['category'] = validCategories.includes(
     rawCategory as CashFlowRecord['category']
   )
-    ? (rawCategory as CashFlowRecord['category'])
+    ? isConsignmentCashFlow && rawCategory === 'Lainnya'
+      ? 'Pelunasan Konsinyasi'
+      : (rawCategory as CashFlowRecord['category'])
+    : isConsignmentCashFlow
+    ? 'Pelunasan Konsinyasi'
     : 'Lainnya';
 
   return {
-    id: String(row.id || `CSH-${Date.now()}`),
+    id,
     date: String(row.date || new Date().toISOString().split('T')[0]),
     time: String(row.time || ''),
     type: String(row.type || 'OUT').toUpperCase() === 'IN' ? 'IN' : 'OUT',
@@ -16270,6 +16276,7 @@ async function fetchMappedRowsWithPersistentDelta<T>(params: {
   sortItems?: (a: T, b: T) => number;
   forceRefresh?: boolean;
   forceFull?: boolean;
+  reconcileRemoteCount?: boolean;
   pageSize?: number;
   timeoutMs?: number;
 }): Promise<{
@@ -16325,11 +16332,19 @@ async function fetchMappedRowsWithPersistentDelta<T>(params: {
     });
     const res = await Promise.race([queryPromise, timeoutPromise]);
     if (timeoutHandle) clearTimeout(timeoutHandle);
-    return res as { data: Record<string, any>[] | null; error: { message: string; code?: string } | null };
+    return res as {
+      data: Record<string, any>[] | null;
+      count?: number | null;
+      error: { message: string; code?: string } | null;
+    };
   };
 
   if (deltaState.canUseDelta && deltaState.sinceIso) {
     try {
+      const countPromise = params.reconcileRemoteCount
+        ? runBatchQuery(client.from(tableName).select('id', { count: 'exact', head: true }))
+        : Promise.resolve(null);
+
       const deltaRawRows: Record<string, any>[] = [];
       let from = 0;
       let hasMore = true;
@@ -16358,6 +16373,8 @@ async function fetchMappedRowsWithPersistentDelta<T>(params: {
         }
       }
 
+      const countRes = await countPromise;
+
       if (!deltaFailed) {
         missingTablesInSession.delete(tableName);
         const deltaMapped = deltaRawRows
@@ -16373,10 +16390,67 @@ async function fetchMappedRowsWithPersistentDelta<T>(params: {
         if (params.filterItem) {
           merged = merged.filter(params.filterItem);
         }
-        if (params.sortItems) {
-          merged = [...merged].sort(params.sortItems);
+
+        // Ultra-low-quota remote drift/hard-delete reconciliation for compact ledgers:
+        // If HEAD exact count differs from merged local cache, reconcile IDs so cross-origin
+        // deletes or missed rows NEVER stay stale for 7 days.
+        let requiresFullFallback = false;
+        if (
+          params.reconcileRemoteCount &&
+          countRes &&
+          !countRes.error &&
+          typeof countRes.count === 'number' &&
+          countRes.count !== merged.length
+        ) {
+          const remoteCount = countRes.count;
+          if (remoteCount > merged.length) {
+            // Remote has rows missing from local delta cache (e.g., clock skew or stale cursor)
+            requiresFullFallback = true;
+          } else if (remoteCount > 0 && remoteCount < merged.length) {
+            // Remote hard-delete occurred while this origin was closed/disconnected: fetch IDs only (<1KB)
+            const remoteIds = new Set<string>();
+            let idFrom = 0;
+            let idHasMore = true;
+            let idFetchOk = true;
+            while (idHasMore) {
+              const idTo = idFrom + PAGE_SIZE - 1;
+              const { data: idBatch, error: idErr } = await runBatchQuery(
+                client.from(tableName).select('id').range(idFrom, idTo)
+              );
+              if (idErr || !idBatch) {
+                idFetchOk = false;
+                break;
+              }
+              for (const r of idBatch) {
+                const cleanId = String(r?.id || '').trim();
+                if (cleanId) remoteIds.add(cleanId);
+              }
+              if (idBatch.length < PAGE_SIZE) idHasMore = false;
+              else idFrom += PAGE_SIZE;
+            }
+            if (idFetchOk && remoteIds.size > 0) {
+              const staleIds = merged
+                .map((item) => String(getId(item) || '').trim())
+                .filter((id) => Boolean(id) && !remoteIds.has(id));
+              if (staleIds.length > 0) {
+                deleteCachedTableIds(tableName, staleIds);
+                merged = merged.filter((item) => remoteIds.has(String(getId(item) || '').trim()));
+              }
+              if (merged.length < remoteIds.size) {
+                requiresFullFallback = true;
+              }
+            } else {
+              requiresFullFallback = true;
+            }
+          }
         }
-        return { items: merged };
+
+        if (!requiresFullFallback) {
+          if (params.sortItems) {
+            merged = [...merged].sort(params.sortItems);
+          }
+          return { items: merged };
+        }
       }
     } catch {
       // Fall back to full fetch below
@@ -16726,7 +16800,8 @@ export async function fetchDebtPaymentsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoDebtPaymentId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh)
+    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh),
+    reconcileRemoteCount: true
   });
   if (res.error || !res.items) {
     return {
@@ -16934,7 +17009,8 @@ export async function fetchReceivablePaymentsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoReceivablePaymentId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh)
+    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh),
+    reconcileRemoteCount: true
   });
   if (res.error || !res.items) {
     return {
@@ -17142,7 +17218,8 @@ export async function fetchCashFlowsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoCashFlowId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh)
+    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh),
+    reconcileRemoteCount: true
   });
   if (res.error || !res.items) {
     return {

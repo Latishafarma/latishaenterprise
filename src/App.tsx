@@ -7325,9 +7325,10 @@ function LatishaMainApp() {
           const remoteIds = new Set(
             dpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
           );
+          const remoteHasData = remoteIds.size > 0;
           const localToUpload = localValid.filter((p) => {
             const id = String(p.id).trim();
-            return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
+            return pendingSet.has(id) || (!syncedOnce && !remoteHasData && !remoteIds.has(id));
           });
 
           const map = new Map<string, any>();
@@ -7384,9 +7385,10 @@ function LatishaMainApp() {
           const remoteIds = new Set(
             rpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
           );
+          const remoteHasData = remoteIds.size > 0;
           const localToUpload = localValid.filter((p) => {
             const id = String(p.id).trim();
-            return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
+            return pendingSet.has(id) || (!syncedOnce && !remoteHasData && !remoteIds.has(id));
           });
 
           const map = new Map<string, any>();
@@ -7444,9 +7446,10 @@ function LatishaMainApp() {
           const remoteIds = new Set(
             cfRes.data.map((c) => String(c?.id || '').trim()).filter(Boolean)
           );
+          const remoteHasData = remoteIds.size > 0;
           const localToUpload = localValid.filter((c) => {
             const id = String(c.id).trim();
-            return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
+            return pendingSet.has(id) || (!syncedOnce && !remoteHasData && !remoteIds.has(id));
           });
 
           const map = new Map<string, any>();
@@ -7461,6 +7464,9 @@ function LatishaMainApp() {
             });
           const merged = deduplicateCashFlows(Array.from(map.values()));
           demoSetItem('latisha_cash_flow', JSON.stringify(merged));
+          try {
+            demoRemoveItem('latisha_cash_flows');
+          } catch {}
           if (cfRes.data.length > 0 || localToUpload.length > 0) {
             markInitialCloudSyncCompleted('cash_flows');
           }
@@ -22016,7 +22022,8 @@ function LatishaMainApp() {
         'feeConfig',
         'staff',
         'mitraOrders',
-        'attendance'
+        'attendance',
+        'debtReceivableCashFlow'
       ]),
     []
   );
@@ -22346,9 +22353,11 @@ function LatishaMainApp() {
         // 3. Apply hard-delete IDs immediately to local delta cache + state (handles delta-sync delete blind spot with 0 DB reads)
         if (change.op === 'delete' && Array.isArray(change.deletedIds) && change.deletedIds.length > 0) {
           applyRemoteDeletedIdsLocally(domain, change.table, change.deletedIds);
-          if (domain === 'debtReceivableCashFlow' && isTabVisible && currentDomains.has(domain)) {
+          if (domain === 'debtReceivableCashFlow') {
             dirtyRemoteDomainsRef.current.add(domain);
-            scheduleBusDomainPull(domain);
+            if (isTabVisible) {
+              scheduleBusDomainPull(domain);
+            }
           }
           continue;
         }
@@ -22376,7 +22385,8 @@ function LatishaMainApp() {
           'cashierShifts',
           'purchaseOrders',
           'patientsFrontOffice',
-          'prescriptions'
+          'prescriptions',
+          'debtReceivableCashFlow'
         ])
       );
       catchUpDomains.forEach((d) => dirtyRemoteDomainsRef.current.add(d));
@@ -22521,7 +22531,8 @@ function LatishaMainApp() {
               'transactions',
               'cashierShifts',
               'purchaseOrders',
-              'prescriptions'
+              'prescriptions',
+              'debtReceivableCashFlow'
             ])
           );
       runSilentDomainSync(domains, 10_000);
