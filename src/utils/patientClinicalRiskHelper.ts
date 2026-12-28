@@ -1,26 +1,54 @@
-import { Patient, RMERecord, LabTestRecord, PatientQueue } from '../types';
+import { Patient, RMERecord, LabTestRecord, LabTestItem, PatientQueue } from '../types';
 import { isPlaceholderNik } from './patientHelper';
+import { evaluateLabResultStatus, findClinicalStandard } from './labStandards';
 
-export type PatientClinicalRiskLevel = 'NONE' | 'BERESIKO' | 'BERESIKO_SEDANG' | 'BERESIKO_TINGGI';
+export type PatientClinicalRiskLevel =
+  | 'NONE'
+  | 'BERESIKO'
+  | 'PERLU_PERHATIAN'
+  | 'PEMANTAUAN';
 
 export interface PatientClinicalSummary {
   visitCount: number;
   lastVisitDate: string | null;
   highestSystolic: number | null;
   highestBpText: string | null;
-  hasHighBp: boolean; // TD sistolik > 140 mmHg
-  complications: string[]; // Label komplikasi penyakit unik (mis. Kolesterol Tinggi, Gula Darah Tinggi, dll.)
+  latestSystolic: number | null;
+  latestDiastolic: number | null;
+  latestBpText: string | null;
+  hasHighBp: boolean; // Tekanan darah tinggi: Sistolik >= 140 mmHg atau Diastolik >= 90 mmHg
+  hasLabRecord: boolean; // Memiliki minimal 1 catatan hasil cek lab
+  hasHighLab: boolean; // Salah satu atau lebih hasil cek lab tinggi
+  highLabFindings: string[]; // Daftar hasil cek lab yang tinggi
+  complications: string[]; // Alias untuk highLabFindings
   riskLevel: PatientClinicalRiskLevel;
   riskLabel: string | null;
   criteriaSummary: string[];
 }
 
+interface TimestampedBp {
+  systolic: number;
+  diastolic: number;
+  formatted: string;
+  sortKey: string;
+}
+
+interface TimestampedLabParam {
+  parameterLabel: string;
+  resultText: string;
+  isHigh: boolean;
+  sortKey: string;
+}
+
 interface PatientEvidenceBucket {
+  gender: 'Laki-laki' | 'Perempuan';
   rmeIds: Set<string>;
   lastVisitDate: string | null;
   highestSystolic: number | null;
   highestBpText: string | null;
-  complicationMap: Map<string, string>; // key -> human-readable label
+  latestBp: TimestampedBp | null;
+  hasLabRecord: boolean;
+  latestLabByParam: Map<string, TimestampedLabParam>;
 }
 
 function normalizeIdKey(val?: string | null): string {
@@ -40,7 +68,37 @@ function normalizeNameKey(val?: string | null): string {
     .replace(/\s+/g, ' ');
 }
 
-export function parseBloodPressure(tdRaw?: string | null): { systolic: number; diastolic: number; formatted: string } | null {
+function normalizeSortDate(dateRaw?: string | null): string {
+  const s = String(dateRaw || '').trim();
+  if (!s) return '0000-00-00';
+  const ymd = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (ymd) {
+    return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+  }
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  return s.slice(0, 10);
+}
+
+function normalizeSortTime(timeRaw?: string | null): string {
+  const s = String(timeRaw || '').trim();
+  if (!s) return '00:00';
+  const m = s.match(/(\d{1,2})[:.](\d{2})/);
+  if (m) {
+    return `${m[1].padStart(2, '0')}:${m[2]}`;
+  }
+  return '00:00';
+}
+
+function buildRecordSortKey(dateRaw?: string | null, timeRaw?: string | null): string {
+  return `${normalizeSortDate(dateRaw)}T${normalizeSortTime(timeRaw)}`;
+}
+
+export function parseBloodPressure(
+  tdRaw?: string | null
+): { systolic: number; diastolic: number; formatted: string } | null {
   if (!tdRaw) return null;
   const raw = String(tdRaw).trim();
   if (!raw || raw === '-') return null;
@@ -58,10 +116,23 @@ export function parseBloodPressure(tdRaw?: string | null): { systolic: number; d
   if (singleMatch) {
     const sys = parseInt(singleMatch[1], 10);
     if (sys >= 80 && sys <= 280) {
-      return { systolic: sys, diastolic: 0, formatted: `${sys} mmHg` };
+      return { systolic: sys, diastolic: 0, formatted: `${sys}` };
     }
   }
   return null;
+}
+
+export function isHighBloodPressure(
+  bp: { systolic: number; diastolic: number } | null
+): boolean {
+  if (!bp) return false;
+  return bp.systolic >= 140 || bp.diastolic >= 90;
+}
+
+function isBloodPressureLabParameter(paramName?: string | null): boolean {
+  const p = String(paramName || '').trim().toLowerCase();
+  if (!p) return false;
+  return /(tekanan\s*darah|tensi|\btd\b|blood\s*pressure)/i.test(p);
 }
 
 function parseFirstNumericValue(val?: string | null): number | null {
@@ -73,180 +144,92 @@ function parseFirstNumericValue(val?: string | null): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function isAbnormalLabStatus(status?: string | null): boolean {
-  const s = String(status || '').trim().toLowerCase();
-  return s === 'tinggi' || s === 'kritis' || s === 'abnormal';
+function isNumericBelowReferenceMin(
+  resultVal: string,
+  referenceRange?: string
+): boolean {
+  const num = parseFirstNumericValue(resultVal);
+  if (num === null || !referenceRange) return false;
+  const normalizedRange = String(referenceRange).replace(/,/g, '.').trim();
+  const rangeMatch = normalizedRange.match(
+    /(-?\d+(?:\.\d+)?)\s*(?:-|–|—|s\/d|sd|to)\s*(-?\d+(?:\.\d+)?)/i
+  );
+  if (rangeMatch) {
+    const minVal = parseFloat(rangeMatch[1]);
+    if (Number.isFinite(minVal) && num < minVal) return true;
+  }
+  const greaterMatch = normalizedRange.match(/^(>=|≥|>)\s*(-?\d+(?:\.\d+)?)/);
+  if (greaterMatch) {
+    const minVal = parseFloat(greaterMatch[2]);
+    if (Number.isFinite(minVal) && num < minVal) return true;
+  }
+  return false;
 }
 
-function isAnyOutOfRangeLabStatus(status?: string | null): boolean {
-  const s = String(status || '').trim().toLowerCase();
-  return s === 'tinggi' || s === 'rendah' || s === 'kritis' || s === 'abnormal';
+function isLabItemHigh(
+  item: LabTestItem,
+  gender: 'Laki-laki' | 'Perempuan'
+): boolean {
+  const rawStatus = String(item.status || '').trim().toLowerCase();
+  const rawResult = String(item.result || '').trim();
+
+  // Jika hasil kosong, andalkan status tersimpan
+  if (!rawResult) {
+    return rawStatus === 'tinggi' || rawStatus === 'kritis';
+  }
+
+  // Evaluasi menggunakan standar rujukan lab yang sama dengan modul LabTestView
+  const evaluated = evaluateLabResultStatus(
+    item.parameter || '',
+    rawResult,
+    gender,
+    item.referenceRange
+  );
+
+  if (evaluated === 'Tinggi') return true;
+  if (evaluated === 'Kritis') {
+    // Pastikan kritis bukan karena nilai terlalu rendah (mis. hipoglikemia / Hb rendah)
+    const std = findClinicalStandard(item.parameter || '');
+    const activeRange =
+      item.referenceRange && item.referenceRange.trim() !== ''
+        ? item.referenceRange
+        : std
+        ? gender === 'Perempuan'
+          ? std.rangeFemale
+          : std.rangeMale
+        : '';
+    if (rawStatus === 'rendah' || isNumericBelowReferenceMin(rawResult, activeRange)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Jika user menandai status 'Tinggi' secara manual (mis. parameter custom tanpa rujukan standar)
+  if (rawStatus === 'tinggi') return true;
+  if (rawStatus === 'kritis') {
+    if (isNumericBelowReferenceMin(rawResult, item.referenceRange)) return false;
+    return true;
+  }
+
+  return false;
 }
 
-function detectComplicationsFromLab(lab: LabTestRecord, target: Map<string, string>): void {
-  const items = Array.isArray(lab.items) ? lab.items : [];
-  for (const item of items) {
-    const paramRaw = String(item.parameter || '').trim();
-    const param = paramRaw.toLowerCase();
-    const numVal = parseFirstNumericValue(item.result);
-    const highOrAbnormal = isAbnormalLabStatus(item.status);
-    const anyAbnormal = isAnyOutOfRangeLabStatus(item.status);
-
-    // 1. Kolesterol / Dislipidemia (Kolesterol Total, LDL, Trigliserida)
-    if (/(kolesterol|cholesterol|\bldl\b|trigliserid|triglycerid|lipid)/i.test(param)) {
-      const numericHigh =
-        numVal !== null &&
-        ((/trigliserid|triglycerid/i.test(param) && numVal >= 150) ||
-          (/\bldl\b/i.test(param) && numVal >= 130) ||
-          (/(kolesterol|cholesterol)/i.test(param) && !/\bhdl\b/i.test(param) && numVal >= 200));
-      if (highOrAbnormal || numericHigh) {
-        if (!target.has('kolesterol')) {
-          target.set('kolesterol', `Kolesterol Tinggi${item.result ? ` (${item.result})` : ''}`);
-        }
-      }
-      continue;
-    }
-
-    // 2. Gula Darah / Diabetes Melitus (GDS, GDP, GD2PP, HbA1c)
-    if (/(gula|glukosa|glucose|\bgds\b|\bgdp\b|gd2pp|hba1c|diabetes)/i.test(param)) {
-      const numericHigh =
-        numVal !== null &&
-        ((/hba1c/i.test(param) && numVal >= 6.5) ||
-          (/\bgdp\b|puasa/i.test(param) && numVal >= 126) ||
-          (numVal >= 200));
-      if (highOrAbnormal || numericHigh) {
-        if (!target.has('gula_darah')) {
-          target.set('gula_darah', `Gula Darah Tinggi${item.result ? ` (${item.result})` : ''}`);
-        }
-      }
-      continue;
-    }
-
-    // 3. Asam Urat / Hiperurisemia
-    if (/(asam\s*urat|uric\s*acid|\bau\b)/i.test(param)) {
-      const threshold = lab.gender === 'Perempuan' ? 6.0 : 7.0;
-      const numericHigh = numVal !== null && numVal > threshold;
-      if (highOrAbnormal || numericHigh) {
-        if (!target.has('asam_urat')) {
-          target.set('asam_urat', `Asam Urat Tinggi${item.result ? ` (${item.result})` : ''}`);
-        }
-      }
-      continue;
-    }
-
-    // 4. Fungsi Ginjal (Kreatinin, Ureum, Protein Urin)
-    if (/(kreatinin|creatinin|ureum|urea|\bbun\b|egfr|protein\s*urin|albuminuria)/i.test(param)) {
-      if (highOrAbnormal || (/\bpositif\b|\+\d*/i.test(String(item.result || '')) && /protein/i.test(param))) {
-        if (!target.has('ginjal')) {
-          target.set('ginjal', `Gangguan Ginjal (${paramRaw})`);
-        }
-      }
-      continue;
-    }
-
-    // 5. Fungsi Hati (SGOT, SGPT, Bilirubin)
-    if (/(sgot|sgpt|\bast\b|\balt\b|bilirubin)/i.test(param)) {
-      if (highOrAbnormal) {
-        if (!target.has('hati')) {
-          target.set('hati', `Gangguan Hati (${paramRaw})`);
-        }
-      }
-      continue;
-    }
-
-    // 6. Hasil Lab Kritis / Tinggi / Abnormal Lainnya
-    if (anyAbnormal && paramRaw && (item.status === 'Tinggi' || item.status === 'Kritis' || item.status === 'Abnormal')) {
-      const customKey = `lab_${param.replace(/[^a-z0-9]+/g, '_').slice(0, 32)}`;
-      if (!target.has(customKey)) {
-        target.set(customKey, `${paramRaw} (${item.status})`);
-      }
-    }
-  }
+function buildLabParamKey(paramName: string): string {
+  const std = findClinicalStandard(paramName);
+  if (std?.id) return std.id;
+  return paramName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
 }
 
-function detectComplicationsFromRme(rec: RMERecord, target: Map<string, string>): void {
-  const icdCodes: string[] = [];
-  if (Array.isArray(rec.icdList)) {
-    rec.icdList.forEach((it) => {
-      if (it?.code) icdCodes.push(String(it.code).trim().toUpperCase());
-    });
-  }
-  if (rec.icdCode) {
-    rec.icdCode
-      .split(/[,;]+/)
-      .map((c) => c.trim().toUpperCase())
-      .filter(Boolean)
-      .forEach((c) => icdCodes.push(c));
-  }
-
-  const textBlob = [
-    rec.icdName || '',
-    rec.soapA || '',
-    ...(Array.isArray(rec.icdList) ? rec.icdList.map((i) => `${i.code} ${i.name}`) : [])
-  ]
-    .join(' ')
-    .toLowerCase();
-
-  const hasCodePrefix = (prefixes: string[]) =>
-    icdCodes.some((code) => prefixes.some((p) => code.startsWith(p)));
-
-  // 1. Diabetes Melitus / Gula Darah Tinggi
-  if (
-    hasCodePrefix(['E10', 'E11', 'E12', 'E13', 'E14', 'R73']) ||
-    /(diabetes|dm\s*tipe|hiperglikemia|gula\s*darah\s*tinggi)/i.test(textBlob)
-  ) {
-    if (!target.has('gula_darah')) target.set('gula_darah', 'Diabetes / Gula Darah Tinggi');
-  }
-
-  // 2. Dislipidemia / Kolesterol Tinggi
-  if (
-    hasCodePrefix(['E78']) ||
-    /(hiperkolesterol|kolesterol\s*tinggi|dislipidemia|hiperlipidemia|trigliserida\s*tinggi)/i.test(textBlob)
-  ) {
-    if (!target.has('kolesterol')) target.set('kolesterol', 'Dislipidemia / Kolesterol Tinggi');
-  }
-
-  // 3. Asam Urat / Gout
-  if (
-    hasCodePrefix(['E79.0', 'M10']) ||
-    /(hiperurisemia|asam\s*urat|gout\s*arthritis|\bgout\b)/i.test(textBlob)
-  ) {
-    if (!target.has('asam_urat')) target.set('asam_urat', 'Asam Urat / Gout');
-  }
-
-  // 4. Penyakit Jantung / Kardiovaskular
-  if (
-    hasCodePrefix(['I20', 'I21', 'I22', 'I23', 'I24', 'I25', 'I48', 'I50']) ||
-    /(jantung\s*koroner|gagal\s*jantung|angina|infark\s*miokard|aritmia|kardiomegali|\bpjk\b|\bchf\b|heart\s*failure)/i.test(
-      textBlob
-    )
-  ) {
-    if (!target.has('jantung')) target.set('jantung', 'Komplikasi Jantung');
-  }
-
-  // 5. Penyakit Ginjal
-  if (
-    hasCodePrefix(['N17', 'N18', 'N19']) ||
-    /(gagal\s*ginjal|penyakit\s*ginjal|\bckd\b|\bpgk\b|nefropati)/i.test(textBlob)
-  ) {
-    if (!target.has('ginjal')) target.set('ginjal', 'Penyakit Ginjal');
-  }
-
-  // 6. Stroke / Serebrovaskular
-  if (
-    hasCodePrefix(['I60', 'I61', 'I62', 'I63', 'I64', 'I69', 'G45']) ||
-    /(stroke|\bcva\b|serebrovaskular|hemiparesis)/i.test(textBlob)
-  ) {
-    if (!target.has('stroke')) target.set('stroke', 'Riwayat Stroke');
-  }
-
-  // 7. Gangguan Hati
-  if (
-    hasCodePrefix(['K70', 'K71', 'K72', 'K73', 'K74', 'K75', 'K76']) ||
-    /(sirosis|fatty\s*liver|hepatitis\s*kronis|gangguan\s*hati)/i.test(textBlob)
-  ) {
-    if (!target.has('hati')) target.set('hati', 'Gangguan Fungsi Hati');
-  }
+function formatLabFindingLabel(item: LabTestItem): string {
+  const param = String(item.parameter || '').trim() || 'Parameter Lab';
+  const res = String(item.result || '').trim();
+  const unit = String(item.unit || '').trim();
+  if (!res) return `${param} Tinggi`;
+  return `${param}: ${res}${unit ? ` ${unit}` : ''} (Tinggi)`;
 }
 
 export function buildPatientClinicalSummaryIndex(params: {
@@ -270,11 +253,14 @@ export function buildPatientClinicalSummaryIndex(params: {
     if (!canonical) continue;
     if (!bucketByCanonicalKey.has(canonical)) {
       bucketByCanonicalKey.set(canonical, {
+        gender: p.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki',
         rmeIds: new Set<string>(),
         lastVisitDate: null,
         highestSystolic: null,
         highestBpText: null,
-        complicationMap: new Map<string, string>()
+        latestBp: null,
+        hasLabRecord: false,
+        latestLabByParam: new Map<string, TimestampedLabParam>()
       });
     }
     [p.dbId, p.id, p.noRm].forEach((idVal) => {
@@ -305,16 +291,35 @@ export function buildPatientClinicalSummaryIndex(params: {
     return canonical ? bucketByCanonicalKey.get(canonical) || null : null;
   };
 
-  const applyBp = (bucket: PatientEvidenceBucket, tdRaw?: string | null) => {
+  const applyBp = (
+    bucket: PatientEvidenceBucket,
+    tdRaw?: string | null,
+    sortKey?: string
+  ) => {
     const parsed = parseBloodPressure(tdRaw);
     if (!parsed) return;
     if (bucket.highestSystolic === null || parsed.systolic > bucket.highestSystolic) {
       bucket.highestSystolic = parsed.systolic;
       bucket.highestBpText = parsed.formatted;
     }
+    const candidateKey = sortKey || '0000-00-00T00:00';
+    if (
+      !bucket.latestBp ||
+      candidateKey > bucket.latestBp.sortKey ||
+      (candidateKey === bucket.latestBp.sortKey &&
+        (parsed.systolic > bucket.latestBp.systolic ||
+          parsed.diastolic > bucket.latestBp.diastolic))
+    ) {
+      bucket.latestBp = {
+        systolic: parsed.systolic,
+        diastolic: parsed.diastolic,
+        formatted: parsed.formatted,
+        sortKey: candidateKey
+      };
+    }
   };
 
-  // 1. Aggregate Arsip e-RME (visit count, TD, ICD-10 complications)
+  // 1. Aggregate Arsip e-RME (jumlah kunjungan & tekanan darah terbaru)
   for (const rec of rmeRecords || []) {
     const bucket = resolveBucket(rec.rmId, rec.nik, rec.patientName);
     if (!bucket) continue;
@@ -326,61 +331,127 @@ export function buildPatientClinicalSummaryIndex(params: {
       bucket.lastVisitDate = rec.date;
     }
 
-    applyBp(bucket, rec.vitalSign?.td);
-    detectComplicationsFromRme(rec, bucket.complicationMap);
+    applyBp(bucket, rec.vitalSign?.td, buildRecordSortKey(rec.date, rec.time));
   }
 
-  // 2. Aggregate Lab Test Records (kolesterol, gula darah, asam urat, ginjal, hati, abnormal lainnya)
+  // 2. Aggregate Lab Test Records (hasil cek lab terbaru per parameter)
   for (const lab of labRecords || []) {
     const bucket = resolveBucket(lab.rmId, lab.nik, lab.patientName);
     if (!bucket) continue;
-    detectComplicationsFromLab(lab, bucket.complicationMap);
+
+    const sortKey = buildRecordSortKey(lab.date, lab.time);
+    const effectiveGender: 'Laki-laki' | 'Perempuan' =
+      lab.gender === 'Perempuan'
+        ? 'Perempuan'
+        : lab.gender === 'Laki-laki'
+        ? 'Laki-laki'
+        : bucket.gender;
+
+    const items = Array.isArray(lab.items) ? lab.items : [];
+    for (const item of items) {
+      const paramRaw = String(item.parameter || '').trim();
+      if (!paramRaw) continue;
+
+      // Jika Tekanan Darah dicatat sebagai item lab, perlakukan sebagai data Tekanan Darah
+      if (isBloodPressureLabParameter(paramRaw)) {
+        applyBp(bucket, item.result, sortKey);
+        continue;
+      }
+
+      bucket.hasLabRecord = true;
+      const paramKey = buildLabParamKey(paramRaw);
+      if (!paramKey) continue;
+
+      const isHigh = isLabItemHigh(item, effectiveGender);
+      const existing = bucket.latestLabByParam.get(paramKey);
+
+      if (
+        !existing ||
+        sortKey > existing.sortKey ||
+        (sortKey === existing.sortKey && isHigh && !existing.isHigh)
+      ) {
+        bucket.latestLabByParam.set(paramKey, {
+          parameterLabel: formatLabFindingLabel(item),
+          resultText: String(item.result || '').trim(),
+          isHigh,
+          sortKey
+        });
+      }
+    }
   }
 
-  // 3. Also include latest live check-in TD if present in active queue
+  // 3. Sertakan tekanan darah check-in aktif dari antrian hari ini (prioritas paling baru)
+  const todayIso = new Date().toISOString().slice(0, 10);
   for (const q of queue || []) {
     const bucket = resolveBucket(q.rmId, q.nik, q.name);
     if (!bucket) continue;
-    applyBp(bucket, q.vital?.td);
+    applyBp(bucket, q.vital?.td, buildRecordSortKey(todayIso, q.checkinTime || '23:59'));
   }
 
-  // 4. Compute final risk level per patient
+  // 4. Klasifikasi status risiko klinis sesuai aturan baku:
+  //    - Beresiko        : >= 1 hasil cek lab tinggi + tekanan darah tinggi
+  //    - Perlu Perhatian : hasil cek lab normal (tidak ada yang tinggi) + tekanan darah tinggi
+  //    - Pemantauan      : >= 1 hasil cek lab tinggi + tekanan darah normal
   const result = new Map<string, PatientClinicalSummary>();
   for (const [canonical, bucket] of bucketByCanonicalKey.entries()) {
-    const hasHighBp = bucket.highestSystolic !== null && bucket.highestSystolic > 140;
-    const complications = Array.from(bucket.complicationMap.values());
-    const complicationCount = complications.length;
+    const latestBp = bucket.latestBp;
+    const hasHighBp = isHighBloodPressure(latestBp);
+
+    const highLabFindings: string[] = [];
+    for (const entry of bucket.latestLabByParam.values()) {
+      if (entry.isHigh) {
+        highLabFindings.push(entry.parameterLabel);
+      }
+    }
+    const hasHighLab = highLabFindings.length > 0;
 
     let riskLevel: PatientClinicalRiskLevel = 'NONE';
     let riskLabel: string | null = null;
 
-    if (complicationCount > 1) {
-      // Komplikasi lebih dari satu penyakit -> Beresiko Tinggi
-      riskLevel = 'BERESIKO_TINGGI';
-      riskLabel = 'Beresiko Tinggi';
-    } else if (hasHighBp && complicationCount === 1) {
-      // TD > 140 disertai komplikasi satu penyakit -> Beresiko Sedang
-      riskLevel = 'BERESIKO_SEDANG';
-      riskLabel = 'Beresiko Sedang';
-    } else if (hasHighBp || complicationCount === 1) {
-      // Terdapat minimal satu kriteria (TD > 140 atau 1 komplikasi penyakit/lab) -> Beresiko
+    if (hasHighLab && hasHighBp) {
       riskLevel = 'BERESIKO';
       riskLabel = 'Beresiko';
+    } else if (!hasHighLab && hasHighBp) {
+      riskLevel = 'PERLU_PERHATIAN';
+      riskLabel = 'Perlu Perhatian';
+    } else if (hasHighLab && !hasHighBp) {
+      riskLevel = 'PEMANTAUAN';
+      riskLabel = 'Pemantauan';
     }
 
     const criteriaSummary: string[] = [];
-    if (hasHighBp && bucket.highestBpText) {
-      criteriaSummary.push(`TD ${bucket.highestBpText} mmHg`);
+    if (riskLevel === 'BERESIKO') {
+      if (latestBp?.formatted) {
+        criteriaSummary.push(`TD ${latestBp.formatted} mmHg (Tinggi)`);
+      }
+      criteriaSummary.push(...highLabFindings);
+    } else if (riskLevel === 'PERLU_PERHATIAN') {
+      if (latestBp?.formatted) {
+        criteriaSummary.push(`TD ${latestBp.formatted} mmHg (Tinggi)`);
+      }
+      if (bucket.hasLabRecord) {
+        criteriaSummary.push('Hasil Lab Normal');
+      }
+    } else if (riskLevel === 'PEMANTAUAN') {
+      criteriaSummary.push(...highLabFindings);
+      if (latestBp?.formatted) {
+        criteriaSummary.push(`TD ${latestBp.formatted} mmHg (Normal)`);
+      }
     }
-    criteriaSummary.push(...complications);
 
     const summary: PatientClinicalSummary = {
       visitCount: bucket.rmeIds.size,
       lastVisitDate: bucket.lastVisitDate,
       highestSystolic: bucket.highestSystolic,
       highestBpText: bucket.highestBpText,
+      latestSystolic: latestBp?.systolic ?? null,
+      latestDiastolic: latestBp?.diastolic ?? null,
+      latestBpText: latestBp?.formatted ?? null,
       hasHighBp,
-      complications,
+      hasLabRecord: bucket.hasLabRecord,
+      hasHighLab,
+      highLabFindings,
+      complications: highLabFindings,
       riskLevel,
       riskLabel,
       criteriaSummary
@@ -389,7 +460,7 @@ export function buildPatientClinicalSummaryIndex(params: {
     result.set(canonical, summary);
   }
 
-  // Also allow safe lookup via p.id / p.noRm if canonical used p.dbId
+  // Izinkan lookup aman melalui p.id / p.noRm jika canonical menggunakan p.dbId
   for (const p of patients) {
     const canonical = getCanonicalPatientKey(p);
     const summary = result.get(canonical);

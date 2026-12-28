@@ -25,6 +25,8 @@ import {
   Copy,
   RefreshCw,
   ChevronDown,
+  ChevronUp,
+  Stethoscope,
   Tag
 } from 'lucide-react';
 import { INITIAL_PATIENTS, INITIAL_ICD10_LIST, mergeIcd10Catalog } from '../data/initialData';
@@ -231,6 +233,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [expandedDiagnosisIds, setExpandedDiagnosisIds] = useState<Record<string, boolean>>({});
   const [selectedRecord, setSelectedRecord] = useState<RMERecord | null>(null);
   const [printType, setPrintType] = useState<'rme' | 'copy-resep' | 'surat-sakit' | 'etiket-obat'>('rme');
   const [etiketLabels, setEtiketLabels] = useState<MedicationLabelItem[]>([]);
@@ -334,6 +337,73 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
     () => mergeIcd10Catalog(icd10List, rmeRecords),
     [icd10List, rmeRecords]
   );
+
+  const effectiveIcd10ByCode = useMemo(() => {
+    const map = new Map<string, ICD10Item>();
+    for (const item of effectiveIcd10Pool) {
+      const key = String(item.code || '').trim().toUpperCase();
+      if (key && !map.has(key)) {
+        map.set(key, item);
+      }
+    }
+    return map;
+  }, [effectiveIcd10Pool]);
+
+  const extractRecordIcd10Details = (rec: RMERecord): ICD10Item[] => {
+    const result: ICD10Item[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (item: ICD10Item) => {
+      const cleanCode = String(item.code || '').trim().toUpperCase();
+      if (!cleanCode || cleanCode === '-' || seen.has(cleanCode)) return;
+      seen.add(cleanCode);
+      const master = effectiveIcd10ByCode.get(cleanCode);
+      const providedName = String(item.name || '').trim();
+      result.push({
+        code: cleanCode,
+        name:
+          providedName && providedName.toUpperCase() !== cleanCode
+            ? providedName
+            : master?.name || providedName || cleanCode,
+        category:
+          String(item.category || '').trim() && item.category !== 'Umum'
+            ? String(item.category)
+            : master?.category || String(item.category || 'Umum')
+      });
+    };
+
+    if (Array.isArray(rec.icdList) && rec.icdList.length > 0) {
+      rec.icdList.forEach(pushUnique);
+    } else if (rec.icdCode && rec.icdCode.trim() && rec.icdCode.trim() !== '-') {
+      const codes = rec.icdCode
+        .split(/[,;]+/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const names = (rec.icdName || '')
+        .split(/[;]+/)
+        .map((n) => n.trim())
+        .filter(Boolean);
+      codes.forEach((code, idx) => {
+        pushUnique({
+          code,
+          name: names[idx] || (codes.length === 1 ? rec.icdName || rec.soapA || code : code),
+          category: 'Umum'
+        });
+      });
+    } else if (rec.soapA && rec.soapA.trim()) {
+      const segments = rec.soapA
+        .split(/[;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      segments.forEach((seg) => {
+        const match = seg.match(/^([A-Za-z]\d{2}(?:\.\d{1,2})?)\s*[-–:]\s*(.+)$/);
+        if (match) {
+          pushUnique({ code: match[1].toUpperCase(), name: match[2].trim(), category: 'Umum' });
+        }
+      });
+    }
+
+    return result;
+  };
 
   const localFilteredEditIcds = useMemo(() => {
     const q = deferredEditIcdQuery.trim().toLowerCase();
@@ -1390,6 +1460,14 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
               ) : (
                 paginatedRecords.map((rec) => {
                   const isChecked = selectedIds.includes(rec.id);
+                  const isDiagnosisExpanded = Boolean(expandedDiagnosisIds[rec.id]);
+                  const icdDetails = extractRecordIcd10Details(rec);
+                  const hiddenDiagnosisCount = Math.max(0, icdDetails.length - 1);
+                  const primaryDiagnosisText =
+                    (rec.soapA && rec.soapA.trim()) ||
+                    (icdDetails.length > 0
+                      ? icdDetails.map((d) => `${d.code} - ${d.name}`).join('; ')
+                      : '-');
 
                   // Extract assigned staff strictly from Petugas Bertugas
                   const staffAssigned: StaffFeeItem[] = Array.isArray(rec.assignedStaff)
@@ -1397,10 +1475,10 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                     : [];
 
                   return (
+                    <React.Fragment key={rec.id}>
                     <tr
-                      key={rec.id}
                       className={`transition-colors ${
-                        isChecked ? 'bg-sky-50/70' : 'hover:bg-slate-50'
+                        isChecked ? 'bg-sky-50/70' : isDiagnosisExpanded ? 'bg-emerald-50/30' : 'hover:bg-slate-50'
                       }`}
                     >
                       {/* Checkbox */}
@@ -1499,14 +1577,65 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
                       {/* Diagnosis ICD-10 */}
                       <td className="p-3">
-                        <span className="px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-800 font-bold border border-emerald-200 text-[11px] block truncate max-w-[220px]" title={rec.soapA}>
-                          {rec.soapA}
+                        <span
+                          className="px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-800 font-bold border border-emerald-200 text-[11px] block truncate max-w-[220px]"
+                          title={primaryDiagnosisText}
+                        >
+                          {primaryDiagnosisText}
                         </span>
                         {rec.soapS && (
-                          <span className="text-[10px] text-slate-400 italic block mt-0.5 truncate max-w-[220px]">
+                          <span
+                            className="text-[10px] text-slate-400 italic block mt-0.5 truncate max-w-[220px]"
+                            title={rec.soapS}
+                          >
                             {rec.soapS}
                           </span>
                         )}
+                        <div className="pt-1.5 flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedDiagnosisIds((prev) => ({
+                                ...prev,
+                                [rec.id]: !prev[rec.id]
+                              }))
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                              isDiagnosisExpanded
+                                ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                                : hiddenDiagnosisCount > 0
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                            }`}
+                            title={
+                              isDiagnosisExpanded
+                                ? 'Sembunyikan detail diagnosis & SOAP'
+                                : 'Lihat rincian lengkap diagnosis (ICD-10) dan catatan klinis SOAP'
+                            }
+                          >
+                            {isDiagnosisExpanded ? (
+                              <>
+                                <span>
+                                  Tutup Detail
+                                  {icdDetails.length > 0 ? ` (${icdDetails.length} ICD-10)` : ''}
+                                </span>
+                                <ChevronUp className="w-3 h-3" />
+                              </>
+                            ) : hiddenDiagnosisCount > 0 ? (
+                              <>
+                                <span>+{hiddenDiagnosisCount} diagnosis lainnya · Detail</span>
+                                <ChevronDown className="w-3 h-3" />
+                              </>
+                            ) : (
+                              <>
+                                <span>
+                                  Detail{icdDetails.length > 0 ? ` (${icdDetails.length})` : ''}
+                                </span>
+                                <ChevronDown className="w-3 h-3" />
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </td>
 
                       {/* Dokumen & Cetak */}
@@ -1552,6 +1681,169 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                         </button>
                       </td>
                     </tr>
+                    {isDiagnosisExpanded && (
+                      <tr className="bg-emerald-50/40">
+                        <td colSpan={8} className="p-3 sm:p-4 border-t border-emerald-100">
+                          <div className="bg-white rounded-xl border border-emerald-200/80 shadow-xs overflow-hidden">
+                            {/* Detail Header */}
+                            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs flex-wrap">
+                                <Stethoscope className="w-4 h-4 text-emerald-600 shrink-0" />
+                                <strong className="text-slate-800">
+                                  Detail Diagnosis (ICD-10) &amp; Catatan Klinis —{' '}
+                                  <span className="text-emerald-700">{rec.patientName}</span>{' '}
+                                  <span className="font-mono text-slate-500 text-[11px]">
+                                    ({rec.rmId})
+                                  </span>
+                                </strong>
+                                {icdDetails.length > 0 && (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    {icdDetails.length} Kode ICD-10
+                                  </span>
+                                )}
+                                {rec.doctorName && (
+                                  <span className="text-[10px] text-slate-500 font-medium">
+                                    · Pemeriksa: <strong className="text-slate-700">{rec.doctorName}</strong>
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedDiagnosisIds((prev) => ({
+                                    ...prev,
+                                    [rec.id]: false
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold transition-colors cursor-pointer"
+                              >
+                                <span>Tutup</span>
+                                <ChevronUp className="w-3 h-3" />
+                              </button>
+                            </div>
+
+                            <div className="p-3.5 space-y-3">
+                              {/* Daftar Kode ICD-10 Terstruktur */}
+                              {icdDetails.length > 0 ? (
+                                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                                  <table className="w-full text-left text-[11px] border-collapse">
+                                    <thead className="bg-emerald-50/70 text-emerald-900 uppercase text-[10px] font-bold border-b border-emerald-100">
+                                      <tr>
+                                        <th className="py-2 px-3 w-10 text-center">No</th>
+                                        <th className="py-2 px-3 w-28 whitespace-nowrap">Kode ICD-10</th>
+                                        <th className="py-2 px-3">Nama Diagnosis</th>
+                                        <th className="py-2 px-3 w-36 whitespace-nowrap">Kategori</th>
+                                        <th className="py-2 px-3 w-32 text-center whitespace-nowrap">Status</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {icdDetails.map((icd, idx) => (
+                                        <tr key={`${rec.id}-icd-${icd.code}-${idx}`} className="hover:bg-slate-50/70">
+                                          <td className="py-2 px-3 text-center text-slate-500 font-mono">
+                                            {idx + 1}
+                                          </td>
+                                          <td className="py-2 px-3 whitespace-nowrap">
+                                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 font-mono font-extrabold text-[11px]">
+                                              {icd.code}
+                                            </span>
+                                          </td>
+                                          <td className="py-2 px-3 font-bold text-slate-800 whitespace-normal break-words">
+                                            {icd.name}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-600">
+                                            {icd.category || 'Umum'}
+                                          </td>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap">
+                                            <span
+                                              className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                                                idx === 0
+                                                  ? 'bg-emerald-600 text-white'
+                                                  : 'bg-sky-50 text-sky-700 border border-sky-200'
+                                              }`}
+                                            >
+                                              {idx === 0 ? 'Diagnosis Utama' : 'Diagnosis Sekunder'}
+                                            </span>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : (
+                                <div className="p-2.5 rounded-lg bg-emerald-50/60 border border-emerald-200 text-[11px]">
+                                  <span className="font-bold text-emerald-900 uppercase text-[10px] block mb-0.5">
+                                    Assessment / Diagnosis (A)
+                                  </span>
+                                  <p className="text-slate-800 font-semibold whitespace-pre-wrap break-words">
+                                    {primaryDiagnosisText}
+                                  </p>
+                                </div>
+                              )}
+
+                              {/* Keterangan Assessment Lengkap jika berbeda atau ada tambahan catatan */}
+                              {icdDetails.length > 0 && rec.soapA && rec.soapA.trim() && (
+                                <div className="px-3 py-2 rounded-lg bg-emerald-50/50 border border-emerald-100 text-[11px]">
+                                  <span className="font-bold text-emerald-800 text-[10px] uppercase tracking-wide">
+                                    Assessment Lengkap (A):{' '}
+                                  </span>
+                                  <span className="text-slate-800 font-semibold whitespace-pre-wrap break-words">
+                                    {rec.soapA}
+                                  </span>
+                                </div>
+                              )}
+
+                              {/* Ringkasan SOAP Lengkap (S, O, P) */}
+                              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+                                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+                                  <span className="text-[10px] font-extrabold text-sky-700 uppercase tracking-wide block mb-1">
+                                    Subjective (S) — Keluhan
+                                  </span>
+                                  <p className="text-slate-700 whitespace-pre-wrap break-words leading-relaxed">
+                                    {rec.soapS && rec.soapS.trim() ? rec.soapS : '-'}
+                                  </p>
+                                </div>
+
+                                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+                                  <span className="text-[10px] font-extrabold text-indigo-700 uppercase tracking-wide block mb-1">
+                                    Objective (O) — Pemeriksaan
+                                  </span>
+                                  <p className="text-slate-700 whitespace-pre-wrap break-words leading-relaxed">
+                                    {rec.soapO && rec.soapO.trim() ? rec.soapO : '-'}
+                                  </p>
+                                  {(rec.vitalSign?.spo2 || rec.vitalSign?.bb || rec.vitalSign?.tb) ? (
+                                    <div className="mt-1.5 pt-1.5 border-t border-slate-200 text-[10px] font-mono text-slate-500 flex flex-wrap gap-x-2.5 gap-y-0.5">
+                                      {rec.vitalSign?.spo2 ? <span>SpO2: {rec.vitalSign.spo2}%</span> : null}
+                                      {rec.vitalSign?.bb ? <span>BB: {rec.vitalSign.bb} kg</span> : null}
+                                      {rec.vitalSign?.tb ? <span>TB: {rec.vitalSign.tb} cm</span> : null}
+                                    </div>
+                                  ) : null}
+                                </div>
+
+                                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+                                  <span className="text-[10px] font-extrabold text-amber-700 uppercase tracking-wide block mb-1">
+                                    Plan (P) — Terapi &amp; Edukasi
+                                  </span>
+                                  <p className="text-slate-700 whitespace-pre-wrap break-words leading-relaxed">
+                                    {rec.soapP && rec.soapP.trim() ? rec.soapP : '-'}
+                                  </p>
+                                  {rec.notes && rec.notes.trim() && (
+                                    <p className="mt-1.5 pt-1.5 border-t border-slate-200 text-[10px] text-slate-500 whitespace-pre-wrap break-words">
+                                      <strong>Catatan:</strong> {rec.notes}
+                                    </p>
+                                  )}
+                                  {Array.isArray(rec.prescription) && rec.prescription.length > 0 && (
+                                    <div className="mt-1.5 pt-1.5 border-t border-slate-200 text-[10px] text-indigo-700 font-semibold">
+                                      Resep terkait: {rec.prescription.length} item obat
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
                   );
                 })
               )}

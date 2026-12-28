@@ -297,7 +297,7 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
     }
   }, [patients, useServerPagination, triggerServerRefresh]);
 
-  // Indeks jumlah kunjungan (Arsip e-RME) & klasifikasi risiko klinis (TD > 140 + komplikasi RME/Lab)
+  // Indeks jumlah kunjungan (Arsip e-RME) & klasifikasi risiko klinis (Hasil Cek Lab × Tekanan Darah)
   // Menggunakan data lokal yang sudah tersinkron di memori (0 kuota egress Supabase tambahan)
   const clinicalSummaryIndex = useMemo(() => {
     const combinedPatients = deduplicatePatients([...serverPatients, ...patients]);
@@ -692,10 +692,10 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
             className="px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold bg-white text-slate-700 outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
           >
             <option value="SEMUA">Semua Status Risiko</option>
-            <option value="ALL_RISK">Semua Pasien Beresiko</option>
-            <option value="BERESIKO_TINGGI">Beresiko Tinggi</option>
-            <option value="BERESIKO_SEDANG">Beresiko Sedang</option>
-            <option value="BERESIKO">Beresiko</option>
+            <option value="ALL_RISK">Semua Pasien Beresiko / Terpantau</option>
+            <option value="BERESIKO">Beresiko (Lab Tinggi + TD Tinggi)</option>
+            <option value="PERLU_PERHATIAN">Perlu Perhatian (Lab Normal + TD Tinggi)</option>
+            <option value="PEMANTAUAN">Pemantauan (Lab Tinggi + TD Normal)</option>
           </select>
         </div>
 
@@ -875,11 +875,25 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
                   const criteriaSummary = summary?.criteriaSummary ?? [];
 
                   const riskBadgeStyle =
-                    riskLevel === 'BERESIKO_TINGGI'
+                    riskLevel === 'BERESIKO'
                       ? 'bg-rose-100 text-rose-800 border-rose-300'
-                      : riskLevel === 'BERESIKO_SEDANG'
+                      : riskLevel === 'PERLU_PERHATIAN'
                       ? 'bg-amber-100 text-amber-900 border-amber-300'
-                      : 'bg-yellow-100 text-yellow-900 border-yellow-300';
+                      : 'bg-sky-100 text-sky-800 border-sky-300';
+
+                  const riskCriteriaTextStyle =
+                    riskLevel === 'BERESIKO'
+                      ? 'text-rose-700/90'
+                      : riskLevel === 'PERLU_PERHATIAN'
+                      ? 'text-amber-800/90'
+                      : 'text-sky-700/90';
+
+                  const riskRuleHint =
+                    riskLevel === 'BERESIKO'
+                      ? 'Hasil cek lab tinggi disertai tekanan darah tinggi'
+                      : riskLevel === 'PERLU_PERHATIAN'
+                      ? 'Hasil cek lab normal namun disertai tekanan darah tinggi'
+                      : 'Hasil cek lab tinggi namun tekanan darah normal';
 
                   return (
                     <tr
@@ -931,14 +945,14 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
                             <span
                               title={
                                 criteriaSummary.length > 0
-                                  ? `Kriteria terdeteksi: ${criteriaSummary.join(', ')}`
-                                  : riskLabel
+                                  ? `${riskLabel} (${riskRuleHint}) — ${criteriaSummary.join(', ')}`
+                                  : `${riskLabel} (${riskRuleHint})`
                               }
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold tracking-tight ${riskBadgeStyle}`}
                             >
-                              {riskLevel === 'BERESIKO_TINGGI' ? (
+                              {riskLevel === 'BERESIKO' ? (
                                 <HeartPulse className="w-3 h-3 shrink-0" />
-                              ) : riskLevel === 'BERESIKO_SEDANG' ? (
+                              ) : riskLevel === 'PERLU_PERHATIAN' ? (
                                 <AlertTriangle className="w-3 h-3 shrink-0" />
                               ) : (
                                 <Activity className="w-3 h-3 shrink-0" />
@@ -950,7 +964,7 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
                         {criteriaSummary.length > 0 && (
                           <span
                             title={criteriaSummary.join(' · ')}
-                            className="text-[10px] text-rose-700/90 font-semibold block mt-0.5 max-w-[280px] truncate"
+                            className={`text-[10px] ${riskCriteriaTextStyle} font-semibold block mt-0.5 max-w-[280px] truncate`}
                           >
                             {criteriaSummary.join(' · ')}
                           </span>
