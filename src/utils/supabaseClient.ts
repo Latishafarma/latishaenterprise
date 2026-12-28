@@ -5895,6 +5895,11 @@ export async function seedMedicinesToSupabase(
   }
 }
 
+const inFlightMedicinesFetches = new Map<
+  string,
+  Promise<{ data: Medicine[] | null; seeded?: boolean; needsTableSetup?: boolean; error?: string }>
+>();
+
 // Fetch ALL medicines from Supabase table `master_obat` with incremental delta-sync cursor
 // (downloads full snapshot once, then only changed/new rows on subsequent tab/focus syncs)
 export async function fetchMedicinesFromSupabase(options?: {
@@ -5906,6 +5911,16 @@ export async function fetchMedicinesFromSupabase(options?: {
   if (!client) return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
   const { medicineTable, url: supabaseUrl } = getSupabaseConfig();
   const tableName = medicineTable || DEFAULT_MEDICINE_TABLE;
+  const flightKey = `${tableName}::${options?.forceFull ? 'full' : 'delta'}::${options?.seedIfEmpty === false ? 'noseed' : 'seed'}`;
+  const existingFlight = inFlightMedicinesFetches.get(flightKey);
+  if (existingFlight) return existingFlight;
+
+  const task = (async (): Promise<{
+    data: Medicine[] | null;
+    seeded?: boolean;
+    needsTableSetup?: boolean;
+    error?: string;
+  }> => {
   const cacheNs = buildSharedCacheNamespace(supabaseUrl, tableName);
   const PAGE_SIZE = 1000;
 
@@ -6146,6 +6161,16 @@ export async function fetchMedicinesFromSupabase(options?: {
     return { data: mappedMedicines };
   } catch (err: any) {
     return { data: null, error: err?.message || String(err) };
+  }
+  })();
+
+  inFlightMedicinesFetches.set(flightKey, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightMedicinesFetches.get(flightKey) === task) {
+      inFlightMedicinesFetches.delete(flightKey);
+    }
   }
 }
 
@@ -12052,6 +12077,89 @@ export async function fetchStockMutationsFromSupabase(options?: {
 
     if (mapped.length === 0) return { data: [], isEmpty: true, needsBatchColumnMigration };
     return { data: mapped, needsBatchColumnMigration };
+  } catch (err: any) {
+    return { data: null, error: err?.message || String(err) };
+  }
+}
+
+const perMedicineStockHistoryCache = new Map<string, { ts: number; data: StockMutation[] }>();
+const PER_MEDICINE_HISTORY_TTL_MS = 60_000;
+
+/**
+ * Ultra-low-quota per-medicine stock history fetch using indexed `medicine_id` equality filter.
+ * Downloads only the specific medicine's rows (~2KB) instead of the entire pharmacy's `kartu_stok` table.
+ */
+export async function fetchStockMutationsByMedicineFromSupabase(
+  medicineId: string,
+  options?: { forceRefresh?: boolean; limit?: number; timeoutMs?: number }
+): Promise<{
+  data: StockMutation[] | null;
+  needsTableSetup?: boolean;
+  isDemo?: boolean;
+  error?: string;
+}> {
+  if (isDemoMode()) return { data: null, isDemo: true };
+  const cleanId = String(medicineId || '').trim();
+  if (!cleanId) return { data: [] };
+
+  const cached = perMedicineStockHistoryCache.get(cleanId);
+  if (!options?.forceRefresh && cached && Date.now() - cached.ts < PER_MEDICINE_HISTORY_TTL_MS) {
+    return { data: cached.data };
+  }
+
+  const client = getSupabaseClient();
+  if (!client) return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
+
+  const { stockCardTable } = getSupabaseConfig();
+  const tableName = stockCardTable || DEFAULT_STOCK_CARD_TABLE;
+  const available = await isSupabaseTableAvailable(tableName, false);
+  if (available === false) {
+    return {
+      data: null,
+      needsTableSetup: true,
+      error: `Tabel "${tableName}" belum dibuat di Supabase.`
+    };
+  }
+
+  const limit = Math.min(1000, Math.max(50, Number(options?.limit ?? 500)));
+  const timeoutMs = options?.timeoutMs ?? 8000;
+  try {
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+      timeoutHandle = setTimeout(() => {
+        resolve({
+          data: null,
+          error: { message: `Timeout mengambil riwayat stok obat ${cleanId}` }
+        });
+      }, timeoutMs);
+    });
+
+    const queryPromise = client
+      .from(tableName)
+      .select('*')
+      .eq('medicine_id', cleanId)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    const result = await Promise.race([queryPromise, timeoutPromise]);
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+
+    const { data, error } = result as {
+      data: any[] | null;
+      error: { message: string; code?: string } | null;
+    };
+
+    if (error) {
+      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+      if (needsTableSetup) missingTablesInSession.add(tableName);
+      return { data: null, needsTableSetup, error: error.message };
+    }
+
+    const mapped = (data || [])
+      .map(supabaseRowToStockMutation)
+      .filter((m) => Boolean(m.id) && !DEMO_STOCK_MUTATION_IDS.has(m.id));
+    perMedicineStockHistoryCache.set(cleanId, { ts: Date.now(), data: mapped });
+    return { data: mapped };
   } catch (err: any) {
     return { data: null, error: err?.message || String(err) };
   }

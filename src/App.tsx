@@ -21932,8 +21932,12 @@ function LatishaMainApp() {
         case 'pos-order-mitra':
           return ['transactions', 'medicines', 'mitra', 'mitraOrders', 'promoDiscount', 'patientsFrontOffice', 'rme', 'staff', 'cashierShifts', 'facilityProfiles'];
         case 'inv-master':
+          // Hemat kuota Supabase: Master Obat hanya perlu domain `medicines` (delta-sync + realtime bus).
+          // Riwayat stok per-obat di modal sudah pakai query terindeks ringan (WHERE medicine_id = eq.<id>),
+          // sehingga tidak perlu mengunduh ribuan baris `kartu_stok` atau full-table `supplier` setiap buka Master Obat.
+          return ['medicines'];
         case 'inv-stok':
-          return ['medicines', 'suppliers', 'stockMutations'];
+          return ['medicines', 'suppliers'];
         case 'inv-kelola-produk':
           return ['medicines', 'disposalHistory', 'purchaseReturns', 'purchaseInvoices', 'suppliers'];
         case 'inv-kartu-stok':
@@ -22451,7 +22455,12 @@ function LatishaMainApp() {
       });
     }
     const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
-    const passiveCooldownMs = isRealtimeSyncBusConnected() ? 90_000 : 30_000;
+    const isMasterObatReady = activeTab === 'inv-master' && medicinesRef.current.length > 0;
+    const passiveCooldownMs = isRealtimeSyncBusConnected()
+      ? isMasterObatReady
+        ? 300_000
+        : 90_000
+      : 30_000;
     runSilentDomainSync(domains, passiveCooldownMs);
     if (
       !isMobileMode &&

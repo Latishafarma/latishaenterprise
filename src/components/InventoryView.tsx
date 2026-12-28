@@ -413,8 +413,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   );
 
   const supabaseConf = getSupabaseConfig();
+  // Hemat Kuota Supabase: gunakan katalog `medicines` di memori (sudah delta-sync & realtime bus dari App.tsx)
+  // agar buka Master Obat, cari, filter, urutkan, dan pindah halaman = 0 request Supabase & instan.
+  // Hanya gunakan server-side pagination jika katalog lokal masih kosong.
   const useServerPagination = Boolean(
-    supabaseConf.url && supabaseConf.key && !isDemoSandbox && !needsTableSetup
+    medicines.length === 0 &&
+      supabaseConf.url &&
+      supabaseConf.key &&
+      !isDemoSandbox &&
+      !needsTableSetup
   );
   const [feedbackBanner, setFeedbackBanner] = useState<{
     type: 'success' | 'error' | 'warning';
@@ -2327,7 +2334,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       if (localMatch) {
                         playBarcodeBeep();
                         setSearchTerm(localMatch.barcode || localMatch.id);
-                      } else if (useServerPagination) {
+                      } else if (
+                        !isDemoSandbox &&
+                        !needsTableSetup &&
+                        Boolean(supabaseConf.url && supabaseConf.key)
+                      ) {
                         const res = await fetchMedicineByBarcodeOrIdFromSupabase(code);
                         if (res.data) {
                           playBarcodeBeep();

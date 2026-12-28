@@ -12,6 +12,9 @@ import {
 } from 'lucide-react';
 import { Medicine, StockMutation } from '../types';
 import { PaginationControls } from './PaginationControls';
+import { fetchStockMutationsByMedicineFromSupabase } from '../utils/supabaseClient';
+import { isDemoMode } from '../utils/demoSandbox';
+import { getDeletedIdsSet } from '../utils/deletionRegistry';
 
 interface MedicineStockHistoryModalProps {
   medicine: Medicine;
@@ -145,18 +148,28 @@ export const MedicineStockHistoryModal: React.FC<MedicineStockHistoryModalProps>
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState<number>(20);
     const [isSyncingHistory, setIsSyncingHistory] = useState(false);
+    const [fetchedMedicineMutations, setFetchedMedicineMutations] = useState<StockMutation[]>([]);
     const syncedMedicineKeyRef = useRef<string>('');
 
-    // Auto-hydrate stock mutations from Supabase when modal opens so data appears immediately without visiting Mutasi & Kartu Stok first
+    // Ultra-low-quota per-medicine fetch: queries ONLY `kartu_stok WHERE medicine_id = eq.<id>` (~2KB)
+    // instead of downloading thousands of rows across all medicines.
     useEffect(() => {
-      if (!onSyncStockMutations) return;
       const key = String(medicine.id || '').trim();
+      if (!key || isDemoMode()) return;
       if (syncedMedicineKeyRef.current === key) return;
       syncedMedicineKeyRef.current = key;
 
       let active = true;
       setIsSyncingHistory(true);
-      Promise.resolve(onSyncStockMutations())
+      fetchStockMutationsByMedicineFromSupabase(key)
+        .then((res) => {
+          if (!active) return;
+          if (Array.isArray(res.data)) {
+            setFetchedMedicineMutations(res.data);
+          } else if (onSyncStockMutations && stockMutations.length === 0) {
+            return Promise.resolve(onSyncStockMutations());
+          }
+        })
         .catch(() => {})
         .finally(() => {
           if (active) setIsSyncingHistory(false);
@@ -167,9 +180,26 @@ export const MedicineStockHistoryModal: React.FC<MedicineStockHistoryModalProps>
     }, [medicine.id, onSyncStockMutations]);
 
     const handleManualRefreshHistory = () => {
-      if (!onSyncStockMutations || isSyncingHistory) return;
+      if (isSyncingHistory) return;
+      const key = String(medicine.id || '').trim();
+      if (!key || isDemoMode()) {
+        if (onSyncStockMutations) {
+          setIsSyncingHistory(true);
+          Promise.resolve(onSyncStockMutations())
+            .catch(() => {})
+            .finally(() => setIsSyncingHistory(false));
+        }
+        return;
+      }
       setIsSyncingHistory(true);
-      Promise.resolve(onSyncStockMutations())
+      fetchStockMutationsByMedicineFromSupabase(key, { forceRefresh: true })
+        .then((res) => {
+          if (Array.isArray(res.data)) {
+            setFetchedMedicineMutations(res.data);
+          } else if (onSyncStockMutations) {
+            return Promise.resolve(onSyncStockMutations());
+          }
+        })
         .catch(() => {})
         .finally(() => setIsSyncingHistory(false));
     };
@@ -195,22 +225,37 @@ export const MedicineStockHistoryModal: React.FC<MedicineStockHistoryModalProps>
       [medicine.satuanKecil, medicine.unit]
     );
 
-    // Extract and sort mutations ONLY for this specific medicine
+    // Extract and sort mutations ONLY for this specific medicine (merging local + targeted cloud fetch)
     const medicineHistoryRows = useMemo<StockHistoryRow[]>(() => {
       const targetId = String(medicine.id || '').trim();
       const targetNameKey = normalizeNameKey(medicine.name);
-      const matched: StockHistoryRow[] = [];
+      const deletedSet = getDeletedIdsSet('stock_mutations');
+      const dedupeMap = new Map<string, { mutation: StockMutation; originalIndex: number }>();
 
-      for (let i = 0; i < stockMutations.length; i++) {
-        const m = stockMutations[i];
-        if (!m) continue;
+      const pushIfMatch = (m: StockMutation | null | undefined, idx: number) => {
+        if (!m || !m.id) return;
+        const cleanMutId = String(m.id).trim();
+        if (!cleanMutId || deletedSet.has(cleanMutId)) return;
         const mId = String(m.medicineId || '').trim();
         const isMatch =
           (targetId !== '' && mId === targetId) ||
           (mId === '' && targetNameKey !== '' && normalizeNameKey(m.medicineName) === targetNameKey);
+        if (!isMatch) return;
+        if (!dedupeMap.has(cleanMutId)) {
+          dedupeMap.set(cleanMutId, { mutation: m, originalIndex: idx });
+        }
+      };
 
-        if (!isMatch) continue;
+      // Local mutations first so just-created local rows are preserved, then targeted cloud rows
+      for (let i = 0; i < stockMutations.length; i++) {
+        pushIfMatch(stockMutations[i], i);
+      }
+      for (let i = 0; i < fetchedMedicineMutations.length; i++) {
+        pushIfMatch(fetchedMedicineMutations[i], stockMutations.length + i);
+      }
 
+      const matched: StockHistoryRow[] = [];
+      dedupeMap.forEach(({ mutation: m, originalIndex }) => {
         const inQty = Number(m.inQty) || 0;
         const outQty = Number(m.outQty) || 0;
         const delta = inQty - outQty;
@@ -224,9 +269,9 @@ export const MedicineStockHistoryModal: React.FC<MedicineStockHistoryModalProps>
           newStock,
           unit: unitLabel,
           sortTs: parseMutationTimestampMs(m.date, m.time),
-          originalIndex: i
+          originalIndex
         });
-      }
+      });
 
       // Sort newest first; preserve original order (App prepends newest items first) on timestamp ties
       matched.sort((a, b) => {
@@ -235,7 +280,7 @@ export const MedicineStockHistoryModal: React.FC<MedicineStockHistoryModalProps>
       });
 
       return matched;
-    }, [medicine.id, medicine.name, stockMutations, unitLabel]);
+    }, [medicine.id, medicine.name, stockMutations, fetchedMedicineMutations, unitLabel]);
 
     const filteredRows = useMemo(() => {
       const q = searchQuery.trim().toLowerCase();
