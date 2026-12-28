@@ -1,6 +1,6 @@
 import { CashFlowRecord, DebtPaymentRecord, PurchaseInvoice } from '../types';
 import { demoGetItem, demoSetItem } from './demoSandbox';
-import { getDeletedIdsSet, recordRemoteDeletedId } from './deletionRegistry';
+import { getDeletedIdsSet, getPendingSyncIdsSet, recordRemoteDeletedId } from './deletionRegistry';
 import { deleteCachedTableIds } from './supabaseSyncCache';
 import {
   DEFAULT_CASH_FLOW_TABLE,
@@ -129,8 +129,9 @@ export function mergePurchaseInvoiceProtectingLunas(
   }
 
   const sameTotal = Math.abs((Number(normRemote.totalTagihan) || 0) - (Number(normLocal.totalTagihan) || 0)) < 1;
+  const hasLocalPendingSync = getPendingSyncIdsSet('purchase_invoices').has(normLocal.id);
 
-  if (sameTotal && normLocal.status === 'Lunas' && normRemote.status !== 'Lunas') {
+  if (hasLocalPendingSync && sameTotal && normLocal.status === 'Lunas' && normRemote.status !== 'Lunas') {
     return {
       merged: {
         ...normRemote,
@@ -144,7 +145,7 @@ export function mergePurchaseInvoiceProtectingLunas(
 
   const remotePaid = Number(normRemote.paidAmount) || 0;
   const localPaid = Number(normLocal.paidAmount) || 0;
-  if (sameTotal && localPaid > remotePaid && normLocal.processingStatus !== 'DRAFT') {
+  if (hasLocalPendingSync && sameTotal && localPaid > remotePaid && normLocal.processingStatus !== 'DRAFT') {
     const total = Number(normRemote.totalTagihan) || 0;
     const nextRemaining = Math.max(0, total - localPaid);
     return {

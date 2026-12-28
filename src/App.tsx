@@ -519,12 +519,15 @@ import {
   getSupabaseConfig,
   fetchDebtPaymentsFromSupabase,
   seedDebtPaymentsToSupabase,
+  deleteDebtPaymentFromSupabase,
   isDemoDebtPaymentId,
   fetchReceivablePaymentsFromSupabase,
   seedReceivablePaymentsToSupabase,
+  deleteReceivablePaymentFromSupabase,
   isDemoReceivablePaymentId,
   fetchCashFlowsFromSupabase,
   seedCashFlowsToSupabase,
+  deleteCashFlowFromSupabase,
   isDemoCashFlowId,
   syncCashFlowToSupabase,
   checkOrRegisterPatientSupabase
@@ -7253,6 +7256,44 @@ function LatishaMainApp() {
     try {
       purgeCleanedDuplicateDebtAndCashRows();
 
+      // Replay pending deletes only when queued (0 extra requests in normal operation)
+      const pendingDeleteDp = getPendingDeleteIds('debt_payments');
+      if (pendingDeleteDp.length > 0) {
+        await Promise.all(
+          pendingDeleteDp.map((id) =>
+            deleteDebtPaymentFromSupabase(id)
+              .then((res) => {
+                if (res.success) confirmCloudDeletes('debt_payments', [id]);
+              })
+              .catch(() => {})
+          )
+        );
+      }
+      const pendingDeleteRp = getPendingDeleteIds('receivable_payments');
+      if (pendingDeleteRp.length > 0) {
+        await Promise.all(
+          pendingDeleteRp.map((id) =>
+            deleteReceivablePaymentFromSupabase(id)
+              .then((res) => {
+                if (res.success) confirmCloudDeletes('receivable_payments', [id]);
+              })
+              .catch(() => {})
+          )
+        );
+      }
+      const pendingDeleteCf = getPendingDeleteIds('cash_flows');
+      if (pendingDeleteCf.length > 0) {
+        await Promise.all(
+          pendingDeleteCf.map((id) =>
+            deleteCashFlowFromSupabase(id)
+              .then((res) => {
+                if (res.success) confirmCloudDeletes('cash_flows', [id]);
+              })
+              .catch(() => {})
+          )
+        );
+      }
+
       const [dpRes, rpRes, cfRes] = await Promise.all([
         fetchDebtPaymentsFromSupabase(),
         fetchReceivablePaymentsFromSupabase(),
@@ -7273,43 +7314,51 @@ function LatishaMainApp() {
           }
         } catch {}
 
-        const remoteIds = new Set(
-          dpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
-        );
         const localValid = localPayments.filter(
           (p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim())
         );
-        const localToUpload = localValid.filter((p) => {
-          const id = String(p.id).trim();
-          return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
-        });
 
-        const map = new Map<string, any>();
-        localToUpload.forEach((p) => map.set(String(p.id).trim(), p));
-        dpRes.data
-          .filter((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
-          .forEach((p) => {
+        // Safeguard: Jangan pernah mengosongkan data lokal jika cloud mengembalikan array kosong (mis. sesi RLS belum siap)
+        if (dpRes.data.length === 0 && localValid.length > 0 && syncedOnce) {
+          latestDebtPayments = deduplicateDebtPayments(localValid);
+        } else {
+          const remoteIds = new Set(
+            dpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
+          );
+          const localToUpload = localValid.filter((p) => {
             const id = String(p.id).trim();
-            if (!pendingSet.has(id) || !map.has(id)) {
-              map.set(id, p);
-            }
+            return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
           });
-        const merged = deduplicateDebtPayments(Array.from(map.values()));
-        latestDebtPayments = merged;
-        demoSetItem('latisha_debt_payments', JSON.stringify(merged));
-        markInitialCloudSyncCompleted('debt_payments');
 
-        if (localToUpload.length > 0) {
-          void seedDebtPaymentsToSupabase(localToUpload)
-            .then((res) => {
-              if (res.success) {
-                confirmCloudSync(
-                  'debt_payments',
-                  localToUpload.map((p) => String(p.id).trim())
-                );
+          const map = new Map<string, any>();
+          localToUpload.forEach((p) => map.set(String(p.id).trim(), p));
+          dpRes.data
+            .filter((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
+            .forEach((p) => {
+              const id = String(p.id).trim();
+              if (!pendingSet.has(id) || !map.has(id)) {
+                map.set(id, p);
               }
-            })
-            .catch(() => {});
+            });
+          const merged = deduplicateDebtPayments(Array.from(map.values()));
+          latestDebtPayments = merged;
+          demoSetItem('latisha_debt_payments', JSON.stringify(merged));
+          if (dpRes.data.length > 0 || localToUpload.length > 0) {
+            markInitialCloudSyncCompleted('debt_payments');
+          }
+
+          if (localToUpload.length > 0) {
+            void seedDebtPaymentsToSupabase(localToUpload)
+              .then((res) => {
+                if (res.success) {
+                  confirmCloudSync(
+                    'debt_payments',
+                    localToUpload.map((p) => String(p.id).trim())
+                  );
+                }
+              })
+              .catch(() => {});
+          }
         }
       }
 
@@ -7326,42 +7375,50 @@ function LatishaMainApp() {
           }
         } catch {}
 
-        const remoteIds = new Set(
-          rpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
-        );
         const localValid = localPayments.filter(
           (p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim())
         );
-        const localToUpload = localValid.filter((p) => {
-          const id = String(p.id).trim();
-          return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
-        });
 
-        const map = new Map<string, any>();
-        localToUpload.forEach((p) => map.set(String(p.id).trim(), p));
-        rpRes.data
-          .filter((p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
-          .forEach((p) => {
+        // Safeguard: Jangan pernah mengosongkan pelunasan piutang lokal saat cloud mengembalikan kosong transien
+        if (!(rpRes.data.length === 0 && localValid.length > 0 && syncedOnce)) {
+          const remoteIds = new Set(
+            rpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
+          );
+          const localToUpload = localValid.filter((p) => {
             const id = String(p.id).trim();
-            if (!pendingSet.has(id) || !map.has(id)) {
-              map.set(id, p);
-            }
+            return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
           });
-        const merged = Array.from(map.values());
-        demoSetItem('latisha_receivable_payments', JSON.stringify(merged));
-        markInitialCloudSyncCompleted('receivable_payments');
 
-        if (localToUpload.length > 0) {
-          void seedReceivablePaymentsToSupabase(localToUpload)
-            .then((res) => {
-              if (res.success) {
-                confirmCloudSync(
-                  'receivable_payments',
-                  localToUpload.map((p) => String(p.id).trim())
-                );
+          const map = new Map<string, any>();
+          localToUpload.forEach((p) => map.set(String(p.id).trim(), p));
+          rpRes.data
+            .filter((p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
+            .forEach((p) => {
+              const id = String(p.id).trim();
+              if (!pendingSet.has(id) || !map.has(id)) {
+                map.set(id, p);
               }
-            })
-            .catch(() => {});
+            });
+          const merged = Array.from(map.values()).sort((a, b) =>
+            (b.createdAt || b.paymentDate || '').localeCompare(a.createdAt || a.paymentDate || '')
+          );
+          demoSetItem('latisha_receivable_payments', JSON.stringify(merged));
+          if (rpRes.data.length > 0 || localToUpload.length > 0) {
+            markInitialCloudSyncCompleted('receivable_payments');
+          }
+
+          if (localToUpload.length > 0) {
+            void seedReceivablePaymentsToSupabase(localToUpload)
+              .then((res) => {
+                if (res.success) {
+                  confirmCloudSync(
+                    'receivable_payments',
+                    localToUpload.map((p) => String(p.id).trim())
+                  );
+                }
+              })
+              .catch(() => {});
+          }
         }
       }
 
@@ -7378,42 +7435,48 @@ function LatishaMainApp() {
           }
         } catch {}
 
-        const remoteIds = new Set(
-          cfRes.data.map((c) => String(c?.id || '').trim()).filter(Boolean)
-        );
         const localValid = localFlows.filter(
           (c) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim())
         );
-        const localToUpload = localValid.filter((c) => {
-          const id = String(c.id).trim();
-          return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
-        });
 
-        const map = new Map<string, any>();
-        localToUpload.forEach((c) => map.set(String(c.id).trim(), c));
-        cfRes.data
-          .filter((c) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim()))
-          .forEach((c) => {
+        // Safeguard KRITIS: Cegah tabel Buku Kas hilang timbul akibat respon kosong transien dari cloud (mis. RLS/auth boot)
+        if (!(cfRes.data.length === 0 && localValid.length > 0 && syncedOnce)) {
+          const remoteIds = new Set(
+            cfRes.data.map((c) => String(c?.id || '').trim()).filter(Boolean)
+          );
+          const localToUpload = localValid.filter((c) => {
             const id = String(c.id).trim();
-            if (!pendingSet.has(id) || !map.has(id)) {
-              map.set(id, c);
-            }
+            return pendingSet.has(id) || (!syncedOnce && !remoteIds.has(id));
           });
-        const merged = deduplicateCashFlows(Array.from(map.values()));
-        demoSetItem('latisha_cash_flow', JSON.stringify(merged));
-        markInitialCloudSyncCompleted('cash_flows');
 
-        if (localToUpload.length > 0) {
-          void seedCashFlowsToSupabase(localToUpload)
-            .then((res) => {
-              if (res.success) {
-                confirmCloudSync(
-                  'cash_flows',
-                  localToUpload.map((c) => String(c.id).trim())
-                );
+          const map = new Map<string, any>();
+          localToUpload.forEach((c) => map.set(String(c.id).trim(), c));
+          cfRes.data
+            .filter((c) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim()))
+            .forEach((c) => {
+              const id = String(c.id).trim();
+              if (!pendingSet.has(id) || !map.has(id)) {
+                map.set(id, c);
               }
-            })
-            .catch(() => {});
+            });
+          const merged = deduplicateCashFlows(Array.from(map.values()));
+          demoSetItem('latisha_cash_flow', JSON.stringify(merged));
+          if (cfRes.data.length > 0 || localToUpload.length > 0) {
+            markInitialCloudSyncCompleted('cash_flows');
+          }
+
+          if (localToUpload.length > 0) {
+            void seedCashFlowsToSupabase(localToUpload)
+              .then((res) => {
+                if (res.success) {
+                  confirmCloudSync(
+                    'cash_flows',
+                    localToUpload.map((c) => String(c.id).trim())
+                  );
+                }
+              })
+              .catch(() => {});
+          }
         }
       }
 
@@ -14778,7 +14841,13 @@ function LatishaMainApp() {
             if (changedRec.length > 0) {
               demoSetItem('latisha_receivable_payments', JSON.stringify(nextRec));
               if (!isDemoActive && !isDemoMode()) {
-                seedReceivablePaymentsToSupabase(changedRec).catch(() => {});
+                const rpIds = changedRec.map((r) => r.id).filter(Boolean);
+                markIdsPendingSync('receivable_payments', rpIds);
+                seedReceivablePaymentsToSupabase(changedRec)
+                  .then((res) => {
+                    if (res.success) confirmCloudSync('receivable_payments', rpIds);
+                  })
+                  .catch(() => {});
               }
             }
           }
@@ -14809,8 +14878,17 @@ function LatishaMainApp() {
             });
             if (changedCf.length > 0) {
               demoSetItem('latisha_cash_flow', JSON.stringify(nextCf));
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new Event('latisha-cashflow-updated'));
+              }
               if (!isDemoActive && !isDemoMode()) {
-                seedCashFlowsToSupabase(changedCf).catch(() => {});
+                const cfIds = changedCf.map((c) => c.id).filter(Boolean);
+                markIdsPendingSync('cash_flows', cfIds);
+                seedCashFlowsToSupabase(changedCf)
+                  .then((res) => {
+                    if (res.success) confirmCloudSync('cash_flows', cfIds);
+                  })
+                  .catch(() => {});
               }
             }
           }
@@ -22126,6 +22204,30 @@ function LatishaMainApp() {
           setSalesDiscounts((prev) => prev.filter((d) => !idSet.has(String(d.id || '').trim())));
           setPromoAds((prev) => prev.filter((p) => !idSet.has(String(p.id || '').trim())));
           break;
+        case 'debtReceivableCashFlow': {
+          const lowerTbl = tableName.toLowerCase();
+          const storageKey = lowerTbl.includes('hutang')
+            ? 'latisha_debt_payments'
+            : lowerTbl.includes('piutang')
+            ? 'latisha_receivable_payments'
+            : 'latisha_cash_flow';
+          try {
+            const raw = demoGetItem(storageKey);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed)) {
+                const pruned = parsed.filter((item: any) => !idSet.has(String(item?.id || '').trim()));
+                if (pruned.length !== parsed.length) {
+                  demoSetItem(storageKey, JSON.stringify(pruned));
+                }
+              }
+            }
+          } catch {}
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('latisha_debt_receivable_synced'));
+          }
+          break;
+        }
         default:
           break;
       }

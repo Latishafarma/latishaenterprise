@@ -52,6 +52,7 @@ export const SYSTEM_BACKUP_STORAGE_KEYS: string[] = [
   'latisha_dpj_profile',
   'latisha_debt_payments',
   'latisha_receivable_payments',
+  'latisha_cash_flow',
   'latisha_cash_flows',
   'latisha_accounting_entries_v1',
   'latisha_accounting_custom_categories_v1',

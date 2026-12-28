@@ -75,16 +75,19 @@ import {
   fetchDebtPaymentsFromSupabase,
   syncDebtPaymentToSupabase,
   seedDebtPaymentsToSupabase,
+  deleteDebtPaymentFromSupabase,
   subscribeDebtPaymentsRealtime,
   isDemoDebtPaymentId,
   fetchReceivablePaymentsFromSupabase,
   syncReceivablePaymentToSupabase,
   seedReceivablePaymentsToSupabase,
+  deleteReceivablePaymentFromSupabase,
   subscribeReceivablePaymentsRealtime,
   isDemoReceivablePaymentId,
   fetchCashFlowsFromSupabase,
   syncCashFlowToSupabase,
   seedCashFlowsToSupabase,
+  deleteCashFlowFromSupabase,
   subscribeCashFlowsRealtime,
   isDemoCashFlowId,
   clearSupabaseTableSchemaCache,
@@ -98,6 +101,7 @@ import {
   getPendingSyncIdsSet,
   hasCompletedInitialCloudSync,
   markInitialCloudSyncCompleted,
+  markIdsDeleted,
   markIdsPendingSync,
   recordRemoteDeletedId
 } from '../utils/deletionRegistry';
@@ -109,6 +113,10 @@ import {
   deduplicateCashFlows
 } from '../utils/debtSyncHelper';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
+import {
+  CashFlowCorrectionModal,
+  CashFlowCorrectionPayload
+} from './CashFlowCorrectionModal';
 
 interface DebtReceivableViewProps {
   purchaseInvoices: PurchaseInvoice[];
@@ -307,21 +315,67 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
   const [paymentError, setPaymentError] = useState<string | null>(null);
 
-  // Persist local ledger state
+  // Persist local ledger state safely (never overwrite populated localStorage with stale empty [] on mount)
+  const didMountLedgerPersistRef = useRef(false);
   useEffect(() => {
+    if (!didMountLedgerPersistRef.current) return;
     try {
+      if (debtPayments.length === 0) {
+        const existingRaw = demoGetItem('latisha_debt_payments');
+        const deletedSet = getDeletedIdsSet('debt_payments');
+        if (existingRaw) {
+          const parsed = JSON.parse(existingRaw);
+          if (
+            Array.isArray(parsed) &&
+            parsed.some((p: any) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
+          ) {
+            return;
+          }
+        }
+      }
       demoSetItem('latisha_debt_payments', JSON.stringify(debtPayments));
     } catch {}
   }, [debtPayments]);
 
   useEffect(() => {
+    if (!didMountLedgerPersistRef.current) return;
     try {
+      if (receivablePayments.length === 0) {
+        const existingRaw = demoGetItem('latisha_receivable_payments');
+        const deletedSet = getDeletedIdsSet('receivable_payments');
+        if (existingRaw) {
+          const parsed = JSON.parse(existingRaw);
+          if (
+            Array.isArray(parsed) &&
+            parsed.some((p: any) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
+          ) {
+            return;
+          }
+        }
+      }
       demoSetItem('latisha_receivable_payments', JSON.stringify(receivablePayments));
     } catch {}
   }, [receivablePayments]);
 
   useEffect(() => {
+    if (!didMountLedgerPersistRef.current) {
+      didMountLedgerPersistRef.current = true;
+      return;
+    }
     try {
+      if (cashFlowRecords.length === 0) {
+        const existingRaw = demoGetItem('latisha_cash_flow');
+        const deletedSet = getDeletedIdsSet('cash_flows');
+        if (existingRaw) {
+          const parsed = JSON.parse(existingRaw);
+          if (
+            Array.isArray(parsed) &&
+            parsed.some((c: any) => c?.id && !isDemoCashFlowId(c.id) && !deletedSet.has(String(c.id).trim()))
+          ) {
+            return;
+          }
+        }
+      }
       demoSetItem('latisha_cash_flow', JSON.stringify(cashFlowRecords));
     } catch {}
   }, [cashFlowRecords]);
@@ -338,10 +392,18 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         if (rawDp) {
           const parsedDp: DebtPaymentRecord[] = JSON.parse(rawDp);
           if (Array.isArray(parsedDp)) {
-            const filteredDp = parsedDp.filter((p) => p?.id && p.id !== 'PAY-HUTANG-001' && !deletedDp.has(p.id));
-            setDebtPayments((prev) =>
-              JSON.stringify(prev) === JSON.stringify(filteredDp) ? prev : filteredDp
+            const filteredDp = deduplicateDebtPayments(
+              parsedDp.filter((p) => p?.id && p.id !== 'PAY-HUTANG-001' && !deletedDp.has(String(p.id).trim()))
             );
+            setDebtPayments((prev) => {
+              if (
+                filteredDp.length === 0 &&
+                prev.some((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedDp.has(String(p.id).trim()))
+              ) {
+                return prev;
+              }
+              return JSON.stringify(prev) === JSON.stringify(filteredDp) ? prev : filteredDp;
+            });
           }
         }
 
@@ -349,10 +411,18 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         if (rawRp) {
           const parsedRp: ReceivablePaymentRecord[] = JSON.parse(rawRp);
           if (Array.isArray(parsedRp)) {
-            const filteredRp = parsedRp.filter((p) => p?.id && p.id !== 'PAY-PIUTANG-001' && !deletedRp.has(p.id));
-            setReceivablePayments((prev) =>
-              JSON.stringify(prev) === JSON.stringify(filteredRp) ? prev : filteredRp
-            );
+            const filteredRp = parsedRp
+              .filter((p) => p?.id && p.id !== 'PAY-PIUTANG-001' && !deletedRp.has(String(p.id).trim()))
+              .sort((a, b) => (b.createdAt || b.paymentDate || '').localeCompare(a.createdAt || a.paymentDate || ''));
+            setReceivablePayments((prev) => {
+              if (
+                filteredRp.length === 0 &&
+                prev.some((p) => p?.id && !isDemoReceivablePaymentId(p.id) && !deletedRp.has(String(p.id).trim()))
+              ) {
+                return prev;
+              }
+              return JSON.stringify(prev) === JSON.stringify(filteredRp) ? prev : filteredRp;
+            });
           }
         }
 
@@ -360,12 +430,20 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         if (rawCf) {
           const parsedCf: CashFlowRecord[] = JSON.parse(rawCf);
           if (Array.isArray(parsedCf)) {
-            const filteredCf = parsedCf.filter(
-              (c) => c?.id && !['CSH-001', 'CSH-002'].includes(c.id) && !deletedCf.has(c.id)
+            const filteredCf = deduplicateCashFlows(
+              parsedCf.filter(
+                (c) => c?.id && !['CSH-001', 'CSH-002'].includes(c.id) && !deletedCf.has(String(c.id).trim())
+              )
             );
-            setCashFlowRecords((prev) =>
-              JSON.stringify(prev) === JSON.stringify(filteredCf) ? prev : filteredCf
-            );
+            setCashFlowRecords((prev) => {
+              if (
+                filteredCf.length === 0 &&
+                prev.some((c) => c?.id && !isDemoCashFlowId(c.id) && !deletedCf.has(String(c.id).trim()))
+              ) {
+                return prev;
+              }
+              return JSON.stringify(prev) === JSON.stringify(filteredCf) ? prev : filteredCf;
+            });
           }
         }
 
@@ -564,8 +642,16 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       const deletedCfSet = getDeletedIdsSet('cash_flows');
       const pendingCfSet = getPendingSyncIdsSet('cash_flows');
       const syncedCfOnce = hasCompletedInitialCloudSync('cash_flows');
-      const localValid = cashFlowRecords.filter(
-        (c) => c.id && !isDemoCashFlowId(c.id) && !deletedCfSet.has(c.id)
+      let latestLocalCf: CashFlowRecord[] = [];
+      try {
+        const rawLocal = demoGetItem('latisha_cash_flow');
+        if (rawLocal) {
+          const parsed = JSON.parse(rawLocal);
+          if (Array.isArray(parsed)) latestLocalCf = parsed;
+        }
+      } catch {}
+      const localValid = latestLocalCf.filter(
+        (c) => c?.id && !isDemoCashFlowId(c.id) && !deletedCfSet.has(String(c.id).trim())
       );
       if (res.data && res.data.length > 0) {
         const remoteValid = res.data.filter((c) => c.id && !deletedCfSet.has(c.id));
@@ -595,7 +681,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
               map.set(c.id, c);
             }
           });
-          return deduplicateCashFlows(Array.from(map.values()));
+          const next = deduplicateCashFlows(Array.from(map.values()));
+          return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
         });
         markInitialCloudSyncCompleted('cash_flows');
         setLastSyncedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
@@ -673,6 +760,45 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           success: false
         }));
         if (delTrxRes.success) confirmCloudDeletes('transactions', pendingDeleteTrxIds);
+      }
+
+      const pendingDeleteDpIds = getPendingDeleteIds('debt_payments');
+      if (pendingDeleteDpIds.length > 0) {
+        await Promise.all(
+          pendingDeleteDpIds.map((delId) =>
+            deleteDebtPaymentFromSupabase(delId)
+              .then((res) => {
+                if (res.success) confirmCloudDeletes('debt_payments', [delId]);
+              })
+              .catch(() => {})
+          )
+        );
+      }
+
+      const pendingDeleteRpIds = getPendingDeleteIds('receivable_payments');
+      if (pendingDeleteRpIds.length > 0) {
+        await Promise.all(
+          pendingDeleteRpIds.map((delId) =>
+            deleteReceivablePaymentFromSupabase(delId)
+              .then((res) => {
+                if (res.success) confirmCloudDeletes('receivable_payments', [delId]);
+              })
+              .catch(() => {})
+          )
+        );
+      }
+
+      const pendingDeleteCfIds = getPendingDeleteIds('cash_flows');
+      if (pendingDeleteCfIds.length > 0) {
+        await Promise.all(
+          pendingDeleteCfIds.map((delId) =>
+            deleteCashFlowFromSupabase(delId)
+              .then((res) => {
+                if (res.success) confirmCloudDeletes('cash_flows', [delId]);
+              })
+              .catch(() => {})
+          )
+        );
       }
 
       const [invRes, trxRes, debtPayRes, recPayRes, cfRes] = await Promise.all([
@@ -893,35 +1019,42 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       setReceivablePayments(mergedRecPays);
       markInitialCloudSyncCompleted('receivable_payments');
 
-      // 5. Merge & seed CashFlowRecords (buku_kas_mutasi) secara tombstone-safe
+      // 5. Merge & seed CashFlowRecords (buku_kas_mutasi) secara tombstone-safe & anti-empty-wipe
       const deletedCfSet = getDeletedIdsSet('cash_flows');
       const pendingCfSet = getPendingSyncIdsSet('cash_flows');
       const syncedCfOnce = hasCompletedInitialCloudSync('cash_flows');
       const remoteCfValid = (cfRes.data || []).filter((c) => c.id && !deletedCfSet.has(c.id));
-      const remoteCfIds = new Set(remoteCfValid.map((c) => c.id));
-      const cfLocalToUpload = cashFlowRecords.filter(
-        (c) =>
-          c.id &&
-          !isDemoCashFlowId(c.id) &&
-          !deletedCfSet.has(c.id) &&
-          (pendingCfSet.has(c.id) || (!syncedCfOnce && !remoteCfIds.has(c.id)))
+      const localCfValid = cashFlowRecords.filter(
+        (c) => c.id && !isDemoCashFlowId(c.id) && !deletedCfSet.has(c.id)
       );
-      if (cfLocalToUpload.length > 0) {
-        const seedCfRes = await seedCashFlowsToSupabase(cfLocalToUpload);
-        if (seedCfRes.success) {
-          confirmCloudSync('cash_flows', cfLocalToUpload.map((c) => c.id));
+      let mergedCashFlows: CashFlowRecord[];
+      if (remoteCfValid.length === 0 && localCfValid.length > 0 && syncedCfOnce && !cfRes.error) {
+        // Safeguard: cegah wipe saat cloud mengembalikan kosong transien
+        mergedCashFlows = deduplicateCashFlows(localCfValid);
+      } else {
+        const remoteCfIds = new Set(remoteCfValid.map((c) => c.id));
+        const cfLocalToUpload = localCfValid.filter(
+          (c) => pendingCfSet.has(c.id) || (!syncedCfOnce && !remoteCfIds.has(c.id))
+        );
+        if (cfLocalToUpload.length > 0) {
+          const seedCfRes = await seedCashFlowsToSupabase(cfLocalToUpload);
+          if (seedCfRes.success) {
+            confirmCloudSync('cash_flows', cfLocalToUpload.map((c) => c.id));
+          }
+        }
+        const cfMap = new Map<string, CashFlowRecord>();
+        cfLocalToUpload.forEach((c) => cfMap.set(c.id, c));
+        remoteCfValid.forEach((c) => {
+          if (!pendingCfSet.has(c.id) || !cfMap.has(c.id)) {
+            cfMap.set(c.id, c);
+          }
+        });
+        mergedCashFlows = deduplicateCashFlows(Array.from(cfMap.values()));
+        setCashFlowRecords(mergedCashFlows);
+        if (remoteCfValid.length > 0 || cfLocalToUpload.length > 0) {
+          markInitialCloudSyncCompleted('cash_flows');
         }
       }
-      const cfMap = new Map<string, CashFlowRecord>();
-      cfLocalToUpload.forEach((c) => cfMap.set(c.id, c));
-      remoteCfValid.forEach((c) => {
-        if (!pendingCfSet.has(c.id) || !cfMap.has(c.id)) {
-          cfMap.set(c.id, c);
-        }
-      });
-      const mergedCashFlows = deduplicateCashFlows(Array.from(cfMap.values()));
-      setCashFlowRecords(mergedCashFlows);
-      markInitialCloudSyncCompleted('cash_flows');
 
       setLastSyncedAt(
         new Date().toLocaleTimeString('id-ID', {
@@ -957,6 +1090,10 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     previousBalance: number;
     remainingBalance: number;
   } | null>(null);
+
+  // APJ / Owner CashFlow Correction Modal States (lazy-mounted only when open)
+  const [editingCashFlow, setEditingCashFlow] = useState<CashFlowRecord | null>(null);
+  const [isSavingCashFlowCorrection, setIsSavingCashFlowCorrection] = useState<boolean>(false);
 
   // Opening Distributor Debt (Hutang Awal) Modal States
   const [isOpeningDebtModalOpen, setIsOpeningDebtModalOpen] = useState(false);
@@ -2410,23 +2547,27 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       createdAt: new Date().toISOString()
     };
 
-    const nextCashFlow = [newCashFlow, ...cashFlowRecords];
+    const nextCashFlow = deduplicateCashFlows([newCashFlow, ...cashFlowRecords]);
     setCashFlowRecords(nextCashFlow);
     try {
       demoSetItem('latisha_cash_flow', JSON.stringify(nextCashFlow));
     } catch (e) {}
 
-    // 3b. SINKRONISASI REAL-TIME KE SUPABASE
+    // 3b. SINKRONISASI REAL-TIME KE SUPABASE (dengan pendingSync lock agar tidak hilang saat background sync berjalan)
     if (!isDemoSandbox && !isDemoMode()) {
+      markIdsPendingSync('receivable_payments', [paymentRecordId]);
+      markIdsPendingSync('cash_flows', [newCashFlow.id]);
       syncTransactionToSupabase(updatedTargetTrx).catch(() => {});
       syncReceivablePaymentToSupabase(newReceivablePayment)
         .then((res) => {
           if (res.needsTableSetup) setNeedsTableSetup(true);
+          if (res.success) confirmCloudSync('receivable_payments', [paymentRecordId]);
         })
         .catch(() => {});
       syncCashFlowToSupabase(newCashFlow)
         .then((res) => {
           if (res.needsTableSetup) setNeedsTableSetup(true);
+          if (res.success) confirmCloudSync('cash_flows', [newCashFlow.id]);
         })
         .catch(() => {});
       setLastSyncedAt(
@@ -2466,6 +2607,552 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     showToast(
       `Pelunasan piutang transaksi #${selectedTrxForPay.id} sebesar Rp ${payAmount.toLocaleString('id-ID')} berhasil dicatat & disinkronkan! Status transaksi POS diperbarui menjadi ${newStatus}.`
     );
+  };
+
+  // HELPER: Cari relasi Faktur Hutang PBF / Piutang POS & Riwayat Pembayaran untuk sebuah baris Buku Kas
+  const resolveCashFlowLinkedContext = (cf: CashFlowRecord) => {
+    const cfId = String(cf.id || '').trim();
+    const refId = String(cf.referenceId || '').trim();
+    const refNo = String(cf.referenceNo || '').trim();
+    const cfAmount = Math.max(0, Number(cf.amount) || 0);
+    const cfTs = Date.parse(cf.createdAt || '') || 0;
+
+    let linkedInvoice: PurchaseInvoice | null = null;
+    let linkedDebtPayment: DebtPaymentRecord | null = null;
+    let linkedInvoiceCurrentPaid = 0;
+
+    if (cf.type === 'OUT' && cf.category === 'Pembayaran Hutang PBF') {
+      linkedInvoice =
+        purchaseInvoices.find((inv) => refId && inv.id === refId) ||
+        purchaseInvoices.find(
+          (inv) =>
+            refNo &&
+            inv.invoiceNo === refNo &&
+            (!cf.partyName || inv.pbfName.toLowerCase() === cf.partyName.toLowerCase())
+        ) ||
+        null;
+
+      const expectedDpId = cfId.startsWith('CSH-') ? `PAY-HUTANG-${cfId.slice(4)}` : '';
+      linkedDebtPayment =
+        (expectedDpId && debtPayments.find((dp) => dp.id === expectedDpId)) || null;
+
+      if (!linkedDebtPayment) {
+        const candidates = debtPayments.filter((dp) => {
+          const sameInv =
+            (linkedInvoice && dp.invoiceId === linkedInvoice.id) ||
+            (refId && dp.invoiceId === refId) ||
+            (refNo && dp.invoiceNo === refNo);
+          if (!sameInv) return false;
+          return dp.paymentDate === cf.date && Math.abs((Number(dp.amount) || 0) - cfAmount) < 0.01;
+        });
+        if (candidates.length > 0) {
+          candidates.sort(
+            (a, b) =>
+              Math.abs((Date.parse(a.createdAt || '') || 0) - cfTs) -
+              Math.abs((Date.parse(b.createdAt || '') || 0) - cfTs)
+          );
+          linkedDebtPayment = candidates[0];
+        }
+      }
+
+      if (linkedInvoice) {
+        const total = Math.max(0, Number(linkedInvoice.totalTagihan) || 0);
+        const ledgerSum = debtPayments
+          .filter((dp) => dp.invoiceId === linkedInvoice!.id)
+          .reduce((s, dp) => s + Math.max(0, Number(dp.amount) || 0), 0);
+        const rawPaid =
+          linkedInvoice.paidAmount !== undefined
+            ? Number(linkedInvoice.paidAmount) || 0
+            : linkedInvoice.status === 'Lunas'
+            ? total
+            : 0;
+        linkedInvoiceCurrentPaid =
+          linkedInvoice.status === 'Lunas'
+            ? Math.max(rawPaid, ledgerSum, total)
+            : Math.max(rawPaid, Math.min(total, ledgerSum));
+      }
+    }
+
+    let linkedTransaction: Transaction | null = null;
+    let linkedReceivablePayment: ReceivablePaymentRecord | null = null;
+    let linkedTrxCurrentPaid = 0;
+
+    if (cf.type === 'IN' && cf.category === 'Pelunasan Piutang POS') {
+      linkedTransaction =
+        transactions.find((t) => (refId && t.id === refId) || (refNo && t.id === refNo)) || null;
+
+      const expectedRpId = cfId.startsWith('CSH-') ? `PAY-PIUTANG-${cfId.slice(4)}` : '';
+      linkedReceivablePayment =
+        (expectedRpId && receivablePayments.find((rp) => rp.id === expectedRpId)) || null;
+
+      if (!linkedReceivablePayment) {
+        const candidates = receivablePayments.filter((rp) => {
+          const sameTrx =
+            (linkedTransaction && rp.transactionId === linkedTransaction.id) ||
+            (refId && rp.transactionId === refId) ||
+            (refNo && rp.transactionId === refNo);
+          if (!sameTrx) return false;
+          return rp.paymentDate === cf.date && Math.abs((Number(rp.amount) || 0) - cfAmount) < 0.01;
+        });
+        if (candidates.length > 0) {
+          candidates.sort(
+            (a, b) =>
+              Math.abs((Date.parse(a.createdAt || '') || 0) - cfTs) -
+              Math.abs((Date.parse(b.createdAt || '') || 0) - cfTs)
+          );
+          linkedReceivablePayment = candidates[0];
+        }
+      }
+
+      if (linkedTransaction) {
+        const total = Math.max(0, Number(linkedTransaction.total) || 0);
+        linkedTrxCurrentPaid =
+          linkedTransaction.paymentStatus === 'Lunas'
+            ? total
+            : linkedTransaction.paidAmount !== undefined
+            ? Math.max(0, Number(linkedTransaction.paidAmount) || 0)
+            : Math.max(0, Number(linkedTransaction.payAmount) || 0);
+      }
+    }
+
+    return {
+      linkedInvoice,
+      linkedDebtPayment,
+      linkedInvoiceCurrentPaid,
+      linkedTransaction,
+      linkedReceivablePayment,
+      linkedTrxCurrentPaid
+    };
+  };
+
+  // APJ / OWNER ONLY: Simpan koreksi mutasi Buku Kas dengan sinkronisasi Supabase baris tunggal (hemat kuota)
+  const handleSaveCashFlowCorrection = async (payload: CashFlowCorrectionPayload) => {
+    if (!isOwnerAdmin || !editingCashFlow || isSavingCashFlowCorrection) return;
+    setIsSavingCashFlowCorrection(true);
+
+    try {
+      const original = editingCashFlow;
+      const oldAmount = Math.max(0, Number(original.amount) || 0);
+      const newAmount = Math.max(0, Number(payload.amount) || 0);
+      const ctx = resolveCashFlowLinkedContext(original);
+
+      const nowIso = new Date().toISOString();
+      const updatedCf: CashFlowRecord = {
+        ...original,
+        date: payload.date,
+        time: payload.time,
+        type: payload.type,
+        category: payload.category,
+        amount: newAmount,
+        partyName: payload.partyName,
+        referenceNo: payload.referenceNo,
+        paymentMethod: payload.paymentMethod,
+        petugas: payload.petugas,
+        description: payload.description,
+        updatedAt: nowIso
+      };
+
+      // 1. Update state & localStorage Buku Kas
+      const nextCashFlows = deduplicateCashFlows(
+        cashFlowRecords.map((c) => (c.id === original.id ? updatedCf : c))
+      );
+      setCashFlowRecords(nextCashFlows);
+      try {
+        demoSetItem('latisha_cash_flow', JSON.stringify(nextCashFlows));
+      } catch {}
+
+      const syncTasks: Promise<{ ok: boolean; needsSetup?: boolean; err?: string }>[] = [];
+      const shouldSyncCloud = !isDemoSandbox && !isDemoMode();
+
+      if (shouldSyncCloud && !isDemoCashFlowId(updatedCf.id)) {
+        markIdsPendingSync('cash_flows', [updatedCf.id]);
+        syncTasks.push(
+          syncCashFlowToSupabase(updatedCf)
+            .then((res) => {
+              if (res.success) confirmCloudSync('cash_flows', [updatedCf.id]);
+              return { ok: Boolean(res.success), needsSetup: res.needsTableSetup, err: res.error };
+            })
+            .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+        );
+      }
+
+      // 2. Selaraskan Pembayaran Hutang PBF & Faktur terkait (jika ada)
+      if (ctx.linkedInvoice) {
+        const inv = ctx.linkedInvoice;
+        const total = Math.max(0, Number(inv.totalTagihan) || 0);
+        const otherPaid = Math.max(0, ctx.linkedInvoiceCurrentPaid - oldAmount);
+        const nextPaid = total > 0 ? Math.min(total, otherPaid + newAmount) : otherPaid + newAmount;
+        const nextRemaining = Math.max(0, total - nextPaid);
+        const nextStatus: PurchaseInvoice['status'] =
+          total > 0 && nextRemaining <= 0 ? 'Lunas' : nextPaid > 0 ? 'Sebagian' : 'Belum Lunas';
+
+        if (ctx.linkedDebtPayment) {
+          const updatedDp: DebtPaymentRecord = {
+            ...ctx.linkedDebtPayment,
+            invoiceNo: payload.referenceNo || ctx.linkedDebtPayment.invoiceNo,
+            pbfName: payload.partyName || ctx.linkedDebtPayment.pbfName,
+            paymentDate: payload.date,
+            amount: newAmount,
+            paymentMethod: payload.paymentMethod,
+            notes: payload.description || ctx.linkedDebtPayment.notes,
+            petugas: payload.petugas,
+            remainingBalance: nextRemaining,
+            updatedAt: nowIso
+          };
+          const nextDebtPayments = deduplicateDebtPayments(
+            debtPayments.map((dp) => (dp.id === updatedDp.id ? updatedDp : dp))
+          );
+          setDebtPayments(nextDebtPayments);
+          try {
+            demoSetItem('latisha_debt_payments', JSON.stringify(nextDebtPayments));
+          } catch {}
+
+          if (shouldSyncCloud && !isDemoDebtPaymentId(updatedDp.id)) {
+            markIdsPendingSync('debt_payments', [updatedDp.id]);
+            syncTasks.push(
+              syncDebtPaymentToSupabase(updatedDp)
+                .then((res) => {
+                  if (res.success) confirmCloudSync('debt_payments', [updatedDp.id]);
+                  return { ok: Boolean(res.success), needsSetup: res.needsTableSetup, err: res.error };
+                })
+                .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+            );
+          }
+        }
+
+        if (
+          newAmount !== oldAmount ||
+          inv.status !== nextStatus ||
+          Number(inv.paidAmount ?? -1) !== nextPaid ||
+          Number(inv.remainingAmount ?? -1) !== nextRemaining
+        ) {
+          const updatedInv: PurchaseInvoice = {
+            ...inv,
+            status: nextStatus,
+            paidAmount: nextPaid,
+            remainingAmount: nextRemaining
+          };
+          const nextInvoices = purchaseInvoices.map((i) => (i.id === inv.id ? updatedInv : i));
+          if (shouldSyncCloud && !isDemoPurchaseInvoiceId(updatedInv.id)) {
+            markIdsPendingSync('purchase_invoices', [updatedInv.id]);
+          }
+          onUpdatePurchaseInvoices(nextInvoices, { skipRemoteUpload: true });
+          if (shouldSyncCloud && !isDemoPurchaseInvoiceId(updatedInv.id)) {
+            syncTasks.push(
+              syncPurchaseInvoiceToSupabase(updatedInv)
+                .then((res) => {
+                  if (res.success) confirmCloudSync('purchase_invoices', [updatedInv.id]);
+                  return { ok: Boolean(res.success), needsSetup: res.needsTableSetup, err: res.error };
+                })
+                .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+            );
+          }
+        }
+      }
+
+      // 3. Selaraskan Pelunasan Piutang POS & Transaksi terkait (jika ada)
+      if (ctx.linkedTransaction) {
+        const trx = ctx.linkedTransaction;
+        const total = Math.max(0, Number(trx.total) || 0);
+        const otherPaid = Math.max(0, ctx.linkedTrxCurrentPaid - oldAmount);
+        const nextPaid = total > 0 ? Math.min(total, otherPaid + newAmount) : otherPaid + newAmount;
+        const nextRemaining = Math.max(0, total - nextPaid);
+        const nextStatus: 'Lunas' | 'Sebagian' | 'Belum Lunas' =
+          total > 0 && nextRemaining <= 0 ? 'Lunas' : nextPaid > 0 ? 'Sebagian' : 'Belum Lunas';
+
+        if (ctx.linkedReceivablePayment) {
+          const updatedRp: ReceivablePaymentRecord = {
+            ...ctx.linkedReceivablePayment,
+            customerName: payload.partyName || ctx.linkedReceivablePayment.customerName,
+            paymentDate: payload.date,
+            amount: newAmount,
+            paymentMethod: payload.paymentMethod,
+            notes: payload.description || ctx.linkedReceivablePayment.notes,
+            petugas: payload.petugas,
+            remainingBalance: nextRemaining,
+            updatedAt: nowIso
+          };
+          const nextReceivablePayments = receivablePayments.map((rp) =>
+            rp.id === updatedRp.id ? updatedRp : rp
+          );
+          setReceivablePayments(nextReceivablePayments);
+          try {
+            demoSetItem('latisha_receivable_payments', JSON.stringify(nextReceivablePayments));
+          } catch {}
+
+          if (shouldSyncCloud && !isDemoReceivablePaymentId(updatedRp.id)) {
+            markIdsPendingSync('receivable_payments', [updatedRp.id]);
+            syncTasks.push(
+              syncReceivablePaymentToSupabase(updatedRp)
+                .then((res) => {
+                  if (res.success) confirmCloudSync('receivable_payments', [updatedRp.id]);
+                  return { ok: Boolean(res.success), needsSetup: res.needsTableSetup, err: res.error };
+                })
+                .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+            );
+          }
+        }
+
+        if (
+          newAmount !== oldAmount ||
+          trx.paymentStatus !== nextStatus ||
+          Number(trx.paidAmount ?? -1) !== nextPaid ||
+          Number(trx.remainingAmount ?? -1) !== nextRemaining
+        ) {
+          const updatedTrx: Transaction = {
+            ...trx,
+            paymentStatus: nextStatus,
+            paidAmount: nextPaid,
+            payAmount: nextPaid,
+            remainingAmount: nextRemaining,
+            status: nextStatus === 'Lunas' ? 'Selesai' : trx.status
+          };
+          const nextTrxList = transactions.map((t) => (t.id === trx.id ? updatedTrx : t));
+          if (shouldSyncCloud) {
+            markIdsPendingSync('transactions', [updatedTrx.id]);
+          }
+          onUpdateTransactions(nextTrxList, { skipRemoteUpload: true });
+          try {
+            demoSetItem('latisha_transactions', JSON.stringify(nextTrxList));
+          } catch {}
+          if (shouldSyncCloud) {
+            syncTasks.push(
+              syncTransactionToSupabase(updatedTrx)
+                .then((res) => {
+                  if (res.success) confirmCloudSync('transactions', [updatedTrx.id]);
+                  return { ok: Boolean(res.success), needsSetup: false, err: res.error };
+                })
+                .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+            );
+          }
+        }
+      }
+
+      let allCloudOk = true;
+      if (syncTasks.length > 0) {
+        const results = await Promise.all(syncTasks);
+        if (results.some((r) => r.needsSetup)) setNeedsTableSetup(true);
+        allCloudOk = results.every((r) => r.ok);
+        setLastSyncedAt(
+          new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          })
+        );
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('latisha-cashflow-updated'));
+      }
+
+      if (onAddAuditLog) {
+        onAddAuditLog(
+          'Hutang & Piutang',
+          `Koreksi Buku Kas #${original.id} (${payload.partyName}) oleh APJ/Owner: Nominal Rp ${oldAmount.toLocaleString('id-ID')} -> Rp ${newAmount.toLocaleString('id-ID')}, Tgl ${original.date} -> ${payload.date}, Metode ${original.paymentMethod} -> ${payload.paymentMethod}. Alasan: ${payload.correctionReason}`
+        );
+      }
+
+      setEditingCashFlow(null);
+      showToast(
+        shouldSyncCloud
+          ? allCloudOk
+            ? `Koreksi mutasi #${original.id} berhasil disimpan & tersinkron ke Supabase.`
+            : `Koreksi mutasi #${original.id} tersimpan lokal (antre sinkronisasi cloud otomatis).`
+          : `Koreksi mutasi #${original.id} berhasil disimpan.`
+      );
+    } finally {
+      setIsSavingCashFlowCorrection(false);
+    }
+  };
+
+  // APJ / OWNER ONLY: Batalkan & Hapus mutasi Buku Kas (beserta rollback saldo faktur/piutang terkait)
+  const handleDeleteCashFlowCorrection = async (reason: string) => {
+    if (!isOwnerAdmin || !editingCashFlow || isSavingCashFlowCorrection) return;
+    setIsSavingCashFlowCorrection(true);
+
+    try {
+      const original = editingCashFlow;
+      const oldAmount = Math.max(0, Number(original.amount) || 0);
+      const ctx = resolveCashFlowLinkedContext(original);
+      const shouldSyncCloud = !isDemoSandbox && !isDemoMode();
+
+      // 1. Hapus dari Buku Kas + tombstone
+      markIdsDeleted('cash_flows', [original.id]);
+      const nextCashFlows = deduplicateCashFlows(
+        cashFlowRecords.filter((c) => c.id !== original.id)
+      );
+      setCashFlowRecords(nextCashFlows);
+      try {
+        demoSetItem('latisha_cash_flow', JSON.stringify(nextCashFlows));
+      } catch {}
+
+      const syncTasks: Promise<{ ok: boolean; needsSetup?: boolean; err?: string }>[] = [];
+      if (shouldSyncCloud && !isDemoCashFlowId(original.id)) {
+        syncTasks.push(
+          deleteCashFlowFromSupabase(original.id)
+            .then((res) => {
+              if (res.success) confirmCloudDeletes('cash_flows', [original.id]);
+              return { ok: Boolean(res.success), needsSetup: res.needsTableSetup, err: res.error };
+            })
+            .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+        );
+      } else {
+        confirmCloudDeletes('cash_flows', [original.id]);
+      }
+
+      // 2. Rollback Pembayaran Hutang PBF & Faktur terkait (jika ada)
+      if (ctx.linkedDebtPayment) {
+        const dpId = ctx.linkedDebtPayment.id;
+        markIdsDeleted('debt_payments', [dpId]);
+        const nextDebtPayments = deduplicateDebtPayments(
+          debtPayments.filter((dp) => dp.id !== dpId)
+        );
+        setDebtPayments(nextDebtPayments);
+        try {
+          demoSetItem('latisha_debt_payments', JSON.stringify(nextDebtPayments));
+        } catch {}
+
+        if (shouldSyncCloud && !isDemoDebtPaymentId(dpId)) {
+          syncTasks.push(
+            deleteDebtPaymentFromSupabase(dpId)
+              .then((res) => {
+                if (res.success) confirmCloudDeletes('debt_payments', [dpId]);
+                return { ok: Boolean(res.success), needsSetup: res.needsTableSetup, err: res.error };
+              })
+              .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+          );
+        } else {
+          confirmCloudDeletes('debt_payments', [dpId]);
+        }
+      }
+
+      if (ctx.linkedInvoice) {
+        const inv = ctx.linkedInvoice;
+        const total = Math.max(0, Number(inv.totalTagihan) || 0);
+        const nextPaid = Math.max(0, ctx.linkedInvoiceCurrentPaid - oldAmount);
+        const nextRemaining = Math.max(0, total - nextPaid);
+        const nextStatus: PurchaseInvoice['status'] =
+          total > 0 && nextRemaining <= 0 ? 'Lunas' : nextPaid > 0 ? 'Sebagian' : 'Belum Lunas';
+
+        const updatedInv: PurchaseInvoice = {
+          ...inv,
+          status: nextStatus,
+          paidAmount: nextPaid,
+          remainingAmount: nextRemaining
+        };
+        const nextInvoices = purchaseInvoices.map((i) => (i.id === inv.id ? updatedInv : i));
+        if (shouldSyncCloud && !isDemoPurchaseInvoiceId(updatedInv.id)) {
+          markIdsPendingSync('purchase_invoices', [updatedInv.id]);
+        }
+        onUpdatePurchaseInvoices(nextInvoices, { skipRemoteUpload: true });
+        if (shouldSyncCloud && !isDemoPurchaseInvoiceId(updatedInv.id)) {
+          syncTasks.push(
+            syncPurchaseInvoiceToSupabase(updatedInv)
+              .then((res) => {
+                if (res.success) confirmCloudSync('purchase_invoices', [updatedInv.id]);
+                return { ok: Boolean(res.success), needsSetup: res.needsTableSetup, err: res.error };
+              })
+              .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+          );
+        }
+      }
+
+      // 3. Rollback Pelunasan Piutang POS & Transaksi terkait (jika ada)
+      if (ctx.linkedReceivablePayment) {
+        const rpId = ctx.linkedReceivablePayment.id;
+        markIdsDeleted('receivable_payments', [rpId]);
+        const nextReceivablePayments = receivablePayments.filter((rp) => rp.id !== rpId);
+        setReceivablePayments(nextReceivablePayments);
+        try {
+          demoSetItem('latisha_receivable_payments', JSON.stringify(nextReceivablePayments));
+        } catch {}
+
+        if (shouldSyncCloud && !isDemoReceivablePaymentId(rpId)) {
+          syncTasks.push(
+            deleteReceivablePaymentFromSupabase(rpId)
+              .then((res) => {
+                if (res.success) confirmCloudDeletes('receivable_payments', [rpId]);
+                return { ok: Boolean(res.success), needsSetup: res.needsTableSetup, err: res.error };
+              })
+              .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+          );
+        } else {
+          confirmCloudDeletes('receivable_payments', [rpId]);
+        }
+      }
+
+      if (ctx.linkedTransaction) {
+        const trx = ctx.linkedTransaction;
+        const total = Math.max(0, Number(trx.total) || 0);
+        const nextPaid = Math.max(0, ctx.linkedTrxCurrentPaid - oldAmount);
+        const nextRemaining = Math.max(0, total - nextPaid);
+        const nextStatus: 'Lunas' | 'Sebagian' | 'Belum Lunas' =
+          total > 0 && nextRemaining <= 0 ? 'Lunas' : nextPaid > 0 ? 'Sebagian' : 'Belum Lunas';
+
+        const updatedTrx: Transaction = {
+          ...trx,
+          paymentStatus: nextStatus,
+          paidAmount: nextPaid,
+          payAmount: nextPaid,
+          remainingAmount: nextRemaining
+        };
+        const nextTrxList = transactions.map((t) => (t.id === trx.id ? updatedTrx : t));
+        if (shouldSyncCloud) {
+          markIdsPendingSync('transactions', [updatedTrx.id]);
+        }
+        onUpdateTransactions(nextTrxList, { skipRemoteUpload: true });
+        try {
+          demoSetItem('latisha_transactions', JSON.stringify(nextTrxList));
+        } catch {}
+        if (shouldSyncCloud) {
+          syncTasks.push(
+            syncTransactionToSupabase(updatedTrx)
+              .then((res) => {
+                if (res.success) confirmCloudSync('transactions', [updatedTrx.id]);
+                return { ok: Boolean(res.success), needsSetup: false, err: res.error };
+              })
+              .catch((err) => ({ ok: false, err: err?.message || String(err) }))
+          );
+        }
+      }
+
+      let allCloudOk = true;
+      if (syncTasks.length > 0) {
+        const results = await Promise.all(syncTasks);
+        if (results.some((r) => r.needsSetup)) setNeedsTableSetup(true);
+        allCloudOk = results.every((r) => r.ok);
+        setLastSyncedAt(
+          new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          })
+        );
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('latisha-cashflow-updated'));
+      }
+
+      if (onAddAuditLog) {
+        onAddAuditLog(
+          'Hutang & Piutang',
+          `Hapus/Batalkan Buku Kas #${original.id} (${original.partyName}, Ref: ${original.referenceNo}) sebesar Rp ${oldAmount.toLocaleString('id-ID')} oleh APJ/Owner. Alasan: ${reason}`
+        );
+      }
+
+      setEditingCashFlow(null);
+      showToast(
+        shouldSyncCloud
+          ? allCloudOk
+            ? `Mutasi #${original.id} berhasil dibatalkan/dihapus & saldo terkait telah disinkronkan ke Supabase.`
+            : `Mutasi #${original.id} dihapus lokal (antre penghapusan otomatis ke Supabase).`
+          : `Mutasi #${original.id} berhasil dibatalkan & dihapus.`
+      );
+    } finally {
+      setIsSavingCashFlowCorrection(false);
+    }
   };
 
   // Helper: Hitung jatuh tempo otomatis dari tanggal + termin
@@ -3156,21 +3843,28 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       demoSetItem('latisha_receivable_payments', JSON.stringify(nextReceivablePayments));
     } catch {}
 
-    const nextCashFlow = [...newCashFlows, ...cashFlowRecords];
+    const nextCashFlow = deduplicateCashFlows([...newCashFlows, ...cashFlowRecords]);
     setCashFlowRecords(nextCashFlow);
     try {
       demoSetItem('latisha_cash_flow', JSON.stringify(nextCashFlow));
     } catch {}
 
     if (!isDemoSandbox && !isDemoMode()) {
+      const rpIds = newRecPays.map((r) => r.id).filter(Boolean);
+      const cfIds = newCashFlows.map((c) => c.id).filter(Boolean);
+      if (rpIds.length > 0) markIdsPendingSync('receivable_payments', rpIds);
+      if (cfIds.length > 0) markIdsPendingSync('cash_flows', cfIds);
+
       seedReceivablePaymentsToSupabase(newRecPays)
         .then((res) => {
           if (res.needsTableSetup) setNeedsTableSetup(true);
+          if (res.success && rpIds.length > 0) confirmCloudSync('receivable_payments', rpIds);
         })
         .catch(() => {});
       seedCashFlowsToSupabase(newCashFlows)
         .then((res) => {
           if (res.needsTableSetup) setNeedsTableSetup(true);
+          if (res.success && cfIds.length > 0) confirmCloudSync('cash_flows', cfIds);
         })
         .catch(() => {});
       setLastSyncedAt(
@@ -4813,7 +5507,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                   <th className="p-3">Metode Pembayaran</th>
                   <th className="p-3 text-right">Nominal Mutasi</th>
                   <th className="p-3">Petugas</th>
-                  <th className="p-3 text-center">Bukti</th>
+                  <th className="p-3 text-center">{isOwnerAdmin ? 'Bukti & Koreksi' : 'Bukti'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium">
@@ -4878,31 +5572,45 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                       </td>
                       <td className="p-3 text-slate-600 font-mono text-[11px]">{cf.petugas}</td>
                       <td className="p-3 text-center">
-                        <button
-                          onClick={() => {
-                            setReceiptData({
-                              type: cf.type === 'IN' ? 'PIUTANG' : 'HUTANG',
-                              title:
-                                cf.type === 'IN'
-                                  ? 'KUITANSI PENERIMAAN KAS / PELUNASAN PIUTANG'
-                                  : 'BUKTI PENGELUARAN KAS / PEMBAYARAN HUTANG PBF',
-                              receiptNo: cf.id,
-                              date: cf.date,
-                              partyName: cf.partyName,
-                              referenceNo: cf.referenceNo,
-                              amount: cf.amount,
-                              paymentMethod: cf.paymentMethod,
-                              petugas: cf.petugas,
-                              notes: cf.description,
-                              previousBalance: cf.amount,
-                              remainingBalance: 0
-                            });
-                          }}
-                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[10px] font-bold border border-slate-300 flex items-center gap-1 mx-auto transition cursor-pointer"
-                        >
-                          <Printer className="w-3 h-3" />
-                          <span>Kuitansi</span>
-                        </button>
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReceiptData({
+                                type: cf.type === 'IN' ? 'PIUTANG' : 'HUTANG',
+                                title:
+                                  cf.type === 'IN'
+                                    ? 'KUITANSI PENERIMAAN KAS / PELUNASAN PIUTANG'
+                                    : 'BUKTI PENGELUARAN KAS / PEMBAYARAN HUTANG PBF',
+                                receiptNo: cf.id,
+                                date: cf.date,
+                                partyName: cf.partyName,
+                                referenceNo: cf.referenceNo,
+                                amount: cf.amount,
+                                paymentMethod: cf.paymentMethod,
+                                petugas: cf.petugas,
+                                notes: cf.description,
+                                previousBalance: cf.amount,
+                                remainingBalance: 0
+                              });
+                            }}
+                            className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[10px] font-bold border border-slate-300 flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Kuitansi</span>
+                          </button>
+                          {isOwnerAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingCashFlow(cf)}
+                              title="Koreksi / Batalkan mutasi kas (Khusus APJ / Owner)"
+                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-[10px] font-bold border border-amber-300 flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              <span>Koreksi</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -8336,6 +9044,29 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
               </div>
             </div>
           </div>
+        );
+      })()}
+
+      {/* MODAL KOREKSI BUKU KAS & LOG MUTASI (KHUSUS APJ / OWNER) */}
+      {isOwnerAdmin && editingCashFlow && (() => {
+        const ctx = resolveCashFlowLinkedContext(editingCashFlow);
+        return (
+          <CashFlowCorrectionModal
+            record={editingCashFlow}
+            linkedDebtPayment={ctx.linkedDebtPayment}
+            linkedInvoice={ctx.linkedInvoice}
+            linkedInvoiceCurrentPaid={ctx.linkedInvoiceCurrentPaid}
+            linkedReceivablePayment={ctx.linkedReceivablePayment}
+            linkedTransaction={ctx.linkedTransaction}
+            linkedTrxCurrentPaid={ctx.linkedTrxCurrentPaid}
+            paymentMethodOptions={receivablePaymentOptions}
+            isSaving={isSavingCashFlowCorrection}
+            onClose={() => {
+              if (!isSavingCashFlowCorrection) setEditingCashFlow(null);
+            }}
+            onSaveCorrection={handleSaveCashFlowCorrection}
+            onDeleteRecord={handleDeleteCashFlowCorrection}
+          />
         );
       })()}
     </div>

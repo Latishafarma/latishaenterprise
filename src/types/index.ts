@@ -1412,6 +1412,7 @@ export interface DebtPaymentRecord {
   previousBalance: number;
   remainingBalance: number;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ReceivablePaymentRecord {
@@ -1427,6 +1428,7 @@ export interface ReceivablePaymentRecord {
   previousBalance: number;
   remainingBalance: number;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface CashFlowRecord {
@@ -1443,6 +1445,7 @@ export interface CashFlowRecord {
   description: string;
   petugas: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface DRPItem {

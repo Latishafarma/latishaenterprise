@@ -1016,7 +1016,8 @@ export async function pushAllTablesToSupabase(options?: {
   try {
     const debtPayments = getArray('latisha_debt_payments');
     const receivablePayments = getArray('latisha_receivable_payments');
-    const cashFlows = getArray('latisha_cash_flows');
+    const cashFlowsPrimary = getArray('latisha_cash_flow');
+    const cashFlows = cashFlowsPrimary.length > 0 ? cashFlowsPrimary : getArray('latisha_cash_flows');
     const shifts = getArray('latisha_cashier_shifts');
 
     const dRes =

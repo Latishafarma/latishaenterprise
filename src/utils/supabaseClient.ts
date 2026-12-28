@@ -16035,7 +16035,8 @@ export function supabaseRowToDebtPayment(row: Record<string, any>): DebtPaymentR
     petugas: String(row.petugas ?? ''),
     previousBalance: Number(row.previous_balance ?? row.previousBalance ?? 0),
     remainingBalance: Number(row.remaining_balance ?? row.remainingBalance ?? 0),
-    createdAt: String(row.created_at ?? row.createdAt ?? new Date().toISOString())
+    createdAt: String(row.created_at ?? row.createdAt ?? new Date().toISOString()),
+    ...(row.updated_at || row.updatedAt ? { updatedAt: String(row.updated_at ?? row.updatedAt) } : {})
   };
 }
 
@@ -16071,7 +16072,8 @@ export function supabaseRowToReceivablePayment(row: Record<string, any>): Receiv
     petugas: String(row.petugas ?? ''),
     previousBalance: Number(row.previous_balance ?? row.previousBalance ?? 0),
     remainingBalance: Number(row.remaining_balance ?? row.remainingBalance ?? 0),
-    createdAt: String(row.created_at ?? row.createdAt ?? new Date().toISOString())
+    createdAt: String(row.created_at ?? row.createdAt ?? new Date().toISOString()),
+    ...(row.updated_at || row.updatedAt ? { updatedAt: String(row.updated_at ?? row.updatedAt) } : {})
   };
 }
 
@@ -16100,6 +16102,7 @@ export function supabaseRowToCashFlow(row: Record<string, any>): CashFlowRecord 
   const validCategories: CashFlowRecord['category'][] = [
     'Pembayaran Hutang PBF',
     'Pelunasan Piutang POS',
+    'Pelunasan Konsinyasi',
     'Operasional',
     'Lainnya'
   ];
@@ -16122,7 +16125,8 @@ export function supabaseRowToCashFlow(row: Record<string, any>): CashFlowRecord 
     paymentMethod: String(row.payment_method ?? row.paymentMethod ?? 'Kas Apotek (Tunai)'),
     description: String(row.description ?? ''),
     petugas: String(row.petugas ?? ''),
-    createdAt: String(row.created_at ?? row.createdAt ?? new Date().toISOString())
+    createdAt: String(row.created_at ?? row.createdAt ?? new Date().toISOString()),
+    ...(row.updated_at || row.updatedAt ? { updatedAt: String(row.updated_at ?? row.updatedAt) } : {})
   };
 }
 
@@ -16247,6 +16251,15 @@ async function fetchAllRowsWithRangeLoop(
 
 // Persistent delta-sync fetcher for mapped domain models (rehydrates from localStorage across F5/reload
 // and only downloads rows created/updated since last cursor for up to 7 days — >90% less Supabase Egress).
+const inFlightPersistentDeltaFetches = new Map<
+  string,
+  Promise<{
+    items: any[] | null;
+    needsTableSetup?: boolean;
+    error?: string;
+  }>
+>();
+
 async function fetchMappedRowsWithPersistentDelta<T>(params: {
   tableName: string;
   storageBaseKey: string;
@@ -16269,6 +16282,21 @@ async function fetchMappedRowsWithPersistentDelta<T>(params: {
   if (!client) return { items: null, error: 'Klien Supabase belum dikonfigurasi' };
 
   const { tableName, storageBaseKey, mapRow, getId } = params;
+  const flightKey = `${tableName}::${params.forceFull ? 'full' : 'delta'}`;
+  const existingFlight = inFlightPersistentDeltaFetches.get(flightKey);
+  if (existingFlight) {
+    return existingFlight as Promise<{
+      items: T[] | null;
+      needsTableSetup?: boolean;
+      error?: string;
+    }>;
+  }
+
+  const runPromise = (async (): Promise<{
+    items: T[] | null;
+    needsTableSetup?: boolean;
+    error?: string;
+  }> => {
   const shouldRefresh = Boolean(params.forceRefresh) || missingTablesInSession.has(tableName);
   const available = await isSupabaseTableAvailable(tableName, shouldRefresh);
   if (available === false) {
@@ -16414,6 +16442,16 @@ async function fetchMappedRowsWithPersistentDelta<T>(params: {
     return { items };
   } catch (err: any) {
     return { items: null, error: err?.message || String(err) };
+  }
+  })();
+
+  inFlightPersistentDeltaFetches.set(flightKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    if (inFlightPersistentDeltaFetches.get(flightKey) === runPromise) {
+      inFlightPersistentDeltaFetches.delete(flightKey);
+    }
   }
 }
 
@@ -16794,6 +16832,46 @@ export async function seedDebtPaymentsToSupabase(
   }
 }
 
+export async function deleteDebtPaymentFromSupabase(
+  id: string
+): Promise<{
+  success: boolean;
+  needsTableSetup?: boolean;
+  isDemo?: boolean;
+  error?: string;
+}> {
+  if (isDemoMode()) return { success: false, isDemo: true };
+  const cleanId = String(id || '').trim();
+  if (!cleanId || isDemoDebtPaymentId(cleanId)) return { success: true };
+
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
+
+  const { debtPaymentTable } = getSupabaseConfig();
+  const tableName = debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
+  const available = await isSupabaseTableAvailable(tableName);
+  if (available === false) {
+    return {
+      success: false,
+      needsTableSetup: true,
+      error: `Tabel "${tableName}" belum tersedia di Supabase.`
+    };
+  }
+
+  try {
+    const { error } = await client.from(tableName).delete().eq('id', cleanId);
+    if (error) {
+      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+      if (needsTableSetup) missingTablesInSession.add(tableName);
+      return { success: false, needsTableSetup, error: error.message };
+    }
+    deleteCachedTableIds(tableName, [cleanId]);
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || String(err) };
+  }
+}
+
 export function subscribeDebtPaymentsRealtime(
   onInsert: (rec: DebtPaymentRecord) => void,
   onUpdate: (rec: DebtPaymentRecord) => void,
@@ -16962,6 +17040,46 @@ export async function seedReceivablePaymentsToSupabase(
   }
 }
 
+export async function deleteReceivablePaymentFromSupabase(
+  id: string
+): Promise<{
+  success: boolean;
+  needsTableSetup?: boolean;
+  isDemo?: boolean;
+  error?: string;
+}> {
+  if (isDemoMode()) return { success: false, isDemo: true };
+  const cleanId = String(id || '').trim();
+  if (!cleanId || isDemoReceivablePaymentId(cleanId)) return { success: true };
+
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
+
+  const { receivablePaymentTable } = getSupabaseConfig();
+  const tableName = receivablePaymentTable || DEFAULT_RECEIVABLE_PAYMENT_TABLE;
+  const available = await isSupabaseTableAvailable(tableName);
+  if (available === false) {
+    return {
+      success: false,
+      needsTableSetup: true,
+      error: `Tabel "${tableName}" belum tersedia di Supabase.`
+    };
+  }
+
+  try {
+    const { error } = await client.from(tableName).delete().eq('id', cleanId);
+    if (error) {
+      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+      if (needsTableSetup) missingTablesInSession.add(tableName);
+      return { success: false, needsTableSetup, error: error.message };
+    }
+    deleteCachedTableIds(tableName, [cleanId]);
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || String(err) };
+  }
+}
+
 export function subscribeReceivablePaymentsRealtime(
   onInsert: (rec: ReceivablePaymentRecord) => void,
   onUpdate: (rec: ReceivablePaymentRecord) => void,
@@ -17018,7 +17136,7 @@ export async function fetchCashFlowsFromSupabase(options?: {
 
   const res = await fetchMappedRowsWithPersistentDelta<CashFlowRecord>({
     tableName,
-    storageBaseKey: 'latisha_cash_flows',
+    storageBaseKey: 'latisha_cash_flow',
     orderColumn: 'created_at',
     mapRow: supabaseRowToCashFlow,
     getId: (rec) => String(rec?.id || '').trim(),
@@ -17127,6 +17245,46 @@ export async function seedCashFlowsToSupabase(
     return { success: true, count: rows.length };
   } catch (err: any) {
     return { success: false, count: 0, error: err?.message || String(err) };
+  }
+}
+
+export async function deleteCashFlowFromSupabase(
+  id: string
+): Promise<{
+  success: boolean;
+  needsTableSetup?: boolean;
+  isDemo?: boolean;
+  error?: string;
+}> {
+  if (isDemoMode()) return { success: false, isDemo: true };
+  const cleanId = String(id || '').trim();
+  if (!cleanId || isDemoCashFlowId(cleanId)) return { success: true };
+
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Klien Supabase belum dikonfigurasi' };
+
+  const { cashFlowTable } = getSupabaseConfig();
+  const tableName = cashFlowTable || DEFAULT_CASH_FLOW_TABLE;
+  const available = await isSupabaseTableAvailable(tableName);
+  if (available === false) {
+    return {
+      success: false,
+      needsTableSetup: true,
+      error: `Tabel "${tableName}" belum tersedia di Supabase.`
+    };
+  }
+
+  try {
+    const { error } = await client.from(tableName).delete().eq('id', cleanId);
+    if (error) {
+      const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
+      if (needsTableSetup) missingTablesInSession.add(tableName);
+      return { success: false, needsTableSetup, error: error.message };
+    }
+    deleteCachedTableIds(tableName, [cleanId]);
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || String(err) };
   }
 }
 
