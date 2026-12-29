@@ -601,6 +601,7 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
     const printMode = activeSubView === 'kartu-stok' ? 'kartu-stok' : 'mutasi-stok';
     const targetMedId = isAllMode ? 'ALL' : resolvedMedId || 'ALL';
 
+    let directStockCardPayload: any = undefined;
     try {
       const payloadMutations = filteredMutations.map((m) => {
         const med = medicineById.get(m.medicineId);
@@ -654,32 +655,30 @@ export const StockCardView: React.FC<StockCardViewProps> = ({
         mutations: payloadMutations
       };
 
-      const rawPayload = JSON.stringify(activePayload);
-      try {
-        if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem('latisha_active_print_stock_card', rawPayload);
-        }
-      } catch {}
-      demoSetItem('latisha_active_print_stock_card', rawPayload);
+      directStockCardPayload = activePayload;
     } catch {}
 
-    openPrintWindow(printMode, {
-      medId: targetMedId,
-      startDate,
-      endDate,
-      typeFilter,
-      searchQuery,
-      ...(!isAllMode && selectedMed
-        ? {
-            medName: selectedMed.name,
-            batchNo: selectedMed.batchNo || '',
-            expDate: selectedMed.expDate || '',
-            rack: selectedMed.rack || '',
-            unit: selectedMed.unit || '',
-            stock: String(selectedMed.stock ?? 0)
-          }
-        : {})
-    });
+    openPrintWindow(
+      printMode,
+      {
+        medId: targetMedId,
+        startDate,
+        endDate,
+        typeFilter,
+        searchQuery,
+        ...(!isAllMode && selectedMed
+          ? {
+              medName: selectedMed.name,
+              batchNo: selectedMed.batchNo || '',
+              expDate: selectedMed.expDate || '',
+              rack: selectedMed.rack || '',
+              unit: selectedMed.unit || '',
+              stock: String(selectedMed.stock ?? 0)
+            }
+          : {})
+      },
+      directStockCardPayload
+    );
   };
 
   return (

@@ -73,87 +73,20 @@ import {
   MedicationLabelItem,
   MedicationLabelLayout,
   buildMedicationLabelItems,
+  formatCopyResepSigna,
   formatPrescriptionSignaAndWaktu,
   getRacikanIngredientBulletLines,
   isRacikanPrescriptionItem,
   normalizePrescriptionItemForRx,
   saveMedicationLabelPrintPayload,
-  syncStoredMedicationLabelWithPrescription
+  syncStoredMedicationLabelWithPrescription,
+  toRomanNumeral
 } from '../utils/medicationLabelHelper';
 import { RmeRxInputModal, RmeRxSummarySection } from './RmeRxInputModal';
 import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
 import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
 import { resolveExaminerCredentials, buildRmeExaminerOptions } from '../utils/examinerHelper';
 import { compareTransactionDateTimeDesc } from '../utils/dateSortHelper';
-
-function toRomanNumeral(num: number): string {
-  const n = Math.max(1, Math.round(num || 1));
-  const map: [number, string][] = [
-    [1000, 'M'],
-    [900, 'CM'],
-    [500, 'D'],
-    [400, 'CD'],
-    [100, 'C'],
-    [90, 'XC'],
-    [50, 'L'],
-    [40, 'XL'],
-    [10, 'X'],
-    [9, 'IX'],
-    [5, 'V'],
-    [4, 'IV'],
-    [1, 'I']
-  ];
-  let result = '';
-  let rem = n;
-  for (const [val, sym] of map) {
-    while (rem >= val) {
-      result += sym;
-      rem -= val;
-    }
-  }
-  return result;
-}
-
-function formatStandardSigna(dosage: string, unit: string): { latin: string; clearText: string } {
-  const raw = (dosage || '3x1 Sesudah Makan').trim();
-  const lower = raw.toLowerCase();
-  const unitLower = (unit || 'Tablet').toLowerCase();
-
-  let freqLatin = '3 d.d. I';
-  const freqMatch = lower.match(/(\d+)\s*[x×]\s*(\d+(?:[.,]\d+)?)/);
-  if (freqMatch) {
-    const times = parseInt(freqMatch[1], 10) || 1;
-    const doseNum = parseFloat(freqMatch[2].replace(',', '.')) || 1;
-    const doseRoman = Number.isInteger(doseNum) ? toRomanNumeral(doseNum) : String(doseNum);
-    freqLatin = `${times} d.d. ${doseRoman}`;
-  } else if (lower.includes('bila perlu') || lower.includes('prn')) {
-    freqLatin = 'p.r.n. I';
-  }
-
-  let unitLatin = 'tab.';
-  if (unitLower.includes('kapsul') || lower.includes('kapsul')) unitLatin = 'caps.';
-  else if (unitLower.includes('kaplet') || lower.includes('kaplet')) unitLatin = 'capl.';
-  else if (unitLower.includes('botol') || unitLower.includes('sirup') || lower.includes('sendok') || lower.includes('ml')) unitLatin = 'cth.';
-  else if (unitLower.includes('tube') || unitLower.includes('salep') || unitLower.includes('krim') || lower.includes('oles')) unitLatin = 'u.e.';
-  else if (unitLower.includes('bungkus') || unitLower.includes('puyer') || unitLower.includes('sachet')) unitLatin = 'pulv.';
-  else if (unitLower.includes('ampul') || unitLower.includes('vial')) unitLatin = 'inj.';
-  else if (unitLower.includes('tetes')) unitLatin = 'gtt.';
-
-  let timeLatin = '';
-  if (lower.includes('sesudah makan') || lower.includes('setelah makan') || lower.includes('p.c')) {
-    timeLatin = 'p.c.';
-  } else if (lower.includes('sebelum makan') || lower.includes('a.c')) {
-    timeLatin = 'a.c.';
-  } else if (lower.includes('bersama makan') || lower.includes('d.c')) {
-    timeLatin = 'd.c.';
-  }
-  if (lower.includes('malam')) timeLatin = `${timeLatin} h.v.`.trim();
-  if (lower.includes('pagi')) timeLatin = `${timeLatin} m.`.trim();
-  if (lower.includes('habiskan') || lower.includes('antibiotik')) timeLatin = `${timeLatin} (habiskan)`.trim();
-
-  const latin = `S ${freqLatin} ${unitLatin} ${timeLatin}`.replace(/\s+/g, ' ').trim();
-  return { latin, clearText: raw };
-}
 
 function lookupPatientForRx(rmId: string, patientName: string): Patient | null {
   try {
@@ -261,7 +194,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
 
   const handlePrintRmeEtiket = (rec: RMERecord) => {
     const patientInfo = lookupPatientForRx(rec.rmId, rec.patientName);
-    saveMedicationLabelPrintPayload({
+    const etiketPayload = {
       rxId: `CRX/${rec.id}`,
       rmId: rec.rmId,
       patientName: rec.patientName,
@@ -274,8 +207,13 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
       layout: etiketLayout,
       labels: etiketLabels,
       createdAt: new Date().toISOString()
-    });
-    openPrintWindow('etiket-obat', { rxId: `CRX/${rec.id}`, layout: etiketLayout });
+    };
+    saveMedicationLabelPrintPayload(etiketPayload);
+    openPrintWindow(
+      'etiket-obat',
+      { rxId: `CRX/${rec.id}`, layout: etiketLayout },
+      etiketPayload
+    );
   };
 
   // Supabase Integration State
@@ -3148,17 +3086,7 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                           {selectedRecord.prescription && selectedRecord.prescription.length > 0 ? (
                             selectedRecord.prescription.map((item, idx) => {
                               const romanQty = toRomanNumeral(item.qty);
-                              const combinedSignaInput = `${item.dosage || ''}${
-                                item.waktuMinum ? ' ' + item.waktuMinum : ''
-                              }`.trim();
-                              const signa = item.isAlkesBmhp
-                                ? {
-                                    latin: 'S. u. c (Pemakaian ALK / BMHP)',
-                                    clearText:
-                                      item.dosage?.trim() ||
-                                      'Digunakan sesuai kebutuhan tindakan / ALK-BMHP'
-                                  }
-                                : formatStandardSigna(combinedSignaInput, item.unit);
+                              const signa = formatCopyResepSigna(item);
                               return (
                                 <div key={idx} className="pb-3 border-b border-dashed border-slate-300 last:border-b-0">
                                   <div className="flex items-start justify-between gap-3">
@@ -3392,10 +3320,31 @@ export const RMEHistoryView: React.FC<RMEHistoryViewProps> = ({
                       type="button"
                       onClick={() => {
                         if (selectedRecord) {
-                          try {
-                            demoSetItem('latisha_active_print_rme', JSON.stringify(selectedRecord));
-                          } catch (e) {}
-                          openPrintWindow(printType, { rmeId: selectedRecord.id });
+                          const patientInfo = lookupPatientForRx(
+                            selectedRecord.rmId,
+                            selectedRecord.patientName
+                          );
+                          const examinerCreds = resolveExaminerCredentials(
+                            selectedRecord.doctorName,
+                            { staffList, doctors, dpjProfile }
+                          );
+                          const rmePrintPayload = {
+                            ...selectedRecord,
+                            _printMeta: {
+                              examinerCreds,
+                              patientAddress:
+                                patientInfo?.address ||
+                                `${pharmacyProfile.city} (Sesuai Data Rekam Medis)`,
+                              patientPhone: patientInfo?.phone || '-',
+                              patientAllergy:
+                                patientInfo?.allergy || 'Tidak ada riwayat alergi obat'
+                            }
+                          };
+                          openPrintWindow(
+                            printType,
+                            { rmeId: selectedRecord.id },
+                            rmePrintPayload
+                          );
                         }
                       }}
                       className="px-6 py-2 bg-sky-600 hover:bg-sky-700 active:scale-95 text-white font-bold rounded-xl text-xs transition shadow-md flex items-center gap-1.5 cursor-pointer"

@@ -67,15 +67,22 @@ import {
   MEDICATION_LABEL_PRINT_KEY,
   MedicationLabelLayout,
   MedicationLabelPrintPayload,
+  formatCopyResepSigna,
+  formatPrescriptionSignaAndWaktu,
   getRacikanIngredientBulletLines,
   isRacikanPrescriptionItem,
   loadMedicationLabelPrintPayload,
-  normalizeMedicationLabelLayout
+  normalizeMedicationLabelLayout,
+  toRomanNumeral
 } from '../utils/medicationLabelHelper';
 import { formatDateDDMMYYYY } from '../utils/racikanBudHelper';
 import { hasLocalServerBackend, safeBackendFetch } from '../utils/serverBridgeHelper';
 import { resolveExaminerCredentials } from '../utils/examinerHelper';
-import { setPrintDocumentTitle } from '../utils/printHelper';
+import {
+  PRINT_PAYLOAD_KEY_MAP,
+  readActivePrintPayload,
+  setPrintDocumentTitle
+} from '../utils/printHelper';
 import { resolveCombinedAllSpNumber } from '../utils/poNumberingHelper';
 
 interface PrintViewProps {
@@ -84,39 +91,19 @@ interface PrintViewProps {
 }
 
 export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
-  // Sync payload from URL parameter into new tab's localStorage if present
+  // Hydrate URL payload strictly into tab-isolated sessionStorage (never overwrite shared localStorage across tabs)
   try {
     const rawPayload = searchParams.get('_payload');
     if (rawPayload) {
-      const payloadKeyMap: Record<string, string> = {
-        rme: 'latisha_active_print_rme',
-        'rme-manual': 'latisha_active_print_rme_manual',
-        'informed-consent': 'latisha_active_print_informed_consent',
-        'copy-resep': 'latisha_active_print_rme',
-        'surat-sakit': 'latisha_active_print_rme',
-        'laporan-morbiditas': 'latisha_active_print_morbiditas',
-        'hasil-lab': 'latisha_active_print_lab',
-        'faktur-penjualan': 'latisha_active_print_trx',
-        'kwitansi-penjualan': 'latisha_active_print_trx',
-        'struk-pos': 'latisha_active_print_receipt',
-        'kartu-pasien': 'latisha_active_print_patient',
-        'nota-retur': 'latisha_active_print_retur',
-        'retur-pembelian': 'latisha_active_print_retur',
-        'telaah-drp': 'latisha_active_print_drp',
-        'skrining-resep': 'latisha_active_print_skrining',
-        'etiket-obat': MEDICATION_LABEL_PRINT_KEY,
-        'surat-pesanan': 'latisha_active_print_sp',
-        'mutasi-stok': 'latisha_active_print_stock_card',
-        'kartu-stok': 'latisha_active_print_stock_card'
-      };
-      const storageKey = payloadKeyMap[mode];
-      if (storageKey) {
+      const storageKey = PRINT_PAYLOAD_KEY_MAP[mode];
+      const printToken = searchParams.get('_pt') || '';
+      if (storageKey && typeof sessionStorage !== 'undefined') {
         try {
-          if (typeof sessionStorage !== 'undefined') {
-            sessionStorage.setItem(storageKey, rawPayload);
+          if (printToken) {
+            sessionStorage.setItem(`${storageKey}__${printToken}`, rawPayload);
           }
+          sessionStorage.setItem(storageKey, rawPayload);
         } catch {}
-        demoSetItem(storageKey, rawPayload);
       }
     }
   } catch {}
@@ -163,33 +150,18 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
   useEffect(() => {
     let cancelled = false;
 
-    const payloadKeyMap: Record<string, string> = {
-      rme: 'latisha_active_print_rme',
-      'rme-manual': 'latisha_active_print_rme_manual',
-      'informed-consent': 'latisha_active_print_informed_consent',
-      'copy-resep': 'latisha_active_print_rme',
-      'surat-sakit': 'latisha_active_print_rme',
-      'laporan-morbiditas': 'latisha_active_print_morbiditas',
-      'hasil-lab': 'latisha_active_print_lab',
-      'faktur-penjualan': 'latisha_active_print_trx',
-      'kwitansi-penjualan': 'latisha_active_print_trx',
-      'struk-pos': 'latisha_active_print_receipt',
-      'kartu-pasien': 'latisha_active_print_patient',
-      'nota-retur': 'latisha_active_print_retur',
-      'retur-pembelian': 'latisha_active_print_retur',
-      'telaah-drp': 'latisha_active_print_drp',
-      'skrining-resep': 'latisha_active_print_skrining',
-      'etiket-obat': MEDICATION_LABEL_PRINT_KEY,
-      'surat-pesanan': 'latisha_active_print_sp',
-      'mutasi-stok': 'latisha_active_print_stock_card',
-      'kartu-stok': 'latisha_active_print_stock_card'
-    };
-    const storageKey = payloadKeyMap[mode];
+    const storageKey = PRINT_PAYLOAD_KEY_MAP[mode];
+    const printToken = searchParams.get('_pt') || '';
+    const scopedRemoteKey = storageKey
+      ? printToken
+        ? `${storageKey}__${printToken}`
+        : storageKey
+      : '';
     const demoActive = isDemoMode();
     const backendAvailable = hasLocalServerBackend();
     const hasInlineUrlPayload = Boolean(searchParams.get('_payload'));
     const fetchRemotePayload = (): Promise<any> =>
-      safeBackendFetch(`/api/print-payload/${storageKey}`)
+      safeBackendFetch(`/api/print-payload/${scopedRemoteKey}`)
         .then((r) => (r && r.ok ? r.json() : null))
         .catch(() => null);
 
@@ -210,11 +182,11 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     : JSON.stringify(data.payload);
                 try {
                   if (typeof sessionStorage !== 'undefined') {
+                    if (printToken) {
+                      sessionStorage.setItem(`${storageKey}__${printToken}`, rawStr);
+                    }
                     sessionStorage.setItem(storageKey, rawStr);
                   }
-                } catch {}
-                try {
-                  demoSetItem(storageKey, rawStr);
                 } catch {}
                 setRemotePayloadFetched(true);
               }
@@ -463,19 +435,13 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
       }
     }
 
-    // 3. Third priority: sessionStorage / localStorage latisha_active_print_sp
+    // 3. Third priority: active print payload (URL #_payload / tab-isolated sessionStorage / localStorage)
     if (defectaItems.length === 0) {
       try {
-        const savedSp =
-          (typeof sessionStorage !== 'undefined'
-            ? sessionStorage.getItem('latisha_active_print_sp')
-            : null) || demoGetItem('latisha_active_print_sp');
-        if (savedSp) {
-          const parsed = JSON.parse(savedSp);
-          if (parsed?.items && Array.isArray(parsed.items) && parsed.items.length > 0) {
-            spData = parsed;
-            defectaItems = parsed.items;
-          }
+        const parsed = readActivePrintPayload<any>('surat-pesanan', searchParams);
+        if (parsed?.items && Array.isArray(parsed.items) && parsed.items.length > 0) {
+          spData = parsed;
+          defectaItems = parsed.items;
         }
       } catch (e) {
         console.warn('Storage read error:', e);
@@ -806,18 +772,17 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     let selectedTrx: Transaction | null = null;
 
     try {
-      const savedReceipt = demoGetItem('latisha_active_print_receipt');
-      if (savedReceipt) {
-        const parsed = JSON.parse(savedReceipt);
-        if (!trxId || parsed.id === trxId) {
-          selectedTrx = parsed;
-        }
+      const parsedReceipt = readActivePrintPayload<Transaction>('struk-pos', searchParams);
+      if (parsedReceipt && (!trxId || parsedReceipt.id === trxId)) {
+        selectedTrx = parsedReceipt;
       }
       if (!selectedTrx) {
         const savedList = demoGetItem('latisha_transactions');
         if (savedList) {
           const list: Transaction[] = JSON.parse(savedList);
-          selectedTrx = list.find((t) => t.id === trxId) || list[0] || null;
+          selectedTrx = trxId
+            ? list.find((t) => t.id === trxId) || null
+            : list[0] || null;
         }
       }
     } catch (e) {}
@@ -1118,12 +1083,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
     let activePayload: ParsedStockCardPayload | null = null;
     try {
-      const rawActive =
-        (typeof sessionStorage !== 'undefined'
-          ? sessionStorage.getItem('latisha_active_print_stock_card')
-          : null) || demoGetItem('latisha_active_print_stock_card');
-      if (rawActive) {
-        const parsed = JSON.parse(rawActive) as ParsedStockCardPayload;
+      const parsed = readActivePrintPayload<ParsedStockCardPayload>(mode, searchParams);
+      if (parsed) {
         const payloadMedMatches = isAllMode
           ? Boolean(parsed.isAllMode || parsed.medId === 'ALL')
           : parsed.medId === medId;
@@ -1512,18 +1473,17 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
     let selectedTrx: Transaction | null = null;
     try {
-      const activeSaved = demoGetItem('latisha_active_print_trx');
-      if (activeSaved) {
-        const parsed = JSON.parse(activeSaved);
-        if (!trxId || parsed.id === trxId) {
-          selectedTrx = parsed;
-        }
+      const parsedTrx = readActivePrintPayload<Transaction>(mode, searchParams);
+      if (parsedTrx && (!trxId || parsedTrx.id === trxId)) {
+        selectedTrx = parsedTrx;
       }
       if (!selectedTrx) {
         const savedList = demoGetItem('latisha_transactions');
         if (savedList) {
           const list: Transaction[] = JSON.parse(savedList);
-          selectedTrx = list.find((t) => t.id === trxId) || list[0] || null;
+          selectedTrx = trxId
+            ? list.find((t) => t.id === trxId) || null
+            : list[0] || null;
         }
       }
     } catch (e) {}
@@ -2078,31 +2038,43 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
   // 5. RESUME RME, SALINAN RESEP (COPY RX / APOGRAPH), ATAU SURAT SAKIT
   if (mode === 'rme' || mode === 'copy-resep' || mode === 'surat-sakit') {
-    const rmeId = searchParams.get('rmeId') || '';
-    let record: RMERecord | null = null;
+    interface RmePrintRecord extends RMERecord {
+      _printMeta?: {
+        examinerCreds?: ReturnType<typeof resolveExaminerCredentials>;
+        patientAddress?: string;
+        patientPhone?: string;
+        patientAllergy?: string;
+      };
+    }
+
+    const rmeId = (searchParams.get('rmeId') || '').trim();
+    let record: RmePrintRecord | null = null;
 
     try {
       const deletedRmeSet = getDeletedIdsSet('rme_records');
-      const activeRme = demoGetItem('latisha_active_print_rme');
-      if (activeRme) {
-        const parsed = JSON.parse(activeRme);
-        const parsedId = String(parsed?.id || '').trim();
+      const parsedActive = readActivePrintPayload<RmePrintRecord>(mode, searchParams);
+      if (parsedActive) {
+        const parsedId = String(parsedActive?.id || '').trim();
         if (parsedId && !deletedRmeSet.has(parsedId) && (!rmeId || parsedId === rmeId)) {
-          record = parsed;
+          record = parsedActive;
         }
       }
-      const savedList = demoGetItem('latisha_rme_records');
-      const rawList: RMERecord[] = savedList ? JSON.parse(savedList) : INITIAL_RME_RECORDS;
-      const list = rawList.filter((r) => r?.id && !deletedRmeSet.has(String(r.id).trim()));
-      const targetId = rmeId || record?.id;
-      const latestRecord = targetId ? list.find((r) => r.id === targetId) : list[0];
-      if (latestRecord) {
-        record = latestRecord;
-      } else if (!record) {
-        record = list[0] || null;
+      if (!record) {
+        const savedList = demoGetItem('latisha_rme_records');
+        const rawList: RMERecord[] = savedList ? JSON.parse(savedList) : INITIAL_RME_RECORDS;
+        const list = rawList.filter((r) => r?.id && !deletedRmeSet.has(String(r.id).trim()));
+        if (rmeId) {
+          record = list.find((r) => String(r.id).trim() === rmeId) || null;
+        } else {
+          record = list[0] || null;
+        }
       }
     } catch (e) {
-      record = INITIAL_RME_RECORDS.find((r) => r.id === rmeId) || INITIAL_RME_RECORDS[0] || null;
+      if (rmeId) {
+        record = INITIAL_RME_RECORDS.find((r) => r.id === rmeId) || null;
+      } else {
+        record = INITIAL_RME_RECORDS[0] || null;
+      }
     }
 
     if (!record) {
@@ -2110,7 +2082,11 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         <div className="bg-slate-100 min-h-screen text-slate-900 p-8 font-sans flex flex-col items-center justify-center">
           <div className="bg-white p-6 rounded-2xl shadow-md border border-slate-200 text-center max-w-sm">
             <h2 className="text-sm font-bold text-slate-800 mb-2">Data Rekam Medis Tidak Ditemukan</h2>
-            <p className="text-xs text-slate-500 mb-4">Tidak ada catatan RME yang dipilih untuk dicetak saat ini.</p>
+            <p className="text-xs text-slate-500 mb-4">
+              {rmeId
+                ? `Dokumen RME (${rmeId}) tidak ditemukan atau belum termuat. Silakan tutup dan klik tombol cetak kembali dari halaman RME.`
+                : 'Tidak ada catatan RME yang dipilih untuk dicetak saat ini.'}
+            </p>
             <button onClick={() => window.close()} className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold">
               Tutup Halaman
             </button>
@@ -2118,75 +2094,6 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         </div>
       );
     }
-
-    const toRomanNumeral = (num: number): string => {
-      const n = Math.max(1, Math.round(num || 1));
-      const map: [number, string][] = [
-        [1000, 'M'],
-        [900, 'CM'],
-        [500, 'D'],
-        [400, 'CD'],
-        [100, 'C'],
-        [90, 'XC'],
-        [50, 'L'],
-        [40, 'XL'],
-        [10, 'X'],
-        [9, 'IX'],
-        [5, 'V'],
-        [4, 'IV'],
-        [1, 'I']
-      ];
-      let res = '';
-      let rem = n;
-      for (const [val, sym] of map) {
-        while (rem >= val) {
-          res += sym;
-          rem -= val;
-        }
-      }
-      return res;
-    };
-
-    const formatStandardSigna = (dosage: string, unit: string): { latin: string; clearText: string } => {
-      const raw = (dosage || '3x1 Sesudah Makan').trim();
-      const lower = raw.toLowerCase();
-      const unitLower = (unit || 'Tablet').toLowerCase();
-
-      let freqLatin = '3 d.d. I';
-      const freqMatch = lower.match(/(\d+)\s*[x×]\s*(\d+(?:[.,]\d+)?)/);
-      if (freqMatch) {
-        const times = parseInt(freqMatch[1], 10) || 1;
-        const doseNum = parseFloat(freqMatch[2].replace(',', '.')) || 1;
-        const doseRoman = Number.isInteger(doseNum) ? toRomanNumeral(doseNum) : String(doseNum);
-        freqLatin = `${times} d.d. ${doseRoman}`;
-      } else if (lower.includes('bila perlu') || lower.includes('prn')) {
-        freqLatin = 'p.r.n. I';
-      }
-
-      let unitLatin = 'tab.';
-      if (unitLower.includes('kapsul') || lower.includes('kapsul')) unitLatin = 'caps.';
-      else if (unitLower.includes('kaplet') || lower.includes('kaplet')) unitLatin = 'capl.';
-      else if (unitLower.includes('botol') || unitLower.includes('sirup') || lower.includes('sendok') || lower.includes('ml')) unitLatin = 'cth.';
-      else if (unitLower.includes('tube') || unitLower.includes('salep') || unitLower.includes('krim') || lower.includes('oles')) unitLatin = 'u.e.';
-      else if (unitLower.includes('bungkus') || unitLower.includes('puyer') || unitLower.includes('sachet')) unitLatin = 'pulv.';
-      else if (unitLower.includes('ampul') || unitLower.includes('vial')) unitLatin = 'inj.';
-      else if (unitLower.includes('tetes')) unitLatin = 'gtt.';
-
-      let timeLatin = '';
-      if (lower.includes('sesudah makan') || lower.includes('setelah makan') || lower.includes('p.c')) {
-        timeLatin = 'p.c.';
-      } else if (lower.includes('sebelum makan') || lower.includes('a.c')) {
-        timeLatin = 'a.c.';
-      } else if (lower.includes('bersama makan') || lower.includes('d.c')) {
-        timeLatin = 'd.c.';
-      }
-      if (lower.includes('malam')) timeLatin = `${timeLatin} h.v.`.trim();
-      if (lower.includes('pagi')) timeLatin = `${timeLatin} m.`.trim();
-      if (lower.includes('habiskan') || lower.includes('antibiotik')) timeLatin = `${timeLatin} (habiskan)`.trim();
-
-      const latin = `S ${freqLatin} ${unitLatin} ${timeLatin}`.replace(/\s+/g, ' ').trim();
-      return { latin, clearText: raw };
-    };
 
     const lookupPatientForRx = (rmId: string, patientName: string): Patient | null => {
       try {
@@ -2199,10 +2106,34 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     };
 
     const patientInfo = lookupPatientForRx(record.rmId, record.patientName);
-    const patientAddress = patientInfo?.address || `${pharmacyProfile.city} (Sesuai Data Rekam Medis)`;
-    const patientPhone = patientInfo?.phone || '-';
-    const patientAllergy = patientInfo?.allergy || 'Tidak ada riwayat alergi obat';
-    const rmeExaminerCreds = resolveExaminerCredentials(record.doctorName, { dpjProfile });
+    const patientAddress =
+      record._printMeta?.patientAddress ||
+      patientInfo?.address ||
+      `${pharmacyProfile.city} (Sesuai Data Rekam Medis)`;
+    const patientPhone = record._printMeta?.patientPhone || patientInfo?.phone || '-';
+    const patientAllergy =
+      record._printMeta?.patientAllergy ||
+      patientInfo?.allergy ||
+      'Tidak ada riwayat alergi obat';
+
+    let savedStaffForRme: Staff[] = INITIAL_STAFF;
+    let savedDoctorsForRme: any[] = [];
+    try {
+      const sRaw = demoGetItem('latisha_staff');
+      if (sRaw) savedStaffForRme = JSON.parse(sRaw);
+    } catch {}
+    try {
+      const dRaw = demoGetItem('latisha_doctors');
+      if (dRaw) savedDoctorsForRme = JSON.parse(dRaw);
+    } catch {}
+
+    const rmeExaminerCreds =
+      record._printMeta?.examinerCreds ||
+      resolveExaminerCredentials(record.doctorName, {
+        staffList: savedStaffForRme,
+        doctors: savedDoctorsForRme,
+        dpjProfile
+      });
     const rmeDocPrefix =
       mode === 'rme'
         ? 'Resume RME'
@@ -2339,10 +2270,65 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                 </div>
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                   <strong className="text-sky-800 block text-[11px] mb-0.5 font-extrabold uppercase">
-                    P - Plan:
+                    P - Plan (Rencana Terapi &amp; Edukasi):
                   </strong>
                   <p className="text-slate-700">{record.soapP || 'Edukasi dan terapi farmakologis sesuai resep.'}</p>
                 </div>
+              </div>
+
+              {/* Therapy / Prescription Table — 100% sinkron dengan pratinjau RME */}
+              <div className="space-y-2">
+                <h5 className="font-black text-xs text-slate-800 uppercase tracking-wider">
+                  Resep Obat yang Diterbitkan (Therapy):
+                </h5>
+                <table className="w-full text-left text-xs border border-collapse">
+                  <thead className="bg-slate-100 font-bold text-slate-700">
+                    <tr>
+                      <th className="p-2 border">Nama Obat</th>
+                      <th className="p-2 border w-20 text-center">Jumlah</th>
+                      <th className="p-2 border">Signa / Aturan Minum</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {record.prescription && record.prescription.length > 0 ? (
+                      record.prescription.map((item, idx) => {
+                        const isRacik = isRacikanPrescriptionItem(item);
+                        const bulletLines = isRacik ? getRacikanIngredientBulletLines(item) : [];
+                        return (
+                          <tr key={idx} className="border-b">
+                            <td className="p-2 border font-bold">
+                              {isRacik && bulletLines.length > 0 ? (
+                                <div className="space-y-0.5">
+                                  {bulletLines.map((line, i) => (
+                                    <div key={i} className="leading-snug">
+                                      • {line}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                item.name
+                              )}
+                            </td>
+                            <td className="p-2 border text-center font-mono font-bold">
+                              {item.qty} {item.unit}
+                            </td>
+                            <td className="p-2 border italic">
+                              {item.isAlkesBmhp
+                                ? item.dosage?.trim() || 'Pemakaian ALK / BMHP'
+                                : formatPrescriptionSignaAndWaktu(item)}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    ) : (
+                      <tr>
+                        <td colSpan={3} className="p-3 text-center text-slate-400 italic">
+                          Tidak ada obat yang diresepkan pada kunjungan ini.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
             </>
           ) : mode === 'copy-resep' ? (
@@ -2412,7 +2398,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                   {record.prescription && record.prescription.length > 0 ? (
                     record.prescription.map((item, idx) => {
                       const romanQty = toRomanNumeral(item.qty);
-                      const signa = formatStandardSigna(item.dosage, item.unit);
+                      const signa = formatCopyResepSigna(item);
                       return (
                         <div key={idx} className="pb-3 border-b border-dashed border-slate-300 last:border-b-0">
                           <div className="flex items-start justify-between gap-3">
@@ -2649,19 +2635,14 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     let payload: ManualRMEPrintPayload | null = null;
 
     try {
-      const raw =
-        (typeof sessionStorage !== 'undefined'
-          ? sessionStorage.getItem('latisha_active_print_rme_manual')
-          : null) || demoGetItem('latisha_active_print_rme_manual');
-      if (raw) {
-        const parsed = JSON.parse(raw) as ManualRMEPrintPayload;
-        if (
-          parsed &&
-          parsed.patient &&
-          (!nomorParam || parsed.queueNomor === nomorParam || !rmIdParam || parsed.patient.rmId === rmIdParam)
-        ) {
-          payload = parsed;
-        }
+      const parsed = readActivePrintPayload<ManualRMEPrintPayload>('rme-manual', searchParams);
+      if (
+        parsed &&
+        parsed.patient &&
+        (!nomorParam || parsed.queueNomor === nomorParam) &&
+        (!rmIdParam || parsed.patient.rmId === rmIdParam)
+      ) {
+        payload = parsed;
       }
     } catch {
       payload = null;
@@ -2674,8 +2655,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         const queueList: PatientQueue[] = savedQueueRaw ? JSON.parse(savedQueueRaw) : [];
         const matchedQ =
           queueList.find((q) => (nomorParam && q.nomor === nomorParam) || (rmIdParam && q.rmId === rmIdParam)) ||
-          queueList[0] ||
-          null;
+          (!nomorParam && !rmIdParam ? queueList[0] || null : null);
 
         const savedPatientsRaw = demoGetItem('latisha_patients');
         const patList: Patient[] = savedPatientsRaw ? JSON.parse(savedPatientsRaw) : INITIAL_PATIENTS;
@@ -3345,19 +3325,17 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     let payload: InformedConsentPrintPayload | null = null;
 
     try {
-      const raw =
-        (typeof sessionStorage !== 'undefined'
-          ? sessionStorage.getItem('latisha_active_print_informed_consent')
-          : null) || demoGetItem('latisha_active_print_informed_consent');
-      if (raw) {
-        const parsed = JSON.parse(raw) as InformedConsentPrintPayload;
-        if (
-          parsed &&
-          parsed.patient &&
-          (!nomorParam || parsed.queueNomor === nomorParam || !rmIdParam || parsed.patient.rmId === rmIdParam)
-        ) {
-          payload = parsed;
-        }
+      const parsed = readActivePrintPayload<InformedConsentPrintPayload>(
+        'informed-consent',
+        searchParams
+      );
+      if (
+        parsed &&
+        parsed.patient &&
+        (!nomorParam || parsed.queueNomor === nomorParam) &&
+        (!rmIdParam || parsed.patient.rmId === rmIdParam)
+      ) {
+        payload = parsed;
       }
     } catch {
       payload = null;
@@ -3370,8 +3348,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         const queueList: PatientQueue[] = savedQueueRaw ? JSON.parse(savedQueueRaw) : [];
         const matchedQ =
           queueList.find((q) => (nomorParam && q.nomor === nomorParam) || (rmIdParam && q.rmId === rmIdParam)) ||
-          queueList[0] ||
-          null;
+          (!nomorParam && !rmIdParam ? queueList[0] || null : null);
 
         const savedPatientsRaw = demoGetItem('latisha_patients');
         const patList: Patient[] = savedPatientsRaw ? JSON.parse(savedPatientsRaw) : INITIAL_PATIENTS;
@@ -3845,18 +3822,20 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     let patient: Patient | null = null;
 
     try {
-      const savedActive = demoGetItem('latisha_active_print_patient');
-      if (savedActive) {
-        const parsed = JSON.parse(savedActive);
-        if (!patientId || parsed.id === patientId) {
-          patient = parsed;
-        }
+      const parsedPatient = readActivePrintPayload<Patient>('kartu-pasien', searchParams);
+      if (
+        parsedPatient &&
+        (!patientId || parsedPatient.id === patientId || parsedPatient.noRm === patientId)
+      ) {
+        patient = parsedPatient;
       }
       if (!patient) {
         const savedList = demoGetItem('latisha_patients');
         if (savedList) {
           const list: Patient[] = JSON.parse(savedList);
-          patient = list.find((p) => p.id === patientId) || list[0] || null;
+          patient = patientId
+            ? list.find((p) => p.id === patientId || p.noRm === patientId) || null
+            : list[0] || null;
         }
       }
     } catch (e) {}
@@ -5293,15 +5272,8 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     let returInv: any = null;
 
     try {
-      // Prioritas 1: Sesi cetak retur aktif (latisha_active_print_retur)
-      // Membawa state input atau edit terbaru hasil two-way binding dari form secara 100% dinamis
-      const savedRetur = demoGetItem('latisha_active_print_retur');
-      let parsedActive: any = null;
-      if (savedRetur) {
-        try {
-          parsedActive = JSON.parse(savedRetur);
-        } catch (e) {}
-      }
+      // Prioritas 1: Sesi cetak retur aktif (URL #_payload / tab-isolated sessionStorage / localStorage)
+      const parsedActive = readActivePrintPayload<any>('retur-pembelian', searchParams);
 
       const savedReturns = demoGetItem('latisha_purchase_returns');
       let returnList: any[] = [];
@@ -5323,9 +5295,16 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         }
       }
 
-      // B. Jika belum ketemu dan ada parsedActive dari sesi form saat ini, gunakan parsedActive
+      // B. Jika invoiceId ditentukan dan parsedActive cocok (atau tidak ada returId/invoiceId)
       if (!returInv && parsedActive && Array.isArray(parsedActive.items) && parsedActive.items.length > 0) {
-        returInv = parsedActive;
+        const activeMatchesInvoice =
+          !invoiceId ||
+          parsedActive.invoiceId === invoiceId ||
+          parsedActive.invoiceNo === invoiceId ||
+          parsedActive.id === invoiceId;
+        if (!returId && activeMatchesInvoice) {
+          returInv = parsedActive;
+        }
       }
 
       // C. Prioritas jika belum ketemu: cari di arsip returnList
@@ -5340,12 +5319,12 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         }
       }
 
-      // D. Prioritas terakhir: arsip faktur pembelian (latisha_purchase_invoices) jika cetak awal
+      // D. Prioritas terakhir: arsip faktur pembelian (latisha_purchase_invoices) jika cetak awal berdasarkan invoiceId
       if (!returInv && invoiceId) {
         const savedInvoices = demoGetItem('latisha_purchase_invoices');
         if (savedInvoices) {
           const invList = JSON.parse(savedInvoices);
-          const foundInv = invList.find((i: any) => i.id === invoiceId || i.invoiceNo === invoiceId) || invList[0] || null;
+          const foundInv = invList.find((i: any) => i.id === invoiceId || i.invoiceNo === invoiceId) || null;
           if (foundInv) {
             returInv = foundInv;
           }
@@ -5356,26 +5335,19 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
     }
 
     if (!returInv) {
-      returInv = {
-        id: 'RET-SAMPLE',
-        pbfName: 'PT Kimia Farma Trading & Distribution',
-        invoiceNo: 'FP/2026/001',
-        date: new Date().toISOString().split('T')[0],
-        dueDate: new Date().toISOString().split('T')[0],
-        salesman: 'Budi Santoso',
-        term: '30 Hari',
-        usePpn: true,
-        items: [
-          { medicineId: 'OBT-001', name: 'Paracetamol 500mg Tablet', qty: 10, unit: 'Box', batchNo: 'B260101', expDate: '2028-12-31', price: 50000, disc: 0, subtotal: 500000, reason: '', alasan: '' }
-        ],
-        grossDpp: 500000,
-        totalDiscountAmount: 0,
-        dpp: 500000,
-        ppn: 55000,
-        totalTagihan: 555000,
-        status: 'Belum Lunas',
-        branchId: 'BR-01'
-      };
+      return (
+        <div className="bg-slate-100 min-h-screen text-slate-900 p-8 font-sans flex flex-col items-center justify-center">
+          <div className="bg-white p-6 rounded-2xl shadow-md border border-slate-200 text-center max-w-sm">
+            <h2 className="text-sm font-bold text-slate-800 mb-2">Data Retur Pembelian Tidak Ditemukan</h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Dokumen retur yang diminta tidak ditemukan. Silakan tutup dan klik tombol cetak kembali dari halaman Retur / Faktur Pembelian.
+            </p>
+            <button onClick={() => window.close()} className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold">
+              Tutup Halaman
+            </button>
+          </div>
+        </div>
+      );
     }
 
     const todayStr = new Date().toLocaleDateString('id-ID', {
@@ -5564,22 +5536,23 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
   if (mode === 'telaah-drp') {
     let drpPayload: any = null;
     try {
-      const raw = sessionStorage.getItem('latisha_active_print_drp') || demoGetItem('latisha_active_print_drp');
-      if (raw) {
-        drpPayload = JSON.parse(raw);
-      }
+      drpPayload = readActivePrintPayload<any>('telaah-drp', searchParams);
     } catch (e) {
       console.warn('Error reading active print DRP:', e);
     }
 
-    let rx = drpPayload?.rx;
+    const reqRxId = (searchParams.get('rxId') || '').trim();
+    let rx =
+      drpPayload?.rx && (!reqRxId || drpPayload.rx.id === reqRxId)
+        ? drpPayload.rx
+        : null;
     const patient = drpPayload?.patient;
-    let rme = drpPayload?.rme;
+    let rme = drpPayload?.rme || null;
     const drpData = drpPayload?.data;
 
     try {
-      const targetRxId = rx?.id || searchParams.get('rxId');
-      if (targetRxId) {
+      const targetRxId = reqRxId || rx?.id;
+      if (!rx && targetRxId) {
         const savedRx = demoGetItem('latisha_prescriptions');
         if (savedRx) {
           const rxList = JSON.parse(savedRx);
@@ -5588,7 +5561,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         }
       }
       const targetRmeId = rme?.id || rx?.rmeRecordId;
-      if (targetRmeId) {
+      if (!rme && targetRmeId) {
         const savedRme = demoGetItem('latisha_rme_records');
         if (savedRme) {
           const rmeList = JSON.parse(savedRme);
@@ -5885,8 +5858,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
     let activePrintPayload: any = null;
     try {
-      const rawPayload = demoGetItem('latisha_active_print_morbiditas');
-      if (rawPayload) activePrintPayload = JSON.parse(rawPayload);
+      activePrintPayload = readActivePrintPayload<any>('laporan-morbiditas', searchParams);
     } catch {}
 
     let rmeRecords: RMERecord[] = INITIAL_RME_RECORDS;
@@ -6138,25 +6110,59 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
 
   // 11. HASIL PEMERIKSAAN LABORATORIUM SEDERHANA (POCT)
   if (mode === 'hasil-lab') {
+    const labId = (searchParams.get('labId') || '').trim();
     let labRecord: any = null;
     try {
-      const savedActive = demoGetItem('latisha_active_print_lab');
-      if (savedActive) {
-        labRecord = JSON.parse(savedActive);
+      const parsedActive = readActivePrintPayload<any>('hasil-lab', searchParams);
+      if (parsedActive && (!labId || String(parsedActive.id || '').trim() === labId)) {
+        labRecord = parsedActive;
       }
-      const labId = searchParams.get('labId') || labRecord?.id;
-      const savedList = demoGetItem('latisha_lab_records');
-      if (savedList && labId) {
-        const list = JSON.parse(savedList);
-        const freshLab = Array.isArray(list) ? list.find((r: any) => r.id === labId) : null;
-        if (freshLab) {
-          labRecord = freshLab;
+      if (!labRecord && labId) {
+        const savedList = demoGetItem('latisha_lab_records');
+        if (savedList) {
+          const list = JSON.parse(savedList);
+          const freshLab = Array.isArray(list)
+            ? list.find((r: any) => String(r.id || '').trim() === labId)
+            : null;
+          if (freshLab) {
+            labRecord = freshLab;
+          }
         }
       }
     } catch {}
-    const labExaminerCreds = labRecord
-      ? resolveExaminerCredentials(labRecord.doctorName, { dpjProfile })
-      : null;
+
+    if (!labRecord) {
+      return (
+        <div className="bg-slate-100 min-h-screen text-slate-900 p-8 font-sans flex flex-col items-center justify-center">
+          <div className="bg-white p-6 rounded-2xl shadow-md border border-slate-200 text-center max-w-sm">
+            <h2 className="text-sm font-bold text-slate-800 mb-2">Data Hasil Lab Tidak Ditemukan</h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Dokumen hasil pemeriksaan lab tidak ditemukan. Silakan tutup dan klik tombol cetak kembali.
+            </p>
+            <button onClick={() => window.close()} className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold">
+              Tutup Halaman
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    let savedStaffForLab: Staff[] = INITIAL_STAFF;
+    let savedDoctorsForLab: any[] = [];
+    try {
+      const sRaw = demoGetItem('latisha_staff');
+      if (sRaw) savedStaffForLab = JSON.parse(sRaw);
+    } catch {}
+    try {
+      const dRaw = demoGetItem('latisha_doctors');
+      if (dRaw) savedDoctorsForLab = JSON.parse(dRaw);
+    } catch {}
+
+    const labExaminerCreds = resolveExaminerCredentials(labRecord.doctorName, {
+      staffList: savedStaffForLab,
+      doctors: savedDoctorsForLab,
+      dpjProfile
+    });
     applyPrintTitle(
       `Hasil Lab - ${labRecord?.patientName || 'Pasien'} - ${labRecord?.id || ''}`
     );
@@ -6337,21 +6343,19 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
   if (mode === 'skrining-resep') {
     let skriningPayload: any = null;
     try {
-      const raw =
-        sessionStorage.getItem('latisha_active_print_skrining') ||
-        demoGetItem('latisha_active_print_skrining');
-      if (raw) {
-        skriningPayload = JSON.parse(raw);
-      }
+      skriningPayload = readActivePrintPayload<any>('skrining-resep', searchParams);
     } catch (e) {
       console.warn('Error reading active print skrining resep:', e);
     }
 
-    let rx = skriningPayload?.rx || skriningPayload || {};
-    let rme = skriningPayload?.rme;
+    const reqRxId = (searchParams.get('rxId') || '').trim();
+    const rawPayloadRx = skriningPayload?.rx || (skriningPayload?.id ? skriningPayload : null);
+    let rx: any =
+      rawPayloadRx && (!reqRxId || rawPayloadRx.id === reqRxId) ? rawPayloadRx : {};
+    let rme = skriningPayload?.rme || null;
     try {
-      const targetRxId = rx?.id || searchParams.get('rxId');
-      if (targetRxId) {
+      const targetRxId = reqRxId || rx?.id;
+      if (!rx?.id && targetRxId) {
         const savedRx = demoGetItem('latisha_prescriptions');
         if (savedRx) {
           const rxList = JSON.parse(savedRx);
@@ -6360,7 +6364,7 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
         }
       }
       const targetRmeId = rme?.id || rx?.rmeRecordId;
-      if (targetRmeId) {
+      if (!rme && targetRmeId) {
         const savedRme = demoGetItem('latisha_rme_records');
         if (savedRme) {
           const rmeList = JSON.parse(savedRme);
@@ -6525,24 +6529,50 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
             </div>
 
             <div className="divide-y divide-dashed divide-slate-300">
-              {(rx?.items || []).map((it: any, idx: number) => (
-                <div key={idx} className="py-2.5 flex justify-between items-start gap-4 text-xs">
-                  <div className="space-y-0.5">
-                    <div className="font-black text-slate-900 text-sm">
-                      R/ {it.name}{' '}
-                      <span className="font-mono font-bold text-slate-700">
-                        No. {it.qty} ({it.unit || 'Tab'})
-                      </span>
+              {(rx?.items || []).map((it: any, idx: number) => {
+                const signa = formatCopyResepSigna(it);
+                const romanQty = toRomanNumeral(it.qty);
+                const isRacik = isRacikanPrescriptionItem(it);
+                const bulletLines = isRacik ? getRacikanIngredientBulletLines(it) : [];
+                return (
+                  <div key={idx} className="py-2.5 flex justify-between items-start gap-4 text-xs">
+                    <div className="space-y-0.5 flex-1">
+                      <div className="font-black text-slate-900 text-sm flex flex-wrap items-baseline justify-between gap-2">
+                        <div>
+                          R/{' '}
+                          {isRacik && bulletLines.length > 0 ? (
+                            <div className="inline-block align-top space-y-0.5">
+                              {bulletLines.map((line, i) => (
+                                <div key={i} className="leading-snug">
+                                  • {line}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            it.name
+                          )}
+                        </div>
+                        <span className="font-serif font-black text-slate-800">
+                          No. {romanQty}{' '}
+                          <span className="font-mono font-normal text-xs text-slate-600">
+                            ({it.qty} {it.unit || 'Tab'})
+                          </span>
+                        </span>
+                      </div>
+                      <div className="pl-5 text-slate-700 font-semibold flex flex-wrap items-baseline gap-1.5">
+                        <span className="font-serif italic font-black text-slate-900">∫</span>
+                        <span className="font-mono font-bold text-indigo-950">{signa.latin}</span>
+                        <span className="italic text-slate-700">
+                          — ({signa.clearText}{it.notes ? ` · ${it.notes}` : ''})
+                        </span>
+                      </div>
                     </div>
-                    <div className="pl-5 text-slate-700 font-semibold italic">
-                      ∫ {it.dosage || 'Sesuai petunjuk dokter / apoteker'}
-                    </div>
+                    <span className="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-800 shrink-0">
+                      det / orig
+                    </span>
                   </div>
-                  <span className="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-800 shrink-0">
-                    det / orig
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

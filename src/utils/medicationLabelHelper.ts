@@ -324,6 +324,231 @@ export function formatPrescriptionSignaAndWaktu(item: Partial<PrescriptionItem>)
   return dosage || waktu || '-';
 }
 
+export function toRomanNumeral(num: number): string {
+  const n = Math.max(1, Math.round(num || 1));
+  const map: [number, string][] = [
+    [1000, 'M'],
+    [900, 'CM'],
+    [500, 'D'],
+    [400, 'CD'],
+    [100, 'C'],
+    [90, 'XC'],
+    [50, 'L'],
+    [40, 'XL'],
+    [10, 'X'],
+    [9, 'IX'],
+    [5, 'V'],
+    [4, 'IV'],
+    [1, 'I']
+  ];
+  let result = '';
+  let rem = n;
+  for (const [val, sym] of map) {
+    while (rem >= val) {
+      result += sym;
+      rem -= val;
+    }
+  }
+  return result;
+}
+
+/**
+ * Single source of truth for converting PrescriptionItem (Signa / Aturan Minum + Waktu Minum)
+ * into synchronized Copy Resep (Apograph) Latin notation + clear Indonesian text.
+ * Supports fractions (1/2, 1/4, 3/4, ½, ¼, ¾), volumes (ml, cc), spoons (cth / C.),
+ * drops (gtt.), topical/external (u.e.), interval dosing (tiap N jam), prn, and ALK/BMHP.
+ */
+export function formatCopyResepSigna(
+  item: Partial<PrescriptionItem>
+): { latin: string; clearText: string } {
+  if (item.isAlkesBmhp) {
+    return {
+      latin: 'S. u. c (Pemakaian ALK / BMHP)',
+      clearText:
+        (item.dosage || '').trim() ||
+        'Digunakan sesuai kebutuhan tindakan / ALK-BMHP'
+    };
+  }
+
+  const normalized = normalizePrescriptionItemForRx(item as PrescriptionItem);
+  const rawDosage = (normalized.dosage || item.dosage || '').trim();
+  const rawWaktu = (normalized.waktuMinum || item.waktuMinum || '').trim();
+  const clearText = formatPrescriptionSignaAndWaktu({
+    ...item,
+    dosage: rawDosage,
+    waktuMinum: rawWaktu
+  });
+
+  if (!rawDosage && !rawWaktu) {
+    return { latin: 'S u.c.', clearText: '-' };
+  }
+
+  const combined = `${rawDosage} ${rawWaktu}`.trim();
+  const lower = combined.toLowerCase();
+  const unitLower = (item.unit || '').toLowerCase();
+  const nameLower = `${item.name || ''} ${item.racikanType || ''}`.toLowerCase();
+
+  // Jika dokter/petugas sudah menuliskan signa Latin baku (mis. "S 2 d.d. I pulv. p.c.")
+  if (/^s\.?\s+(?:\d+\s*d\.?d\.?|u\.?e\.?|u\.?c\.?|p\.?r\.?n\.?|omn\.?)/i.test(rawDosage)) {
+    return { latin: rawDosage, clearText };
+  }
+
+  // Deteksi waktu minum & keterangan tambahan dari gabungan dosage + waktuMinum
+  const timeParts: string[] = [];
+  if (/(sesudah\s+makan|setelah\s+makan|\bp\.?\s*c\.?\b)/i.test(lower)) {
+    timeParts.push('p.c.');
+  } else if (/(sebelum\s+makan|\ba\.?\s*c\.?\b)/i.test(lower)) {
+    timeParts.push('a.c.');
+  } else if (/(bersama\s+makan|saat\s+makan|\bd\.?\s*c\.?\b)/i.test(lower)) {
+    timeParts.push('d.c.');
+  }
+  if (/(sebelum\s+tidur|\bh\.?\s*s\.?\b)/i.test(lower)) {
+    timeParts.push('h.s.');
+  } else if (/\bmalam\b|\bh\.?\s*v\.?\b/i.test(lower)) {
+    timeParts.push('h.v.');
+  }
+  if (/\bpagi\b/i.test(lower)) {
+    timeParts.push('m.');
+  }
+  const hasPrn = /(bila\s+perlu|jika\s+perlu|\bk\/p\b|\bp\.?\s*r\.?\s*n\.?\b)/i.test(lower);
+  if (hasPrn) {
+    timeParts.push('p.r.n.');
+  }
+  if (/(habiskan|antibiotik)/i.test(lower)) {
+    timeParts.push('(habiskan)');
+  }
+  const timeLatin = timeParts.join(' ');
+
+  // Deteksi satuan bentuk sediaan (prioritaskan satuan eksplisit di teks Signa, lalu unit & nama obat)
+  const resolveUnitLatin = (explicitUnitRaw?: string): string => {
+    const exp = (explicitUnitRaw || '').toLowerCase().trim();
+    if (exp) {
+      if (exp === 'ml' || exp === 'cc' || exp === 'mg' || exp === 'mcg' || exp === 'g' || exp === 'gr') {
+        return exp;
+      }
+      if (/sendok\s*makan|^sdm$|^c\.?$/.test(exp)) return 'C.';
+      if (/sendok\s*(?:teh|takar|obat)|^sdt$|^cth\.?$/.test(exp)) return 'cth.';
+      if (/tetes|^gtt\.?$/.test(exp)) return 'gtt.';
+      if (/kapsul|^caps?\.?$/.test(exp)) return 'caps.';
+      if (/kaplet|^capl?\.?$/.test(exp)) return 'capl.';
+      if (/tab(?:let)?/.test(exp)) return 'tab.';
+      if (/bungkus|^bks$|puyer|sachet|^pulv\.?$/.test(exp)) return 'pulv.';
+      if (/puff|semprot/.test(exp)) return 'puff';
+      if (/supp/.test(exp)) return 'supp.';
+      if (/oles/.test(exp)) return 'u.e.';
+    }
+
+    if (/(sendok\s*makan|\bsdm\b)/i.test(lower)) return 'C.';
+    if (/(sendok\s*(?:teh|takar|obat)|\bsdt\b|\bcth\b)/i.test(lower)) return 'cth.';
+    if (/(\btetes\b|\bgtt\b|drop)/i.test(`${lower} ${unitLower} ${nameLower}`)) return 'gtt.';
+    if (/(oles|salep|krim|cream|gel|topikal|obat\s*luar|kumur|gargle|lotion|bedak)/i.test(`${lower} ${unitLower} ${nameLower}`) || unitLower.includes('tube') || unitLower.includes('pot')) {
+      return 'u.e.';
+    }
+    if (/(bungkus|puyer|sachet|pulv)/i.test(`${lower} ${unitLower} ${nameLower}`)) return 'pulv.';
+    if (/(kapsul|\bcaps\b)/i.test(`${lower} ${unitLower} ${nameLower}`)) return 'caps.';
+    if (/(kaplet|\bcapl\b)/i.test(`${lower} ${unitLower} ${nameLower}`)) return 'capl.';
+    if (/(suppos|supp\b|ovula)/i.test(`${lower} ${unitLower} ${nameLower}`)) return 'supp.';
+    if (/(ampul|vial|injeksi|\binj\b)/i.test(`${lower} ${unitLower} ${nameLower}`)) return 'inj.';
+    if (/(inhaler|semprot|puff|spray)/i.test(`${lower} ${unitLower} ${nameLower}`)) return 'puff';
+    if (/(botol|sirup|syrup|suspensi|elixir|emulsi)/i.test(`${unitLower} ${nameLower}`)) return 'cth.';
+    return 'tab.';
+  };
+
+  const formatDoseToken = (doseStrRaw: string, isMetricUnit: boolean): string => {
+    const cleaned = doseStrRaw.trim().replace(/\s+/g, ' ');
+    if (cleaned === '½' || cleaned === '1/2') return isMetricUnit ? '0,5' : '½';
+    if (cleaned === '¼' || cleaned === '1/4') return isMetricUnit ? '0,25' : '¼';
+    if (cleaned === '¾' || cleaned === '3/4') return isMetricUnit ? '0,75' : '¾';
+    if (/^\d+\/\d+$/.test(cleaned)) return cleaned;
+    const mixedMatch = cleaned.match(/^(\d+)\s+(\d+\/\d+|[½¼¾])$/);
+    if (mixedMatch) {
+      const whole = parseInt(mixedMatch[1], 10);
+      const frac =
+        mixedMatch[2] === '1/2'
+          ? '½'
+          : mixedMatch[2] === '1/4'
+          ? '¼'
+          : mixedMatch[2] === '3/4'
+          ? '¾'
+          : mixedMatch[2];
+      return isMetricUnit ? cleaned : `${toRomanNumeral(whole)}${frac}`;
+    }
+    const numeric = parseFloat(cleaned.replace(',', '.'));
+    if (!Number.isFinite(numeric) || numeric <= 0) return cleaned;
+    if (isMetricUnit) {
+      return cleaned.replace('.', ',');
+    }
+    if (Math.abs(numeric - 0.5) < 0.001) return '½';
+    if (Math.abs(numeric - 0.25) < 0.001) return '¼';
+    if (Math.abs(numeric - 0.75) < 0.001) return '¾';
+    if (Number.isInteger(numeric) && numeric >= 1 && numeric <= 20) {
+      return toRomanNumeral(numeric);
+    }
+    return cleaned.replace('.', ',');
+  };
+
+  // Pola 1: Frekuensi x Dosis (mendukung pecahan 1/2, 1/4, ½, desimal 2,5 ml, dll.)
+  const freqDoseMatch = lower.match(
+    /(\d+)\s*(?:x|×|kali(?:\s+sehari)?|d\.?\s*d\.?)\s*(\d+\s+(?:\d+\/\d+|[½¼¾])|\d+\/\d+|[½¼¾]|\d+(?:[.,]\d+)?)(?:\s*(ml|cc|mg|mcg|g|gr|tetes|gtt\.?|sendok\s*(?:teh|takar|makan|obat)|cth\.?|c\.|sdt|sdm|tab(?:let)?|kap(?:sul|let)?|caps?\.?|capl?\.?|bungkus|bks|puyer|pulv\.?|sachet|puff|semprot|supp(?:ositoria)?|oles))?/i
+  );
+  if (freqDoseMatch) {
+    const times = parseInt(freqDoseMatch[1], 10) || 1;
+    const doseRaw = freqDoseMatch[2];
+    const explicitUnit = freqDoseMatch[3];
+    const unitLatin = resolveUnitLatin(explicitUnit);
+    const isMetricUnit = /^(ml|cc|mg|mcg|g|gr)$/i.test(unitLatin);
+    const doseFormatted = formatDoseToken(doseRaw, isMetricUnit);
+    const latin = `S ${times} d.d. ${doseFormatted} ${unitLatin} ${timeLatin}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { latin, clearText };
+  }
+
+  // Pola 2: Interval jam (mis. "Tiap 8 jam 1 kapsul" atau "Setiap 6 jam 5 ml")
+  const intervalMatch = lower.match(
+    /(?:tiap|setiap|per)\s*(\d+)\s*jam(?:\s*(\d+\/\d+|[½¼¾]|\d+(?:[.,]\d+)?)\s*(ml|cc|tetes|gtt\.?|sendok\s*(?:teh|takar|makan)|cth\.?|tab(?:let)?|kap(?:sul|let)?|bungkus|puyer)?)?/i
+  );
+  if (intervalMatch) {
+    const hours = parseInt(intervalMatch[1], 10) || 8;
+    const unitLatin = resolveUnitLatin(intervalMatch[3]);
+    const isMetricUnit = /^(ml|cc|mg|mcg|g|gr)$/i.test(unitLatin);
+    const doseFormatted = intervalMatch[2] ? formatDoseToken(intervalMatch[2], isMetricUnit) : 'I';
+    const latin = `S omn. ${hours} h. ${doseFormatted} ${unitLatin} ${timeLatin}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { latin, clearText };
+  }
+
+  // Pola 3: Frekuensi tanpa angka dosis (mis. "1x sehari malam", "Oleskan 2x sehari")
+  const freqOnlyMatch = lower.match(/(\d+)\s*(?:x|×|kali)\s*(?:sehari|\/\s*hari|\b)/i);
+  if (freqOnlyMatch) {
+    const times = parseInt(freqOnlyMatch[1], 10) || 1;
+    const unitLatin = resolveUnitLatin();
+    const body = unitLatin === 'u.e.' ? `${times} d.d. u.e.` : `${times} d.d. I ${unitLatin}`;
+    const latin = `S ${body} ${timeLatin}`.replace(/\s+/g, ' ').trim();
+    return { latin, clearText };
+  }
+
+  // Pola 4: Obat luar / topikal tanpa angka frekuensi (mis. "Oleskan tipis pada luka")
+  const unitLatin = resolveUnitLatin();
+  if (unitLatin === 'u.e.') {
+    const latin = `S u.e. ${timeLatin}`.replace(/\s+/g, ' ').trim();
+    return { latin, clearText };
+  }
+
+  // Pola 5: Hanya bila perlu (p.r.n.)
+  if (hasPrn) {
+    const latin = `S p.r.n. I ${unitLatin} ${timeParts.filter((p) => p !== 'p.r.n.').join(' ')}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { latin, clearText };
+  }
+
+  // Fallback jujur sesuai aturan resep baku: S u.c. (Signa usus cognitus — aturan pakai diketahui)
+  const latin = `S u.c. ${timeLatin}`.replace(/\s+/g, ' ').trim();
+  return { latin, clearText };
+}
+
 export function buildMedicationLabelItems(
   items: PrescriptionItem[],
   medicines: Medicine[] = []
@@ -465,8 +690,13 @@ export function loadMedicationLabelPrintPayload(
 ): MedicationLabelPrintPayload | null {
   try {
     const urlPayload = searchParams?.get('_payload');
+    const printToken = searchParams?.get('_pt') || '';
+    const tokenKey = printToken ? `${MEDICATION_LABEL_PRINT_KEY}__${printToken}` : '';
     const raw =
       urlPayload ||
+      (typeof sessionStorage !== 'undefined' && tokenKey
+        ? sessionStorage.getItem(tokenKey)
+        : null) ||
       (typeof sessionStorage !== 'undefined'
         ? sessionStorage.getItem(MEDICATION_LABEL_PRINT_KEY)
         : null) ||

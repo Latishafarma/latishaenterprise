@@ -619,25 +619,24 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
             const d = String(rec.date || '').split('T')[0];
             return (!rep.startDate || d >= rep.startDate) && (!rep.endDate || d <= rep.endDate);
           });
-    try {
-      demoSetItem(
-        'latisha_active_print_morbiditas',
-        JSON.stringify({
-          reportType: rep.reportType,
-          startDate: rep.startDate,
-          endDate: rep.endDate,
-          kunjungan: records,
-          kasus: records,
-          kunjunganLab: labSnap,
-          anak: records.filter((ex) => ex.age >= 0 && ex.age <= 18)
-        })
-      );
-    } catch {}
-    openPrintWindow('laporan-morbiditas', {
+    const morbidityPayload = {
       reportType: rep.reportType,
       startDate: rep.startDate,
-      endDate: rep.endDate
-    });
+      endDate: rep.endDate,
+      kunjungan: records,
+      kasus: records,
+      kunjunganLab: labSnap,
+      anak: records.filter((ex) => ex.age >= 0 && ex.age <= 18)
+    };
+    openPrintWindow(
+      'laporan-morbiditas',
+      {
+        reportType: rep.reportType,
+        startDate: rep.startDate,
+        endDate: rep.endDate
+      },
+      morbidityPayload
+    );
   };
 
   const handleSaveTableName = (e: React.FormEvent) => {
@@ -914,25 +913,24 @@ export const RMEReportsView: React.FC<RMEReportsViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              try {
-                demoSetItem(
-                  'latisha_active_print_morbiditas',
-                  JSON.stringify({
-                    reportType,
-                    startDate,
-                    endDate,
-                    kunjungan: filteredKunjungan,
-                    kasus: filteredKasus,
-                    kunjunganLab: filteredLabKunjungan,
-                    anak: filteredAnak
-                  })
-                );
-              } catch {}
-              openPrintWindow('laporan-morbiditas', {
+              const morbidityPayload = {
                 reportType,
                 startDate,
-                endDate
-              });
+                endDate,
+                kunjungan: filteredKunjungan,
+                kasus: filteredKasus,
+                kunjunganLab: filteredLabKunjungan,
+                anak: filteredAnak
+              };
+              openPrintWindow(
+                'laporan-morbiditas',
+                {
+                  reportType,
+                  startDate,
+                  endDate
+                },
+                morbidityPayload
+              );
             }}
             className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl font-bold transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
           >

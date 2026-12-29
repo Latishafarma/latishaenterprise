@@ -2043,18 +2043,15 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
       setSelectedTrxForPrint(trxForPrint);
     }
 
-    // Save active transaction into localStorage for standalone print tab
-    try {
-      demoSetItem('latisha_active_print_trx', JSON.stringify(trxForPrint));
-    } catch (e) {
-      console.warn('Storage save failed:', e);
-    }
-
-    openPrintWindow(targetMode, {
-      trxId: trxForPrint.id,
-      petugas: userName,
-      keterangan: trimmedKeterangan
-    });
+    openPrintWindow(
+      targetMode,
+      {
+        trxId: trxForPrint.id,
+        petugas: userName,
+        keterangan: trimmedKeterangan
+      },
+      trxForPrint
+    );
   };
 
   return (

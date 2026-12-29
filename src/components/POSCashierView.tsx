@@ -1332,12 +1332,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
   const handlePrintReceipt = () => {
     if (lastFinishedTrx) {
-      try {
-        demoSetItem('latisha_active_print_receipt', JSON.stringify(lastFinishedTrx));
-      } catch (e) {
-        console.warn('Storage save failed:', e);
-      }
-      openPrintWindow('struk-pos', { trxId: lastFinishedTrx.id });
+      openPrintWindow('struk-pos', { trxId: lastFinishedTrx.id }, lastFinishedTrx);
     } else {
       openPrintWindow('struk-pos');
     }

@@ -711,14 +711,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       rme: matchedRme,
       timestamp: new Date().toISOString()
     };
-    try {
-      const jsonStr = JSON.stringify(payload);
-      sessionStorage.setItem('latisha_active_print_skrining', jsonStr);
-      demoSetItem('latisha_active_print_skrining', jsonStr);
-    } catch (e) {
-      console.warn('Storage write error for skrining resep print:', e);
-    }
-    openPrintWindow('skrining-resep', { rxId: rx.id });
+    openPrintWindow('skrining-resep', { rxId: rx.id }, payload);
   };
 
   // Fungsi Cetak Label Instruksi Penggunaan Obat (Etiket Putih / Biru)
@@ -751,7 +744,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
     const dateLabel =
       (rx.timestamp || '').split(',')[0].trim() || new Date().toLocaleDateString('id-ID');
 
-    saveMedicationLabelPrintPayload({
+    const etiketPayload = {
       rxId: rx.id,
       rmId: rx.rmId,
       patientName: rx.patientName,
@@ -764,8 +757,9 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       layout: layoutChoice,
       labels: labelsToPrint,
       createdAt: new Date().toISOString()
-    });
-    openPrintWindow('etiket-obat', { rxId: rx.id, layout: layoutChoice });
+    };
+    saveMedicationLabelPrintPayload(etiketPayload);
+    openPrintWindow('etiket-obat', { rxId: rx.id, layout: layoutChoice }, etiketPayload);
   };
 
   const pendingList = useMemo(() => {
@@ -1653,13 +1647,7 @@ export const EPrescriptionQueueView: React.FC<EPrescriptionQueueViewProps> = ({
       data: compatiblePrintData,
       timestamp: new Date().toISOString()
     };
-    try {
-      sessionStorage.setItem('latisha_active_print_drp', JSON.stringify(printPayload));
-      demoSetItem('latisha_active_print_drp', JSON.stringify(printPayload));
-    } catch (e) {
-      console.warn('Storage write error for print interaction report:', e);
-    }
-    openPrintWindow('telaah-drp', { rxId: interactionResult.rx.id });
+    openPrintWindow('telaah-drp', { rxId: interactionResult.rx.id }, printPayload);
   };
 
   return (

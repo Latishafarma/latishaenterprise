@@ -7,7 +7,7 @@ import {
 import { demoGetItem, demoSetItem, isDemoMode } from './demoSandbox';
 import { hasLocalServerBackend, safeBackendFetch } from './serverBridgeHelper';
 
-const PRINT_PAYLOAD_KEY_MAP: Record<string, string> = {
+export const PRINT_PAYLOAD_KEY_MAP: Record<string, string> = {
   rme: 'latisha_active_print_rme',
   'rme-manual': 'latisha_active_print_rme_manual',
   'informed-consent': 'latisha_active_print_informed_consent',
@@ -33,11 +33,13 @@ const PRINT_PAYLOAD_KEY_MAP: Record<string, string> = {
 const HASH_ONLY_PARAM_KEYS = new Set(['_pharm', '_apj', '_dpj', '_payload', 'data']);
 const MAX_SINGLE_QUERY_PARAM_LENGTH = 200;
 const MAX_TOTAL_QUERY_STRING_LENGTH = 1500;
+// Hash fragments are strictly client-side (never sent to HTTP servers/proxies), so up to 250KB is safe
+const MAX_HASH_INLINE_PAYLOAD_LENGTH = 250000;
 
 /**
  * Merges URL query parameters (?...) and client-side hash parameters (#...) into a single
  * URLSearchParams instance. Because hash fragments are never sent to the HTTP server/proxy,
- * heavy inline print fallback payloads can be passed safely without causing HTTP 414 errors.
+ * heavy inline print payloads can be passed safely without causing HTTP 414 errors.
  */
 export function getMergedPrintSearchParams(): URLSearchParams {
   if (typeof window === 'undefined') return new URLSearchParams();
@@ -57,11 +59,93 @@ export function getMergedPrintSearchParams(): URLSearchParams {
 }
 
 /**
+ * Saves an active print payload cleanly to BOTH sessionStorage and localStorage (via demoSetItem)
+ * so neither storage can drift stale, and returns the serialized JSON string.
+ */
+export function saveActivePrintPayload(storageKey: string, data: unknown): string {
+  const serialized = typeof data === 'string' ? data : JSON.stringify(data);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(storageKey, serialized);
+    }
+  } catch {}
+  try {
+    demoSetItem(storageKey, serialized);
+  } catch {}
+  return serialized;
+}
+
+/**
+ * Reads the active print payload for the current print tab in strict isolation priority:
+ * 1. Inline URL hash `_payload` (100% bound to THIS tab, immune to localStorage 5MB quota or cross-tab races)
+ * 2. Tab-scoped `sessionStorage` keyed by print token (`_pt`) or mode storage key
+ * 3. Shared `localStorage` via `demoGetItem` fallback
+ */
+export function readActivePrintPayload<T = any>(
+  mode: string,
+  searchParams?: URLSearchParams
+): T | null {
+  const tryParse = (raw: string | null | undefined): T | null => {
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      try {
+        return JSON.parse(decodeURIComponent(raw)) as T;
+      } catch {
+        return null;
+      }
+    }
+  };
+
+  // 1. Highest priority: exact inline payload passed directly in URL hash for this tab
+  const inlineRaw = searchParams?.get('_payload');
+  if (inlineRaw) {
+    const parsed = tryParse(inlineRaw);
+    if (parsed !== null) return parsed;
+  }
+
+  const storageKey = PRINT_PAYLOAD_KEY_MAP[mode];
+  if (!storageKey) return null;
+
+  // 2. Second priority: tab-isolated sessionStorage (token-scoped first, then mode key)
+  const printToken = searchParams?.get('_pt') || '';
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      if (printToken) {
+        const tokenVal = sessionStorage.getItem(`${storageKey}__${printToken}`);
+        const parsed = tryParse(tokenVal);
+        if (parsed !== null) return parsed;
+      }
+      const sessionVal = sessionStorage.getItem(storageKey);
+      const parsed = tryParse(sessionVal);
+      if (parsed !== null) return parsed;
+    } catch {}
+  }
+
+  // 3. Fallback: localStorage via demoGetItem
+  try {
+    const localVal = demoGetItem(storageKey);
+    const parsed = tryParse(localVal);
+    if (parsed !== null) return parsed;
+  } catch {}
+
+  return null;
+}
+
+/**
  * Universal print window helper that opens a clean top-level tab
  * to bypass iframe sandbox restrictions (e.g. 'Ignored call to print()')
  * while keeping HTTP Request-URI strictly short to prevent 414 Request-URI Too Large.
+ *
+ * Pass `directPayload` whenever printing a specific record so the exact clicked object
+ * travels directly into the new tab even if localStorage is full (5MB quota) or stale.
  */
-export function openPrintWindow(mode: string, params: Record<string, string> = {}) {
+export function openPrintWindow(
+  mode: string,
+  params: Record<string, string> = {},
+  directPayload?: unknown
+) {
   const demoActive = isDemoMode();
   const backendAvailable = hasLocalServerBackend();
   const queryParams = new URLSearchParams();
@@ -133,24 +217,45 @@ export function openPrintWindow(mode: string, params: Record<string, string> = {
     }
 
     const storageKey = PRINT_PAYLOAD_KEY_MAP[mode];
-    if (storageKey) {
-      const rawPayload =
-        (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(storageKey) : null) ||
-        demoGetItem(storageKey);
-      if (rawPayload) {
-        if (!demoActive && backendAvailable) {
-          void safeBackendFetch('/api/print-payload', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            keepalive: true,
-            body: JSON.stringify({ key: storageKey, payload: rawPayload })
-          });
-        }
+    let rawPayload: string | null = null;
 
-        // Put inline fallback payload ONLY in the client-side hash fragment (#), never in ?query
-        if (rawPayload.length < 48000) {
-          hashParams.set('_payload', rawPayload);
-        }
+    if (directPayload !== undefined && directPayload !== null) {
+      rawPayload =
+        typeof directPayload === 'string' ? directPayload : JSON.stringify(directPayload);
+      if (storageKey) {
+        saveActivePrintPayload(storageKey, rawPayload);
+      }
+    } else if (storageKey) {
+      // IMPORTANT: Prefer demoGetItem (localStorage) over stale sessionStorage because many callers
+      // historically called demoSetItem() without updating sessionStorage.
+      const localVal = demoGetItem(storageKey);
+      const sessionVal =
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(storageKey) : null;
+      rawPayload = localVal || sessionVal || null;
+      if (rawPayload && typeof sessionStorage !== 'undefined') {
+        try {
+          sessionStorage.setItem(storageKey, rawPayload);
+        } catch {}
+      }
+    }
+
+    if (storageKey && rawPayload) {
+      const printToken = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      queryParams.set('_pt', printToken);
+
+      if (!demoActive && backendAvailable) {
+        // Store under token-scoped key so concurrent tabs/users NEVER overwrite each other's document
+        void safeBackendFetch('/api/print-payload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({ key: `${storageKey}__${printToken}`, payload: rawPayload })
+        });
+      }
+
+      // Put inline payload ONLY in the client-side hash fragment (#), never in ?query
+      if (rawPayload.length < MAX_HASH_INLINE_PAYLOAD_LENGTH) {
+        hashParams.set('_payload', rawPayload);
       }
     }
   } catch (e) {
@@ -235,4 +340,3 @@ export function printWithDocumentTitle(title: string): void {
     window.setTimeout(restoreTitle, 1500);
   }
 }
-

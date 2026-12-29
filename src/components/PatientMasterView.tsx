@@ -1341,10 +1341,11 @@ export const PatientMasterView: React.FC<PatientMasterViewProps> = ({
                 type="button"
                 onClick={() => {
                   if (selectedCardPatient) {
-                    try {
-                      demoSetItem('latisha_active_print_patient', JSON.stringify(selectedCardPatient));
-                    } catch (e) {}
-                    openPrintWindow('kartu-pasien', { patientId: selectedCardPatient.id });
+                    openPrintWindow(
+                      'kartu-pasien',
+                      { patientId: selectedCardPatient.id },
+                      selectedCardPatient
+                    );
                   }
                 }}
                 className="flex-1 py-2.5 bg-sky-600 hover:bg-sky-700 active:scale-95 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"

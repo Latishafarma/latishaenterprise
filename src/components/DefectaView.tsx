@@ -1903,21 +1903,15 @@ export const DefectaView: React.FC<DefectaViewProps> = ({
       }))
     };
 
-    const serializedSpJson = JSON.stringify(spData);
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('latisha_active_print_sp', serializedSpJson);
-      }
-      demoSetItem('latisha_active_print_sp', serializedSpJson);
-    } catch (e) {
-      console.warn('Storage error:', e);
-    }
-
-    openPrintWindow('surat-pesanan', {
-      poId: latestPo.id,
-      spType,
-      supplier: latestPo.supplierName
-    });
+    openPrintWindow(
+      'surat-pesanan',
+      {
+        poId: latestPo.id,
+        spType,
+        supplier: latestPo.supplierName
+      },
+      spData
+    );
 
     // Jangan catat/simpan log cetak ALL (Gabungan Semua Item) ke Riwayat Surat Pesanan,
     // karena gabungan item sudah tercatat di Riwayat Pesanan Pembelian.

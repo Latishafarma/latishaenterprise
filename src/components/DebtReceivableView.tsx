@@ -4220,7 +4220,11 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   // Cetak Kuitansi
   const handlePrintReceiptWindow = () => {
     if (selectedTrxForPay) {
-      openPrintWindow('kwitansi-penjualan', { trxId: selectedTrxForPay.id });
+      openPrintWindow(
+        'kwitansi-penjualan',
+        { trxId: selectedTrxForPay.id },
+        selectedTrxForPay
+      );
     } else if (typeof window !== 'undefined' && window.self === window.top) {
       try {
         window.print();

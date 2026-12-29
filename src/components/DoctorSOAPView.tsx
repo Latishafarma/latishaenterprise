@@ -1300,20 +1300,14 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       return;
     }
 
-    try {
-      const serialized = JSON.stringify(manualPayload);
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('latisha_active_print_rme_manual', serialized);
-      }
-      demoSetItem('latisha_active_print_rme_manual', serialized);
-    } catch {
-      // ignore storage errors
-    }
-
-    openPrintWindow('rme-manual', {
-      nomor: currentPatient.nomor,
-      rmId: currentPatient.rmId
-    });
+    openPrintWindow(
+      'rme-manual',
+      {
+        nomor: currentPatient.nomor,
+        rmId: currentPatient.rmId
+      },
+      manualPayload
+    );
   };
 
   // Cetak Form Informed Consent (Formulir Persetujuan / Penolakan Tindakan Medis)
@@ -1325,20 +1319,14 @@ export const DoctorSOAPView: React.FC<DoctorSOAPViewProps> = ({
       return;
     }
 
-    try {
-      const serialized = JSON.stringify(consentPayload);
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('latisha_active_print_informed_consent', serialized);
-      }
-      demoSetItem('latisha_active_print_informed_consent', serialized);
-    } catch {
-      // ignore storage errors
-    }
-
-    openPrintWindow('informed-consent', {
-      nomor: currentPatient.nomor,
-      rmId: currentPatient.rmId
-    });
+    openPrintWindow(
+      'informed-consent',
+      {
+        nomor: currentPatient.nomor,
+        rmId: currentPatient.rmId
+      },
+      consentPayload
+    );
   };
 
   return (

@@ -450,11 +450,14 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
     };
 
     try {
-      demoSetItem('latisha_active_print_retur', JSON.stringify(returnDocData));
-      openPrintWindow('retur-pembelian', {
-        invoiceId: activeReturnInvoice.id,
-        returId: docId
-      });
+      openPrintWindow(
+        'retur-pembelian',
+        {
+          invoiceId: activeReturnInvoice.id,
+          returId: docId
+        },
+        returnDocData
+      );
     } catch (err) {
       console.error('Print retur error:', err);
       showNotification('Gagal membuka pratinjau cetak retur.', 'error');
@@ -563,11 +566,14 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
         branchId: ret.branchId,
         timestamp: Date.now()
       };
-      demoSetItem('latisha_active_print_retur', JSON.stringify(formattedForPrint));
-      openPrintWindow('retur-pembelian', {
-        invoiceId: ret.invoiceId,
-        returId: ret.id
-      });
+      openPrintWindow(
+        'retur-pembelian',
+        {
+          invoiceId: ret.invoiceId,
+          returId: ret.id
+        },
+        formattedForPrint
+      );
     } catch (err) {
       console.error('Print return error:', err);
       showNotification('Gagal membuka pratinjau cetak surat retur.', 'error');

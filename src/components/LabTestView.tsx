@@ -2407,10 +2407,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => {
-                    try {
-                      demoSetItem('latisha_active_print_lab', JSON.stringify(printRecord));
-                    } catch {}
-                    openPrintWindow('hasil-lab', { labId: printRecord.id });
+                    openPrintWindow('hasil-lab', { labId: printRecord.id }, printRecord);
                   }}
                   className="px-4 py-1.5 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer"
                 >

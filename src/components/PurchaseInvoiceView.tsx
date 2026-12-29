@@ -634,8 +634,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
 
   const handlePrintRetur = (inv: PurchaseInvoice) => {
     try {
-      demoSetItem('latisha_active_print_retur', JSON.stringify(inv));
-      openPrintWindow('retur-pembelian', { invoiceId: inv.id });
+      openPrintWindow('retur-pembelian', { invoiceId: inv.id }, inv);
     } catch (err) {
       console.error('Print retur error:', err);
       alert('Gagal membuka jendela cetak retur.');
