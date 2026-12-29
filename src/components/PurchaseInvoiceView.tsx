@@ -247,6 +247,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   const [form, setForm] = useState({
     pbfName: '',
     invoiceNo: '',
+    invoiceDate: initialDate,
     date: initialDate,
     term: '30 Hari' as PurchaseInvoice['term'],
     dueDate: calculateDueDate(initialDate, '30 Hari'),
@@ -310,7 +311,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     setForm((prev) => ({
       ...prev,
       term: labelClean,
-      dueDate: calculateDueDate(prev.date, labelClean, nextCustomList)
+      dueDate: calculateDueDate(prev.invoiceDate || prev.date, labelClean, nextCustomList)
     }));
     setIsAddingCustomTerm(false);
     setNewCustomTermLabel('');
@@ -371,27 +372,38 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         pbfName: s.name,
         salesman: s.picName || prev.salesman,
         term: nextTerm,
-        dueDate: supplierTerm ? calculateDueDate(prev.date, nextTerm) : prev.dueDate
+        dueDate: supplierTerm ? calculateDueDate(prev.invoiceDate || prev.date, nextTerm) : prev.dueDate
       };
     });
     setIsSupplierDropdownOpen(false);
   };
 
-  // Handle date change -> auto updates due date
-  const handleDateChange = (newDate: string) => {
+  // Handle invoice date change -> updates invoiceDate & auto updates due date
+  const handleInvoiceDateChange = (newInvoiceDate: string) => {
     setForm((prev) => ({
       ...prev,
-      date: newDate,
-      dueDate: calculateDueDate(newDate, prev.term)
+      invoiceDate: newInvoiceDate,
+      dueDate: calculateDueDate(newInvoiceDate || prev.date, prev.term)
     }));
   };
 
-  // Handle term change -> auto updates due date
+  // Handle receive date change -> updates date (Tanggal Penerimaan) without overwriting invoiceDate
+  const handleReceiveDateChange = (newReceiveDate: string) => {
+    setForm((prev) => ({
+      ...prev,
+      date: newReceiveDate,
+      dueDate: prev.invoiceDate
+        ? prev.dueDate
+        : calculateDueDate(newReceiveDate, prev.term)
+    }));
+  };
+
+  // Handle term change -> auto updates due date based on invoiceDate (fallback date)
   const handleTermChange = (newTerm: PurchaseInvoice['term']) => {
     setForm((prev) => ({
       ...prev,
       term: newTerm,
-      dueDate: calculateDueDate(prev.date, newTerm)
+      dueDate: calculateDueDate(prev.invoiceDate || prev.date, newTerm)
     }));
   };
 
@@ -560,6 +572,10 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       Math.abs(Math.round((itemSubAfterDisc * inferredGlobalPct) / 100) - leftoverGlobal) <= 1;
     const matchesItemDiscOnly = Math.abs(savedTotalDisc - hydratedItemDisc) <= 1;
 
+    const todayFallback = new Date().toISOString().split('T')[0];
+    const resolvedInvoiceDate = (inv.invoiceDate || inv.date || todayFallback).trim();
+    const resolvedReceiveDate = (inv.date || inv.invoiceDate || todayFallback).trim();
+
     if (matchesItemDiscOnly || savedTotalDisc === 0) {
       setManualItemDiscountMode(false);
       setManualItemDiscountType('nominal');
@@ -567,9 +583,10 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       setForm({
         pbfName: inv.pbfName,
         invoiceNo: inv.invoiceNo,
-        date: inv.date,
+        invoiceDate: resolvedInvoiceDate,
+        date: resolvedReceiveDate,
         term: inv.term,
-        dueDate: inv.dueDate,
+        dueDate: inv.dueDate || calculateDueDate(resolvedInvoiceDate, inv.term),
         salesman: inv.salesman,
         usePpn: inv.usePpn,
         diskonTotalType: 'percent',
@@ -583,9 +600,10 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       setForm({
         pbfName: inv.pbfName,
         invoiceNo: inv.invoiceNo,
-        date: inv.date,
+        invoiceDate: resolvedInvoiceDate,
+        date: resolvedReceiveDate,
         term: inv.term,
-        dueDate: inv.dueDate,
+        dueDate: inv.dueDate || calculateDueDate(resolvedInvoiceDate, inv.term),
         salesman: inv.salesman,
         usePpn: inv.usePpn,
         diskonTotalType: isCleanPct ? 'percent' : 'nominal',
@@ -599,9 +617,10 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       setForm({
         pbfName: inv.pbfName,
         invoiceNo: inv.invoiceNo,
-        date: inv.date,
+        invoiceDate: resolvedInvoiceDate,
+        date: resolvedReceiveDate,
         term: inv.term,
-        dueDate: inv.dueDate,
+        dueDate: inv.dueDate || calculateDueDate(resolvedInvoiceDate, inv.term),
         salesman: inv.salesman,
         usePpn: inv.usePpn,
         diskonTotalType: 'percent',
@@ -632,8 +651,12 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
       alert('Nomor Faktur PBF wajib diisi!');
       return;
     }
-    if (!form.date) {
+    if (!form.invoiceDate) {
       alert('Tanggal Faktur wajib diisi!');
+      return;
+    }
+    if (!form.date) {
+      alert('Tanggal Penerimaan wajib diisi!');
       return;
     }
     if (items.length === 0) {
@@ -658,13 +681,16 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         ...(resolvedRack ? { rack: resolvedRack } : {})
       };
     });
+    const resolvedInvoiceDate = (form.invoiceDate || form.date).trim();
+    const resolvedReceiveDate = (form.date || form.invoiceDate).trim();
     const invoiceData: PurchaseInvoice = {
       ...(existingInv || {}),
       id: editingInvoiceId || `INV-PBF-${Date.now().toString().slice(-6)}`,
       pbfName: form.pbfName,
       invoiceNo: form.invoiceNo,
-      date: form.date,
-      dueDate: form.dueDate,
+      invoiceDate: resolvedInvoiceDate,
+      date: resolvedReceiveDate,
+      dueDate: form.dueDate || calculateDueDate(resolvedInvoiceDate, form.term),
       salesman: form.salesman,
       term: form.term,
       usePpn: form.usePpn,
@@ -1932,6 +1958,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
     setForm({
       pbfName: '',
       invoiceNo: '',
+      invoiceDate: now,
       date: now,
       term: '30 Hari',
       dueDate: calculateDueDate(now, '30 Hari'),
@@ -3118,7 +3145,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
               {/* Header Info: Supplier, Term, Dates */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
                 {/* 1. Supplier Selection with Live Search */}
-                <div className="relative" ref={supplierDropdownRef}>
+                <div className="relative md:col-span-2" ref={supplierDropdownRef}>
                   <label className="block font-bold text-slate-700 mb-1 flex items-center justify-between">
                     <span>Nama Supplier PBF *</span>
                     <span className="text-[10px] text-teal-600 font-normal">Dari Submenu Supplier</span>
@@ -3220,8 +3247,20 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                   <input
                     type="date"
                     required
+                    value={form.invoiceDate}
+                    onChange={(e) => handleInvoiceDateChange(e.target.value)}
+                    className="w-full p-2.5 border rounded-xl font-bold bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                  />
+                </div>
+
+                {/* 3b. Tanggal Penerimaan */}
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tanggal Penerimaan *</label>
+                  <input
+                    type="date"
+                    required
                     value={form.date}
-                    onChange={(e) => handleDateChange(e.target.value)}
+                    onChange={(e) => handleReceiveDateChange(e.target.value)}
                     className="w-full p-2.5 border rounded-xl font-bold bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none"
                   />
                 </div>
@@ -3283,7 +3322,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
                 </div>
 
                 {/* 6. Salesman / PIC */}
-                <div>
+                <div className="md:col-span-2">
                   <label className="block font-bold text-slate-700 mb-1">Nama Salesman / PIC</label>
                   <input
                     type="text"
