@@ -340,6 +340,9 @@ export function buildPatientClinicalSummaryIndex(params: {
     if (!bucket) continue;
 
     const sortKey = buildRecordSortKey(lab.date, lab.time);
+    if (lab.bloodPressure) {
+      applyBp(bucket, lab.bloodPressure, sortKey);
+    }
     const effectiveGender: 'Laki-laki' | 'Perempuan' =
       lab.gender === 'Perempuan'
         ? 'Perempuan'

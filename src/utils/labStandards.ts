@@ -764,3 +764,507 @@ export function getGenderAdjustedTemplates(gender: 'Laki-laki' | 'Perempuan') {
     }
   ];
 }
+
+export interface BloodPressureDiagnosis {
+  systolic: number;
+  diastolic: number;
+  formatted: string;
+  category:
+    | 'Hipotensi'
+    | 'Normal'
+    | 'Pra-Hipertensi'
+    | 'Hipertensi Derajat 1'
+    | 'Hipertensi Derajat 2'
+    | 'Krisis Hipertensi';
+  diagnosisText: string;
+  severity: 'low' | 'normal' | 'warning' | 'high';
+}
+
+/**
+ * Klasifikasi klinis Tekanan Darah (InaSH / Kemenkes RI) ke bahasa diagnosa
+ */
+export function evaluateBloodPressureDiagnosis(
+  bpRaw?: string | null
+): BloodPressureDiagnosis | null {
+  if (!bpRaw) return null;
+  const raw = String(bpRaw).trim();
+  if (!raw || raw === '-') return null;
+
+  // Abaikan sementara jika user sedang mengetik tanda "/" tanpa diastolik lengkap (mis. "120/" atau "120/8")
+  if (/^\d{2,3}\s*[/\\-]\s*\d{0,1}$/.test(raw)) return null;
+
+  let systolic = 0;
+  let diastolic = 0;
+  let formatted = '';
+
+  const pairMatch = raw.match(/(\d{2,3})\s*[/\\-]\s*(\d{2,3})/);
+  if (pairMatch) {
+    const sys = parseInt(pairMatch[1], 10);
+    const dia = parseInt(pairMatch[2], 10);
+    if (sys >= 60 && sys <= 280 && dia >= 30 && dia <= 180) {
+      systolic = sys;
+      diastolic = dia;
+      formatted = `${sys}/${dia}`;
+    } else {
+      return null;
+    }
+  } else {
+    const singleMatch = raw.match(/^(\d{3})(?:\s*mmhg)?$/i);
+    if (singleMatch) {
+      const sys = parseInt(singleMatch[1], 10);
+      if (sys >= 80 && sys <= 280) {
+        systolic = sys;
+        diastolic = 0;
+        formatted = `${sys}`;
+      } else {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+
+  if (systolic >= 180 || diastolic >= 120) {
+    return {
+      systolic,
+      diastolic,
+      formatted,
+      category: 'Krisis Hipertensi',
+      diagnosisText: `Krisis Hipertensi (TD ${formatted} mmHg)`,
+      severity: 'high'
+    };
+  }
+  if (systolic >= 160 || diastolic >= 100) {
+    return {
+      systolic,
+      diastolic,
+      formatted,
+      category: 'Hipertensi Derajat 2',
+      diagnosisText: `Hipertensi Derajat 2 (TD ${formatted} mmHg)`,
+      severity: 'high'
+    };
+  }
+  if (systolic >= 140 || diastolic >= 90) {
+    return {
+      systolic,
+      diastolic,
+      formatted,
+      category: 'Hipertensi Derajat 1',
+      diagnosisText: `Hipertensi Derajat 1 (TD ${formatted} mmHg)`,
+      severity: 'high'
+    };
+  }
+  if (systolic < 90 || (diastolic > 0 && diastolic < 60)) {
+    return {
+      systolic,
+      diastolic,
+      formatted,
+      category: 'Hipotensi',
+      diagnosisText: `Hipotensi (TD ${formatted} mmHg)`,
+      severity: 'low'
+    };
+  }
+  if (systolic >= 130 || diastolic >= 85) {
+    return {
+      systolic,
+      diastolic,
+      formatted,
+      category: 'Pra-Hipertensi',
+      diagnosisText: `Normal-Tinggi / Pra-Hipertensi (TD ${formatted} mmHg)`,
+      severity: 'warning'
+    };
+  }
+  return {
+    systolic,
+    diastolic,
+    formatted,
+    category: 'Normal',
+    diagnosisText: `Tekanan Darah Normal (TD ${formatted} mmHg)`,
+    severity: 'normal'
+  };
+}
+
+const STANDARD_DIAGNOSIS_MAP: Record<
+  string,
+  { high: string; low: string; abnormal?: string }
+> = {
+  // Profil Lipid
+  kolesterol_total: {
+    high: 'Hiperkolesterolemia',
+    low: 'Hipokolesterolemia'
+  },
+  hdl: {
+    high: 'Hiperalfalipoproteinemia (HDL Tinggi)',
+    low: 'Dislipidemia (HDL Rendah)'
+  },
+  ldl: {
+    high: 'Dislipidemia (Hiperkolesterolemia LDL)',
+    low: 'Hipobetalipoproteinemia (LDL Rendah)'
+  },
+  trigliserid: {
+    high: 'Hipertrigliseridemia',
+    low: 'Hipotrigliseridemia'
+  },
+
+  // Gula Darah & Metabolik
+  gdp: {
+    high: 'Hiperglikemia',
+    low: 'Hipoglikemia'
+  },
+  gds: {
+    high: 'Hiperglikemia',
+    low: 'Hipoglikemia'
+  },
+  gd2pp: {
+    high: 'Hiperglikemia Postprandial',
+    low: 'Hipoglikemia'
+  },
+  asam_urat: {
+    high: 'Hiperurisemia',
+    low: 'Hipourisemia'
+  },
+  amilase: {
+    high: 'Hiperamilasemia',
+    low: 'Hipoamilasemia'
+  },
+
+  // Hematologi / Darah
+  hb: {
+    high: 'Polisitemia (Hemoglobin Tinggi)',
+    low: 'Anemia (Hemoglobin Rendah)'
+  },
+  eritrosit: {
+    high: 'Eritrositosis / Polisitemia',
+    low: 'Eritropenia / Anemia'
+  },
+  ht: {
+    high: 'Hemokonsentrasi (Hematokrit Tinggi)',
+    low: 'Anemia / Hemodilusi (Hematokrit Rendah)'
+  },
+  leukosit: {
+    high: 'Leukositosis',
+    low: 'Leukopenia'
+  },
+  trombosit: {
+    high: 'Trombositosis',
+    low: 'Trombositopenia'
+  },
+  led: {
+    high: 'Peningkatan LED (Indikasi Inflamasi/Infeksi)',
+    low: 'Penurunan LED'
+  },
+  basofil: {
+    high: 'Basofilia',
+    low: 'Basopenia'
+  },
+  eosinofil: {
+    high: 'Eosinofilia',
+    low: 'Eosinopenia'
+  },
+  batang: {
+    high: 'Neutrofilia Batang (Shift to the Left)',
+    low: 'Neutropenia Batang'
+  },
+  segmen: {
+    high: 'Neutrofilia',
+    low: 'Neutropenia'
+  },
+  limfosit: {
+    high: 'Limfositosis',
+    low: 'Limfopenia'
+  },
+  monosit: {
+    high: 'Monositosis',
+    low: 'Monositopenia'
+  },
+  mcv: {
+    high: 'Makrositosis (MCV Tinggi)',
+    low: 'Mikrositosis (MCV Rendah)'
+  },
+  mch: {
+    high: 'Hiperkromia (MCH Tinggi)',
+    low: 'Hipokromia (MCH Rendah)'
+  },
+  mchc: {
+    high: 'Hiperkromia (MCHC Tinggi)',
+    low: 'Hipokromia (MCHC Rendah)'
+  },
+
+  // Fungsi Hati
+  alt_sgpt: {
+    high: 'Peningkatan Enzim Hati / Transaminitis (SGPT Tinggi)',
+    low: 'Penurunan SGPT'
+  },
+  ast_sgot: {
+    high: 'Peningkatan Enzim Hati / Transaminitis (SGOT Tinggi)',
+    low: 'Penurunan SGOT'
+  },
+  alp: {
+    high: 'Peningkatan Alkalin Fosfatase (Indikasi Kolestasis/Hepatobilier)',
+    low: 'Hipofosfatasia (ALP Rendah)'
+  },
+  ggt: {
+    high: 'Peningkatan GGT (Gangguan Hepatobilier)',
+    low: 'Penurunan GGT'
+  },
+  bilirubin_total: {
+    high: 'Hiperbilirubinemia',
+    low: 'Penurunan Bilirubin Total'
+  },
+  bilirubin_direct: {
+    high: 'Hiperbilirubinemia Direk',
+    low: 'Penurunan Bilirubin Direk'
+  },
+  protein_total: {
+    high: 'Hiperproteinemia',
+    low: 'Hipoproteinemia'
+  },
+  albumin: {
+    high: 'Hiperalbuminemia',
+    low: 'Hipoalbuminemia'
+  },
+
+  // Fungsi Ginjal & Elektrolit
+  kreatinin: {
+    high: 'Peningkatan Kreatinin (Gangguan Fungsi Ginjal / Azotemia)',
+    low: 'Penurunan Kreatinin'
+  },
+  urea: {
+    high: 'Azotemia / Uremia (Urea Tinggi)',
+    low: 'Penurunan Urea'
+  },
+  natrium: {
+    high: 'Hipernatremia',
+    low: 'Hiponatremia'
+  },
+  kalium: {
+    high: 'Hiperkalemia',
+    low: 'Hipokalemia'
+  },
+  klorid: {
+    high: 'Hiperkloremia',
+    low: 'Hipokloremia'
+  }
+};
+
+function isResultBelowReferenceMin(
+  resultVal?: string,
+  referenceRange?: string
+): boolean {
+  if (!resultVal || !referenceRange) return false;
+  const numMatch = String(resultVal).replace(/,/g, '.').match(/-?\d+(?:\.\d+)?/);
+  if (!numMatch) return false;
+  const num = parseFloat(numMatch[0]);
+  if (!Number.isFinite(num)) return false;
+
+  const normalizedRange = String(referenceRange).replace(/,/g, '.').trim();
+  const rangeMatch = normalizedRange.match(
+    /(-?\d+(?:\.\d+)?)\s*(?:-|–|—|s\/d|sd|to)\s*(-?\d+(?:\.\d+)?)/i
+  );
+  if (rangeMatch) {
+    const minVal = parseFloat(rangeMatch[1]);
+    if (Number.isFinite(minVal) && num < minVal) return true;
+  }
+  const greaterMatch = normalizedRange.match(/^(>=|≥|>)\s*(-?\d+(?:\.\d+)?)/);
+  if (greaterMatch) {
+    const minVal = parseFloat(greaterMatch[2]);
+    if (Number.isFinite(minVal) && num < minVal) return true;
+  }
+  return false;
+}
+
+/**
+ * Konversi 1 baris parameter & interpretasinya ke istilah diagnosa klinis (Bahasa Diagnosa)
+ */
+export function getLabItemDiagnosticTerm(
+  item: {
+    parameter: string;
+    result?: string;
+    referenceRange?: string;
+    status: 'Normal' | 'Tinggi' | 'Rendah' | 'Kritis' | 'Abnormal';
+  },
+  gender: 'Laki-laki' | 'Perempuan' = 'Laki-laki'
+): string | null {
+  const paramRaw = String(item.parameter || '').trim();
+  if (!paramRaw) return null;
+
+  const status = item.status;
+  const lowerParam = paramRaw.toLowerCase();
+
+  // Jika parameter adalah Tekanan Darah / Tensi di tabel parameter
+  if (/(tekanan\s*darah|tensi|\btd\b|blood\s*pressure)/i.test(lowerParam)) {
+    const bpDiag = evaluateBloodPressureDiagnosis(item.result);
+    if (bpDiag) return bpDiag.diagnosisText;
+  }
+
+  if (status === 'Normal') return null;
+
+  const std = findClinicalStandard(paramRaw);
+  const activeRange =
+    item.referenceRange && item.referenceRange.trim() !== ''
+      ? item.referenceRange
+      : std
+      ? gender === 'Perempuan'
+        ? std.rangeFemale
+        : std.rangeMale
+      : '';
+
+  const isCriticalLow =
+    status === 'Kritis' && isResultBelowReferenceMin(item.result, activeRange);
+  const direction: 'high' | 'low' | 'abnormal' =
+    status === 'Rendah' || isCriticalLow
+      ? 'low'
+      : status === 'Tinggi' || status === 'Kritis'
+      ? 'high'
+      : 'abnormal';
+
+  // 1. Pemetaan langsung dari CLINICAL_STANDARDS
+  if (std && STANDARD_DIAGNOSIS_MAP[std.id]) {
+    const mapping = STANDARD_DIAGNOSIS_MAP[std.id];
+    const baseTerm =
+      direction === 'low'
+        ? mapping.low
+        : direction === 'high'
+        ? mapping.high
+        : mapping.abnormal || mapping.high;
+    return status === 'Kritis' ? `${baseTerm} (Kritis)` : baseTerm;
+  }
+
+  // 2. Pemetaan parameter klinis POCT / serologi / urin umum di luar standar utama
+  if (/hba1c/i.test(lowerParam)) {
+    if (direction === 'high') {
+      return status === 'Kritis'
+        ? 'Hiperglikemia Kronis / Indikasi Diabetes Melitus (Kritis)'
+        : 'Hiperglikemia Kronis / Indikasi Diabetes Melitus (HbA1c Tinggi)';
+    }
+    if (direction === 'low') return 'HbA1c Rendah';
+  }
+  if (/hbsag|hepatitis\s*b/i.test(lowerParam)) {
+    return 'Infeksi Hepatitis B Reaktif (HBsAg Positif)';
+  }
+  if (/anti[\s-]?hcv|hepatitis\s*c/i.test(lowerParam)) {
+    return 'Infeksi Hepatitis C Reaktif (Anti-HCV Positif)';
+  }
+  if (/widal|tubex|tifoid|typhoid/i.test(lowerParam)) {
+    return 'Suspek Demam Tifoid (Reaktif/Positif)';
+  }
+  if (/ns1|dengue|dbd/i.test(lowerParam)) {
+    return 'Suspek Infeksi Dengue (Reaktif/Positif)';
+  }
+  if (/covid|sars[\s-]?cov|antigen/i.test(lowerParam)) {
+    return 'Infeksi SARS-CoV-2 Reaktif (Positif)';
+  }
+  if (/hcg|kehamilan|pp\s*test|plano/i.test(lowerParam)) {
+    return 'Tes Kehamilan Positif (Gravida)';
+  }
+  if (/protein\s*urin/i.test(lowerParam)) {
+    return 'Proteinuria';
+  }
+  if (/glukosa\s*urin|reduksi\s*urin/i.test(lowerParam)) {
+    return 'Glukosuria';
+  }
+  if (/keton\s*urin/i.test(lowerParam)) {
+    return 'Ketonuria';
+  }
+  if (/(leukosit|nitrit|bakteri)\s*urin/i.test(lowerParam)) {
+    return 'Indikasi Infeksi Saluran Kemih (ISK)';
+  }
+  if (/kolesterol|cholesterol/i.test(lowerParam)) {
+    return direction === 'low'
+      ? 'Hipokolesterolemia'
+      : status === 'Kritis'
+      ? 'Hiperkolesterolemia (Kritis)'
+      : 'Hiperkolesterolemia';
+  }
+  if (/gula|glukosa|glucose/i.test(lowerParam)) {
+    return direction === 'low'
+      ? status === 'Kritis'
+        ? 'Hipoglikemia (Kritis)'
+        : 'Hipoglikemia'
+      : status === 'Kritis'
+      ? 'Hiperglikemia (Kritis)'
+      : 'Hiperglikemia';
+  }
+  if (/asam\s*urat|uric\s*acid/i.test(lowerParam)) {
+    return direction === 'low' ? 'Hipourisemia' : 'Hiperurisemia';
+  }
+
+  // 3. Fallback umum untuk parameter custom lainnya
+  if (status === 'Kritis') {
+    return direction === 'low'
+      ? `Penurunan ${paramRaw} (Kritis)`
+      : `Peningkatan ${paramRaw} (Kritis)`;
+  }
+  if (status === 'Tinggi') return `Peningkatan ${paramRaw}`;
+  if (status === 'Rendah') return `Penurunan ${paramRaw}`;
+  const cleanRes = String(item.result || '').trim();
+  return cleanRes ? `${paramRaw} Abnormal (${cleanRes})` : `${paramRaw} Abnormal`;
+}
+
+/**
+ * Bangun teks otomatis untuk kolom "Kesimpulan & Catatan Hasil Laborat"
+ * dari gabungan Interpretasi seluruh parameter pemeriksaan + Tekanan Darah pasien.
+ */
+export function buildLabDiagnosticConclusion(
+  items: Array<{
+    parameter: string;
+    result?: string;
+    referenceRange?: string;
+    status: 'Normal' | 'Tinggi' | 'Rendah' | 'Kritis' | 'Abnormal';
+  }>,
+  bloodPressure?: string | null,
+  gender: 'Laki-laki' | 'Perempuan' = 'Laki-laki'
+): string {
+  const diagnosticParts: string[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      diagnosticParts.push(clean);
+    }
+  };
+
+  let hasFilledNormalLabItem = false;
+  let hasAbnormalLabItem = false;
+
+  for (const item of items || []) {
+    const paramRaw = String(item.parameter || '').trim();
+    if (!paramRaw) continue;
+
+    if (item.status && item.status !== 'Normal') {
+      const term = getLabItemDiagnosticTerm(item, gender);
+      if (term) {
+        hasAbnormalLabItem = true;
+        pushUnique(term);
+      }
+    } else if (String(item.result || '').trim() !== '') {
+      // Jika item adalah Tekanan Darah yang dicatat di tabel parameter, proses diagnosanya
+      if (/(tekanan\s*darah|tensi|\btd\b|blood\s*pressure)/i.test(paramRaw)) {
+        const bpTerm = evaluateBloodPressureDiagnosis(item.result);
+        if (bpTerm) {
+          pushUnique(bpTerm.diagnosisText);
+          continue;
+        }
+      }
+      hasFilledNormalLabItem = true;
+    }
+  }
+
+  if (!hasAbnormalLabItem && hasFilledNormalLabItem) {
+    pushUnique('Hasil pemeriksaan laboratorium dalam batas normal');
+  }
+
+  // Integrasikan kolom Tekanan Darah dari Informasi Pasien & Pemeriksa
+  const bpDiag = evaluateBloodPressureDiagnosis(bloodPressure);
+  if (bpDiag) {
+    pushUnique(bpDiag.diagnosisText);
+  }
+
+  if (diagnosticParts.length === 0) return '';
+  return `${diagnosticParts.join('; ')}.`;
+}
+

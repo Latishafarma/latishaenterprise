@@ -1688,6 +1688,7 @@ export interface LabTestRecord {
   nik?: string;
   age?: number;
   gender?: 'Laki-laki' | 'Perempuan';
+  bloodPressure?: string;
   doctorName?: string;
   analystName: string;
   clinicalDiagnosis?: string;

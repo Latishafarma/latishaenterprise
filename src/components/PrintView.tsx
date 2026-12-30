@@ -6231,6 +6231,12 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                     <span className="w-24 text-slate-500">Usia / Gender</span>
                     <span>: {labRecord.age} th / {labRecord.gender}</span>
                   </div>
+                  {labRecord.bloodPressure && (
+                    <div className="flex">
+                      <span className="w-24 text-slate-500">Tekanan Darah</span>
+                      <span className="font-mono font-bold">: {labRecord.bloodPressure} mmHg</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1">

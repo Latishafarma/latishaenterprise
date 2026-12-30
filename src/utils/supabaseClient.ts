@@ -12521,6 +12521,7 @@ export function isDemoLabRecordId(id?: string): boolean {
 }
 
 const LAB_BHP_META_REGEX = /\n?<!--LAB_BHP:([\s\S]*?)-->/g;
+const LAB_BP_META_REGEX = /\n?<!--LAB_BP:([\s\S]*?)-->/g;
 
 function normalizeLabBhpItems(raw: any): LabBhpItem[] {
   if (!Array.isArray(raw)) return [];
@@ -12551,44 +12552,73 @@ function normalizeLabBhpItems(raw: any): LabBhpItem[] {
   return result;
 }
 
-function stripLabBhpMetaFromNotes(notes?: string): string {
-  return String(notes || '').replace(LAB_BHP_META_REGEX, '').trim();
+function stripLabMetaFromNotes(notes?: string): string {
+  return String(notes || '')
+    .replace(LAB_BHP_META_REGEX, '')
+    .replace(LAB_BP_META_REGEX, '')
+    .trim();
 }
 
-function encodeLabBhpMetaIntoNotes(notes: string | undefined, bhpItems?: LabBhpItem[]): string {
-  const cleanNotes = stripLabBhpMetaFromNotes(notes);
+function encodeLabMetaIntoNotes(
+  notes: string | undefined,
+  bhpItems?: LabBhpItem[],
+  bloodPressure?: string
+): string {
+  const parts: string[] = [];
+  const cleanNotes = stripLabMetaFromNotes(notes);
+  if (cleanNotes) parts.push(cleanNotes);
+
+  const cleanBp = String(bloodPressure || '').trim();
+  if (cleanBp) {
+    parts.push(`<!--LAB_BP:${cleanBp}-->`);
+  }
+
   const validBhp = normalizeLabBhpItems(bhpItems);
-  if (validBhp.length === 0) return cleanNotes;
-  // Compact keys to keep Supabase egress minimal
-  const compact = validBhp.map((b) => ({
-    i: b.id,
-    p: b.productId,
-    n: b.productName,
-    q: b.qty,
-    u: b.unit,
-    up: b.unitPrice,
-    pr: b.price,
-    ...(b.notes ? { nt: b.notes } : {}),
-    ...(b.includedInPackage ? { ip: 1 } : {})
-  }));
-  const marker = `<!--LAB_BHP:${JSON.stringify(compact)}-->`;
-  return cleanNotes ? `${cleanNotes}\n${marker}` : marker;
+  if (validBhp.length > 0) {
+    // Compact keys to keep Supabase egress minimal
+    const compact = validBhp.map((b) => ({
+      i: b.id,
+      p: b.productId,
+      n: b.productName,
+      q: b.qty,
+      u: b.unit,
+      up: b.unitPrice,
+      pr: b.price,
+      ...(b.notes ? { nt: b.notes } : {}),
+      ...(b.includedInPackage ? { ip: 1 } : {})
+    }));
+    parts.push(`<!--LAB_BHP:${JSON.stringify(compact)}-->`);
+  }
+
+  return parts.join('\n');
 }
 
-function extractLabBhpMetaFromNotes(rawNotes?: string): { cleanNotes: string; bhpItems: LabBhpItem[] } {
+function extractLabMetaFromNotes(rawNotes?: string): {
+  cleanNotes: string;
+  bhpItems: LabBhpItem[];
+  bloodPressure: string;
+} {
   const text = String(rawNotes || '');
   let parsedBhp: LabBhpItem[] = [];
-  const matches = Array.from(text.matchAll(LAB_BHP_META_REGEX));
-  if (matches.length > 0) {
-    const lastMatch = matches[matches.length - 1];
+  const bhpMatches = Array.from(text.matchAll(LAB_BHP_META_REGEX));
+  if (bhpMatches.length > 0) {
+    const lastMatch = bhpMatches[bhpMatches.length - 1];
     try {
       const json = JSON.parse(lastMatch[1]);
       parsedBhp = normalizeLabBhpItems(json);
     } catch {}
   }
+
+  let parsedBp = '';
+  const bpMatches = Array.from(text.matchAll(LAB_BP_META_REGEX));
+  if (bpMatches.length > 0) {
+    parsedBp = String(bpMatches[bpMatches.length - 1][1] || '').trim();
+  }
+
   return {
-    cleanNotes: stripLabBhpMetaFromNotes(text),
-    bhpItems: parsedBhp
+    cleanNotes: stripLabMetaFromNotes(text),
+    bhpItems: parsedBhp,
+    bloodPressure: parsedBp
   };
 }
 
@@ -12607,7 +12637,7 @@ export function labRecordToSupabaseRow(rec: LabTestRecord): Record<string, any> 
     clinical_diagnosis: rec.clinicalDiagnosis || '',
     items: Array.isArray(rec.items) ? rec.items : [],
     conclusion: rec.conclusion || '',
-    notes: encodeLabBhpMetaIntoNotes(rec.notes, rec.bhpItems),
+    notes: encodeLabMetaIntoNotes(rec.notes, rec.bhpItems, rec.bloodPressure),
     branch_id: rec.branchId || 'BR-01',
     cost: Number(rec.cost) || 0,
     updated_at: new Date().toISOString()
@@ -12626,7 +12656,11 @@ export function supabaseRowToLabRecord(row: Record<string, any>): LabTestRecord 
     } catch {}
   }
 
-  const { cleanNotes, bhpItems: notesBhpItems } = extractLabBhpMetaFromNotes(row.notes);
+  const {
+    cleanNotes,
+    bhpItems: notesBhpItems,
+    bloodPressure: notesBloodPressure
+  } = extractLabMetaFromNotes(row.notes);
   let parsedBhpItems: LabBhpItem[] = notesBhpItems;
   if (parsedBhpItems.length === 0 && (row.bhp_items || row.bhpItems)) {
     const rawBhp = row.bhp_items ?? row.bhpItems;
@@ -12638,6 +12672,10 @@ export function supabaseRowToLabRecord(row: Record<string, any>): LabTestRecord 
       } catch {}
     }
   }
+
+  const resolvedBloodPressure =
+    notesBloodPressure ||
+    String(row.blood_pressure ?? row.bloodPressure ?? '').trim();
 
   const rawGender = String(row.gender ?? '').toLowerCase();
   const normalizedGender: 'Laki-laki' | 'Perempuan' =
@@ -12652,6 +12690,7 @@ export function supabaseRowToLabRecord(row: Record<string, any>): LabTestRecord 
     nik: row.nik ? String(row.nik) : '',
     age: row.age !== null && row.age !== undefined ? Number(row.age) : undefined,
     gender: normalizedGender,
+    ...(resolvedBloodPressure ? { bloodPressure: resolvedBloodPressure } : {}),
     doctorName: row.doctor_name ?? row.doctorName ?? '',
     analystName: String(row.analyst_name ?? row.analystName ?? ''),
     clinicalDiagnosis: row.clinical_diagnosis ?? row.clinicalDiagnosis ?? '',

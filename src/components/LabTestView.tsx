@@ -47,7 +47,9 @@ import {
   ClinicalStandard,
   findClinicalStandard,
   evaluateLabResultStatus,
-  getGenderAdjustedTemplates
+  getGenderAdjustedTemplates,
+  evaluateBloodPressureDiagnosis,
+  buildLabDiagnosticConclusion
 } from '../utils/labStandards';
 import {
   useFacilityProfiles,
@@ -254,13 +256,20 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
   const [customPatientNik, setCustomPatientNik] = useState('');
   const [customPatientAge, setCustomPatientAge] = useState<string>('');
   const [customPatientGender, setCustomPatientGender] = useState<'Laki-laki' | 'Perempuan'>('Laki-laki');
+  const [bloodPressure, setBloodPressure] = useState('');
   const [examDate, setExamDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [examTime, setExamTime] = useState(() => new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
   const [doctorName, setDoctorName] = useState('');
   const [analystName, setAnalystName] = useState('');
   const [clinicalDiagnosis, setClinicalDiagnosis] = useState('');
   const [conclusion, setConclusion] = useState('');
+  const [isConclusionManual, setIsConclusionManual] = useState(false);
   const [cost, setCost] = useState<number>(0);
+
+  const bpDiagnosisPreview = useMemo(
+    () => evaluateBloodPressureDiagnosis(bloodPressure),
+    [bloodPressure]
+  );
 
   // Manual input mode & Autocomplete state for patient name
   const [isManualPatientInput, setIsManualPatientInput] = useState(false);
@@ -463,6 +472,27 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     );
   }, [activeAnalystDropdown, activeStaffOptions, analystName]);
 
+  // Sinkronkan kolom Kesimpulan & Catatan Hasil Laborat otomatis dari Interpretasi parameter & Tekanan Darah
+  const syncAutoConclusion = (
+    nextItems: LabTestItem[],
+    nextBp: string,
+    nextGender: 'Laki-laki' | 'Perempuan',
+    force = false
+  ) => {
+    if (!force && isConclusionManual) return;
+    const autoText = buildLabDiagnosticConclusion(nextItems, nextBp, nextGender);
+    setConclusion(autoText);
+    if (force) {
+      setIsConclusionManual(false);
+    }
+  };
+
+  // Handle perubahan input Tekanan Darah pada 1. Informasi Pasien & Pemeriksa
+  const handleBloodPressureChange = (val: string) => {
+    setBloodPressure(val);
+    syncAutoConclusion(testItems, val, customPatientGender);
+  };
+
   // Synchronize test items reference ranges and evaluate status whenever gender changes
   const updateTestItemsForGender = (gender: 'Laki-laki' | 'Perempuan', currentItems?: LabTestItem[]) => {
     const targetItems = currentItems || testItems;
@@ -486,6 +516,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       };
     });
     setTestItems(updated);
+    syncAutoConclusion(updated, bloodPressure, gender);
   };
 
   // Handle explicit gender change in the form
@@ -504,6 +535,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setCustomPatientNik('');
     setCustomPatientAge('');
     setCustomPatientGender('Laki-laki');
+    setBloodPressure('');
     setIsManualPatientInput(false);
     setShowPatientAutocomplete(false);
     
@@ -515,6 +547,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setAnalystName(''); // Bersihkan kolom petugas/analis ketika form baru
     setClinicalDiagnosis('');
     setConclusion('');
+    setIsConclusionManual(false);
     setCost(0);
     
     // Kosongkan parameter tes & BHP saat pertama kali buka form
@@ -538,14 +571,13 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setCustomPatientAge(rec.age && rec.age > 0 ? String(rec.age) : '');
     const recGender: 'Laki-laki' | 'Perempuan' = rec.gender || 'Laki-laki';
     setCustomPatientGender(recGender);
+    setBloodPressure(rec.bloodPressure || '');
     setExamDate(rec.date);
     setExamTime(rec.time);
     setDoctorName(rec.doctorName || doctors[0]?.name || activeStaffOptions[0]?.name || '');
     setAnalystName(rec.analystName);
     setClinicalDiagnosis(rec.clinicalDiagnosis || '');
-    setConclusion(rec.conclusion || '');
-    setCost(rec.cost || 0);
-    setTestItems(
+    const syncedItems: LabTestItem[] =
       rec.items.length > 0
         ? rec.items.map((it) => {
             const syncedStatus =
@@ -562,8 +594,15 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                 : undefined
             };
           })
-        : []
+        : [];
+    const existingConclusion = String(rec.conclusion || '').trim();
+    setConclusion(
+      existingConclusion ||
+        buildLabDiagnosticConclusion(syncedItems, rec.bloodPressure || '', recGender)
     );
+    setIsConclusionManual(false);
+    setCost(rec.cost || 0);
+    setTestItems(syncedItems);
     setBhpItems(
       Array.isArray(rec.bhpItems) && rec.bhpItems.length > 0
         ? rec.bhpItems.map((b, idx) => ({
@@ -633,11 +672,12 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setCost(paramSum + bhpSum);
   };
 
-  // Remove parameter row and update total cost
+  // Remove parameter row and update total cost & auto conclusion
   const handleRemoveParamRow = (id: string) => {
     setTestItems((prev) => {
       const next = prev.filter((item) => item.id !== id);
       recalcTotalLabCost(next, bhpItems);
+      syncAutoConclusion(next, bloodPressure, customPatientGender);
       return next;
     });
     if (activeParamDropdown?.rowId === id) setActiveParamDropdown(null);
@@ -781,8 +821,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
   // Pilih parameter klinis standar dari dropdown agar Nama, Satuan, Nilai Rujukan, & Interpretasi 100% sinkron dengan template paket
   const handleSelectStandardParam = (rowId: string, std: ClinicalStandard) => {
     const newRange = customPatientGender === 'Perempuan' ? std.rangeFemale : std.rangeMale;
-    setTestItems((prev) =>
-      prev.map((item) => {
+    setTestItems((prev) => {
+      const next = prev.map((item) => {
         if (item.id !== rowId) return item;
         return {
           ...item,
@@ -791,8 +831,10 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
           referenceRange: newRange,
           status: evaluateLabResultStatus(std.name, item.result, customPatientGender, newRange)
         };
-      })
-    );
+      });
+      syncAutoConclusion(next, bloodPressure, customPatientGender);
+      return next;
+    });
     setActiveParamDropdown(null);
   };
 
@@ -929,6 +971,15 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
 
       if (shouldRecalcCost) {
         recalcTotalLabCost(next, bhpItems);
+      }
+
+      if (
+        field === 'parameter' ||
+        field === 'result' ||
+        field === 'referenceRange' ||
+        field === 'status'
+      ) {
+        syncAutoConclusion(next, bloodPressure, customPatientGender);
       }
 
       return next;
@@ -1149,6 +1200,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     }));
 
     const parsedAge = Math.max(0, parseInt(customPatientAge, 10) || 0);
+    const cleanedBloodPressure = bloodPressure.trim();
 
     if (editingRecord) {
       // Update
@@ -1159,6 +1211,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         nik: customPatientNik,
         age: parsedAge,
         gender: customPatientGender,
+        bloodPressure: cleanedBloodPressure || undefined,
         date: examDate,
         time: examTime,
         doctorName,
@@ -1190,6 +1243,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         nik: customPatientNik,
         age: parsedAge,
         gender: customPatientGender,
+        ...(cleanedBloodPressure ? { bloodPressure: cleanedBloodPressure } : {}),
         date: examDate,
         time: examTime,
         doctorName,
@@ -1625,6 +1679,11 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                         <div className="text-[11px] text-slate-500 font-mono mt-0.5">
                           {rec.rmId} · {rec.age} th · {rec.gender}
                         </div>
+                        {rec.bloodPressure && (
+                          <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-mono font-bold">
+                            TD: {rec.bloodPressure} mmHg
+                          </span>
+                        )}
                       </td>
 
                       <td className="p-3.5 align-top">
@@ -1877,8 +1936,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                   1. Informasi Pasien & Pemeriksa
                 </span>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div className="relative">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                  <div className="relative md:col-span-6">
                     <div className="flex items-center justify-between mb-1">
                       <label className="block font-bold text-slate-700">Nama Pasien *</label>
                       <label className="flex items-center gap-1.5 text-[11px] font-bold text-purple-700 cursor-pointer select-none bg-purple-50 px-2 py-0.5 rounded-lg border border-purple-200">
@@ -1953,15 +2012,51 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                     )}
                   </div>
 
-                  <div>
+                  <div className="md:col-span-3">
                     <label className="block font-bold text-slate-700 mb-1">No. Rekam Medis (RM)</label>
                     <input
                       type="text"
                       value={selectedRmId}
                       onChange={(e) => setSelectedRmId(e.target.value)}
-                      className="w-full p-2.5 border rounded-xl font-mono bg-white font-bold"
-                      placeholder="RM-001 (Opsional untuk manual)..."
+                      className="w-full p-2.5 border border-slate-300 rounded-xl font-mono bg-white font-bold outline-none focus:ring-2 focus:ring-purple-500"
+                      placeholder="RM-001 (Opsional)..."
                     />
+                  </div>
+
+                  <div className="md:col-span-3">
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block font-bold text-slate-700">Tekanan Darah</label>
+                      {bpDiagnosisPreview && (
+                        <span
+                          className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded border truncate max-w-[130px] ${
+                            bpDiagnosisPreview.severity === 'high'
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : bpDiagnosisPreview.severity === 'warning'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                              : bpDiagnosisPreview.severity === 'low'
+                              ? 'bg-sky-50 text-sky-700 border-sky-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          }`}
+                          title={bpDiagnosisPreview.diagnosisText}
+                        >
+                          {bpDiagnosisPreview.category}
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Activity className="w-3.5 h-3.5 text-rose-500 absolute left-2.5 top-3 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={bloodPressure}
+                        onChange={(e) => handleBloodPressureChange(e.target.value)}
+                        className="w-full pl-8 pr-12 py-2.5 border border-slate-300 rounded-xl font-mono bg-white font-bold text-slate-800 outline-none focus:ring-2 focus:ring-purple-500"
+                        placeholder="120/80"
+                        title="Otomatis dicatat dengan bahasa diagnosa ke Kesimpulan & Catatan Hasil Laborat"
+                      />
+                      <span className="text-[10px] font-mono font-bold text-slate-400 absolute right-2.5 top-3 pointer-events-none">
+                        mmHg
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -2861,15 +2956,45 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
               {/* Section 4: Kesimpulan Klinis */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Kesimpulan & Catatan Hasil Laborat
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+                    <label className="block font-bold text-slate-700">
+                      Kesimpulan &amp; Catatan Hasil Laborat
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                          isConclusionManual
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-purple-50 text-purple-700 border-purple-200'
+                        }`}
+                      >
+                        {isConclusionManual
+                          ? 'Diedit Manual'
+                          : 'Auto Diagnosa (Interpretasi & TD)'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          syncAutoConclusion(testItems, bloodPressure, customPatientGender, true)
+                        }
+                        className="text-[10px] font-bold text-purple-700 hover:text-purple-900 bg-white hover:bg-purple-50 border border-purple-200 px-2 py-0.5 rounded transition flex items-center gap-1 cursor-pointer"
+                        title="Generate ulang kesimpulan otomatis berdasarkan Interpretasi parameter & Tekanan Darah"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Sinkronkan Otomatis</span>
+                      </button>
+                    </div>
+                  </div>
                   <textarea
-                    rows={2}
+                    rows={3}
                     value={conclusion}
-                    onChange={(e) => setConclusion(e.target.value)}
-                    placeholder="Interpretasi menyeluruh hasil lab bagi dokter periksa..."
-                    className="w-full p-2.5 border rounded-xl bg-white outline-none"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setConclusion(val);
+                      setIsConclusionManual(val.trim() !== '');
+                    }}
+                    placeholder="Terisi otomatis dalam bahasa diagnosa dari Interpretasi parameter & Tekanan Darah (mis. Hiperkolesterolemia; Hipertensi Derajat 1)..."
+                    className="w-full p-2.5 border border-slate-300 rounded-xl bg-white outline-none focus:ring-2 focus:ring-purple-500 text-slate-800 font-medium"
                   />
                 </div>
 
@@ -3156,6 +3281,12 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                     <span className="w-24 text-slate-500">Usia / Gender</span>
                     <span>: {printRecord.age} th / {printRecord.gender}</span>
                   </div>
+                  {printRecord.bloodPressure && (
+                    <div className="flex">
+                      <span className="w-24 text-slate-500">Tekanan Darah</span>
+                      <span className="font-mono font-bold">: {printRecord.bloodPressure} mmHg</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1">
