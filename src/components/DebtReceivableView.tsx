@@ -109,6 +109,7 @@ import {
   purgeCleanedDuplicateDebtAndCashRows,
   mergePurchaseInvoiceProtectingLunas,
   reconcilePurchaseInvoicesWithPayments,
+  resolvePurchaseInvoiceDate,
   deduplicateDebtPayments,
   deduplicateCashFlows
 } from '../utils/debtSyncHelper';
@@ -1958,8 +1959,12 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     if (!debtSortKey) return filtered;
 
     return [...filtered].sort((a, b) => {
-      const tsA = toDebtSortTimestamp(debtSortKey === 'dueDate' ? a.dueDate : a.date);
-      const tsB = toDebtSortTimestamp(debtSortKey === 'dueDate' ? b.dueDate : b.date);
+      const tsA = toDebtSortTimestamp(
+        debtSortKey === 'dueDate' ? a.dueDate : resolvePurchaseInvoiceDate(a)
+      );
+      const tsB = toDebtSortTimestamp(
+        debtSortKey === 'dueDate' ? b.dueDate : resolvePurchaseInvoiceDate(b)
+      );
 
       if (tsA === null && tsB === null) {
         return (a.invoiceNo || '').localeCompare(b.invoiceNo || '');
@@ -3319,14 +3324,15 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         : 0;
     const priorPaid = Math.max(0, totalPaid - appPaid);
 
+    const resolvedInvDate = resolvePurchaseInvoiceDate(inv) || new Date().toISOString().split('T')[0];
     setOpeningDebtForm({
       supplierMode: matchedSupplier ? 'master' : 'custom',
       selectedSupplierId: matchedSupplier?.id || '',
       pbfName: inv.pbfName || '',
       invoiceNo: inv.invoiceNo || '',
-      date: inv.date || new Date().toISOString().split('T')[0],
+      date: resolvedInvDate,
       term: inv.term || '30 Hari',
-      dueDate: inv.dueDate || inv.date || '',
+      dueDate: inv.dueDate || resolvedInvDate || '',
       salesman: inv.salesman || '',
       totalTagihan: Number(inv.totalTagihan) || 0,
       priorPaidAmount: priorPaid,
@@ -3408,6 +3414,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       id: recordId,
       pbfName: pbfNameClean,
       invoiceNo: invoiceNoClean,
+      invoiceDate: openingDebtForm.date,
       date: openingDebtForm.date,
       dueDate: openingDebtForm.dueDate || openingDebtForm.date,
       salesman: openingDebtForm.salesman.trim(),
@@ -4986,7 +4993,19 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="p-3 font-mono text-slate-600">{inv.date}</td>
+                        <td className="p-3 font-mono text-slate-700">
+                          <div className="font-bold text-slate-800">
+                            {resolvePurchaseInvoiceDate(inv) || '-'}
+                          </div>
+                          {!isOpening &&
+                            inv.invoiceDate &&
+                            inv.date &&
+                            inv.invoiceDate.trim() !== inv.date.trim() && (
+                              <div className="text-[10px] text-slate-400 font-normal">
+                                Terima: {inv.date}
+                              </div>
+                            )}
+                        </td>
                         <td className="p-3 font-mono">
                           <div className={inv.isOverdue ? 'text-rose-700 font-bold' : 'text-slate-800'}>
                             {inv.dueDate || '-'}
@@ -6045,6 +6064,12 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                 <div className="flex justify-between items-center">
                   <span className="text-slate-600 font-medium">Distributor / PBF:</span>
                   <span className="font-bold text-slate-900">{selectedInvoiceForPay.pbfName}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-600 font-medium">Tanggal Faktur:</span>
+                  <span className="font-bold font-mono text-slate-900">
+                    {resolvePurchaseInvoiceDate(selectedInvoiceForPay) || '-'}
+                  </span>
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-slate-600 font-medium">Tanggal Jatuh Tempo:</span>
@@ -7558,7 +7583,9 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                           <tr key={inv.id} className="hover:bg-slate-50">
                             <td className="p-2.5">
                               <div className="font-mono font-bold text-slate-900">{inv.invoiceNo}</div>
-                              <div className="text-[10px] text-slate-500">{inv.pbfName}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {inv.pbfName} · Tgl Faktur: {resolvePurchaseInvoiceDate(inv) || '-'}
+                              </div>
                             </td>
                             <td className="p-2.5 text-center font-mono text-[11px] text-slate-600">
                               {inv.dueDate || '-'}

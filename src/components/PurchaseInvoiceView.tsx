@@ -2502,7 +2502,26 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
 
                               <td className="p-3 font-bold text-slate-800">{row.pbfName}</td>
 
-                              <td className="p-3 font-mono text-slate-600">{row.date}</td>
+                              <td className="p-3 font-mono text-slate-600">
+                                {row.kind === 'DRAFT' &&
+                                row.invoice.invoiceDate &&
+                                row.invoice.invoiceDate !== row.invoice.date ? (
+                                  <>
+                                    <div className="text-slate-800 font-bold">
+                                      Faktur: {row.invoice.invoiceDate}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 font-semibold">
+                                      Terima: {row.invoice.date}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <span>
+                                    {row.kind === 'DRAFT'
+                                      ? row.invoice.invoiceDate || row.date
+                                      : row.date}
+                                  </span>
+                                )}
+                              </td>
 
                               <td className="p-3 text-center">
                                 <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold text-[11px]">

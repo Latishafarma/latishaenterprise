@@ -4956,7 +4956,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                               )}
                             </td>
                             <td className="p-2 border font-bold text-slate-900">{inv.pbfName}</td>
-                            <td className="p-2 border font-mono">{inv.date}</td>
+                            <td className="p-2 border font-mono">
+                              {inv.invoiceDate || inv.date}
+                            </td>
                             <td className="p-2 border font-mono font-bold text-rose-700">{inv.dueDate}</td>
                             <td className="p-2 border text-right font-mono font-black">
                               <div>Rp {inv.totalTagihan.toLocaleString('id-ID')}</div>
@@ -5419,7 +5421,9 @@ export const PrintView: React.FC<PrintViewProps> = ({ mode, searchParams }) => {
                   No. Dokumen Retur: {returInv.returnId || returInv.id}
                 </p>
               )}
-              <p className="text-slate-600 mt-1 font-medium">Tanggal Faktur: {returInv.date}</p>
+              <p className="text-slate-600 mt-1 font-medium">
+                Tanggal Faktur: {returInv.invoiceDate || returInv.date}
+              </p>
               <p className="text-slate-600 font-medium">Tanggal Cetak Retur: {todayStr}</p>
             </div>
             <div className="text-right">

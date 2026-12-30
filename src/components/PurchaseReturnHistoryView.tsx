@@ -441,7 +441,8 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
       invoiceId: activeReturnInvoice.id,
       invoiceNo: activeReturnInvoice.invoiceNo,
       pbfName: activeReturnInvoice.pbfName,
-      date: activeReturnInvoice.date,
+      invoiceDate: activeReturnInvoice.invoiceDate || activeReturnInvoice.date,
+      date: activeReturnInvoice.invoiceDate || activeReturnInvoice.date,
       salesman: activeReturnInvoice.salesman || '-',
       petugas: userName || 'Apoteker',
       items: payloadItems,
@@ -850,7 +851,7 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
                     .filter((inv) => !isOpeningDebtInvoice(inv))
                     .map((inv) => (
                       <option key={inv.id} value={inv.id}>
-                        Faktur #{inv.invoiceNo} — PBF: {inv.pbfName} ({inv.date}) — Total: Rp {inv.totalTagihan?.toLocaleString('id-ID') || 0}
+                        Faktur #{inv.invoiceNo} — PBF: {inv.pbfName} ({inv.invoiceDate || inv.date}) — Total: Rp {inv.totalTagihan?.toLocaleString('id-ID') || 0}
                       </option>
                     ))}
                 </select>
@@ -864,7 +865,7 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
                   </div>
                   <div>
                     <span className="text-slate-400 block text-[10px]">Tanggal Faktur</span>
-                    <strong className="text-slate-900">{activeReturnInvoice.date}</strong>
+                    <strong className="text-slate-900">{activeReturnInvoice.invoiceDate || activeReturnInvoice.date}</strong>
                   </div>
                   <div>
                     <span className="text-slate-400 block text-[10px]">Termin</span>

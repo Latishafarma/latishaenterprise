@@ -2753,7 +2753,15 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
                         )}
                       </td>
                       <td className="p-2.5 border font-bold">{inv.pbfName}</td>
-                      <td className="p-2.5 border font-mono">{inv.date}</td>
+                      <td className="p-2.5 border font-mono">
+                        <div>{inv.invoiceDate || inv.date}</div>
+                        {!isOpeningDebtInvoice(inv) &&
+                          inv.invoiceDate &&
+                          inv.date &&
+                          inv.invoiceDate.trim() !== inv.date.trim() && (
+                            <div className="text-[10px] text-slate-400">Terima: {inv.date}</div>
+                          )}
+                      </td>
                       <td className="p-2.5 border font-mono font-bold text-rose-600">{inv.dueDate}</td>
                       <td className="p-2.5 border text-right font-mono font-black">
                         <div>Rp {inv.totalTagihan.toLocaleString('id-ID')}</div>

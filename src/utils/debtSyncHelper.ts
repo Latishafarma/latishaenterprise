@@ -107,8 +107,23 @@ export function normalizePurchaseInvoiceSettlementState(inv: PurchaseInvoice): P
 }
 
 /**
- * Protects settled (`Lunas`) and more-progressed local payment states from being
- * downgraded by stale remote snapshots during inbound sync or realtime updates.
+ * Resolves the canonical Supplier Invoice Date (Tanggal Faktur) for a PurchaseInvoice.
+ * Always prioritizes `invoiceDate` (Tanggal Faktur) over `date` (Tanggal Penerimaan),
+ * falling back to `date` only for legacy records where `invoiceDate` was not yet stored.
+ */
+export function resolvePurchaseInvoiceDate(
+  inv?: Pick<PurchaseInvoice, 'invoiceDate' | 'date'> | null
+): string {
+  if (!inv) return '';
+  const invDate = (inv.invoiceDate || '').trim();
+  if (invDate) return invDate;
+  return (inv.date || '').trim();
+}
+
+/**
+ * Protects settled (`Lunas`), more-progressed local payment states, and unsynced
+ * local invoice date edits (`invoiceDate`, `date`, `dueDate`) from being overwritten
+ * by stale remote snapshots during inbound sync or realtime updates.
  */
 export function mergePurchaseInvoiceProtectingLunas(
   remoteInv: PurchaseInvoice,
@@ -131,10 +146,35 @@ export function mergePurchaseInvoiceProtectingLunas(
   const sameTotal = Math.abs((Number(normRemote.totalTagihan) || 0) - (Number(normLocal.totalTagihan) || 0)) < 1;
   const hasLocalPendingSync = getPendingSyncIdsSet('purchase_invoices').has(normLocal.id);
 
+  // Preserve locally-known invoiceDate if remote snapshot does not carry one yet
+  const localInvDate = (normLocal.invoiceDate || '').trim();
+  const remoteInvDate = (normRemote.invoiceDate || '').trim();
+  const localDatesEditedPending =
+    hasLocalPendingSync &&
+    (localInvDate !== remoteInvDate ||
+      (normLocal.date || '').trim() !== (normRemote.date || '').trim() ||
+      (normLocal.dueDate || '').trim() !== (normRemote.dueDate || '').trim());
+
+  const datePreservedBase: PurchaseInvoice =
+    localDatesEditedPending
+      ? {
+          ...normRemote,
+          ...(localInvDate ? { invoiceDate: localInvDate } : {}),
+          date: normLocal.date,
+          dueDate: normLocal.dueDate
+        }
+      : !remoteInvDate && localInvDate
+      ? {
+          ...normRemote,
+          invoiceDate: localInvDate
+        }
+      : normRemote;
+  const needsDateUpload = localDatesEditedPending || (!remoteInvDate && Boolean(localInvDate));
+
   if (hasLocalPendingSync && sameTotal && normLocal.status === 'Lunas' && normRemote.status !== 'Lunas') {
     return {
       merged: {
-        ...normRemote,
+        ...datePreservedBase,
         status: 'Lunas',
         paidAmount: Math.max(Number(normLocal.paidAmount) || 0, Number(normRemote.totalTagihan) || 0),
         remainingAmount: 0
@@ -150,7 +190,7 @@ export function mergePurchaseInvoiceProtectingLunas(
     const nextRemaining = Math.max(0, total - localPaid);
     return {
       merged: {
-        ...normRemote,
+        ...datePreservedBase,
         status: nextRemaining <= 0 && total > 0 ? 'Lunas' : localPaid > 0 ? 'Sebagian' : 'Belum Lunas',
         paidAmount: localPaid,
         remainingAmount: nextRemaining
@@ -159,7 +199,7 @@ export function mergePurchaseInvoiceProtectingLunas(
     };
   }
 
-  return { merged: normRemote, needsUpload: false };
+  return { merged: datePreservedBase, needsUpload: needsDateUpload };
 }
 
 /**
