@@ -573,7 +573,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
             unit: b.unit || 'Pcs',
             unitPrice: Math.max(0, Number(b.unitPrice) || 0),
             price: Math.max(0, Number(b.price) || 0),
-            notes: b.notes || ''
+            notes: b.notes || '',
+            includedInPackage: Boolean(b.includedInPackage)
           }))
         : []
     );
@@ -625,7 +626,10 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
 
   const recalcTotalLabCost = (nextItems: LabTestItem[], nextBhp: LabBhpItem[]) => {
     const paramSum = nextItems.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
-    const bhpSum = nextBhp.reduce((acc, b) => acc + (Number(b.price) || 0), 0);
+    const bhpSum = nextBhp.reduce(
+      (acc, b) => acc + (b.includedInPackage ? 0 : Number(b.price) || 0),
+      0
+    );
     setCost(paramSum + bhpSum);
   };
 
@@ -652,7 +656,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         unit: 'Pcs',
         unitPrice: 0,
         price: 0,
-        notes: ''
+        notes: '',
+        includedInPackage: false
       }
     ]);
   };
@@ -758,6 +763,9 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
               shouldRecalc = true;
             }
           }
+        } else if (field === 'includedInPackage') {
+          updated.includedInPackage = Boolean(val);
+          shouldRecalc = true;
         } else {
           (updated as any)[field] = val;
         }
@@ -1136,7 +1144,8 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       unit: b.unit || 'Pcs',
       unitPrice: Math.max(0, Number(b.unitPrice) || 0),
       price: Math.max(0, Number(b.price) || 0),
-      ...(b.notes && b.notes.trim() ? { notes: b.notes.trim() } : { notes: undefined })
+      ...(b.notes && b.notes.trim() ? { notes: b.notes.trim() } : { notes: undefined }),
+      ...(b.includedInPackage ? { includedInPackage: true } : { includedInPackage: undefined })
     }));
 
     const parsedAge = Math.max(0, parseInt(customPatientAge, 10) || 0);
@@ -2661,24 +2670,64 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                                   )}
                                 </td>
                                 <td className="p-2">
-                                  <input
-                                    type="text"
-                                    placeholder="Opsional (mis. Termasuk paket)..."
-                                    value={bhp.notes || ''}
-                                    onChange={(e) => handleUpdateBhpRow(bhp.id, 'notes', e.target.value)}
-                                    className="w-full p-1.5 border border-slate-300 rounded-lg text-slate-700 bg-white outline-none focus:ring-1 focus:ring-teal-500"
-                                  />
+                                  <div className="space-y-1.5">
+                                    <input
+                                      type="text"
+                                      placeholder="Catatan tambahan (opsional)..."
+                                      value={bhp.notes || ''}
+                                      onChange={(e) => handleUpdateBhpRow(bhp.id, 'notes', e.target.value)}
+                                      className="w-full p-1.5 border border-slate-300 rounded-lg text-slate-700 bg-white outline-none focus:ring-1 focus:ring-teal-500"
+                                    />
+                                    <label
+                                      className={`inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-md border cursor-pointer select-none transition ${
+                                        bhp.includedInPackage
+                                          ? 'bg-teal-100 text-teal-900 border-teal-300'
+                                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-teal-50 hover:text-teal-800'
+                                      }`}
+                                      title="Jika dicentang, harga BHP otomatis termasuk dalam tarif cek lab tanpa menambah subtotal tagihan pasien (stok & HPP BHP tetap terpotong)"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(bhp.includedInPackage)}
+                                        onChange={(e) =>
+                                          handleUpdateBhpRow(
+                                            bhp.id,
+                                            'includedInPackage',
+                                            e.target.checked
+                                          )
+                                        }
+                                        className="w-3 h-3 accent-teal-600 rounded cursor-pointer"
+                                      />
+                                      <span>Harga termasuk paket</span>
+                                    </label>
+                                  </div>
                                 </td>
                                 <td className="p-2">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    placeholder="0"
-                                    value={bhp.price !== undefined && bhp.price !== null ? bhp.price : ''}
-                                    onChange={(e) => handleUpdateBhpRow(bhp.id, 'price', e.target.value)}
-                                    className="w-full p-1.5 border border-slate-300 rounded-lg font-mono font-bold text-right text-slate-800 bg-white focus:ring-1 focus:ring-teal-500"
-                                    title="Ubah ke 0 jika biaya BHP sudah termasuk tarif pemeriksaan lab"
-                                  />
+                                  <div className="space-y-1">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      placeholder="0"
+                                      disabled={Boolean(bhp.includedInPackage)}
+                                      value={bhp.price !== undefined && bhp.price !== null ? bhp.price : ''}
+                                      onChange={(e) => handleUpdateBhpRow(bhp.id, 'price', e.target.value)}
+                                      className={`w-full p-1.5 border rounded-lg font-mono font-bold text-right focus:ring-1 focus:ring-teal-500 ${
+                                        bhp.includedInPackage
+                                          ? 'border-teal-200 bg-teal-50/70 text-slate-400 line-through cursor-not-allowed'
+                                          : 'border-slate-300 text-slate-800 bg-white'
+                                      }`}
+                                      title={
+                                        bhp.includedInPackage
+                                          ? 'Termasuk paket cek lab (Rp 0 ditambahkan ke tagihan pasien)'
+                                          : 'Otomatis dari Harga Jual Klinik × QTY (atau centang Harga termasuk paket agar tidak menambah tagihan)'
+                                      }
+                                    />
+                                    {bhp.includedInPackage && (
+                                      <div className="text-[9px] font-extrabold text-teal-700 text-right">
+                                        Include Paket (+Rp 0)
+                                      </div>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="p-2 text-center">
                                   <button
@@ -2696,17 +2745,40 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                         </tbody>
                       </table>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-teal-800">
-                      <span>
-                        Stok BHP otomatis terpotong bersama produk cek lab saat transaksi POS selesai atau lewat Mutasi Susulan. Ubah harga ke <strong>Rp 0</strong> bila BHP sudah termasuk tarif lab.
-                      </span>
-                      <span className="font-mono font-extrabold text-teal-900">
-                        Subtotal BHP: Rp{' '}
-                        {bhpItems
-                          .reduce((acc, b) => acc + (Number(b.price) || 0), 0)
-                          .toLocaleString('id-ID')}
-                      </span>
-                    </div>
+                    {(() => {
+                      const billedBhpSubtotal = bhpItems.reduce(
+                        (acc, b) => acc + (b.includedInPackage ? 0 : Number(b.price) || 0),
+                        0
+                      );
+                      const includedBhpValue = bhpItems.reduce(
+                        (acc, b) => acc + (b.includedInPackage ? Number(b.price) || 0 : 0),
+                        0
+                      );
+                      const paramSubtotal = testItems.reduce(
+                        (acc, it) => acc + (Number(it.price) || 0),
+                        0
+                      );
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-teal-800">
+                          <span>
+                            Stok BHP tetap otomatis terpotong saat POS selesai / Mutasi Susulan meskipun dicentang <strong>Harga termasuk paket</strong>.
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2 font-mono font-extrabold text-teal-900">
+                            <span>
+                              Tagihan BHP: Rp {billedBhpSubtotal.toLocaleString('id-ID')}
+                            </span>
+                            {includedBhpValue > 0 && (
+                              <span className="text-teal-700 font-bold">
+                                (Include Paket: Rp {includedBhpValue.toLocaleString('id-ID')})
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded bg-teal-100 border border-teal-300 text-teal-950">
+                              Subtotal Cek Lab: Rp {(paramSubtotal + billedBhpSubtotal).toLocaleString('id-ID')}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
 

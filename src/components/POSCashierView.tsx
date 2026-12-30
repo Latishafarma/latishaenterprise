@@ -1217,7 +1217,10 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       rec.cost && rec.cost > 0
         ? rec.cost
         : rec.items.reduce((s, it) => s + (Number(it.price) || 0), 0) +
-            (rec.bhpItems || []).reduce((s, b) => s + (Number(b.price) || 0), 0) ||
+            (rec.bhpItems || []).reduce(
+              (s, b) => s + (b.includedInPackage ? 0 : Number(b.price) || 0),
+              0
+            ) ||
           50000;
 
     const consumedMap = new Map<string, LabConsumedProduct>();

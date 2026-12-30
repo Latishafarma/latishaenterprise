@@ -1676,6 +1676,7 @@ export interface LabBhpItem {
   unitPrice: number;
   price: number;
   notes?: string;
+  includedInPackage?: boolean;
 }
 
 export interface LabTestRecord {

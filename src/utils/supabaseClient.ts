@@ -12535,6 +12535,7 @@ function normalizeLabBhpItems(raw: any): LabBhpItem[] {
     const unitPrice = Math.max(0, Number(entry.unitPrice ?? entry.up) || 0);
     const price = Math.max(0, Number(entry.price ?? entry.pr ?? unitPrice * qty) || 0);
     const notes = String(entry.notes ?? entry.nt ?? '').trim();
+    const includedInPackage = Boolean(entry.includedInPackage ?? entry.ip);
     result.push({
       id: String(entry.id ?? entry.i ?? `BHP-${idx + 1}`),
       productId,
@@ -12543,7 +12544,8 @@ function normalizeLabBhpItems(raw: any): LabBhpItem[] {
       unit,
       unitPrice,
       price,
-      ...(notes ? { notes } : {})
+      ...(notes ? { notes } : {}),
+      ...(includedInPackage ? { includedInPackage: true } : {})
     });
   });
   return result;
@@ -12566,7 +12568,8 @@ function encodeLabBhpMetaIntoNotes(notes: string | undefined, bhpItems?: LabBhpI
     u: b.unit,
     up: b.unitPrice,
     pr: b.price,
-    ...(b.notes ? { nt: b.notes } : {})
+    ...(b.notes ? { nt: b.notes } : {}),
+    ...(b.includedInPackage ? { ip: 1 } : {})
   }));
   const marker = `<!--LAB_BHP:${JSON.stringify(compact)}-->`;
   return cleanNotes ? `${cleanNotes}\n${marker}` : marker;
