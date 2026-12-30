@@ -42,6 +42,329 @@ const getScopedKey = (key: string): string => `${getScopedPrefix()}sync_cache_${
 const getDeltaCursorKey = (tableKey: string): string => `${getScopedPrefix()}delta_cursor_${tableKey}`;
 const getBootCooldownKey = (domainKey: string): string => `${getScopedPrefix()}boot_sync_ts_${domainKey}`;
 
+// ============================================================================
+// INDEXEDDB PERSISTENT DELTA SNAPSHOT CACHE (ANTI-5MB LOCALSTORAGE OVERFLOW)
+// ============================================================================
+const IDB_DB_NAME = 'latisha_supabase_delta_snapshots_v1';
+const IDB_STORE_NAME = 'table_snapshots';
+const IDB_DB_VERSION = 1;
+
+interface IdbDeltaSnapshotRecord {
+  key: string;
+  scope: 'demo' | 'prod';
+  tableKey: string;
+  items: any[];
+  maxCursorIso: string;
+  cursorColumn: 'updated_at' | 'created_at';
+  lastFullSyncAt: number;
+  rowCount: number;
+  savedAt: number;
+}
+
+let idbOpenPromise: Promise<IDBDatabase | null> | null = null;
+const idbWriteTimers = new Map<string, number>();
+const idbHydratedScopes = new Set<'demo' | 'prod'>();
+const idbHydrationPromises = new Map<'demo' | 'prod', Promise<{ hydratedTables: number; totalRows: number }>>();
+
+const getCurrentScope = (): 'demo' | 'prod' => (isDemoMode() ? 'demo' : 'prod');
+const getIdbRecordKey = (tableKey: string, scope: 'demo' | 'prod' = getCurrentScope()): string =>
+  `${scope}::${tableKey}`;
+
+function isIndexedDbAvailable(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined' && window.indexedDB !== null;
+  } catch {
+    return false;
+  }
+}
+
+function openDeltaSnapshotDb(): Promise<IDBDatabase | null> {
+  if (!isIndexedDbAvailable()) return Promise.resolve(null);
+  if (idbOpenPromise) return idbOpenPromise;
+
+  idbOpenPromise = new Promise<IDBDatabase | null>((resolve) => {
+    try {
+      const req = window.indexedDB.open(IDB_DB_NAME, IDB_DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+          const store = db.createObjectStore(IDB_STORE_NAME, { keyPath: 'key' });
+          store.createIndex('scope', 'scope', { unique: false });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {}
+          idbOpenPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        idbOpenPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        resolve(null);
+      };
+    } catch {
+      idbOpenPromise = null;
+      resolve(null);
+    }
+  });
+
+  return idbOpenPromise;
+}
+
+function writeIdbSnapshotNow(tableKey: string): void {
+  if (!isIndexedDbAvailable()) return;
+  const entry = tableCaches.get(tableKey);
+  const scope = getCurrentScope();
+  const key = getIdbRecordKey(tableKey, scope);
+
+  if (!entry || entry.rowsById.size === 0 || !entry.maxCursorIso) {
+    deleteIdbSnapshotNow(tableKey, scope);
+    return;
+  }
+
+  const record: IdbDeltaSnapshotRecord = {
+    key,
+    scope,
+    tableKey,
+    items: Array.from(entry.rowsById.values()),
+    maxCursorIso: entry.maxCursorIso,
+    cursorColumn: entry.cursorColumn,
+    lastFullSyncAt: entry.lastFullSyncAt,
+    rowCount: entry.rowsById.size,
+    savedAt: Date.now()
+  };
+
+  void openDeltaSnapshotDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+      tx.objectStore(IDB_STORE_NAME).put(record);
+    } catch {
+      // ignore IndexedDB write failure; memory & localStorage fallback still work
+    }
+  });
+}
+
+function deleteIdbSnapshotNow(tableKey: string, scope: 'demo' | 'prod' = getCurrentScope()): void {
+  if (!isIndexedDbAvailable()) return;
+  const key = getIdbRecordKey(tableKey, scope);
+  void openDeltaSnapshotDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+      tx.objectStore(IDB_STORE_NAME).delete(key);
+    } catch {
+      // ignore
+    }
+  });
+}
+
+function clearIdbSnapshotsForScope(scope: 'demo' | 'prod' = getCurrentScope()): void {
+  if (!isIndexedDbAvailable()) return;
+  void openDeltaSnapshotDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      const idx = store.index('scope');
+      const req = idx.openCursor(IDBKeyRange.only(scope));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          cursor.delete();
+          cursor.continue();
+        }
+      };
+    } catch {
+      // ignore
+    }
+  });
+}
+
+function scheduleIdbSnapshotWrite(tableKey: string): void {
+  if (!isIndexedDbAvailable() || typeof window === 'undefined') return;
+  const existingTimer = idbWriteTimers.get(tableKey);
+  if (existingTimer !== undefined) {
+    window.clearTimeout(existingTimer);
+  }
+  const tid = window.setTimeout(() => {
+    idbWriteTimers.delete(tableKey);
+    writeIdbSnapshotNow(tableKey);
+  }, 250);
+  idbWriteTimers.set(tableKey, tid);
+}
+
+function resolveSnapshotItemId(tableKey: string, item: any): string {
+  const source = persistentSources.get(tableKey);
+  if (source) {
+    return String(source.getId(item) || '').trim();
+  }
+  return String(item?.id ?? item?.dbId ?? item?.code ?? '').trim();
+}
+
+/**
+ * Hydrates in-memory delta table snapshots from IndexedDB on app boot.
+ * Runs quickly (~5-20ms) with a strict timeout guard so boot is never delayed.
+ * Eliminates unexpected full-table re-downloads caused by browser 5MB localStorage limits.
+ */
+export function hydrateSupabaseDeltaCacheFromIdb(
+  timeoutMs = 700
+): Promise<{ hydratedTables: number; totalRows: number }> {
+  const scope = getCurrentScope();
+  if (!isIndexedDbAvailable()) {
+    return Promise.resolve({ hydratedTables: 0, totalRows: 0 });
+  }
+  if (idbHydratedScopes.has(scope)) {
+    return Promise.resolve({ hydratedTables: tableCaches.size, totalRows: 0 });
+  }
+  const existingPromise = idbHydrationPromises.get(scope);
+  if (existingPromise) return existingPromise;
+
+  const task = new Promise<{ hydratedTables: number; totalRows: number }>((resolve) => {
+    let settled = false;
+    const finish = (res: { hydratedTables: number; totalRows: number }) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    const guardTimer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => finish({ hydratedTables: 0, totalRows: 0 }), timeoutMs)
+        : null;
+
+    void openDeltaSnapshotDb().then((db) => {
+      if (!db) {
+        if (guardTimer !== null) window.clearTimeout(guardTimer);
+        finish({ hydratedTables: 0, totalRows: 0 });
+        return;
+      }
+      try {
+        const tx = db.transaction(IDB_STORE_NAME, 'readonly');
+        const store = tx.objectStore(IDB_STORE_NAME);
+        const idx = store.index('scope');
+        const req = idx.getAll(IDBKeyRange.only(scope));
+        req.onsuccess = () => {
+          if (guardTimer !== null) window.clearTimeout(guardTimer);
+          const records = (req.result || []) as IdbDeltaSnapshotRecord[];
+          const now = Date.now();
+          let hydratedTables = 0;
+          let totalRows = 0;
+
+          for (const rec of records) {
+            if (!rec?.tableKey || !Array.isArray(rec.items) || rec.items.length === 0) continue;
+            if (!rec.maxCursorIso) continue;
+            if (now - Number(rec.lastFullSyncAt || 0) > FULL_RECONCILE_INTERVAL_MS) continue;
+
+            // Do not overwrite fresher in-memory data if already loaded in this session
+            const existing = tableCaches.get(rec.tableKey);
+            if (existing && existing.rowsById.size > 0) continue;
+
+            const rowsById = new Map<string, any>();
+            for (const item of rec.items) {
+              const id = resolveSnapshotItemId(rec.tableKey, item);
+              if (id) rowsById.set(id, item);
+            }
+            if (rowsById.size === 0) continue;
+
+            tableCaches.set(rec.tableKey, {
+              rowsById,
+              maxCursorIso: rec.maxCursorIso,
+              cursorColumn: rec.cursorColumn === 'created_at' ? 'created_at' : 'updated_at',
+              lastFullSyncAt: rec.lastFullSyncAt
+            });
+            hydratedTables += 1;
+            totalRows += rowsById.size;
+          }
+
+          idbHydratedScopes.add(scope);
+          finish({ hydratedTables, totalRows });
+        };
+        req.onerror = () => {
+          if (guardTimer !== null) window.clearTimeout(guardTimer);
+          finish({ hydratedTables: 0, totalRows: 0 });
+        };
+      } catch {
+        if (guardTimer !== null) window.clearTimeout(guardTimer);
+        finish({ hydratedTables: 0, totalRows: 0 });
+      }
+    });
+  }).finally(() => {
+    idbHydrationPromises.delete(scope);
+  });
+
+  idbHydrationPromises.set(scope, task);
+  return task;
+}
+
+export interface IdbDeltaCacheStats {
+  supported: boolean;
+  tableCount: number;
+  totalRows: number;
+  estimatedBytes: number;
+  tables: Array<{ tableKey: string; rowCount: number; savedAt: number }>;
+}
+
+export async function getIdbDeltaCacheStats(): Promise<IdbDeltaCacheStats> {
+  if (!isIndexedDbAvailable()) {
+    return { supported: false, tableCount: 0, totalRows: 0, estimatedBytes: 0, tables: [] };
+  }
+  const db = await openDeltaSnapshotDb();
+  if (!db) {
+    return { supported: false, tableCount: 0, totalRows: 0, estimatedBytes: 0, tables: [] };
+  }
+  const scope = getCurrentScope();
+  return new Promise<IdbDeltaCacheStats>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE_NAME, 'readonly');
+      const idx = tx.objectStore(IDB_STORE_NAME).index('scope');
+      const req = idx.getAll(IDBKeyRange.only(scope));
+      req.onsuccess = () => {
+        const records = (req.result || []) as IdbDeltaSnapshotRecord[];
+        const tables: Array<{ tableKey: string; rowCount: number; savedAt: number }> = [];
+        let totalRows = 0;
+        let estimatedBytes = 0;
+
+        for (const rec of records) {
+          if (!rec?.tableKey || !Array.isArray(rec.items)) continue;
+          const rowCount = rec.items.length;
+          totalRows += rowCount;
+          tables.push({
+            tableKey: rec.tableKey,
+            rowCount,
+            savedAt: Number(rec.savedAt || rec.lastFullSyncAt || 0)
+          });
+          try {
+            estimatedBytes += JSON.stringify(rec.items).length;
+          } catch {
+            estimatedBytes += rowCount * 350;
+          }
+        }
+        tables.sort((a, b) => b.rowCount - a.rowCount);
+        resolve({
+          supported: true,
+          tableCount: tables.length,
+          totalRows,
+          estimatedBytes,
+          tables
+        });
+      };
+      req.onerror = () => {
+        resolve({ supported: true, tableCount: 0, totalRows: 0, estimatedBytes: 0, tables: [] });
+      };
+    } catch {
+      resolve({ supported: false, tableCount: 0, totalRows: 0, estimatedBytes: 0, tables: [] });
+    }
+  });
+}
+
 export function registerPersistentDeltaSource<T = any>(
   tableKey: string,
   storageBaseKey: string,
@@ -116,7 +439,7 @@ function tryRehydrateTableCacheFromLocalStorage<T>(tableKey: string): TableDelta
 
     // Safeguard: jika localStorage terpotong oleh batas 5MB (mis. gagal tulis QuotaExceededError),
     // jangan gunakan rehidrasi parsial/kedaluwarsa untuk delta sync — hapus kursor persisten
-    // dan biarkan fallback full fetch memulihkan data penuh secara otomatis.
+    // dan biarkan fallback full fetch memulihkan data penuh secara otomatis (lalu tersimpan aman di IndexedDB).
     if (parsed.length < meta.rowCount) {
       removePersistedCursorMeta(tableKey);
       return null;
@@ -158,6 +481,8 @@ function tryRehydrateTableCacheFromLocalStorage<T>(tableKey: string): TableDelta
       lastFullSyncAt: meta.lastFullSyncAt
     };
     tableCaches.set(tableKey, entry);
+    // Backfill snapshot into IndexedDB asynchronously so future reloads are immune to 5MB localStorage limits
+    scheduleIdbSnapshotWrite(tableKey);
     return entry;
   } catch {
     return null;
@@ -191,7 +516,7 @@ export function getDeltaSyncState<T>(
 } {
   let entry = tableCaches.get(tableKey) as TableDeltaCacheEntry<T> | undefined;
 
-  // Rehydrate from localStorage after a browser refresh/reload when cursor metadata is still valid
+  // Fallback rehydrate from localStorage when IndexedDB didn't already populate tableCaches
   if ((!entry || entry.rowsById.size === 0) && !options?.forceFull) {
     const rehydrated = tryRehydrateTableCacheFromLocalStorage<T>(tableKey);
     if (rehydrated) {
@@ -281,6 +606,11 @@ export function commitFullTableSnapshot<T>(
       removePersistedCursorMeta(tableKey);
     }
   }
+  if (rowsById.size > 0) {
+    scheduleIdbSnapshotWrite(tableKey);
+  } else {
+    deleteIdbSnapshotNow(tableKey);
+  }
 }
 
 export function mergeDeltaTableRows<T>(
@@ -325,6 +655,9 @@ export function mergeDeltaTableRows<T>(
       rowCount: rowsById.size
     });
   }
+  if (rowsById.size > 0 && (deltaItems.length > 0 || rawRows.length > 0 || !existing)) {
+    scheduleIdbSnapshotWrite(tableKey);
+  }
 
   return Array.from(rowsById.values());
 }
@@ -343,6 +676,7 @@ export function upsertCachedTableItem<T>(tableKey: string, id: string, item: T):
       rowCount: entry.rowsById.size
     });
   }
+  scheduleIdbSnapshotWrite(tableKey);
 }
 
 export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
@@ -356,6 +690,7 @@ export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
       const nextCount = Math.max(0, meta.rowCount - cleanIds.length);
       if (nextCount === 0) {
         removePersistedCursorMeta(tableKey);
+        deleteIdbSnapshotNow(tableKey);
       } else {
         writePersistedCursorMeta(tableKey, {
           ...meta,
@@ -381,6 +716,11 @@ export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
       });
     }
   }
+  if (entry.rowsById.size === 0) {
+    deleteIdbSnapshotNow(tableKey);
+  } else {
+    scheduleIdbSnapshotWrite(tableKey);
+  }
 }
 
 export function invalidatePersistedDeltaCursorOnly(tableKey: string): void {
@@ -390,10 +730,14 @@ export function invalidatePersistedDeltaCursorOnly(tableKey: string): void {
 export function invalidateTableDeltaCache(tableKey: string): void {
   tableCaches.delete(tableKey);
   removePersistedCursorMeta(tableKey);
+  deleteIdbSnapshotNow(tableKey);
 }
 
 export function clearAllTableDeltaCaches(): void {
   tableCaches.clear();
+  idbHydratedScopes.clear();
+  clearIdbSnapshotsForScope('prod');
+  clearIdbSnapshotsForScope('demo');
   if (typeof window === 'undefined') return;
   try {
     const keysToDelete: string[] = [];

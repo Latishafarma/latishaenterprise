@@ -79,6 +79,7 @@ export const NON_MODAL_INCOME_CATEGORIES = [
 
 export const ACCOUNTING_PAYMENT_METHODS = [
   'Kas Apotek (Tunai)',
+  'Kas Penjualan',
   'Transfer Bank',
   'QRIS / E-Wallet',
   'Lainnya'

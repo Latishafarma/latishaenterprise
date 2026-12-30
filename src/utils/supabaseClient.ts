@@ -44,6 +44,7 @@ import {
   invalidateSharedServerCache
 } from './sharedServerCache';
 import { notifySupabaseTableMutation } from './realtimeSyncBus';
+import { getConfiguredColdHistoryDays } from './supabaseQuotaConfig';
 
 import { CashierShiftSession, CashDenominationItem, CASH_DENOMINATIONS_LIST } from '../types';
 
@@ -4137,7 +4138,7 @@ export async function fetchRmeFromSupabase(options?: {
   const rmeColdWindowDays =
     options?.forceFull || options?.fetchAllHistory
       ? 0
-      : Math.max(0, Number(options?.sinceDays ?? 60));
+      : Math.max(0, Number(options?.sinceDays ?? getConfiguredColdHistoryDays()));
   const rmeCutoffIso =
     rmeColdWindowDays > 0
       ? new Date(Date.now() - rmeColdWindowDays * 24 * 60 * 60 * 1000).toISOString()
@@ -11332,11 +11333,12 @@ export async function fetchTransactionsFromSupabase(options?: {
   const txColdWindowDays =
     options?.forceFull || options?.fetchAllHistory
       ? 0
-      : Math.max(0, Number(options?.sinceDays ?? 0));
+      : Math.max(0, Number(options?.sinceDays ?? getConfiguredColdHistoryDays()));
   const txCutoffIso =
     txColdWindowDays > 0
       ? new Date(Date.now() - txColdWindowDays * 24 * 60 * 60 * 1000).toISOString()
       : null;
+  let useSimpleCutoffFallback = false;
 
   try {
     while (hasMore) {
@@ -11353,7 +11355,15 @@ export async function fetchTransactionsFromSupabase(options?: {
 
       let txQuery = client.from(tableName).select('*');
       if (txCutoffIso) {
-        txQuery = txQuery.gte('created_at', txCutoffIso);
+        if (useSimpleCutoffFallback) {
+          txQuery = txQuery.gte('created_at', txCutoffIso);
+        } else {
+          // Safeguard Piutang: tetap tarik seluruh transaksi kredit/belum lunas & saldo awal piutang
+          // meskipun tanggalnya lebih tua dari batas rentang hemat kuota.
+          txQuery = txQuery.or(
+            `created_at.gte.${txCutoffIso},payment_status.neq.Lunas,payment_method.ilike.%kredit%,type.eq.PIUTANG_AWAL`
+          );
+        }
       }
       const queryPromise = txQuery
         .order('created_at', { ascending: false })
@@ -11368,6 +11378,10 @@ export async function fetchTransactionsFromSupabase(options?: {
       };
 
       if (error) {
+        if (txCutoffIso && !useSimpleCutoffFallback && from === 0 && !isMissingTableOrRlsError(error.message, error.code)) {
+          useSimpleCutoffFallback = true;
+          continue;
+        }
         const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
         if (needsTableSetup) missingTablesInSession.add(tableName);
         console.warn(`[Supabase Sales] Fetch error (${tableName} range ${from}-${to}):`, error.message);
@@ -12000,7 +12014,7 @@ export async function fetchStockMutationsFromSupabase(options?: {
   const stockColdWindowDays =
     options?.forceFull || options?.fetchAllHistory
       ? 0
-      : Math.max(0, Number(options?.sinceDays ?? 60));
+      : Math.max(0, Number(options?.sinceDays ?? getConfiguredColdHistoryDays()));
   const stockCutoffIso =
     stockColdWindowDays > 0
       ? new Date(Date.now() - stockColdWindowDays * 24 * 60 * 60 * 1000).toISOString()
@@ -15266,6 +15280,18 @@ export function supabaseRowToCashierShift(row: Record<string, any>): CashierShif
         : 'Menunggu Approval Tutup Kasir'
       : 'Aktif';
 
+  const mappedOpeningFloat = Number(row.opening_float ?? row.openingFloat ?? 0);
+  const mappedCashSales = Number(row.system_cash_sales ?? row.systemCashSales ?? 0);
+  const mappedExpectedCash = Number(row.expected_cash_in_drawer ?? row.expectedCashInDrawer ?? 0);
+  const rawProcurementDeduction =
+    row.sales_cash_procurement_deduction ?? row.salesCashProcurementDeduction;
+  const derivedProcurementDeduction =
+    rawProcurementDeduction !== undefined && rawProcurementDeduction !== null
+      ? Math.max(0, Math.round(Number(rawProcurementDeduction) || 0))
+      : validStatus !== 'Aktif'
+      ? Math.max(0, Math.round(mappedOpeningFloat + mappedCashSales - mappedExpectedCash))
+      : 0;
+
   return {
     id: String(row.id || `SHIFT-${Date.now()}`),
     branchId: String(row.branch_id ?? row.branchId ?? 'BR-01'),
@@ -15276,14 +15302,17 @@ export function supabaseRowToCashierShift(row: Record<string, any>): CashierShif
     openTimestamp: Number(row.open_timestamp ?? row.openTimestamp ?? Date.now()),
     closeDate: row.close_date ?? row.closeDate ? String(row.close_date ?? row.closeDate) : undefined,
     closeTime: row.close_time ?? row.closeTime ? String(row.close_time ?? row.closeTime) : undefined,
-    openingFloat: Number(row.opening_float ?? row.openingFloat ?? 0),
+    openingFloat: mappedOpeningFloat,
     openingNotes:
       row.opening_notes ?? row.openingNotes
         ? String(row.opening_notes ?? row.openingNotes)
         : undefined,
-    systemCashSales: Number(row.system_cash_sales ?? row.systemCashSales ?? 0),
+    systemCashSales: mappedCashSales,
     systemNonCashSales: Number(row.system_non_cash_sales ?? row.systemNonCashSales ?? 0),
-    expectedCashInDrawer: Number(row.expected_cash_in_drawer ?? row.expectedCashInDrawer ?? 0),
+    ...(derivedProcurementDeduction > 0
+      ? { salesCashProcurementDeduction: derivedProcurementDeduction }
+      : {}),
+    expectedCashInDrawer: mappedExpectedCash,
     physicalCashInDrawer: Number(row.physical_cash_in_drawer ?? row.physicalCashInDrawer ?? 0),
     difference: Number(row.difference ?? 0),
     differenceStatus: validDiffStatus,
@@ -16660,7 +16689,7 @@ export async function fetchPurchaseInvoicesFromSupabase(options?: {
     getId: (inv) => String(inv?.id || '').trim(),
     filterItem: (inv) => Boolean(inv.id) && !isDemoPurchaseInvoiceId(inv.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh)
+    forceFull: Boolean(options?.forceFull)
   });
   if (res.error || !res.items) {
     return {
@@ -16908,7 +16937,7 @@ export async function fetchDebtPaymentsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoDebtPaymentId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull),
     reconcileRemoteCount: true
   });
   if (res.error || !res.items) {
@@ -17117,7 +17146,7 @@ export async function fetchReceivablePaymentsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoReceivablePaymentId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull),
     reconcileRemoteCount: true
   });
   if (res.error || !res.items) {
@@ -17326,7 +17355,7 @@ export async function fetchCashFlowsFromSupabase(options?: {
     getId: (rec) => String(rec?.id || '').trim(),
     filterItem: (rec) => Boolean(rec.id) && !isDemoCashFlowId(rec.id),
     forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull ?? options?.forceRefresh),
+    forceFull: Boolean(options?.forceFull),
     reconcileRemoteCount: true
   });
   if (res.error || !res.items) {

@@ -77,11 +77,16 @@ import {
 import {
   clearAllTableDeltaCaches,
   deleteCachedTableIds,
+  hydrateSupabaseDeltaCacheFromIdb,
   invalidateBootDomainFreshness,
   invalidatePersistedDeltaCursorOnly,
   isBootDomainFresh,
   markBootDomainSynced
 } from './utils/supabaseSyncCache';
+import {
+  getEffectiveQuotaPolicy,
+  markFullHistoryLoadedNow
+} from './utils/supabaseQuotaConfig';
 import {
   clearAllSharedServerCaches,
   invalidateLocalSharedCacheVersion
@@ -6676,47 +6681,50 @@ function LatishaMainApp() {
       // 100% menggunakan server internal (/api/portal-store/* & /ws/portal-sync) — 0% Kuota Supabase!
     } else if (isFullAppView && isMobileMode) {
       // Mode Mobile Lapangan (Jalur Super Hemat Supabase khusus HP / PWA Mobile):
-      // Profil, absensi & jadwal via server internal (0% Supabase); hanya tarik obat, pegawai, cabang & opname sesuai kebutuhan.
-      startFacilityProfileSync();
-      startStaffSync();
-      startBranchesSync();
-      startMedicinesSync();
-      startSchedulesSync();
+      // Rehidrasi snapshot delta dari IndexedDB terlebih dahulu agar refresh tidak memicu unduh ulang penuh.
+      void hydrateSupabaseDeltaCacheFromIdb(650).finally(() => {
+        if (effectDisposed || isDemoMode()) return;
+        startFacilityProfileSync();
+        startStaffSync();
+        startBranchesSync();
+        startMedicinesSync();
+        startSchedulesSync();
 
-      scheduleWave(400, () => {
-        startOpnameSync();
-        void syncAllAttendanceWithSupabase()
-          .then((attRes) => {
-            if (attRes.records) setGlobalAttendanceRecords(attRes.records);
-          })
-          .catch(() => {});
+        scheduleWave(400, () => {
+          startOpnameSync();
+          void syncAllAttendanceWithSupabase()
+            .then((attRes) => {
+              if (attRes.records) setGlobalAttendanceRecords(attRes.records);
+            })
+            .catch(() => {});
+        });
       });
     } else if (isFullAppView) {
-      // Mode ERP Terautentikasi Desktop (Fase 4 Ultra-Hemat Kuota Supabase):
-      // - Profil fasilitas, pendaftaran online, pesanan portal/mitra, promo/diskon & absensi = 100% Server Internal (0% Supabase)
-      // - Hanya tarik tabel operasional inti saat boot (obat via probe timestamp, pasien delta, resep aktif, pegawai TTL, cabang TTL, transaksi delta/45 hari)
-      // - Tabel berat (RME, Cek Lab, Stok Opname, Shift Kasir, Mitra, Jadwal, ICD-10, Kartu Stok, Faktur, Akuntansi, dll.)
-      //   dimuat otomatis on-demand saat petugas benar-benar membuka menu terkait via getDomainsForActiveTab().
-      startFacilityProfileSync();
-      startOnlineRegSync();
-      startMitraOrdersSync();
-      startStaffSync();
-      startBranchesSync();
-      startMedicinesSync();
-      startPatientsSync();
-      startPrescriptionsSync();
+      // Mode ERP Terautentikasi Desktop (Optimasi Kuota Supabase + Cache IndexedDB):
+      // Rehidrasi snapshot delta dari IndexedDB sebelum menarik tabel inti agar batas 5MB localStorage tidak memicu full re-download.
+      void hydrateSupabaseDeltaCacheFromIdb(650).finally(() => {
+        if (effectDisposed || isDemoMode()) return;
+        startFacilityProfileSync();
+        startOnlineRegSync();
+        startMitraOrdersSync();
+        startStaffSync();
+        startBranchesSync();
+        startMedicinesSync();
+        startPatientsSync();
+        startPrescriptionsSync();
 
-      scheduleWave(400, () => {
-        startPromoDiscountSync();
-        startTransactionsSync();
-        unsubscribeAccountingRealtime = subscribeAccountingEntriesRealtime(() => {
-          setAccountingEntriesForNotif(loadLocalAccountingEntries());
+        scheduleWave(400, () => {
+          startPromoDiscountSync();
+          startTransactionsSync();
+          unsubscribeAccountingRealtime = subscribeAccountingEntriesRealtime(() => {
+            setAccountingEntriesForNotif(loadLocalAccountingEntries());
+          });
+          void syncAllAttendanceWithSupabase()
+            .then((attRes) => {
+              if (attRes.records) setGlobalAttendanceRecords(attRes.records);
+            })
+            .catch(() => {});
         });
-        void syncAllAttendanceWithSupabase()
-          .then((attRes) => {
-            if (attRes.records) setGlobalAttendanceRecords(attRes.records);
-          })
-          .catch(() => {});
       });
     }
 
@@ -6919,7 +6927,10 @@ function LatishaMainApp() {
       if (document.visibilityState === 'hidden') return;
       if (!isLoggedIn && !showStaffRegistration) return;
       if (shouldBlockNonApjNetworkSync()) return;
-      const minStaffCooldownMs = isRealtimeSyncBusConnected() ? 300_000 : 90_000;
+      const quotaPolicy = getEffectiveQuotaPolicy();
+      const minStaffCooldownMs = isRealtimeSyncBusConnected()
+        ? quotaPolicy.staffFocusCooldownMs
+        : Math.max(90_000, quotaPolicy.disconnectedBusCooldownMs);
       if (Date.now() - lastStaffCloudSyncAtRef.current < minStaffCooldownMs) return;
       void refreshStaffFromCloud({ silent: true });
     };
@@ -9851,15 +9862,24 @@ function LatishaMainApp() {
       .map((d) => `${d.label} x ${d.sheets} lbr = Rp ${d.subtotal.toLocaleString('id-ID')}`)
       .join(' | ');
 
+    const procurementDeduction = Math.max(
+      0,
+      Math.round(Number(safeClosedShift.salesCashProcurementDeduction) || 0)
+    );
+    const procurementAuditFragment =
+      procurementDeduction > 0
+        ? ` - Pengadaan Kas Penjualan: Rp ${procurementDeduction.toLocaleString('id-ID')}`
+        : '';
+
     if (safeClosedShift.difference !== 0 && isCashierShiftPendingApproval(safeClosedShift)) {
       addAuditLog(
         'ALERT SELISIH KASIR (Menunggu Approval APJ / Owner)',
-        `[PERINGATAN REAL-TIME KE APJ / OWNER] Tutup Kasir #${safeClosedShift.id} (${safeClosedShift.shiftName} - ${safeClosedShift.cashierName}) mengalami SELISIH ${safeClosedShift.differenceStatus.toUpperCase()} sebesar ${safeClosedShift.difference > 0 ? '+' : '-'}Rp ${Math.abs(safeClosedShift.difference).toLocaleString('id-ID')}. Kas Fisik Laci: Rp ${safeClosedShift.physicalCashInDrawer.toLocaleString('id-ID')} vs Kas Sistem Seharusnya: Rp ${safeClosedShift.expectedCashInDrawer.toLocaleString('id-ID')} (Modal: Rp ${safeClosedShift.openingFloat.toLocaleString('id-ID')} + Omset Tunai: Rp ${safeClosedShift.systemCashSales.toLocaleString('id-ID')}). Rincian Fisik: [${denomSummary}]. Status: Menunggu Approval Tutup Kasir.`
+        `[PERINGATAN REAL-TIME KE APJ / OWNER] Tutup Kasir #${safeClosedShift.id} (${safeClosedShift.shiftName} - ${safeClosedShift.cashierName}) mengalami SELISIH ${safeClosedShift.differenceStatus.toUpperCase()} sebesar ${safeClosedShift.difference > 0 ? '+' : '-'}Rp ${Math.abs(safeClosedShift.difference).toLocaleString('id-ID')}. Kas Fisik Laci: Rp ${safeClosedShift.physicalCashInDrawer.toLocaleString('id-ID')} vs Kas Sistem Seharusnya: Rp ${safeClosedShift.expectedCashInDrawer.toLocaleString('id-ID')} (Modal: Rp ${safeClosedShift.openingFloat.toLocaleString('id-ID')} + Omset Tunai: Rp ${safeClosedShift.systemCashSales.toLocaleString('id-ID')}${procurementAuditFragment}). Rincian Fisik: [${denomSummary}]. Status: Menunggu Approval Tutup Kasir.`
       );
     } else {
       addAuditLog(
         'Tutup Shift Kasir (Sesuai)',
-        `Tutup Kasir #${safeClosedShift.id} (${safeClosedShift.shiftName} - ${safeClosedShift.cashierName}) SELESAI & SESUAI (Balance Rp 0). Total Kas Fisik Laci: Rp ${safeClosedShift.physicalCashInDrawer.toLocaleString('id-ID')} | Omset Tunai Sistem: Rp ${safeClosedShift.systemCashSales.toLocaleString('id-ID')} | Modal Awal: Rp ${safeClosedShift.openingFloat.toLocaleString('id-ID')}. Rincian Fisik: [${denomSummary}].`
+        `Tutup Kasir #${safeClosedShift.id} (${safeClosedShift.shiftName} - ${safeClosedShift.cashierName}) SELESAI & SESUAI (Balance Rp 0). Total Kas Fisik Laci: Rp ${safeClosedShift.physicalCashInDrawer.toLocaleString('id-ID')} | Kas Seharusnya: Rp ${safeClosedShift.expectedCashInDrawer.toLocaleString('id-ID')} | Omset Tunai Sistem: Rp ${safeClosedShift.systemCashSales.toLocaleString('id-ID')} | Modal Awal: Rp ${safeClosedShift.openingFloat.toLocaleString('id-ID')}${procurementDeduction > 0 ? ` | Pengadaan Kas Penjualan: -Rp ${procurementDeduction.toLocaleString('id-ID')}` : ''}. Rincian Fisik: [${denomSummary}].`
       );
     }
   };
@@ -18438,7 +18458,11 @@ function LatishaMainApp() {
   // ================================================================
   // RIWAYAT & FAKTUR PENJUALAN — TWO-WAY SUPABASE SYNC HANDLER
   // ================================================================
-  const handleSyncTransactionsSupabase = async (): Promise<{
+  const handleSyncTransactionsSupabase = async (options?: {
+    forceFull?: boolean;
+    fetchAllHistory?: boolean;
+    silentAudit?: boolean;
+  }): Promise<{
     success: boolean;
     count?: number;
     needsTableSetup?: boolean;
@@ -18468,8 +18492,8 @@ function LatishaMainApp() {
 
     const res = await fetchTransactionsFromSupabase({
       forceRefresh: true,
-      forceFull: true,
-      fetchAllHistory: true
+      forceFull: Boolean(options?.forceFull),
+      fetchAllHistory: Boolean(options?.fetchAllHistory)
     });
     setTransactionsNeedsTableSetup(Boolean(res.needsTableSetup));
 
@@ -18903,7 +18927,10 @@ function LatishaMainApp() {
     }
   };
 
-  const handleSyncStockMutationsSupabase = async (): Promise<{
+  const handleSyncStockMutationsSupabase = async (options?: {
+    forceFull?: boolean;
+    fetchAllHistory?: boolean;
+  }): Promise<{
     success: boolean;
     count?: number;
     needsTableSetup?: boolean;
@@ -18932,7 +18959,11 @@ function LatishaMainApp() {
       }
     }
 
-    const res = await fetchStockMutationsFromSupabase({ forceRefresh: true });
+    const res = await fetchStockMutationsFromSupabase({
+      forceRefresh: true,
+      forceFull: Boolean(options?.forceFull),
+      fetchAllHistory: Boolean(options?.fetchAllHistory)
+    });
     setStockMutationsNeedsTableSetup(Boolean(res.needsTableSetup));
     if (res.needsBatchColumnMigration !== undefined) {
       setStockMutationsNeedsBatchMigration(Boolean(res.needsBatchColumnMigration));
@@ -21005,9 +21036,14 @@ function LatishaMainApp() {
       return;
     }
     let cancelled = false;
+    let lastProcurementPullAt = 0;
     const pullIfVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (shouldBlockNonApjNetworkSync()) return;
+      const now = Date.now();
+      const minGap = Math.max(45_000, Math.floor(getEffectiveQuotaPolicy().procurementPollIntervalMs * 0.6));
+      if (now - lastProcurementPullAt < minGap) return;
+      lastProcurementPullAt = now;
       syncProcurementRequestsFromSupabase(false)
         .then((res) => {
           if (!cancelled && res.entries) {
@@ -21016,7 +21052,7 @@ function LatishaMainApp() {
         })
         .catch(() => {});
     };
-    const timer = window.setInterval(pullIfVisible, 60000);
+    const timer = window.setInterval(pullIfVisible, getEffectiveQuotaPolicy().procurementPollIntervalMs);
     window.addEventListener('focus', pullIfVisible);
     document.addEventListener('visibilitychange', pullIfVisible);
     return () => {
@@ -21406,7 +21442,7 @@ function LatishaMainApp() {
               void client.realtime.disconnect();
             } catch {}
           }
-        }, 90_000);
+        }, getEffectiveQuotaPolicy().idleRealtimePauseMs);
       } else {
         if (pauseTimer !== null) {
           window.clearTimeout(pauseTimer);
@@ -21730,8 +21766,10 @@ function LatishaMainApp() {
   // Automatic silent cross-feature background sync driven by single Realtime Sync Bus + lazy dirty-domain delta catch-up
   const silentDomainSyncHandlersRef = React.useRef({
     medicines: handleSyncMedicinesSupabase,
-    transactions: handleSyncTransactionsSupabase,
-    stockMutations: handleSyncStockMutationsSupabase,
+    transactions: () =>
+      handleSyncTransactionsSupabase({ forceFull: false, fetchAllHistory: false, silentAudit: true }),
+    stockMutations: () =>
+      handleSyncStockMutationsSupabase({ forceFull: false, fetchAllHistory: false }),
     opnameRecords: handleSyncOpnameRecordsSupabase,
     purchaseInvoices: handleSyncPurchaseInvoicesSupabase,
     purchaseOrders: handleSyncPurchaseOrdersSupabase,
@@ -21772,7 +21810,7 @@ function LatishaMainApp() {
     cashierShifts: handleSyncCashierShiftsSupabase,
     suppliers: handleSyncSuppliersSupabase,
     branches: () =>
-      fetchBranchesFromSupabase({ forceRefresh: true })
+      fetchBranchesFromSupabase()
         .then((res) => {
           if (res.data && res.data.length > 0) {
             setBranches(res.data);
@@ -21782,7 +21820,7 @@ function LatishaMainApp() {
         .catch(() => {}),
     debtReceivableCashFlow: handleSyncDebtReceivableCashFlowSupabase,
     branchTransfers: () =>
-      fetchBranchTransfersFromSupabase({ forceRefresh: true })
+      fetchBranchTransfersFromSupabase()
         .then((res) => {
           if (res.data) setTransfers(res.data);
         })
@@ -21803,8 +21841,10 @@ function LatishaMainApp() {
   });
   silentDomainSyncHandlersRef.current = {
     medicines: handleSyncMedicinesSupabase,
-    transactions: handleSyncTransactionsSupabase,
-    stockMutations: handleSyncStockMutationsSupabase,
+    transactions: () =>
+      handleSyncTransactionsSupabase({ forceFull: false, fetchAllHistory: false, silentAudit: true }),
+    stockMutations: () =>
+      handleSyncStockMutationsSupabase({ forceFull: false, fetchAllHistory: false }),
     opnameRecords: handleSyncOpnameRecordsSupabase,
     purchaseInvoices: handleSyncPurchaseInvoicesSupabase,
     purchaseOrders: handleSyncPurchaseOrdersSupabase,
@@ -21845,7 +21885,7 @@ function LatishaMainApp() {
     cashierShifts: handleSyncCashierShiftsSupabase,
     suppliers: handleSyncSuppliersSupabase,
     branches: () =>
-      fetchBranchesFromSupabase({ forceRefresh: true })
+      fetchBranchesFromSupabase()
         .then((res) => {
           if (res.data && res.data.length > 0) {
             setBranches(res.data);
@@ -21855,7 +21895,7 @@ function LatishaMainApp() {
         .catch(() => {}),
     debtReceivableCashFlow: handleSyncDebtReceivableCashFlowSupabase,
     branchTransfers: () =>
-      fetchBranchTransfersFromSupabase({ forceRefresh: true })
+      fetchBranchTransfersFromSupabase()
         .then((res) => {
           if (res.data) setTransfers(res.data);
         })
@@ -21877,6 +21917,25 @@ function LatishaMainApp() {
 
   type SilentSyncDomainKey = keyof typeof silentDomainSyncHandlersRef.current;
 
+  // Domain master/konfigurasi statis yang jarang berubah: cukup ditarik 1x per sesi atau sesuai cooldown panjang
+  // (namun tetap diperbarui seketika 0ms jika menerima sinyal perubahan Realtime Broadcast).
+  const STATIC_LOW_CHURN_SYNC_DOMAINS = useMemo(
+    () =>
+      new Set<SilentSyncDomainKey>([
+        'facilityProfiles',
+        'staff',
+        'suppliers',
+        'branches',
+        'feeConfig',
+        'promoDiscount',
+        'mitra',
+        'schedules',
+        'consignment',
+        'marketing'
+      ]),
+    []
+  );
+
   const lastDomainSyncAtRef = React.useRef<Record<string, number>>({});
   const inFlightDomainSyncRef = React.useRef<Set<string>>(new Set());
   const dirtyRemoteDomainsRef = React.useRef<Set<SilentSyncDomainKey>>(new Set());
@@ -21887,18 +21946,24 @@ function LatishaMainApp() {
   const runSilentDomainSync = useCallback(
     (
       domains: Array<SilentSyncDomainKey>,
-      cooldownMs = 15000
+      cooldownMs?: number
     ) => {
       if (typeof window === 'undefined' || isDemoActive || isDemoMode() || !isLoggedIn) return;
       if (isOperationalHoursLocked || shouldBlockNonApjNetworkSync()) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (!getSupabaseClient()) return;
 
+      const quotaPolicy = getEffectiveQuotaPolicy();
+      const baseCooldownMs = cooldownMs ?? quotaPolicy.dynamicTabCooldownMs;
       const now = Date.now();
       for (const domain of domains) {
         const isDirty = dirtyRemoteDomainsRef.current.has(domain);
         const lastAt = lastDomainSyncAtRef.current[domain] || 0;
-        if (!isDirty && now - lastAt < cooldownMs) continue;
+        const effectiveCooldownMs =
+          !isDirty && lastAt > 0 && STATIC_LOW_CHURN_SYNC_DOMAINS.has(domain)
+            ? Math.max(baseCooldownMs, quotaPolicy.staticDomainCooldownMs)
+            : baseCooldownMs;
+        if (!isDirty && now - lastAt < effectiveCooldownMs) continue;
         if (inFlightDomainSyncRef.current.has(domain)) continue;
         dirtyRemoteDomainsRef.current.delete(domain);
         lastDomainSyncAtRef.current[domain] = now;
@@ -21911,8 +21976,61 @@ function LatishaMainApp() {
           });
       }
     },
-    [isDemoActive, isLoggedIn, isOperationalHoursLocked, shouldBlockNonApjNetworkSync]
+    [isDemoActive, isLoggedIn, isOperationalHoursLocked, shouldBlockNonApjNetworkSync, STATIC_LOW_CHURN_SYNC_DOMAINS]
   );
+
+  // Manual full-history loader (dipanggil saat APJ/Owner membutuhkan seluruh riwayat transaksi, kartu stok & RME)
+  const handleLoadFullHistoryFromSupabase = useCallback(async (): Promise<{
+    success: boolean;
+    transactionsCount: number;
+    stockMutationsCount: number;
+    rmeCount: number;
+    error?: string;
+  }> => {
+    if (isDemoActive || isDemoMode()) {
+      return {
+        success: false,
+        transactionsCount: transactionsRef.current.length,
+        stockMutationsCount: stockMutationsRef.current.length,
+        rmeCount: rmeRecordsRef.current.length,
+        error: 'Mode Demo aktif. Muat riwayat penuh Supabase hanya berlaku pada mode produksi.'
+      };
+    }
+    try {
+      const [trxRes, mutRes, rmeRes] = await Promise.all([
+        handleSyncTransactionsSupabase({ forceFull: true, fetchAllHistory: true, silentAudit: true }),
+        handleSyncStockMutationsSupabase({ forceFull: true, fetchAllHistory: true }),
+        handleSyncRmeSupabase({ forceFull: true, silentAudit: true })
+      ]);
+      const anyErr =
+        (!trxRes.success && trxRes.error) ||
+        (!mutRes.success && mutRes.error) ||
+        (!rmeRes.success && rmeRes.error) ||
+        undefined;
+      if (!anyErr) {
+        markFullHistoryLoadedNow();
+        addAuditLog(
+          'Hemat Kuota Supabase',
+          `Memuat seluruh riwayat penuh dari Supabase (Transaksi: ${trxRes.count ?? transactionsRef.current.length}, Kartu Stok: ${mutRes.count ?? stockMutationsRef.current.length}, e-RME: ${rmeRes.count ?? rmeRecordsRef.current.length}).`
+        );
+      }
+      return {
+        success: !anyErr,
+        transactionsCount: trxRes.count ?? transactionsRef.current.length,
+        stockMutationsCount: mutRes.count ?? stockMutationsRef.current.length,
+        rmeCount: rmeRes.count ?? rmeRecordsRef.current.length,
+        error: anyErr
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        transactionsCount: transactionsRef.current.length,
+        stockMutationsCount: stockMutationsRef.current.length,
+        rmeCount: rmeRecordsRef.current.length,
+        error: err?.message || String(err)
+      };
+    }
+  }, [isDemoActive]);
 
   const getDomainsForActiveTab = useCallback(
     (tabId: string): Array<SilentSyncDomainKey> => {
@@ -22027,7 +22145,8 @@ function LatishaMainApp() {
         'staff',
         'mitraOrders',
         'attendance',
-        'debtReceivableCashFlow'
+        'debtReceivableCashFlow',
+        'accountingEntries'
       ]),
     []
   );
@@ -22456,11 +22575,12 @@ function LatishaMainApp() {
     }
     const domains = isMobileMode ? MOBILE_LITE_SYNC_DOMAINS : getDomainsForActiveTab(activeTab);
     const isMasterObatReady = activeTab === 'inv-master' && medicinesRef.current.length > 0;
+    const quotaPolicy = getEffectiveQuotaPolicy();
     const passiveCooldownMs = isRealtimeSyncBusConnected()
       ? isMasterObatReady
-        ? 300_000
-        : 90_000
-      : 30_000;
+        ? quotaPolicy.masterObatTabCooldownMs
+        : quotaPolicy.dynamicTabCooldownMs
+      : quotaPolicy.disconnectedBusCooldownMs;
     runSilentDomainSync(domains, passiveCooldownMs);
     if (
       !isMobileMode &&
@@ -22522,9 +22642,10 @@ function LatishaMainApp() {
         runSilentDomainSync(dirtyNow, 0);
       }
 
-      // 2. Passive delta safety-net only if tab was away >= 25s OR broadcast bus is disconnected
-      if (!isRealtimeSyncBusConnected() || hiddenDurationMs >= 25_000) {
-        runSilentDomainSync(activeDomains, 45_000);
+      // 2. Passive delta safety-net only if tab was away >= configured threshold OR broadcast bus is disconnected
+      const quotaPolicy = getEffectiveQuotaPolicy();
+      if (!isRealtimeSyncBusConnected() || hiddenDurationMs >= quotaPolicy.returnHiddenThresholdMs) {
+        runSilentDomainSync(activeDomains, quotaPolicy.returnPassiveCooldownMs);
       }
     };
     const handleReconnectOnline = () => {
@@ -24915,6 +25036,7 @@ function LatishaMainApp() {
                   onDeletePrescriptionFromQueue={handleDeletePrescriptionFromPosQueue}
                   onSyncPrescriptionsSupabase={handleSyncPrescriptionsSupabase}
                   onSyncLabRecordsSupabase={handleSyncLabRecordsSupabase}
+                  accountingEntries={accountingEntriesForNotif}
                 />
               )}
 
@@ -25818,6 +25940,7 @@ function LatishaMainApp() {
               {activeTab === 'setup-database' && (
                 <DatabaseBackupView
                   onDatabaseRestored={() => window.location.reload()}
+                  onLoadFullHistory={handleLoadFullHistoryFromSupabase}
                   currentUserName={userName}
                   onAuditLog={addAuditLog}
                   liveCounts={{

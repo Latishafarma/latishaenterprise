@@ -1717,6 +1717,8 @@ export interface CashierShiftSession {
   openingNotes?: string;
   systemCashSales: number;
   systemNonCashSales: number;
+  /** Potongan kas dari pengajuan pengadaan yang disetujui dengan metode pembayaran Kas Penjualan */
+  salesCashProcurementDeduction?: number;
   expectedCashInDrawer: number;
   physicalCashInDrawer: number;
   difference: number;

@@ -72,6 +72,7 @@ import {
   ServiceFeeType,
   CartServiceFeeAllocation,
   PaymentMethodConfig,
+  AccountingEntry,
   isOwnerAdminRole,
   isClinicalSupportRole,
   getStaffActiveRoles
@@ -144,6 +145,15 @@ import {
   isCashierShiftFinalApproved,
   isCashierShiftPendingApproval
 } from '../utils/cashierShiftApprovalHelper';
+import {
+  ACCOUNTING_ENTRIES_STORAGE_KEY,
+  ACCOUNTING_ENTRIES_UPDATED_EVENT,
+  loadLocalAccountingEntries
+} from '../utils/accountingEntryService';
+import {
+  computeSalesCashProcurementDeductionForShift,
+  resolveShiftProcurementDeduction
+} from '../utils/cashierProcurementSyncHelper';
 
 const normalizeTrxDateToYMD = (dateStr: string): string => {
   if (!dateStr) return '';
@@ -232,6 +242,7 @@ interface POSCashierViewProps {
     isDemo?: boolean;
     error?: string;
   }>;
+  accountingEntries?: AccountingEntry[];
 }
 
 export const POSCashierView: React.FC<POSCashierViewProps> = ({
@@ -268,7 +279,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
   onUpdatePrescriptionInQueue,
   onDeletePrescriptionFromQueue,
   onSyncPrescriptionsSupabase,
-  onSyncLabRecordsSupabase
+  onSyncLabRecordsSupabase,
+  accountingEntries: externalAccountingEntries
 }) => {
   const { pharmacyProfile } = useFacilityProfiles();
   const [posJalur, setPosJalur] = useState<'REGULER' | 'KLINIK' | 'MITRA'>('REGULER');
@@ -739,7 +751,37 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     return candidate;
   };
 
-  // Calculate Today's / Active Shift's Cash & Non-Cash Sales from System Transactions
+  // Local reactive mirror of Accounting Entries (0 extra Supabase queries — reads local cache & live events)
+  const [localAccountingEntries, setLocalAccountingEntries] = useState<AccountingEntry[]>(() =>
+    loadLocalAccountingEntries()
+  );
+
+  useEffect(() => {
+    const syncLocal = () => {
+      setLocalAccountingEntries(loadLocalAccountingEntries());
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.includes(ACCOUNTING_ENTRIES_STORAGE_KEY)) {
+        syncLocal();
+      }
+    };
+    syncLocal();
+    window.addEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, syncLocal);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(ACCOUNTING_ENTRIES_UPDATED_EVENT, syncLocal);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [isDemoSandbox]);
+
+  const effectiveAccountingEntries = useMemo<AccountingEntry[]>(() => {
+    if (externalAccountingEntries && externalAccountingEntries.length > 0) {
+      return externalAccountingEntries;
+    }
+    return localAccountingEntries;
+  }, [externalAccountingEntries, localAccountingEntries]);
+
+  // Calculate Today's / Active Shift's Cash & Non-Cash Sales + Approved Kas Penjualan Procurement Deductions
   const shiftSalesSummary = useMemo(() => {
     const now = new Date();
     const todayYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -764,7 +806,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       }
     });
 
-    // Deduct cash sales already accounted for in closed/pending shifts from today
+    // Deduct cash sales & procurement deductions already accounted for in closed/pending shifts from today
     const closedTodayShifts = cashierShifts.filter(
       (s) =>
         s.openDate === todayYMD &&
@@ -780,18 +822,35 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       0
     );
 
+    const procurementDeductionSummary = computeSalesCashProcurementDeductionForShift({
+      accountingEntries: effectiveAccountingEntries,
+      closedTodayShifts,
+      todayYMD,
+      branchId
+    });
+
     const currentShiftCashSales = Math.max(0, cashSales - alreadyAccountedCash);
     const openingFloat = activeShift ? activeShift.openingFloat : openingFloatInput;
-    const expectedCashInDrawer = openingFloat + currentShiftCashSales;
+    const salesCashProcurementDeduction = procurementDeductionSummary.currentShiftDeduction;
+    const expectedCashInDrawer = Math.max(
+      0,
+      openingFloat + currentShiftCashSales - salesCashProcurementDeduction
+    );
 
     return {
       cashSales: currentShiftCashSales,
       nonCashSales,
       openingFloat,
+      salesCashProcurementDeduction,
+      salesCashProcurementItems: procurementDeductionSummary.approvedItems,
+      todayTotalProcurementDeduction: procurementDeductionSummary.todayTotalDeduction,
+      alreadyAccountedProcurementDeduction: procurementDeductionSummary.alreadyAccountedDeduction,
+      pendingSalesCashProcurements: procurementDeductionSummary.pendingItems,
+      pendingSalesCashProcurementTotal: procurementDeductionSummary.pendingTotalAmount,
       expectedCashInDrawer,
       trxCount: validTodayTrx.length
     };
-  }, [transactions, cashierShifts, activeShift, openingFloatInput]);
+  }, [transactions, cashierShifts, activeShift, openingFloatInput, effectiveAccountingEntries, branchId]);
 
   // Denomination rows calculation
   const denominationRows = useMemo<CashDenominationItem[]>(() => {
@@ -906,6 +965,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       openingNotes: 'Auto-buka saat tutup kasir',
       systemCashSales: shiftSalesSummary.cashSales,
       systemNonCashSales: shiftSalesSummary.nonCashSales,
+      salesCashProcurementDeduction: shiftSalesSummary.salesCashProcurementDeduction,
       expectedCashInDrawer: shiftSalesSummary.expectedCashInDrawer,
       physicalCashInDrawer: totalPhysicalCash,
       difference: cashDifference,
@@ -923,6 +983,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       closeTime: `${timeStr} WIB`,
       systemCashSales: shiftSalesSummary.cashSales,
       systemNonCashSales: shiftSalesSummary.nonCashSales,
+      salesCashProcurementDeduction: shiftSalesSummary.salesCashProcurementDeduction,
       expectedCashInDrawer: shiftSalesSummary.expectedCashInDrawer,
       physicalCashInDrawer: totalPhysicalCash,
       difference: cashDifference,
@@ -931,6 +992,8 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         closingNotesInput.trim() ||
         (hasDiscrepancy
           ? `Terdapat selisih ${cashDifferenceStatus} Rp ${Math.abs(cashDifference).toLocaleString('id-ID')}`
+          : shiftSalesSummary.salesCashProcurementDeduction > 0
+          ? `Kas fisik sesuai sistem (termasuk pengadaan Kas Penjualan -Rp ${shiftSalesSummary.salesCashProcurementDeduction.toLocaleString('id-ID')})`
           : 'Kas fisik sesuai dengan sistem'),
       denominations: denominationRows,
       status: hasDiscrepancy ? 'Menunggu Approval Tutup Kasir' : 'Ditutup (Sesuai)',
@@ -3492,6 +3555,17 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                       Rp {shiftSalesSummary.cashSales.toLocaleString('id-ID')}
                     </strong>
                   </span>
+                  {shiftSalesSummary.salesCashProcurementDeduction > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>
+                        Pengadaan (Kas Penjualan):{' '}
+                        <strong className="font-mono text-rose-300">
+                          -Rp {shiftSalesSummary.salesCashProcurementDeduction.toLocaleString('id-ID')}
+                        </strong>
+                      </span>
+                    </>
+                  )}
                   <span>·</span>
                   <span>
                     Kas Seharusnya di Laci:{' '}
@@ -3614,7 +3688,11 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                           Rp {pShift.expectedCashInDrawer.toLocaleString('id-ID')}
                         </strong>{' '}
                         (Modal Rp {pShift.openingFloat.toLocaleString('id-ID')} + Omset Tunai Rp{' '}
-                        {pShift.systemCashSales.toLocaleString('id-ID')}) vs Kas Fisik di Laci:{' '}
+                        {pShift.systemCashSales.toLocaleString('id-ID')}
+                        {resolveShiftProcurementDeduction(pShift) > 0
+                          ? ` - Pengadaan Kas Penjualan Rp ${resolveShiftProcurementDeduction(pShift).toLocaleString('id-ID')}`
+                          : ''}
+                        ) vs Kas Fisik di Laci:{' '}
                         <strong className="font-mono text-amber-300">
                           Rp {pShift.physicalCashInDrawer.toLocaleString('id-ID')}
                         </strong>
@@ -5820,6 +5898,63 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                 </div>
               </div>
 
+              {/* Rincian Pengadaan yang Menggunakan Kas Penjualan (Otomatis Mengurangi Kas Laci) */}
+              {(shiftSalesSummary.salesCashProcurementDeduction > 0 ||
+                shiftSalesSummary.pendingSalesCashProcurements.length > 0) && (
+                <div className="space-y-2">
+                  {shiftSalesSummary.salesCashProcurementDeduction > 0 && (
+                    <div className="p-3.5 rounded-2xl bg-rose-50/80 border border-rose-200 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-rose-900 uppercase tracking-wide">
+                          Pengurangan Pengadaan / Pembelian (Kas Penjualan) — Disetujui Hari Ini
+                        </span>
+                        <strong className="font-mono text-xs font-black text-rose-700">
+                          -Rp {shiftSalesSummary.salesCashProcurementDeduction.toLocaleString('id-ID')}
+                        </strong>
+                      </div>
+                      <div className="space-y-1">
+                        {shiftSalesSummary.salesCashProcurementItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white/80 px-2.5 py-1.5 rounded-xl border border-rose-100 text-slate-700"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold text-slate-900">{item.description}</span>
+                              <span className="text-slate-500">
+                                {' '}
+                                · {item.category} ({item.paymentMethod}) · Petugas: {item.petugas}
+                              </span>
+                            </div>
+                            <span className="font-mono font-extrabold text-rose-700 shrink-0">
+                              -Rp {item.amount.toLocaleString('id-ID')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      {shiftSalesSummary.alreadyAccountedProcurementDeduction > 0 && (
+                        <p className="text-[10px] text-rose-700 font-semibold">
+                          Catatan: Sebesar Rp{' '}
+                          {shiftSalesSummary.alreadyAccountedProcurementDeduction.toLocaleString('id-ID')} sudah diperhitungkan pada shift sebelumnya hari ini.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {shiftSalesSummary.pendingSalesCashProcurements.length > 0 && (
+                    <div className="px-3.5 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Terdapat <strong>{shiftSalesSummary.pendingSalesCashProcurements.length}</strong> pengajuan pengadaan memakai <strong>Kas Penjualan</strong> (total{' '}
+                        <strong className="font-mono">
+                          Rp {shiftSalesSummary.pendingSalesCashProcurementTotal.toLocaleString('id-ID')}
+                        </strong>
+                        ) yang masih menunggu persetujuan APJ / Owner sehingga belum mengurangi Kas Seharusnya di Laci.
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Tabel Rincian Denominasi Uang Fisik */}
               <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
                 <div className="px-4 py-2.5 bg-slate-900 text-white flex items-center justify-between">
@@ -5938,14 +6073,17 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
 
                 <div className="p-4 rounded-2xl bg-slate-100 border border-slate-300 space-y-1">
                   <span className="text-[10px] font-extrabold text-slate-700 uppercase block">
-                    2. Total Omset Sistem (Tunai) &amp; Modal
+                    2. Kas Seharusnya di Laci (Sistem)
                   </span>
                   <div className="text-xl font-black font-mono text-slate-900">
                     Rp {shiftSalesSummary.expectedCashInDrawer.toLocaleString('id-ID')}
                   </div>
-                  <p className="text-[10px] text-slate-600 font-mono">
-                    Omset Tunai: Rp {shiftSalesSummary.cashSales.toLocaleString('id-ID')} + Modal: Rp{' '}
-                    {shiftSalesSummary.openingFloat.toLocaleString('id-ID')}
+                  <p className="text-[10px] text-slate-600 font-mono leading-relaxed">
+                    Modal: Rp {shiftSalesSummary.openingFloat.toLocaleString('id-ID')} + Omset Tunai: Rp{' '}
+                    {shiftSalesSummary.cashSales.toLocaleString('id-ID')}
+                    {shiftSalesSummary.salesCashProcurementDeduction > 0
+                      ? ` - Pengadaan Kas Penjualan: Rp ${shiftSalesSummary.salesCashProcurementDeduction.toLocaleString('id-ID')}`
+                      : ''}
                   </p>
                 </div>
 
@@ -6689,12 +6827,20 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                               <strong className="font-mono text-emerald-700">
                                 Rp {sh.systemCashSales.toLocaleString('id-ID')}
                               </strong>
+                              {resolveShiftProcurementDeduction(sh) > 0 && (
+                                <span className="block text-[10px] font-mono font-bold text-rose-600">
+                                  -Pengadaan: Rp {resolveShiftProcurementDeduction(sh).toLocaleString('id-ID')}
+                                </span>
+                              )}
                             </div>
                             <div>
-                              <span className="text-[10px] text-slate-500 block">Total Kas Fisik Laci</span>
+                              <span className="text-[10px] text-slate-500 block">Kas Fisik / Seharusnya</span>
                               <strong className="font-mono text-sky-800">
                                 Rp {sh.physicalCashInDrawer.toLocaleString('id-ID')}
                               </strong>
+                              <span className="block text-[10px] font-mono text-slate-500">
+                                Laci sistem: Rp {sh.expectedCashInDrawer.toLocaleString('id-ID')}
+                              </span>
                             </div>
                             <div>
                               <span className="text-[10px] text-slate-500 block">Keterangan Selisih</span>

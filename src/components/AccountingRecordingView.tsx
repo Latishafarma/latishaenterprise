@@ -63,6 +63,7 @@ import {
   upsertAccountingEntryToSupabase
 } from '../utils/accountingEntryService';
 import { getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
+import { isSalesCashDrawerPaymentMethod } from '../utils/cashierProcurementSyncHelper';
 import { markIdsPendingSync } from '../utils/deletionRegistry';
 import { loadLocalFeeLedger, reconcileFeeLedgerWithTransactions } from '../utils/serviceFeeHelper';
 
@@ -3926,6 +3927,11 @@ export const AccountingRecordingView: React.FC<AccountingRecordingViewProps> = (
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                  {isSalesCashDrawerPaymentMethod(procPaymentMethod) && (
+                    <div className="mt-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 leading-snug">
+                      Terintegrasi Tutup Kasir: Setelah disetujui APJ / Owner, nominal pengadaan ini otomatis mengurangi <strong>Kas Seharusnya di Laci</strong> pada Tutup Kasir.
+                    </div>
+                  )}
                 </div>
               </div>
 

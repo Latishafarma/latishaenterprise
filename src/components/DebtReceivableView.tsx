@@ -59,6 +59,7 @@ import {
 import { openPrintWindow } from '../utils/printHelper';
 import { PaginationControls } from './PaginationControls';
 import { demoGetItem, demoSetItem, getScopedStorageKey, isDemoMode } from '../utils/demoSandbox';
+import { getEffectiveQuotaPolicy } from '../utils/supabaseQuotaConfig';
 import {
   getSupabaseClient,
   fetchPurchaseInvoicesFromSupabase,
@@ -732,7 +733,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   useEffect(() => {
     if (activeTab !== 'riwayat' || isDemoSandbox || isDemoMode()) return;
     const now = Date.now();
-    if (now - lastCashSubTabSyncAtRef.current < 10_000) return;
+    const subTabCooldownMs = getEffectiveQuotaPolicy().debtSubTabCooldownMs;
+    if (now - lastCashSubTabSyncAtRef.current < subTabCooldownMs) return;
     lastCashSubTabSyncAtRef.current = now;
 
     let cancelled = false;
@@ -846,11 +848,11 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       }
 
       const [invRes, trxRes, debtPayRes, recPayRes, cfRes] = await Promise.all([
-        fetchPurchaseInvoicesFromSupabase({ forceRefresh: true }),
-        fetchTransactionsFromSupabase({ forceRefresh: true }),
-        fetchDebtPaymentsFromSupabase({ forceRefresh: true }),
-        fetchReceivablePaymentsFromSupabase({ forceRefresh: true }),
-        fetchCashFlowsFromSupabase({ forceRefresh: true })
+        fetchPurchaseInvoicesFromSupabase({ forceRefresh: true, forceFull: false }),
+        fetchTransactionsFromSupabase({ forceRefresh: true, forceFull: false }),
+        fetchDebtPaymentsFromSupabase({ forceRefresh: true, forceFull: false }),
+        fetchReceivablePaymentsFromSupabase({ forceRefresh: true, forceFull: false }),
+        fetchCashFlowsFromSupabase({ forceRefresh: true, forceFull: false })
       ]);
 
       const anyMissingTable = Boolean(

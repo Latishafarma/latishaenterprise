@@ -27,9 +27,25 @@ import {
   Copy,
   KeyRound,
   Server,
-  Check
+  Check,
+  Gauge,
+  History
 } from 'lucide-react';
 import { demoGetItem, demoSetItem, isDemoMode } from '../utils/demoSandbox';
+import {
+  SupabaseQuotaMode,
+  HistoryWindowOption,
+  SupabaseQuotaSettings,
+  SUPABASE_QUOTA_SETTINGS_UPDATED_EVENT,
+  getSupabaseQuotaSettings,
+  saveSupabaseQuotaSettings,
+  getEffectiveQuotaPolicy
+} from '../utils/supabaseQuotaConfig';
+import {
+  IdbDeltaCacheStats,
+  getIdbDeltaCacheStats,
+  clearAllTableDeltaCaches
+} from '../utils/supabaseSyncCache';
 import {
   getSupabaseConfig,
   fetchPatientsTotalCountFromSupabase,
@@ -67,6 +83,13 @@ import { Patient } from '../types';
 
 interface DatabaseBackupViewProps {
   onDatabaseRestored?: () => void;
+  onLoadFullHistory?: () => Promise<{
+    success: boolean;
+    transactionsCount: number;
+    stockMutationsCount: number;
+    rmeCount: number;
+    error?: string;
+  }>;
   currentUserName?: string;
   onAuditLog?: (module: string, action: string) => void;
   liveCounts?: {
@@ -81,6 +104,7 @@ interface DatabaseBackupViewProps {
 
 export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
   onDatabaseRestored,
+  onLoadFullHistory,
   currentUserName = 'APJ / Owner',
   onAuditLog,
   liveCounts
@@ -127,6 +151,123 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
     label: string;
   } | null>(null);
   const [cloudPushResult, setCloudPushResult] = useState<FullSupabasePushResult | null>(null);
+
+  // Supabase Quota Saver Mode & IndexedDB Delta Cache State
+  const [quotaSettings, setQuotaSettings] = useState<SupabaseQuotaSettings>(() =>
+    getSupabaseQuotaSettings()
+  );
+  const [idbCacheStats, setIdbCacheStats] = useState<IdbDeltaCacheStats | null>(null);
+  const [isLoadingIdbStats, setIsLoadingIdbStats] = useState<boolean>(false);
+  const [isLoadingFullHistory, setIsLoadingFullHistory] = useState<boolean>(false);
+  const [quotaFeedback, setQuotaFeedback] = useState<{
+    type: 'success' | 'error' | 'idle';
+    message: string;
+  }>({ type: 'idle', message: '' });
+
+  const refreshIdbCacheStats = useCallback(async () => {
+    setIsLoadingIdbStats(true);
+    try {
+      const stats = await getIdbDeltaCacheStats();
+      setIdbCacheStats(stats);
+    } finally {
+      setIsLoadingIdbStats(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshIdbCacheStats();
+    const handleQuotaChanged = () => {
+      setQuotaSettings(getSupabaseQuotaSettings());
+    };
+    window.addEventListener(SUPABASE_QUOTA_SETTINGS_UPDATED_EVENT, handleQuotaChanged);
+    return () => {
+      window.removeEventListener(SUPABASE_QUOTA_SETTINGS_UPDATED_EVENT, handleQuotaChanged);
+    };
+  }, [refreshIdbCacheStats]);
+
+  const handleSelectQuotaMode = (mode: SupabaseQuotaMode) => {
+    const updated = saveSupabaseQuotaSettings({ mode }, { syncHistoryWithMode: true });
+    setQuotaSettings(updated);
+    onAuditLog?.(
+      'Pengaturan Hemat Kuota Supabase',
+      `Mengubah mode penghematan kuota Supabase ke "${mode.toUpperCase()}" (batas riwayat awal: ${
+        updated.historyWindowDays === 0 ? 'Semua Riwayat' : `${updated.historyWindowDays} hari`
+      }).`
+    );
+    setQuotaFeedback({
+      type: 'success',
+      message: `Mode Hemat Kuota diubah ke "${
+        mode === 'standar' ? 'Standar' : mode === 'hemat' ? 'Hemat (Rekomendasi)' : 'Ekstrem'
+      }". Perubahan langsung aktif tanpa perlu muat ulang halaman.`
+    });
+  };
+
+  const handleSelectHistoryWindow = (days: HistoryWindowOption) => {
+    const updated = saveSupabaseQuotaSettings({ historyWindowDays: days });
+    setQuotaSettings(updated);
+    onAuditLog?.(
+      'Pengaturan Hemat Kuota Supabase',
+      `Mengatur batas penarikan awal riwayat ke ${days === 0 ? 'Semua Riwayat' : `${days} hari terakhir`}.`
+    );
+    setQuotaFeedback({
+      type: 'success',
+      message:
+        days === 0
+          ? 'Batas penarikan awal diubah ke Semua Riwayat.'
+          : `Batas penarikan awal diatur ke ${days} hari terakhir (piutang belum lunas tetap ditarik penuh).`
+    });
+  };
+
+  const handleTriggerLoadFullHistory = async () => {
+    if (!onLoadFullHistory) return;
+    if (isDemoMode()) {
+      setQuotaFeedback({
+        type: 'error',
+        message: 'Mode Demo aktif. Muat seluruh riwayat hanya tersedia pada mode produksi.'
+      });
+      return;
+    }
+    setIsLoadingFullHistory(true);
+    setQuotaFeedback({ type: 'idle', message: '' });
+    try {
+      const res = await onLoadFullHistory();
+      setQuotaSettings(getSupabaseQuotaSettings());
+      await refreshIdbCacheStats();
+      if (res.success) {
+        setQuotaFeedback({
+          type: 'success',
+          message: `Seluruh riwayat lengkap berhasil dimuat & diamankan ke IndexedDB (Transaksi: ${res.transactionsCount.toLocaleString(
+            'id-ID'
+          )}, Kartu Stok: ${res.stockMutationsCount.toLocaleString(
+            'id-ID'
+          )}, e-RME: ${res.rmeCount.toLocaleString('id-ID')}).`
+        });
+      } else {
+        setQuotaFeedback({
+          type: 'error',
+          message: `Sebagian data gagal ditarik: ${res.error || 'cek koneksi Supabase'}`
+        });
+      }
+    } finally {
+      setIsLoadingFullHistory(false);
+    }
+  };
+
+  const handleResetDeltaCache = async () => {
+    clearAllTableDeltaCaches();
+    await refreshIdbCacheStats();
+    onAuditLog?.(
+      'Pengaturan Hemat Kuota Supabase',
+      'Membersihkan cache delta lokal & IndexedDB untuk penarikan ulang bersih berikutnya.'
+    );
+    setQuotaFeedback({
+      type: 'success',
+      message:
+        'Cache delta lokal & IndexedDB berhasil dibersihkan. Penarikan berikutnya akan menyegarkan snapshot terbaru dari Supabase.'
+    });
+  };
+
+  const activeQuotaPolicy = getEffectiveQuotaPolicy(quotaSettings);
 
   const supabaseConf = getSupabaseConfig();
   const isSupabasePatientActive = Boolean(
@@ -1257,6 +1398,244 @@ export const DatabaseBackupView: React.FC<DatabaseBackupViewProps> = ({
                 disabled={isRestoring || isPushingAllToCloud}
               />
             </label>
+          </div>
+        </div>
+      </div>
+
+      {/* SECTION: PENGATURAN HEMAT KUOTA SUPABASE & CACHE INDEXEDDB */}
+      <div className="bg-white rounded-3xl border-2 border-indigo-200 shadow-xs overflow-hidden">
+        <div className="p-6 bg-gradient-to-r from-indigo-950 via-slate-900 to-teal-950 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="p-3 bg-indigo-400/20 text-indigo-200 rounded-2xl border border-indigo-400/30 shrink-0">
+              <Gauge className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="font-black text-base tracking-tight">
+                  Pengaturan Hemat Kuota Supabase &amp; Cache IndexedDB
+                </h4>
+                <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
+                  Mode Aktif: {quotaSettings.mode === 'standar' ? 'Standar' : quotaSettings.mode === 'hemat' ? 'Hemat' : 'Ekstrem'}
+                </span>
+              </div>
+              <p className="text-xs text-indigo-100/90 mt-1 leading-relaxed max-w-3xl">
+                Mengatur seberapa hemat aplikasi melakukan sinkronisasi latar belakang, memisahkan jadwal data statis (staf, supplier, cabang, profil), serta mengamankan cache tabel besar di <strong>IndexedDB</strong> agar batas 5 MB browser tidak memicu unduh ulang penuh. Pembaruan aktif lintas perangkat tetap instan (0 detik) melalui sinyal siaran langsung.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-6 space-y-6">
+          {quotaFeedback.type !== 'idle' && quotaFeedback.message && (
+            <div
+              className={`p-3.5 rounded-2xl border text-xs font-bold flex items-start gap-2.5 ${
+                quotaFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {quotaFeedback.type === 'success' ? (
+                <CheckCircle className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              )}
+              <span>{quotaFeedback.message}</span>
+            </div>
+          )}
+
+          {/* 1. Pilihan Mode Hemat Kuota */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h5 className="text-xs font-black uppercase tracking-wider text-slate-700">
+                1. Pilih Mode Penghematan Kuota
+              </h5>
+              <span className="text-[11px] text-slate-500 font-semibold">
+                Jeda cek menu: {Math.round(activeQuotaPolicy.dynamicTabCooldownMs / 60000 * 10) / 10} mnt · Data statis: {Math.round(activeQuotaPolicy.staticDomainCooldownMs / 60000)} mnt · Kembali ke tab: {Math.round(activeQuotaPolicy.returnHiddenThresholdMs / 60000)} mnt
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {(
+                [
+                  {
+                    id: 'standar' as SupabaseQuotaMode,
+                    title: 'Standar',
+                    badge: 'Responsif',
+                    desc: 'Cek pasif tiap 1,5 menit, data statis tiap 15 menit, kembali ke tab setelah 1 menit, riwayat awal lengkap.'
+                  },
+                  {
+                    id: 'hemat' as SupabaseQuotaMode,
+                    title: 'Hemat (Rekomendasi)',
+                    badge: 'Seimbang',
+                    desc: 'Cek pasif tiap 3 menit, data statis tiap 45 menit, kembali ke tab setelah 3 menit, riwayat awal 180 hari.'
+                  },
+                  {
+                    id: 'ekstrem' as SupabaseQuotaMode,
+                    title: 'Ekstrem',
+                    badge: 'Paling Irit',
+                    desc: 'Cek pasif tiap 8 menit, data statis tiap 2 jam (1x/sesi), kembali ke tab setelah 5 menit, riwayat awal 90 hari.'
+                  }
+                ]
+              ).map((opt) => {
+                const isSelected = quotaSettings.mode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectQuotaMode(opt.id)}
+                    className={`text-left p-4 rounded-2xl border-2 transition cursor-pointer ${
+                      isSelected
+                        ? 'border-indigo-600 bg-indigo-50/70 shadow-xs'
+                        : 'border-slate-200 bg-slate-50/50 hover:border-indigo-300 hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="font-black text-sm text-slate-900">{opt.title}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {isSelected ? 'Aktif' : opt.badge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 2. Batas Tarikan Awal Data Riwayat + Status Cache IndexedDB */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-indigo-600" />
+                <h5 className="text-xs font-black uppercase tracking-wider text-slate-800">
+                  2. Batas Tarikan Awal Data Riwayat
+                </h5>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Berlaku saat login pertama di perangkat baru atau setelah cache dibersihkan untuk tabel <strong>Transaksi, Kartu Stok, dan e-RME</strong>. Transaksi <strong>Piutang Belum Lunas / Kredit</strong> tetap ditarik 100% penuh meskipun melebihi batas hari.
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(
+                  [
+                    { days: 90 as HistoryWindowOption, label: '90 Hari' },
+                    { days: 180 as HistoryWindowOption, label: '180 Hari' },
+                    { days: 365 as HistoryWindowOption, label: '1 Tahun' },
+                    { days: 0 as HistoryWindowOption, label: 'Semua' }
+                  ]
+                ).map((item) => {
+                  const active = quotaSettings.historyWindowDays === item.days;
+                  return (
+                    <button
+                      key={item.days}
+                      type="button"
+                      onClick={() => handleSelectHistoryWindow(item.days)}
+                      className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                        active
+                          ? 'bg-indigo-700 text-white border-indigo-700 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleTriggerLoadFullHistory}
+                  disabled={isLoadingFullHistory || !onLoadFullHistory}
+                  className="py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-xs transition cursor-pointer"
+                >
+                  {isLoadingFullHistory ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <HardDriveDownload className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isLoadingFullHistory
+                      ? 'Memuat Seluruh Riwayat...'
+                      : 'Muat Semua Riwayat Lengkap'}
+                  </span>
+                </button>
+                {quotaSettings.fullHistoryLoadedAt && (
+                  <span className="text-[10px] font-semibold text-emerald-700">
+                    Terakhir dimuat penuh:{' '}
+                    {new Date(quotaSettings.fullHistoryLoadedAt).toLocaleString('id-ID')}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between space-y-3">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <HardDrive className="w-4 h-4 text-teal-600" />
+                    <h5 className="text-xs font-black uppercase tracking-wider text-slate-800">
+                      3. Cache Delta IndexedDB (Anti-Limit 5 MB)
+                    </h5>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                      idbCacheStats?.supported
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {idbCacheStats?.supported ? 'Aktif' : 'Fallback Lokal'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Menyimpan salinan snapshot tabel besar (Obat, Transaksi, Kartu Stok, Pasien, e-RME) di kapasitas besar IndexedDB sehingga menekan <em>refresh</em> halaman hanya menarik baris yang berubah saja.
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="bg-white rounded-xl border border-slate-200 p-2.5 text-center">
+                    <div className="text-[10px] font-bold text-slate-500 uppercase">Tabel Tersimpan</div>
+                    <div className="text-base font-black text-slate-900">
+                      {idbCacheStats ? idbCacheStats.tableCount : '-'}
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-xl border border-slate-200 p-2.5 text-center">
+                    <div className="text-[10px] font-bold text-slate-500 uppercase">Total Baris</div>
+                    <div className="text-base font-black text-indigo-700">
+                      {idbCacheStats ? idbCacheStats.totalRows.toLocaleString('id-ID') : '-'}
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-xl border border-slate-200 p-2.5 text-center">
+                    <div className="text-[10px] font-bold text-slate-500 uppercase">Ukuran Cache</div>
+                    <div className="text-base font-black text-teal-700">
+                      {idbCacheStats ? formatBackupBytes(idbCacheStats.estimatedBytes) : '-'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void refreshIdbCacheStats()}
+                  disabled={isLoadingIdbStats}
+                  className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold rounded-xl text-xs flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingIdbStats ? 'animate-spin' : ''}`} />
+                  <span>Segarkan Status</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleResetDeltaCache()}
+                  className="py-2 px-3 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-xl text-xs flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Cache Delta</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
