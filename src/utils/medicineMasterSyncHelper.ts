@@ -808,9 +808,11 @@ export function cascadeMedicineMasterUpdate(
   // 12. Cek Lab & Diagnostik (LabTestRecord)
   const changedLabRecords: LabTestRecord[] = [];
   const nextLabRecords = (input.labRecords || []).map((lab) => {
-    if (!Array.isArray(lab.items) || lab.items.length === 0) return lab;
+    const hasItems = Array.isArray(lab.items) && lab.items.length > 0;
+    const hasBhp = Array.isArray(lab.bhpItems) && lab.bhpItems.length > 0;
+    if (!hasItems && !hasBhp) return lab;
     let labChanged = false;
-    const nextItems = lab.items.map((item) => {
+    const nextItems = (lab.items || []).map((item) => {
       if (!item.productId && !item.productName) return item;
       if (!matchesMedicineRecord(item.productId, item.productName, prevMed, nextMed)) {
         return item;
@@ -833,8 +835,37 @@ export function cascadeMedicineMasterUpdate(
         ...(item.productUnit !== undefined ? { productUnit: nextUnit } : {})
       };
     });
+    const nextBhpItems = hasBhp
+      ? (lab.bhpItems || []).map((bhp) => {
+          if (!bhp.productId && !bhp.productName) return bhp;
+          if (!matchesMedicineRecord(bhp.productId, bhp.productName, prevMed, nextMed)) {
+            return bhp;
+          }
+          const nextUnit = bhp.unit
+            ? mapUpdatedUnitLabel(bhp.unit, prevMed, nextMed)
+            : bhp.unit;
+          if (
+            bhp.productId === nextMed.id &&
+            bhp.productName === nextMed.name &&
+            (bhp.unit || '') === (nextUnit || '')
+          ) {
+            return bhp;
+          }
+          labChanged = true;
+          return {
+            ...bhp,
+            productId: nextMed.id,
+            productName: nextMed.name,
+            unit: nextUnit || bhp.unit
+          };
+        })
+      : lab.bhpItems;
     if (!labChanged) return lab;
-    const updatedLab: LabTestRecord = { ...lab, items: nextItems };
+    const updatedLab: LabTestRecord = {
+      ...lab,
+      items: nextItems,
+      ...(hasBhp ? { bhpItems: nextBhpItems } : {})
+    };
     changedLabRecords.push(updatedLab);
     return updatedLab;
   });

@@ -24,12 +24,14 @@ import {
   Copy,
   Check,
   ChevronDown,
+  Package,
   PackageCheck,
   ArrowRightLeft
 } from 'lucide-react';
 import {
   LabTestRecord,
   LabTestItem,
+  LabBhpItem,
   Patient,
   Doctor,
   PharmacyProfile,
@@ -53,7 +55,11 @@ import {
 } from '../utils/facilityProfileHelper';
 import { openPrintWindow } from '../utils/printHelper';
 import { MedicineCategorySymbol } from './MedicineCategorySymbol';
-import { resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
+import {
+  getMedicineUnitOptions,
+  resolveMedicineUnitFactor
+} from '../utils/unitConversionHelper';
+import { isAlkesOrBmhpMedicine } from './AlkesBmhpInputModal';
 import {
   SUPABASE_LAB_TEST_SQL_SCHEMA,
   DEFAULT_LAB_TEST_TABLE,
@@ -332,7 +338,11 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     }
   ]);
 
-  // Anchored searchable dropdown states for Rincian Parameter (Parameter Uji & Master Data Produk)
+  // Optional BHP / Bahan Habis Pakai list in form (100% in-memory search — hemat kuota Supabase)
+  const [bhpItems, setBhpItems] = useState<LabBhpItem[]>([]);
+  const [onlyAlkesBhpFilter, setOnlyAlkesBhpFilter] = useState(true);
+
+  // Anchored searchable dropdown states for Rincian Parameter & Input BHP
   const [activeParamDropdown, setActiveParamDropdown] = useState<{
     rowId: string;
     top: number;
@@ -342,6 +352,15 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
   } | null>(null);
 
   const [activeProductDropdown, setActiveProductDropdown] = useState<{
+    rowId: string;
+    top: number;
+    left: number;
+    width: number;
+    openUp: boolean;
+    query: string;
+  } | null>(null);
+
+  const [activeBhpDropdown, setActiveBhpDropdown] = useState<{
     rowId: string;
     top: number;
     left: number;
@@ -362,6 +381,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     if (!isFormModalOpen) {
       setActiveParamDropdown(null);
       setActiveProductDropdown(null);
+      setActiveBhpDropdown(null);
       setActiveAnalystDropdown(null);
     }
   }, [isFormModalOpen]);
@@ -407,6 +427,29 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       )
       .slice(0, 30);
   }, [activeProductDropdown, medicines]);
+
+  // Master Alkes/BHP dari memori lokal — 0 request Supabase
+  const alkesBhpCatalog = useMemo(
+    () => (medicines || []).filter((m) => isAlkesOrBmhpMedicine(m)),
+    [medicines]
+  );
+
+  const filteredBhpProducts = useMemo(() => {
+    if (!activeBhpDropdown) return [];
+    const pool =
+      onlyAlkesBhpFilter && alkesBhpCatalog.length > 0 ? alkesBhpCatalog : medicines;
+    const q = activeBhpDropdown.query.toLowerCase().trim();
+    if (!q) return pool.slice(0, 30);
+    return pool
+      .filter(
+        (m) =>
+          m.name.toLowerCase().includes(q) ||
+          (m.barcode || '').toLowerCase().includes(q) ||
+          (m.category || '').toLowerCase().includes(q) ||
+          (m.kelas || '').toLowerCase().includes(q)
+      )
+      .slice(0, 30);
+  }, [activeBhpDropdown, onlyAlkesBhpFilter, alkesBhpCatalog, medicines]);
 
   const filteredAnalystOptions = useMemo(() => {
     if (!activeAnalystDropdown) return [];
@@ -474,8 +517,13 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     setConclusion('');
     setCost(0);
     
-    // Kosongkan parameter tes saat pertama kali buka form
+    // Kosongkan parameter tes & BHP saat pertama kali buka form
     setTestItems([]);
+    setBhpItems([]);
+    setActiveParamDropdown(null);
+    setActiveProductDropdown(null);
+    setActiveBhpDropdown(null);
+    setActiveAnalystDropdown(null);
     setIsFormModalOpen(true);
   };
 
@@ -516,8 +564,22 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
           })
         : []
     );
+    setBhpItems(
+      Array.isArray(rec.bhpItems) && rec.bhpItems.length > 0
+        ? rec.bhpItems.map((b, idx) => ({
+            ...b,
+            id: b.id || `BHP-${idx + 1}`,
+            qty: Math.max(1, Number(b.qty) || 1),
+            unit: b.unit || 'Pcs',
+            unitPrice: Math.max(0, Number(b.unitPrice) || 0),
+            price: Math.max(0, Number(b.price) || 0),
+            notes: b.notes || ''
+          }))
+        : []
+    );
     setActiveParamDropdown(null);
     setActiveProductDropdown(null);
+    setActiveBhpDropdown(null);
     setActiveAnalystDropdown(null);
     setIsFormModalOpen(true);
   };
@@ -561,16 +623,151 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     ]);
   };
 
+  const recalcTotalLabCost = (nextItems: LabTestItem[], nextBhp: LabBhpItem[]) => {
+    const paramSum = nextItems.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
+    const bhpSum = nextBhp.reduce((acc, b) => acc + (Number(b.price) || 0), 0);
+    setCost(paramSum + bhpSum);
+  };
+
   // Remove parameter row and update total cost
   const handleRemoveParamRow = (id: string) => {
     setTestItems((prev) => {
       const next = prev.filter((item) => item.id !== id);
-      const sum = next.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
-      setCost(sum);
+      recalcTotalLabCost(next, bhpItems);
       return next;
     });
     if (activeParamDropdown?.rowId === id) setActiveParamDropdown(null);
     if (activeProductDropdown?.rowId === id) setActiveProductDropdown(null);
+  };
+
+  // Add optional BHP row
+  const handleAddBhpRow = () => {
+    setBhpItems((prev) => [
+      ...prev,
+      {
+        id: `BHP-${Date.now()}-${prev.length + 1}`,
+        productId: '',
+        productName: '',
+        qty: 1,
+        unit: 'Pcs',
+        unitPrice: 0,
+        price: 0,
+        notes: ''
+      }
+    ]);
+  };
+
+  // Remove BHP row and update total cost
+  const handleRemoveBhpRow = (id: string) => {
+    setBhpItems((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      recalcTotalLabCost(testItems, next);
+      return next;
+    });
+    if (activeBhpDropdown?.rowId === id) setActiveBhpDropdown(null);
+  };
+
+  // Pilih atau hapus produk BHP dari Master Data (in-memory — 0 query Supabase)
+  const handleSelectBhpProductForRow = (rowId: string, med: Medicine | null) => {
+    if (med && !allowZeroOrNegativeStock) {
+      const liveMed = medicines.find((m) => m.id === med.id) || med;
+      const avail = Number(liveMed.stock) || 0;
+      const unitLabel = liveMed.satuanKecil || liveMed.unit || 'Pcs';
+      if (avail <= 0) {
+        setFormError(
+          `Produk BHP "${liveMed.name}" diblokir: stok saat ini ${avail} ${unitLabel}. Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
+        );
+        return;
+      }
+    }
+    setFormError(null);
+    setBhpItems((prev) => {
+      const next = prev.map((item) => {
+        if (item.id !== rowId) return item;
+        if (!med) {
+          return {
+            ...item,
+            productId: '',
+            productName: '',
+            qty: 1,
+            unit: 'Pcs',
+            unitPrice: 0,
+            price: 0
+          };
+        }
+        const currentQty = Number(item.qty);
+        const qty = Number.isFinite(currentQty) && currentQty >= 1 ? Math.floor(currentQty) : 1;
+        const unitLabel = med.satuanKecil || med.unit || 'Pcs';
+        const unitPrice = Number(med.sellPriceKlinik) || Number(med.sellPrice) || 0;
+        return {
+          ...item,
+          productId: med.id,
+          productName: med.name,
+          qty,
+          unit: unitLabel,
+          unitPrice,
+          price: unitPrice * qty
+        };
+      });
+      recalcTotalLabCost(testItems, next);
+      return next;
+    });
+    setActiveBhpDropdown(null);
+  };
+
+  // Update single BHP row (qty, unit, price, notes)
+  const handleUpdateBhpRow = (id: string, field: keyof LabBhpItem, val: any) => {
+    setBhpItems((prev) => {
+      let shouldRecalc = false;
+      const next = prev.map((item) => {
+        if (item.id !== id) return item;
+        const updated: LabBhpItem = { ...item };
+        if (field === 'price') {
+          const parsed = val === '' ? 0 : parseFloat(String(val)) || 0;
+          updated.price = Math.max(0, parsed);
+          shouldRecalc = true;
+        } else if (field === 'qty') {
+          const parsedQty = val === '' ? 0 : parseInt(String(val), 10);
+          const safeQty = Number.isNaN(parsedQty) ? 0 : Math.max(0, parsedQty);
+          updated.qty = safeQty;
+          if (updated.productId) {
+            const matchedMed = medicines.find((m) => m.id === updated.productId);
+            const factor = matchedMed
+              ? Math.max(1, resolveMedicineUnitFactor(matchedMed, updated.unit))
+              : 1;
+            const baseUnitPrice = matchedMed
+              ? Number(matchedMed.sellPriceKlinik) || Number(matchedMed.sellPrice) || 0
+              : updated.unitPrice || 0;
+            const unitPrice = matchedMed ? Math.round(baseUnitPrice * factor) : baseUnitPrice;
+            updated.unitPrice = unitPrice;
+            updated.price = unitPrice * safeQty;
+            shouldRecalc = true;
+          }
+        } else if (field === 'unit') {
+          const nextUnit = String(val || 'Pcs');
+          updated.unit = nextUnit;
+          if (updated.productId) {
+            const matchedMed = medicines.find((m) => m.id === updated.productId);
+            if (matchedMed) {
+              const factor = Math.max(1, resolveMedicineUnitFactor(matchedMed, nextUnit));
+              const baseUnitPrice =
+                Number(matchedMed.sellPriceKlinik) || Number(matchedMed.sellPrice) || 0;
+              const unitPrice = Math.round(baseUnitPrice * factor);
+              updated.unitPrice = unitPrice;
+              updated.price = unitPrice * Math.max(0, Number(updated.qty) || 0);
+              shouldRecalc = true;
+            }
+          }
+        } else {
+          (updated as any)[field] = val;
+        }
+        return updated;
+      });
+      if (shouldRecalc) {
+        recalcTotalLabCost(testItems, next);
+      }
+      return next;
+    });
   };
 
   // Pilih parameter klinis standar dari dropdown agar Nama, Satuan, Nilai Rujukan, & Interpretasi 100% sinkron dengan template paket
@@ -632,8 +829,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
           price: unitPrice * qty
         };
       });
-      const sum = next.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
-      setCost(sum);
+      recalcTotalLabCost(next, bhpItems);
       return next;
     });
     setActiveProductDropdown(null);
@@ -724,8 +920,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       });
 
       if (shouldRecalcCost) {
-        const sum = next.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
-        setCost(sum);
+        recalcTotalLabCost(next, bhpItems);
       }
 
       return next;
@@ -757,8 +952,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
 
     setTestItems((prev) => {
       const next = [...prev, ...newItems];
-      const sum = next.reduce((acc, it) => acc + (Number(it.price) || 0), 0);
-      setCost(sum);
+      recalcTotalLabCost(next, bhpItems);
       return next;
     });
   };
@@ -776,10 +970,25 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     return Number.isFinite(qty) && qty >= 1;
   };
 
+  const hasValidBhpSelection = (bhp: LabBhpItem): boolean =>
+    Boolean(
+      bhp.productId &&
+        bhp.productId.trim() !== '' &&
+        bhp.productName &&
+        bhp.productName.trim() !== ''
+    );
+
+  const hasValidBhpQty = (bhp: LabBhpItem): boolean => {
+    const qty = Number(bhp.qty);
+    return Number.isFinite(qty) && qty >= 1;
+  };
+
   const labFormValidation = useMemo(() => {
     const hasItems = testItems.length > 0;
     const missingProductCount = testItems.filter((it) => !hasValidProductSelection(it)).length;
     const invalidQtyCount = testItems.filter((it) => !hasValidProductQty(it)).length;
+    const missingBhpProductCount = bhpItems.filter((b) => !hasValidBhpSelection(b)).length;
+    const invalidBhpQtyCount = bhpItems.filter((b) => !hasValidBhpQty(b)).length;
 
     const insufficientStockItems: Array<{
       id: string;
@@ -791,32 +1000,51 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
 
     if (!allowZeroOrNegativeStock) {
       const requestedByMed = new Map<string, { name: string; requested: number }>();
-      testItems.forEach((it) => {
-        if (!it.productId) return;
-        const med = medicines.find((m) => m.id === it.productId);
+      const addRequested = (
+        medIdRaw?: string,
+        fallbackName?: string,
+        qtyRaw?: number,
+        unitRaw?: string
+      ) => {
+        if (!medIdRaw) return;
+        const med = medicines.find((m) => m.id === medIdRaw);
         if (!med) return;
-        const qtyVal = Math.max(0, Number(it.productQty) || 0);
+        const qtyVal = Math.max(0, Number(qtyRaw) || 0);
         if (qtyVal <= 0) return;
-        const factor = Math.max(1, resolveMedicineUnitFactor(med, it.productUnit));
+        const factor = Math.max(1, resolveMedicineUnitFactor(med, unitRaw));
         const prev = requestedByMed.get(med.id);
         requestedByMed.set(med.id, {
-          name: med.name || it.productName || med.id,
+          name: med.name || fallbackName || med.id,
           requested: (prev?.requested || 0) + qtyVal * factor
         });
+      };
+
+      testItems.forEach((it) => {
+        addRequested(it.productId, it.productName, it.productQty, it.productUnit);
+      });
+      bhpItems.forEach((bhp) => {
+        addRequested(bhp.productId, bhp.productName, bhp.qty, bhp.unit);
       });
 
       const prevRequestedByMed = new Map<string, number>();
-      if (editingRecord && Array.isArray(editingRecord.items)) {
-        editingRecord.items.forEach((it) => {
-          if (!it.productId) return;
-          const med = medicines.find((m) => m.id === it.productId);
-          const qtyVal = Math.max(0, Number(it.productQty) || 0);
-          if (qtyVal <= 0) return;
-          const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, it.productUnit)) : 1;
-          prevRequestedByMed.set(
-            it.productId,
-            (prevRequestedByMed.get(it.productId) || 0) + qtyVal * factor
-          );
+      const addPrevRequested = (medIdRaw?: string, qtyRaw?: number, unitRaw?: string) => {
+        if (!medIdRaw) return;
+        const med = medicines.find((m) => m.id === medIdRaw);
+        const qtyVal = Math.max(0, Number(qtyRaw) || 0);
+        if (qtyVal <= 0) return;
+        const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, unitRaw)) : 1;
+        prevRequestedByMed.set(
+          medIdRaw,
+          (prevRequestedByMed.get(medIdRaw) || 0) + qtyVal * factor
+        );
+      };
+
+      if (editingRecord) {
+        (editingRecord.items || []).forEach((it) => {
+          addPrevRequested(it.productId, it.productQty, it.productUnit);
+        });
+        (editingRecord.bhpItems || []).forEach((bhp) => {
+          addPrevRequested(bhp.productId, bhp.qty, bhp.unit);
         });
       }
 
@@ -845,15 +1073,19 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       hasItems &&
       missingProductCount === 0 &&
       invalidQtyCount === 0 &&
+      missingBhpProductCount === 0 &&
+      invalidBhpQtyCount === 0 &&
       insufficientStockItems.length === 0;
     return {
       hasItems,
       missingProductCount,
       invalidQtyCount,
+      missingBhpProductCount,
+      invalidBhpQtyCount,
       insufficientStockItems,
       canSubmit
     };
-  }, [testItems, medicines, allowZeroOrNegativeStock, editingRecord]);
+  }, [testItems, bhpItems, medicines, allowZeroOrNegativeStock, editingRecord]);
 
   // Save Record
   const handleSaveForm = (e: React.FormEvent) => {
@@ -875,12 +1107,20 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
       setFormError('Kolom QTY wajib diisi minimal 1 pada setiap baris parameter.');
       return;
     }
+    if (bhpItems.some((b) => !hasValidBhpSelection(b))) {
+      setFormError('Kolom Nama BHP wajib dipilih dari Master Data (atau hapus baris BHP yang kosong).');
+      return;
+    }
+    if (bhpItems.some((b) => !hasValidBhpQty(b))) {
+      setFormError('Kolom QTY BHP wajib diisi minimal 1.');
+      return;
+    }
     if (!allowZeroOrNegativeStock && labFormValidation.insufficientStockItems.length > 0) {
       const detail = labFormValidation.insufficientStockItems
         .map((it) => `${it.name} (stok: ${it.stock}, diminta: ${it.requested} ${it.unit})`)
         .join('; ');
       setFormError(
-        `Penyimpanan Cek Lab diblokir: produk stok 0/minus atau tidak mencukupi (${detail}). Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
+        `Penyimpanan Cek Lab diblokir: produk/BHP stok 0/minus atau tidak mencukupi (${detail}). Pengaturan Transaksi Stok 0 / Minus sedang OFF.`
       );
       return;
     }
@@ -888,6 +1128,15 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
     const normalizedItems: LabTestItem[] = testItems.map((it) => ({
       ...it,
       productQty: Math.max(1, Math.floor(Number(it.productQty) || 1))
+    }));
+
+    const normalizedBhpItems: LabBhpItem[] = bhpItems.map((b) => ({
+      ...b,
+      qty: Math.max(1, Math.floor(Number(b.qty) || 1)),
+      unit: b.unit || 'Pcs',
+      unitPrice: Math.max(0, Number(b.unitPrice) || 0),
+      price: Math.max(0, Number(b.price) || 0),
+      ...(b.notes && b.notes.trim() ? { notes: b.notes.trim() } : { notes: undefined })
     }));
 
     const parsedAge = Math.max(0, parseInt(customPatientAge, 10) || 0);
@@ -907,6 +1156,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         analystName: analystName || defaultAnalyst,
         clinicalDiagnosis,
         items: normalizedItems,
+        bhpItems: normalizedBhpItems.length > 0 ? normalizedBhpItems : undefined,
         conclusion,
         cost
       };
@@ -937,6 +1187,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
         analystName: analystName || defaultAnalyst,
         clinicalDiagnosis,
         items: normalizedItems,
+        ...(normalizedBhpItems.length > 0 ? { bhpItems: normalizedBhpItems } : {}),
         conclusion,
         cost
       };
@@ -954,16 +1205,20 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
 
   // Filtered Records
   const filteredRecords = useMemo(() => {
+    const q = searchQuery.toLowerCase();
     return labRecords.filter((rec) => {
       const matchSearch =
-        rec.patientName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        rec.rmId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        rec.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (rec.doctorName && rec.doctorName.toLowerCase().includes(searchQuery.toLowerCase())) ||
+        rec.patientName.toLowerCase().includes(q) ||
+        rec.rmId.toLowerCase().includes(q) ||
+        rec.id.toLowerCase().includes(q) ||
+        (rec.doctorName && rec.doctorName.toLowerCase().includes(q)) ||
         rec.items.some(
           (i) =>
-            i.parameter.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            (i.productName && i.productName.toLowerCase().includes(searchQuery.toLowerCase()))
+            i.parameter.toLowerCase().includes(q) ||
+            (i.productName && i.productName.toLowerCase().includes(q))
+        ) ||
+        (rec.bhpItems || []).some(
+          (b) => b.productName && b.productName.toLowerCase().includes(q)
         );
 
       let matchStatus = true;
@@ -1322,7 +1577,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                 <th className="p-3.5">Pasien & No. RM</th>
                 <th className="p-3.5">Dokter / Analis</th>
                 <th className="p-3.5">Parameter Diperiksa</th>
-                <th className="p-3.5">Nama Produk</th>
+                <th className="p-3.5">Nama Produk &amp; BHP</th>
                 <th className="p-3.5">Kesimpulan Klinis</th>
                 <th className="p-3.5 text-right">Aksi</th>
               </tr>
@@ -1414,7 +1669,30 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                               productEntries.push({ key, name, qty, unit });
                             }
                           });
-                          if (productEntries.length === 0) {
+
+                          const bhpEntries: {
+                            key: string;
+                            name: string;
+                            qty: number;
+                            unit: string;
+                          }[] = [];
+                          const bhpEntryMap = new Map<string, number>();
+                          (rec.bhpItems || []).forEach((b) => {
+                            const name = String(b.productName || '').trim();
+                            if (!name) return;
+                            const key = `${String(b.productId || name).trim().toLowerCase()}__${String(b.unit || 'Pcs').trim().toLowerCase()}`;
+                            const qty = Math.max(1, Number(b.qty) || 1);
+                            const unit = String(b.unit || 'Pcs').trim();
+                            const existingIdx = bhpEntryMap.get(key);
+                            if (existingIdx !== undefined) {
+                              bhpEntries[existingIdx].qty += qty;
+                            } else {
+                              bhpEntryMap.set(key, bhpEntries.length);
+                              bhpEntries.push({ key, name, qty, unit });
+                            }
+                          });
+
+                          if (productEntries.length === 0 && bhpEntries.length === 0) {
                             return (
                               <span className="text-[11px] text-slate-400 italic">
                                 Belum dipilih
@@ -1430,6 +1708,15 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                                     className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-purple-50 text-purple-800 border-purple-200"
                                   >
                                     {prod.name} × {prod.qty} {prod.unit}
+                                  </span>
+                                ))}
+                                {bhpEntries.map((bhp) => (
+                                  <span
+                                    key={`bhp-${bhp.key}`}
+                                    className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-teal-50 text-teal-800 border-teal-200"
+                                    title="Bahan Habis Pakai (BHP)"
+                                  >
+                                    BHP: {bhp.name} × {bhp.qty} {bhp.unit}
                                   </span>
                                 ))}
                               </div>
@@ -1537,6 +1824,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
           onScroll={() => {
             setActiveParamDropdown(null);
             setActiveProductDropdown(null);
+            setActiveBhpDropdown(null);
             setActiveAnalystDropdown(null);
           }}
         >
@@ -1861,6 +2149,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                                   value={item.parameter}
                                   onFocus={(e) => {
                                     setActiveProductDropdown(null);
+                                    setActiveBhpDropdown(null);
                                     const rect = computeDropdownRect(e.currentTarget, 290);
                                     setActiveParamDropdown({ rowId: item.id, ...rect });
                                   }}
@@ -1888,6 +2177,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                                     value={productInputValue}
                                     onFocus={(e) => {
                                       setActiveParamDropdown(null);
+                                      setActiveBhpDropdown(null);
                                       const rect = computeDropdownRect(e.currentTarget, 310);
                                       setActiveProductDropdown({
                                         rowId: item.id,
@@ -2188,6 +2478,314 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                 )}
               </div>
 
+              {/* Section 3: Input BHP / Bahan Habis Pakai (Opsional — Pencarian Memori Lokal Hemat Kuota Supabase) */}
+              <div className="space-y-2 p-3.5 bg-teal-50/40 rounded-2xl border border-teal-200/80">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-extrabold text-teal-900 text-[11px] uppercase tracking-wider flex items-center gap-1.5">
+                      <Package className="w-3.5 h-3.5 text-teal-600" />
+                      <span>3. Bahan Habis Pakai / BHP ({bhpItems.length} Item · Opsional)</span>
+                    </span>
+                    <label
+                      className="flex items-center gap-1.5 text-[10px] font-bold text-teal-800 bg-white px-2 py-0.5 rounded-lg border border-teal-200 cursor-pointer select-none"
+                      title="Filter produk Master Data khusus kategori Alat Kesehatan / BHP / BMHP secara lokal tanpa membebani kuota Supabase"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={onlyAlkesBhpFilter}
+                        onChange={(e) => setOnlyAlkesBhpFilter(e.target.checked)}
+                        className="w-3 h-3 accent-teal-600 rounded cursor-pointer"
+                      />
+                      <span>Khusus Alkes/BHP ({alkesBhpCatalog.length})</span>
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleAddBhpRow}
+                    className="px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-bold text-xs flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Tambah BHP</span>
+                  </button>
+                </div>
+
+                {bhpItems.length === 0 ? (
+                  <p className="text-[11px] text-teal-800/80 bg-white/80 border border-dashed border-teal-200 rounded-xl px-3 py-2.5">
+                    Belum ada BHP tambahan (contoh: Blood Lancet, Alcohol Swab, Handscoon, Kapas, Spuit). Klik <strong>+ Tambah BHP</strong> jika pemeriksaan menggunakan bahan habis pakai di luar produk parameter uji.
+                  </p>
+                ) : (
+                  <>
+                    <div className="border border-teal-200 rounded-xl bg-white overflow-x-auto lg:overflow-x-visible shadow-xs">
+                      <table className="w-full text-left text-[11px] border-collapse">
+                        <thead>
+                          <tr className="bg-teal-50/90 border-b border-teal-200 text-teal-900 font-bold uppercase text-[10px]">
+                            <th className="px-2 py-2 min-w-[210px]">Nama BHP / Alkes (Master Data) *</th>
+                            <th className="px-1.5 py-2 w-16 text-center whitespace-nowrap">QTY *</th>
+                            <th className="px-1.5 py-2 w-24 whitespace-nowrap">Satuan</th>
+                            <th className="px-1.5 py-2 min-w-[140px]">Catatan BHP</th>
+                            <th
+                              className="px-1.5 py-2 w-28 text-right whitespace-nowrap"
+                              title="Otomatis dari Harga Jual Klinik × QTY (dapat diubah ke 0 jika sudah termasuk tarif lab)"
+                            >
+                              Harga (Rp)
+                            </th>
+                            <th className="px-1.5 py-2 w-10 text-center">Hapus</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {bhpItems.map((bhp) => {
+                            const isEditingBhp = activeBhpDropdown?.rowId === bhp.id;
+                            const bhpInputValue = isEditingBhp
+                              ? activeBhpDropdown.query
+                              : bhp.productName || '';
+                            const isBhpValid = hasValidBhpSelection(bhp);
+                            const isBhpQtyValid = hasValidBhpQty(bhp);
+                            const matchedMed = bhp.productId
+                              ? medicines.find((m) => m.id === bhp.productId)
+                              : undefined;
+                            const unitOptions: string[] = matchedMed
+                              ? Array.from(
+                                  new Set(
+                                    getMedicineUnitOptions(matchedMed)
+                                      .map((opt) => opt.unit)
+                                      .filter(Boolean)
+                                  )
+                                )
+                              : [bhp.unit || 'Pcs'];
+
+                            return (
+                              <tr key={bhp.id} className="hover:bg-teal-50/30 align-middle">
+                                <td className="p-2">
+                                  <div className="relative flex items-center">
+                                    <input
+                                      type="text"
+                                      required
+                                      placeholder="Cari BHP (Lancet, Alcohol Swab, Handscoon...)"
+                                      value={bhpInputValue}
+                                      onFocus={(e) => {
+                                        setActiveParamDropdown(null);
+                                        setActiveProductDropdown(null);
+                                        setActiveAnalystDropdown(null);
+                                        const rect = computeDropdownRect(e.currentTarget, 320);
+                                        setActiveBhpDropdown({
+                                          rowId: bhp.id,
+                                          query: bhp.productName || '',
+                                          ...rect
+                                        });
+                                      }}
+                                      onChange={(e) => {
+                                        const q = e.target.value;
+                                        const rect = computeDropdownRect(e.currentTarget, 320);
+                                        setActiveBhpDropdown({
+                                          rowId: bhp.id,
+                                          query: q,
+                                          ...rect
+                                        });
+                                        if (q.trim() === '' && bhp.productId) {
+                                          handleSelectBhpProductForRow(bhp.id, null);
+                                        }
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Escape') {
+                                          setActiveBhpDropdown(null);
+                                        } else if (
+                                          e.key === 'Enter' &&
+                                          activeBhpDropdown?.rowId === bhp.id &&
+                                          filteredBhpProducts.length > 0
+                                        ) {
+                                          e.preventDefault();
+                                          handleSelectBhpProductForRow(bhp.id, filteredBhpProducts[0]);
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        setTimeout(() => {
+                                          setActiveBhpDropdown((curr) =>
+                                            curr?.rowId === bhp.id ? null : curr
+                                          );
+                                        }, 160);
+                                      }}
+                                      className={`w-full p-1.5 pr-6 border rounded-lg text-xs outline-none focus:ring-1 focus:ring-teal-500 ${
+                                        isBhpValid
+                                          ? 'border-teal-300 bg-teal-50/40 font-bold text-teal-900'
+                                          : 'border-rose-300 bg-rose-50/40 text-slate-700'
+                                      }`}
+                                    />
+                                    {bhp.productId && (
+                                      <button
+                                        type="button"
+                                        onMouseDown={(e) => {
+                                          e.preventDefault();
+                                          handleSelectBhpProductForRow(bhp.id, null);
+                                        }}
+                                        className="absolute right-1.5 text-slate-400 hover:text-rose-600 p-0.5 rounded"
+                                        title="Hapus pilihan BHP"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="p-2">
+                                  <input
+                                    type="number"
+                                    required
+                                    min={1}
+                                    step={1}
+                                    value={bhp.qty || ''}
+                                    onChange={(e) => handleUpdateBhpRow(bhp.id, 'qty', e.target.value)}
+                                    className={`w-full p-1.5 border rounded-lg font-mono font-bold text-center outline-none focus:ring-1 focus:ring-teal-500 ${
+                                      !isBhpQtyValid
+                                        ? 'border-rose-400 bg-rose-50 text-rose-700'
+                                        : 'border-teal-300 bg-white text-teal-900'
+                                    }`}
+                                  />
+                                </td>
+                                <td className="p-2">
+                                  {unitOptions.length > 1 ? (
+                                    <select
+                                      value={bhp.unit}
+                                      onChange={(e) => handleUpdateBhpRow(bhp.id, 'unit', e.target.value)}
+                                      className="w-full p-1.5 border border-slate-300 rounded-lg font-mono bg-white text-slate-800 outline-none focus:ring-1 focus:ring-teal-500"
+                                    >
+                                      {unitOptions.map((u) => (
+                                        <option key={u} value={u}>
+                                          {u}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <span className="inline-block w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono text-center text-slate-700">
+                                      {bhp.unit || 'Pcs'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="p-2">
+                                  <input
+                                    type="text"
+                                    placeholder="Opsional (mis. Termasuk paket)..."
+                                    value={bhp.notes || ''}
+                                    onChange={(e) => handleUpdateBhpRow(bhp.id, 'notes', e.target.value)}
+                                    className="w-full p-1.5 border border-slate-300 rounded-lg text-slate-700 bg-white outline-none focus:ring-1 focus:ring-teal-500"
+                                  />
+                                </td>
+                                <td className="p-2">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    placeholder="0"
+                                    value={bhp.price !== undefined && bhp.price !== null ? bhp.price : ''}
+                                    onChange={(e) => handleUpdateBhpRow(bhp.id, 'price', e.target.value)}
+                                    className="w-full p-1.5 border border-slate-300 rounded-lg font-mono font-bold text-right text-slate-800 bg-white focus:ring-1 focus:ring-teal-500"
+                                    title="Ubah ke 0 jika biaya BHP sudah termasuk tarif pemeriksaan lab"
+                                  />
+                                </td>
+                                <td className="p-2 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveBhpRow(bhp.id)}
+                                    className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
+                                    title="Hapus baris BHP"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-teal-800">
+                      <span>
+                        Stok BHP otomatis terpotong bersama produk cek lab saat transaksi POS selesai atau lewat Mutasi Susulan. Ubah harga ke <strong>Rp 0</strong> bila BHP sudah termasuk tarif lab.
+                      </span>
+                      <span className="font-mono font-extrabold text-teal-900">
+                        Subtotal BHP: Rp{' '}
+                        {bhpItems
+                          .reduce((acc, b) => acc + (Number(b.price) || 0), 0)
+                          .toLocaleString('id-ID')}
+                      </span>
+                    </div>
+                  </>
+                )}
+
+                {/* Anchored Floating Searchable Dropdown: Master Data BHP / Alkes (In-Memory) */}
+                {activeBhpDropdown && (
+                  <div
+                    style={{
+                      position: 'fixed',
+                      top: activeBhpDropdown.openUp ? undefined : activeBhpDropdown.top,
+                      bottom: activeBhpDropdown.openUp
+                        ? window.innerHeight - activeBhpDropdown.top
+                        : undefined,
+                      left: activeBhpDropdown.left,
+                      width: activeBhpDropdown.width
+                    }}
+                    className="z-[80] bg-white rounded-xl shadow-2xl border border-teal-200 max-h-64 overflow-y-auto divide-y divide-slate-100"
+                  >
+                    {filteredBhpProducts.length === 0 ? (
+                      <div className="px-3 py-3 text-center text-[11px] text-slate-500">
+                        Produk BHP tidak ditemukan.{' '}
+                        {onlyAlkesBhpFilter && (
+                          <span className="block text-[10px] text-teal-700 mt-0.5">
+                            Lepas centang &ldquo;Khusus Alkes/BHP&rdquo; untuk mencari seluruh Master Data Produk.
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      filteredBhpProducts.map((med) => {
+                        const isBlockedOutOfStock =
+                          !allowZeroOrNegativeStock && (Number(med.stock) || 0) <= 0;
+                        return (
+                          <button
+                            key={med.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectBhpProductForRow(activeBhpDropdown.rowId, med);
+                            }}
+                            className={`w-full text-left px-3 py-2 transition flex items-center justify-between gap-2 text-xs ${
+                              isBlockedOutOfStock
+                                ? 'bg-rose-50/50 opacity-70 cursor-not-allowed hover:bg-rose-50'
+                                : 'hover:bg-teal-50 cursor-pointer'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                <span className="truncate">{med.name}</span>
+                                {isBlockedOutOfStock && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[9px] font-extrabold shrink-0">
+                                    Terkunci
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
+                                <MedicineCategorySymbol category={med.category} size="xs" />
+                                <span>· Stok:</span>{' '}
+                                <span
+                                  className={`font-mono font-bold ${
+                                    med.stock <= 0 ? 'text-rose-600' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {med.stock} {med.satuanKecil || med.unit}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0 font-mono text-teal-700">
+                              <div className="font-extrabold text-[11px]">
+                                Rp {(Number(med.sellPriceKlinik) || Number(med.sellPrice) || 0).toLocaleString('id-ID')}
+                              </div>
+                              <div className="text-[9px] font-sans text-slate-500">Harga Klinik</div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Section 4: Kesimpulan Klinis */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
@@ -2218,6 +2816,7 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                           onFocus={(e) => {
                             setActiveParamDropdown(null);
                             setActiveProductDropdown(null);
+                            setActiveBhpDropdown(null);
                             const rect = computeDropdownRect(e.currentTarget, 240);
                             setActiveAnalystDropdown({
                               ...rect,
@@ -2359,7 +2958,11 @@ export const LabTestView: React.FC<LabTestViewProps> = ({
                           ? `Wajib pilih Nama Produk (Master Data) (${labFormValidation.missingProductCount} baris) & isi QTY minimal 1 (${labFormValidation.invalidQtyCount} baris).`
                           : labFormValidation.missingProductCount > 0
                           ? `Wajib pilih Nama Produk (Master Data) pada ${labFormValidation.missingProductCount} baris parameter.`
-                          : `Wajib isi QTY minimal 1 pada ${labFormValidation.invalidQtyCount} baris parameter.`}
+                          : labFormValidation.invalidQtyCount > 0
+                          ? `Wajib isi QTY minimal 1 pada ${labFormValidation.invalidQtyCount} baris parameter.`
+                          : labFormValidation.missingBhpProductCount > 0
+                          ? `Wajib pilih Nama BHP dari Master Data pada ${labFormValidation.missingBhpProductCount} baris BHP (atau hapus baris kosong).`
+                          : `Wajib isi QTY minimal 1 pada ${labFormValidation.invalidBhpQtyCount} baris BHP.`}
                       </span>
                     </span>
                   )}

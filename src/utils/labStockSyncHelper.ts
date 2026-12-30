@@ -1,6 +1,7 @@
 import { LabTestRecord, Medicine, StockMutation, Transaction } from '../types';
 import { allocateBatchesFEFO } from './batchHelper';
 import { resolveMedicineUnitFactor } from './unitConversionHelper';
+import { getSupabaseQuotaSettings } from './supabaseQuotaConfig';
 
 export interface ExpectedLabProductUsage {
   medicineId: string;
@@ -77,16 +78,21 @@ export const getExpectedLabProductConsumption = (
   const medById = new Map((medicines || []).map((m) => [m.id, m]));
   const map = new Map<string, ExpectedLabProductUsage>();
 
-  (rec.items || []).forEach((it) => {
-    const medId = String(it.productId || '').trim();
-    const prodName = String(it.productName || '').trim();
+  const accumulateUsage = (
+    medIdRaw?: string,
+    prodNameRaw?: string,
+    qtyRaw?: number,
+    unitRaw?: string
+  ) => {
+    const medId = String(medIdRaw || '').trim();
+    const prodName = String(prodNameRaw || '').trim();
     if (!medId || !prodName) return;
 
     const med = medById.get(medId);
-    const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, it.productUnit)) : 1;
-    const rawQty = Math.max(1, Number(it.productQty) || 1);
+    const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, unitRaw)) : 1;
+    const rawQty = Math.max(1, Number(qtyRaw) || 1);
     const baseQty = Math.max(1, Math.round(rawQty * factor));
-    const unitLabel = med?.satuanKecil || med?.unit || it.productUnit || 'Pcs';
+    const unitLabel = med?.satuanKecil || med?.unit || unitRaw || 'Pcs';
 
     const existing = map.get(medId);
     if (existing) {
@@ -99,25 +105,59 @@ export const getExpectedLabProductConsumption = (
         unit: unitLabel
       });
     }
+  };
+
+  (rec.items || []).forEach((it) => {
+    accumulateUsage(it.productId, it.productName, it.productQty, it.productUnit);
+  });
+
+  (rec.bhpItems || []).forEach((bhp) => {
+    accumulateUsage(bhp.productId, bhp.productName, bhp.qty, bhp.unit);
   });
 
   return map;
 };
 
+const parseLabRecordDateMs = (dateStr?: string): number | null => {
+  const clean = String(dateStr || '').trim();
+  if (!clean) return null;
+  const isoMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const ms = Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const parsed = Date.parse(clean);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
 export const getRecordedLabMutationsByMedId = (
   recId: string,
-  stockMutations: StockMutation[]
+  stockMutations: StockMutation[],
+  paidPosTrx?: Transaction
 ): Map<string, number> => {
   const cleanId = String(recId || '').trim();
+  const cleanPosId = String(paidPosTrx?.id || '').trim();
   const netByMed = new Map<string, number>();
-  if (!cleanId) return netByMed;
+  if (!cleanId && !cleanPosId) return netByMed;
 
-  const marker = `(${cleanId})`;
-  (stockMutations || []).forEach((m) => {
+  const marker = cleanId ? `(${cleanId})` : '';
+  const seenMutIds = new Set<string>();
+
+  (stockMutations || []).forEach((m, idx) => {
     if (!m || !m.medicineId) return;
-    const ketMatch = Boolean(m.ket && m.ket.includes(marker));
-    const refMatch = Boolean(m.refNo && m.refNo.trim() === cleanId);
-    if (!ketMatch && !refMatch) return;
+    const dedupKey = m.id ? String(m.id) : `idx-${idx}`;
+    if (seenMutIds.has(dedupKey)) return;
+
+    const ketText = String(m.ket || '');
+    const refText = String(m.refNo || '').trim();
+    const ketMatch = Boolean(
+      cleanId && ((marker && ketText.includes(marker)) || ketText.includes(cleanId))
+    );
+    const refMatch = Boolean(cleanId && refText === cleanId);
+    const posRefMatch = Boolean(cleanPosId && refText === cleanPosId);
+
+    if (!ketMatch && !refMatch && !posRefMatch) return;
+    seenMutIds.add(dedupKey);
 
     const outQty = Math.max(0, Number(m.outQty) || 0);
     const inQty = Math.max(0, Number(m.inQty) || 0);
@@ -144,8 +184,39 @@ export const computeLabStockSyncStatus = (
   const paidPosTrx = findPaidPosTransactionForLabRecord(rec, transactions);
   const isPaidInPos = Boolean(paidPosTrx);
   const expectedMap = getExpectedLabProductConsumption(rec, medicines);
-  const recordedMap = getRecordedLabMutationsByMedId(rec.id, stockMutations);
+  const recordedMap = getRecordedLabMutationsByMedId(rec.id, stockMutations, paidPosTrx);
   const medById = new Map((medicines || []).map((m) => [m.id, m]));
+
+  // Safeguard Hemat Kuota Supabase: jika dokumen lab lebih tua dari jendela riwayat kartu_stok
+  // (saat mode Hemat/Ekstrem aktif & riwayat penuh belum dimuat), dan transaksi POS-nya sudah
+  // memiliki bukti labConsumedProducts saat checkout, jangan munculkan peringatan palsu "Belum Mutasi".
+  const quotaSettings = getSupabaseQuotaSettings();
+  const isOutsideColdWindow = (() => {
+    if (!quotaSettings.historyWindowDays || quotaSettings.fullHistoryLoadedAt) return false;
+    const recMs = parseLabRecordDateMs(rec.date);
+    if (!recMs) return false;
+    const cutoffMs = Date.now() - quotaSettings.historyWindowDays * 24 * 60 * 60 * 1000;
+    return recMs < cutoffMs;
+  })();
+
+  if (paidPosTrx && isOutsideColdWindow) {
+    const targetCartItemId = `LAB-FEE-${rec.id}`;
+    const matchedLabLine = (paidPosTrx.items || []).find((it) => it.id === targetCartItemId);
+    if (matchedLabLine && Array.isArray(matchedLabLine.labConsumedProducts)) {
+      matchedLabLine.labConsumedProducts.forEach((lp) => {
+        if (!lp?.medicineId) return;
+        const med = medById.get(lp.medicineId);
+        const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, lp.unit)) : 1;
+        const consumedBase = Math.max(
+          0,
+          Math.round((Number(lp.qty) || 0) * Math.max(1, Number(matchedLabLine.qty) || 1) * factor)
+        );
+        if (consumedBase > (recordedMap.get(lp.medicineId) || 0)) {
+          recordedMap.set(lp.medicineId, consumedBase);
+        }
+      });
+    }
+  }
 
   let totalExpectedQty = 0;
   let totalRecordedQty = 0;

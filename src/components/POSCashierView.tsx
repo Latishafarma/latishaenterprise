@@ -1216,34 +1216,49 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     const feeAmount =
       rec.cost && rec.cost > 0
         ? rec.cost
-        : rec.items.reduce((s, it) => s + (Number(it.price) || 0), 0) || 50000;
+        : rec.items.reduce((s, it) => s + (Number(it.price) || 0), 0) +
+            (rec.bhpItems || []).reduce((s, b) => s + (Number(b.price) || 0), 0) ||
+          50000;
 
     const consumedMap = new Map<string, LabConsumedProduct>();
-    rec.items.forEach((it) => {
-      if (!it.productId) return;
-      const itemQty = Math.max(1, Number(it.productQty) || 1);
-      const med = medicines.find((m) => m.id === it.productId);
-      const existing = consumedMap.get(it.productId);
+    const addConsumedEntry = (
+      medId: string | undefined,
+      prodName: string | undefined,
+      qtyVal: number | undefined,
+      unitVal: string | undefined,
+      unitPriceVal: number | undefined
+    ) => {
+      if (!medId) return;
+      const med = medicines.find((m) => m.id === medId);
+      const resolvedUnit = unitVal || med?.satuanKecil || med?.unit || 'Pcs';
+      const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, resolvedUnit)) : 1;
+      const baseQty = Math.max(1, Math.round(Math.max(1, Number(qtyVal) || 1) * factor));
+      const baseUnitLabel = med?.satuanKecil || med?.unit || resolvedUnit;
+      const existing = consumedMap.get(medId);
       if (existing) {
-        existing.qty += itemQty;
+        existing.qty += baseQty;
       } else {
-        consumedMap.set(it.productId, {
-          medicineId: it.productId,
-          medicineName: it.productName || med?.name || 'Produk Lab',
-          qty: itemQty,
-          unit: it.productUnit || med?.satuanKecil || med?.unit || 'Pcs',
+        consumedMap.set(medId, {
+          medicineId: medId,
+          medicineName: prodName || med?.name || 'Produk Lab',
+          qty: baseQty,
+          unit: baseUnitLabel,
           unitPrice:
-            it.productUnitPrice !== undefined && it.productUnitPrice > 0
-              ? it.productUnitPrice
+            unitPriceVal !== undefined && unitPriceVal > 0
+              ? Math.round(unitPriceVal / factor)
               : Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0,
-          hpp: resolveMedicineItemUnitHpp(
-            med,
-            it.productUnit || med?.satuanKecil || med?.unit || 'Pcs',
-            0
-          )
+          hpp: resolveMedicineItemUnitHpp(med, baseUnitLabel, 0)
         });
       }
+    };
+
+    rec.items.forEach((it) => {
+      addConsumedEntry(it.productId, it.productName, it.productQty, it.productUnit, it.productUnitPrice);
     });
+    (rec.bhpItems || []).forEach((bhp) => {
+      addConsumedEntry(bhp.productId, bhp.productName, bhp.qty, bhp.unit, bhp.unitPrice);
+    });
+
     const rawLabConsumedProducts = Array.from(consumedMap.values());
     const totalLabHpp = rawLabConsumedProducts.reduce(
       (sum, lp) => sum + (Number(lp.hpp) || 0) * (Number(lp.qty) || 0),
@@ -3319,44 +3334,60 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         });
       });
 
-    // 2. Mutasi stok otomatis untuk produk Master Data Produk yang dipakai pada Cek Lab
-    cart
+    // 2. Mutasi stok otomatis untuk produk Master Data Produk & BHP yang dipakai pada Cek Lab
+    newTrx.items
       .filter((c) => c.id.startsWith('LAB-FEE-'))
-      .forEach((c) => {
+      .forEach((c, labIdx) => {
         const labRecId = c.id.replace('LAB-FEE-', '');
-        let consumedList: LabConsumedProduct[] = c.labConsumedProducts || [];
-        if (consumedList.length === 0) {
-          const matchedLab = labRecords.find((r) => r.id === labRecId);
-          if (matchedLab) {
-            const agg = new Map<string, LabConsumedProduct>();
-            matchedLab.items.forEach((it) => {
-              if (!it.productId) return;
-              const q = Math.max(1, Number(it.productQty) || 1);
-              const med = medicines.find((m) => m.id === it.productId);
-              const prevEntry = agg.get(it.productId);
-              if (prevEntry) {
-                prevEntry.qty += q;
-              } else {
-                agg.set(it.productId, {
-                  medicineId: it.productId,
-                  medicineName: it.productName || med?.name || 'Produk Lab',
-                  qty: q,
-                  unit: it.productUnit || med?.satuanKecil || med?.unit || 'Pcs',
-                  unitPrice: it.productUnitPrice ?? (Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0),
-                  hpp: med?.hpp || 0
-                });
-              }
-            });
-            consumedList = Array.from(agg.values());
-            if (consumedList.length > 0) {
-              c.labConsumedProducts = consumedList;
+        const matchedLab = labRecords.find((r) => r.id === labRecId);
+        let consumedList: LabConsumedProduct[] = [];
+
+        if (matchedLab) {
+          const agg = new Map<string, LabConsumedProduct>();
+          const addAgg = (
+            medId: string | undefined,
+            prodName: string | undefined,
+            qtyVal: number | undefined,
+            unitVal: string | undefined,
+            unitPriceVal: number | undefined
+          ) => {
+            if (!medId) return;
+            const med = medicines.find((m) => m.id === medId);
+            const resolvedUnit = unitVal || med?.satuanKecil || med?.unit || 'Pcs';
+            const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, resolvedUnit)) : 1;
+            const baseQty = Math.max(1, Math.round(Math.max(1, Number(qtyVal) || 1) * factor));
+            const baseUnitLabel = med?.satuanKecil || med?.unit || resolvedUnit;
+            const prevEntry = agg.get(medId);
+            if (prevEntry) {
+              prevEntry.qty += baseQty;
+            } else {
+              agg.set(medId, {
+                medicineId: medId,
+                medicineName: prodName || med?.name || 'Produk Lab',
+                qty: baseQty,
+                unit: baseUnitLabel,
+                unitPrice:
+                  unitPriceVal !== undefined && unitPriceVal > 0
+                    ? Math.round(unitPriceVal / factor)
+                    : Number(med?.sellPriceKlinik) || Number(med?.sellPrice) || 0,
+                hpp: resolveMedicineItemUnitHpp(med, baseUnitLabel, 0)
+              });
             }
-          }
+          };
+          matchedLab.items.forEach((it) => {
+            addAgg(it.productId, it.productName, it.productQty, it.productUnit, it.productUnitPrice);
+          });
+          (matchedLab.bhpItems || []).forEach((bhp) => {
+            addAgg(bhp.productId, bhp.productName, bhp.qty, bhp.unit, bhp.unitPrice);
+          });
+          consumedList = Array.from(agg.values());
+        } else if (Array.isArray(c.labConsumedProducts) && c.labConsumedProducts.length > 0) {
+          consumedList = c.labConsumedProducts;
         }
 
         const recordedByMed = getRecordedLabMutationsByMedId(labRecId, stockMutations);
         const remainingForDeduction: LabConsumedProduct[] = [];
-        consumedList.forEach((lp) => {
+        consumedList.forEach((lp, lpIdx) => {
           const med = medicines.find((m) => m.id === lp.medicineId);
           const factor = med ? Math.max(1, resolveMedicineUnitFactor(med, lp.unit)) : 1;
           const fullDeductBase =
@@ -3371,7 +3402,7 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
             unit: med?.satuanKecil || med?.unit || lp.unit
           });
           newMutations.push({
-            id: `MUT-LAB-${Date.now()}-${Math.random().toString().slice(2, 6)}`,
+            id: `MUT-LAB-${Date.now()}-${labIdx}-${lpIdx}-${Math.random().toString(36).slice(2, 6)}`,
             date: today,
             time: nowClock,
             medicineId: lp.medicineId,

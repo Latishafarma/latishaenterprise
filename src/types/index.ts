@@ -1667,6 +1667,17 @@ export interface LabTestItem {
   productUnitPrice?: number;
 }
 
+export interface LabBhpItem {
+  id: string;
+  productId: string;
+  productName: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+  price: number;
+  notes?: string;
+}
+
 export interface LabTestRecord {
   id: string;
   date: string;
@@ -1680,6 +1691,7 @@ export interface LabTestRecord {
   analystName: string;
   clinicalDiagnosis?: string;
   items: LabTestItem[];
+  bhpItems?: LabBhpItem[];
   conclusion?: string;
   notes?: string;
   branchId?: string;

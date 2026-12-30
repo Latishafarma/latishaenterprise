@@ -19183,6 +19183,9 @@ function LatishaMainApp() {
     persistLabRecordsNow(merged);
     markInitialCloudSyncCompleted('lab_records');
 
+    // Segarkan delta kartu_stok & transaksi agar status sinkronisasi mutasi stok Cek Lab selalu akurat (hemat kuota: delta-only)
+    void handleSyncStockMutationsSupabase().catch(() => {});
+
     if (seedError) {
       return { success: false, count: merged.length, error: seedError };
     }
@@ -22090,7 +22093,7 @@ function LatishaMainApp() {
           return ['rme', 'labRecords', 'medicines', 'patientsFrontOffice', 'prescriptions', 'facilityProfiles', 'staff', 'feeConfig'];
         case 'rme-cek-lab':
         case 'rme-lab':
-          return ['labRecords', 'medicines', 'patientsFrontOffice'];
+          return ['labRecords', 'stockMutations', 'transactions', 'medicines', 'patientsFrontOffice'];
         case 'rme-laporan':
           return ['rme', 'labRecords', 'morbidity', 'patientsFrontOffice'];
         case 'rme-jadwal':

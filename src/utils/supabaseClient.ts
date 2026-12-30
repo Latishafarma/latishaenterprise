@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient, RealtimeChannel } from '@supabase/supabase-js';
-import { Patient, OnlineRegistration, ICD10Item, Staff, StaffRole, StaffStatus, PtkpStatus, StaffTaxCategory, normalizeStaffRole, ensurePrimaryOwnerStaffRole, RMERecord, VitalSign, PrescriptionItem, StaffFeeItem, DutySchedule, Medicine, MedicineUnitLevel, Mitra, MitraOrder, MitraOrderItem, MitraOrderStatus, MitraPaymentStatus, DrugInteractionRecord, DrugInteractionSeverity, PharmacyProfile, PharmacyBankAccount, APJProfile, DPJProfile, EPrescription, MedicalMorbidityReportRecord, MorbidityTopDiagnosis, Transaction, CartItem, StockMutation, LabTestRecord, LabTestItem, StockOpnameRecord, StockOpnameItemRecord, StockOpnameKind, LiveOpnameItemActivity, Supplier, Branch, StockTransfer, PurchaseInvoice, PurchaseItem, PurchaseOrder, PurchaseOrderItem, SPGroupType, SPPrintLogEntry, PurchaseReturnRecord, PurchaseReturnItem, ProductDisposalRecord, ProductDisposalItem, DebtPaymentRecord, ReceivablePaymentRecord, CashFlowRecord, SalesDiscount, PromoAd, FeeConfig, TariffItem, DEFAULT_FEE_CONFIG, PayrollOvertimeConfig, DEFAULT_PAYROLL_OVERTIME_CONFIG, MarketingCampaign, MarketingStrategyType, MarketingCampaignStatus, ServiceFeeRole, ServiceFeeType, ServiceFeeRecipientRule, StaffFeeLedgerEntry, StaffFeeLedgerPaymentStatus, WpOpTaxConfig, WpOpTaxScheme, TaxScopeMode, PphMonthlySnapshot, PphAuditEntry, Pph21StaffBreakdown } from '../types';
+import { Patient, OnlineRegistration, ICD10Item, Staff, StaffRole, StaffStatus, PtkpStatus, StaffTaxCategory, normalizeStaffRole, ensurePrimaryOwnerStaffRole, RMERecord, VitalSign, PrescriptionItem, StaffFeeItem, DutySchedule, Medicine, MedicineUnitLevel, Mitra, MitraOrder, MitraOrderItem, MitraOrderStatus, MitraPaymentStatus, DrugInteractionRecord, DrugInteractionSeverity, PharmacyProfile, PharmacyBankAccount, APJProfile, DPJProfile, EPrescription, MedicalMorbidityReportRecord, MorbidityTopDiagnosis, Transaction, CartItem, StockMutation, LabTestRecord, LabTestItem, LabBhpItem, StockOpnameRecord, StockOpnameItemRecord, StockOpnameKind, LiveOpnameItemActivity, Supplier, Branch, StockTransfer, PurchaseInvoice, PurchaseItem, PurchaseOrder, PurchaseOrderItem, SPGroupType, SPPrintLogEntry, PurchaseReturnRecord, PurchaseReturnItem, ProductDisposalRecord, ProductDisposalItem, DebtPaymentRecord, ReceivablePaymentRecord, CashFlowRecord, SalesDiscount, PromoAd, FeeConfig, TariffItem, DEFAULT_FEE_CONFIG, PayrollOvertimeConfig, DEFAULT_PAYROLL_OVERTIME_CONFIG, MarketingCampaign, MarketingStrategyType, MarketingCampaignStatus, ServiceFeeRole, ServiceFeeType, ServiceFeeRecipientRule, StaffFeeLedgerEntry, StaffFeeLedgerPaymentStatus, WpOpTaxConfig, WpOpTaxScheme, TaxScopeMode, PphMonthlySnapshot, PphAuditEntry, Pph21StaffBreakdown } from '../types';
 import { normalizeMedicineUnitLevels } from './unitConversionHelper';
 import { INITIAL_ICD10_LIST, INITIAL_STAFF, INITIAL_DUTY_SCHEDULES, INITIAL_MEDICINES } from '../data/initialData';
 import { resolveGenericDrugName } from '../data/drugInteractions';
@@ -11841,7 +11841,8 @@ const DEMO_STOCK_MUTATION_IDS = new Set(['MUT-01', 'MUT-02', 'MUT-03']);
 
 export function stockMutationToSupabaseRow(
   m: StockMutation,
-  includeBatchColumns = true
+  includeBatchColumns = true,
+  includeUpdatedAt = true
 ): Record<string, any> {
   const row: Record<string, any> = {
     id: m.id,
@@ -11858,9 +11859,11 @@ export function stockMutationToSupabaseRow(
     petugas: m.petugas || '',
     branch_id: m.branchId || 'BR-01',
     hpp: m.hpp !== undefined ? Number(m.hpp) : null,
-    nominal_diff: m.nominalDiff !== undefined ? Number(m.nominalDiff) : null,
-    updated_at: new Date().toISOString()
+    nominal_diff: m.nominalDiff !== undefined ? Number(m.nominalDiff) : null
   };
+  if (includeUpdatedAt) {
+    row.updated_at = new Date().toISOString();
+  }
   if (includeBatchColumns) {
     row.batch_no = m.batchNo || null;
     row.exp_date = m.expDate || null;
@@ -11874,6 +11877,15 @@ const isMissingStockCardBatchColumnError = (message?: string, code?: string): bo
   const c = String(code || '').toUpperCase();
   return (
     (msg.includes('batch_no') || msg.includes('exp_date') || msg.includes('batch_details')) &&
+    (c === 'PGRST204' || c === '42703' || msg.includes('column') || msg.includes('schema cache'))
+  );
+};
+
+const isMissingStockCardUpdatedAtColumnError = (message?: string, code?: string): boolean => {
+  const msg = String(message || '').toLowerCase();
+  const c = String(code || '').toUpperCase();
+  return (
+    msg.includes('updated_at') &&
     (c === 'PGRST204' || c === '42703' || msg.includes('column') || msg.includes('schema cache'))
   );
 };
@@ -12281,11 +12293,14 @@ export async function seedStockMutationsToSupabase(
   let totalSynced = 0;
   let needsBatchMigration = false;
   let useBatchColumns = true;
+  let useUpdatedAtColumn = true;
 
   try {
     for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
       const chunk = valid.slice(i, i + CHUNK_SIZE);
-      const rows = chunk.map((m) => stockMutationToSupabaseRow(m, useBatchColumns));
+      let rows = chunk.map((m) =>
+        stockMutationToSupabaseRow(m, useBatchColumns, useUpdatedAtColumn)
+      );
 
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) => {
@@ -12298,24 +12313,34 @@ export async function seedStockMutationsToSupabase(
       const result = await Promise.race([upsertPromise, timeoutPromise]);
       if (timeoutHandle) clearTimeout(timeoutHandle);
 
-      const { error } = result as { error: { message: string; code?: string } | null };
-      if (error) {
+      let { error } = result as { error: { message: string; code?: string } | null };
+
+      // Graceful retry for legacy kartu_stok tables missing batch_* and/or updated_at columns
+      let retryCount = 0;
+      while (error && retryCount < 2) {
+        let changedFlag = false;
         if (useBatchColumns && isMissingStockCardBatchColumnError(error.message, error.code)) {
           useBatchColumns = false;
           needsBatchMigration = true;
-          const fallbackRows = chunk.map((m) => stockMutationToSupabaseRow(m, false));
-          const retry = await client.from(tableName).upsert(fallbackRows, { onConflict: 'id' });
-          if (retry.error) {
-            return {
-              success: false,
-              count: totalSynced,
-              needsBatchColumnMigration: true,
-              error: retry.error.message
-            };
-          }
-          totalSynced += fallbackRows.length;
-          continue;
+          changedFlag = true;
         }
+        if (
+          useUpdatedAtColumn &&
+          isMissingStockCardUpdatedAtColumnError(error.message, error.code)
+        ) {
+          useUpdatedAtColumn = false;
+          changedFlag = true;
+        }
+        if (!changedFlag) break;
+        retryCount += 1;
+        rows = chunk.map((m) =>
+          stockMutationToSupabaseRow(m, useBatchColumns, useUpdatedAtColumn)
+        );
+        const retry = await client.from(tableName).upsert(rows, { onConflict: 'id' });
+        error = retry.error as { message: string; code?: string } | null;
+      }
+
+      if (error) {
         const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
         if (needsTableSetup) missingTablesInSession.add(tableName);
         return {
@@ -12326,6 +12351,7 @@ export async function seedStockMutationsToSupabase(
           error: error.message
         };
       }
+      chunk.forEach((m) => upsertCachedTableItem<StockMutation>(tableName, m.id, m));
       totalSynced += rows.length;
     }
 
@@ -12494,6 +12520,75 @@ export function isDemoLabRecordId(id?: string): boolean {
   return id.startsWith('LAB-DEMO-') || id === 'LAB-DEMO-001';
 }
 
+const LAB_BHP_META_REGEX = /\n?<!--LAB_BHP:([\s\S]*?)-->/g;
+
+function normalizeLabBhpItems(raw: any): LabBhpItem[] {
+  if (!Array.isArray(raw)) return [];
+  const result: LabBhpItem[] = [];
+  raw.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const productId = String(entry.productId ?? entry.p ?? '').trim();
+    const productName = String(entry.productName ?? entry.n ?? '').trim();
+    if (!productId && !productName) return;
+    const qty = Math.max(1, Math.floor(Number(entry.qty ?? entry.q) || 1));
+    const unit = String(entry.unit ?? entry.u ?? 'Pcs').trim() || 'Pcs';
+    const unitPrice = Math.max(0, Number(entry.unitPrice ?? entry.up) || 0);
+    const price = Math.max(0, Number(entry.price ?? entry.pr ?? unitPrice * qty) || 0);
+    const notes = String(entry.notes ?? entry.nt ?? '').trim();
+    result.push({
+      id: String(entry.id ?? entry.i ?? `BHP-${idx + 1}`),
+      productId,
+      productName,
+      qty,
+      unit,
+      unitPrice,
+      price,
+      ...(notes ? { notes } : {})
+    });
+  });
+  return result;
+}
+
+function stripLabBhpMetaFromNotes(notes?: string): string {
+  return String(notes || '').replace(LAB_BHP_META_REGEX, '').trim();
+}
+
+function encodeLabBhpMetaIntoNotes(notes: string | undefined, bhpItems?: LabBhpItem[]): string {
+  const cleanNotes = stripLabBhpMetaFromNotes(notes);
+  const validBhp = normalizeLabBhpItems(bhpItems);
+  if (validBhp.length === 0) return cleanNotes;
+  // Compact keys to keep Supabase egress minimal
+  const compact = validBhp.map((b) => ({
+    i: b.id,
+    p: b.productId,
+    n: b.productName,
+    q: b.qty,
+    u: b.unit,
+    up: b.unitPrice,
+    pr: b.price,
+    ...(b.notes ? { nt: b.notes } : {})
+  }));
+  const marker = `<!--LAB_BHP:${JSON.stringify(compact)}-->`;
+  return cleanNotes ? `${cleanNotes}\n${marker}` : marker;
+}
+
+function extractLabBhpMetaFromNotes(rawNotes?: string): { cleanNotes: string; bhpItems: LabBhpItem[] } {
+  const text = String(rawNotes || '');
+  let parsedBhp: LabBhpItem[] = [];
+  const matches = Array.from(text.matchAll(LAB_BHP_META_REGEX));
+  if (matches.length > 0) {
+    const lastMatch = matches[matches.length - 1];
+    try {
+      const json = JSON.parse(lastMatch[1]);
+      parsedBhp = normalizeLabBhpItems(json);
+    } catch {}
+  }
+  return {
+    cleanNotes: stripLabBhpMetaFromNotes(text),
+    bhpItems: parsedBhp
+  };
+}
+
 export function labRecordToSupabaseRow(rec: LabTestRecord): Record<string, any> {
   return {
     id: rec.id,
@@ -12509,7 +12604,7 @@ export function labRecordToSupabaseRow(rec: LabTestRecord): Record<string, any> 
     clinical_diagnosis: rec.clinicalDiagnosis || '',
     items: Array.isArray(rec.items) ? rec.items : [],
     conclusion: rec.conclusion || '',
-    notes: rec.notes || '',
+    notes: encodeLabBhpMetaIntoNotes(rec.notes, rec.bhpItems),
     branch_id: rec.branchId || 'BR-01',
     cost: Number(rec.cost) || 0,
     updated_at: new Date().toISOString()
@@ -12526,6 +12621,19 @@ export function supabaseRowToLabRecord(row: Record<string, any>): LabTestRecord 
       const p = JSON.parse(rawItems);
       if (Array.isArray(p)) parsedItems = p;
     } catch {}
+  }
+
+  const { cleanNotes, bhpItems: notesBhpItems } = extractLabBhpMetaFromNotes(row.notes);
+  let parsedBhpItems: LabBhpItem[] = notesBhpItems;
+  if (parsedBhpItems.length === 0 && (row.bhp_items || row.bhpItems)) {
+    const rawBhp = row.bhp_items ?? row.bhpItems;
+    if (Array.isArray(rawBhp)) {
+      parsedBhpItems = normalizeLabBhpItems(rawBhp);
+    } else if (typeof rawBhp === 'string' && rawBhp.trim()) {
+      try {
+        parsedBhpItems = normalizeLabBhpItems(JSON.parse(rawBhp));
+      } catch {}
+    }
   }
 
   const rawGender = String(row.gender ?? '').toLowerCase();
@@ -12545,8 +12653,9 @@ export function supabaseRowToLabRecord(row: Record<string, any>): LabTestRecord 
     analystName: String(row.analyst_name ?? row.analystName ?? ''),
     clinicalDiagnosis: row.clinical_diagnosis ?? row.clinicalDiagnosis ?? '',
     items: parsedItems,
+    ...(parsedBhpItems.length > 0 ? { bhpItems: parsedBhpItems } : {}),
     conclusion: row.conclusion ?? '',
-    notes: row.notes ?? '',
+    notes: cleanNotes,
     branchId: String(row.branch_id ?? row.branchId ?? 'BR-01'),
     cost: Number(row.cost ?? 0)
   };
