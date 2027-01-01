@@ -2,16 +2,21 @@ import React, { useMemo, useState } from 'react';
 import {
   Banknote,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   CreditCard,
   Download,
   FileText,
   History,
+  MessageCircle,
   Printer,
+  RotateCcw,
   Search,
+  Send,
   Sparkles,
   Trash2,
   UserCheck,
@@ -32,6 +37,8 @@ import {
   normalizeTransactionDateToYMD,
   resolveStaffMatch
 } from '../utils/serviceFeeHelper';
+import { getSavedPharmacyProfile } from '../utils/facilityProfileHelper';
+import { normalizeWhatsappPhone } from '../utils/purchaseOrderWhatsapp';
 
 const MONTH_OPTIONS = [
   { value: '01', label: 'Januari' },
@@ -144,6 +151,86 @@ const matchesStaffPayment = (payment: SalaryPaymentRecord, staff: Staff): boolea
   return false;
 };
 
+const openWhatsappLink = (waUrl: string) => {
+  const link = document.createElement('a');
+  link.href = waUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
+
+const buildSalarySlipWhatsappMessage = (
+  row: ComputedStaffPayRow,
+  period: string
+): string => {
+  const profile = getSavedPharmacyProfile();
+  const facilityName = (profile?.name || 'Klinik & Apotek').trim();
+  const periodLabel = formatPeriodLabel(period);
+  const statusText =
+    row.status === 'lunas'
+      ? 'LUNAS'
+      : row.status === 'sebagian'
+        ? 'DIBAYAR SEBAGIAN'
+        : 'BELUM DIBAYAR';
+
+  const lines: string[] = [
+    `*SLIP PEMBAYARAN GAJI & FEE*`,
+    `${facilityName}`,
+    `────────────────────`,
+    `Periode : *${periodLabel}*`,
+    `Nama    : *${row.staff.name}*`,
+    `Jabatan : ${row.staff.role}`,
+    `Status  : *${statusText}*`,
+    ``,
+    `*RINCIAN HAK PENDAPATAN*`,
+    `• Gaji Pokok : ${formatRupiah(row.baseSalary)}`,
+    `• Tunjangan Tetap : ${formatRupiah(row.fixedAllowance)}`,
+    `• Fee Jasa Medis & Layanan : ${formatRupiah(row.jasaFeeAmount)}`
+  ];
+
+  if (row.lemburAmount > 0) {
+    lines.push(`• Lembur Hari Minggu : ${formatRupiah(row.lemburAmount)}`);
+  }
+  if (row.uangLaukPaukAmount > 0) {
+    lines.push(`• Uang Lauk / Pauk : ${formatRupiah(row.uangLaukPaukAmount)}`);
+  }
+
+  lines.push(`*Total Hak (Gaji + Fee) : ${formatRupiah(row.grandTotalEntitlement)}*`);
+  lines.push(``);
+  lines.push(`*RINCIAN PENCAIRAN*`);
+
+  if (row.payments.length > 0) {
+    const chronological = [...row.payments].reverse();
+    chronological.forEach((pay, idx) => {
+      const modeLabel = pay.paymentMode === 'penuh' ? 'Penuh' : 'Sebagian';
+      const noteSuffix = pay.notes ? ` (${pay.notes})` : '';
+      lines.push(
+        `${idx + 1}. ${formatDisplayDate(pay.paymentDate)} • ${modeLabel} • ${pay.paymentMethod}: *${formatRupiah(pay.amount)}*${noteSuffix}`
+      );
+    });
+  } else {
+    lines.push(`Belum ada pencairan melalui Pembayaran Gaji.`);
+  }
+
+  if (row.directFeePaidInLedger > 0) {
+    lines.push(
+      `• Fee dibayar via Rekap Fee Petugas: ${formatRupiah(row.directFeePaidInLedger)}`
+    );
+  }
+
+  lines.push(``);
+  lines.push(`────────────────────`);
+  lines.push(`Total Sudah Dibayar : *${formatRupiah(row.effectiveTotalPaid)}*`);
+  lines.push(`Sisa Belum Dibayar  : *${formatRupiah(row.remaining)}*`);
+  lines.push(`────────────────────`);
+  lines.push(`Terima kasih atas dedikasi dan kerja samanya.`);
+
+  return lines.join('\n');
+};
+
 export const SalaryPaymentSection: React.FC<SalaryPaymentSectionProps> = ({
   staffRows,
   staffList,
@@ -209,6 +296,12 @@ export const SalaryPaymentSection: React.FC<SalaryPaymentSectionProps> = ({
 
   // Slip Preview Modal State
   const [slipTarget, setSlipTarget] = useState<ComputedStaffPayRow | null>(null);
+
+  // WhatsApp Slip Modal State
+  const [waTarget, setWaTarget] = useState<ComputedStaffPayRow | null>(null);
+  const [waPhoneInput, setWaPhoneInput] = useState<string>('');
+  const [waMessageDraft, setWaMessageDraft] = useState<string>('');
+  const [waCopied, setWaCopied] = useState<boolean>(false);
 
   // Aggregate Rekap Fee Petugas entries for the selected YYYY-MM period (zero extra Supabase queries)
   const periodFeeByStaff = useMemo(() => {
@@ -639,6 +732,50 @@ export const SalaryPaymentSection: React.FC<SalaryPaymentSectionProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleOpenWaModal = (row: ComputedStaffPayRow) => {
+    const rawPhone = (row.staff.phone || '').trim();
+    const cleanedInitial = rawPhone === '-' ? '' : rawPhone;
+    setWaTarget(row);
+    setWaPhoneInput(cleanedInitial);
+    setWaMessageDraft(buildSalarySlipWhatsappMessage(row, selectedPeriod));
+    setWaCopied(false);
+  };
+
+  const handleSendWhatsappSlip = () => {
+    if (!waTarget) return;
+    const message = waMessageDraft.trim() || buildSalarySlipWhatsappMessage(waTarget, selectedPeriod);
+    const normalizedPhone = normalizeWhatsappPhone(waPhoneInput);
+    const encodedText = encodeURIComponent(message);
+    const waUrl = normalizedPhone
+      ? `https://wa.me/${normalizedPhone}?text=${encodedText}`
+      : `https://wa.me/?text=${encodedText}`;
+    openWhatsappLink(waUrl);
+  };
+
+  const handleCopyWaMessage = async () => {
+    if (!waMessageDraft.trim()) return;
+    try {
+      await navigator.clipboard.writeText(waMessageDraft);
+      setWaCopied(true);
+      setTimeout(() => setWaCopied(false), 2000);
+    } catch {
+      // Fallback for restricted clipboard contexts
+      const ta = document.createElement('textarea');
+      ta.value = waMessageDraft;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        setWaCopied(true);
+        setTimeout(() => setWaCopied(false), 2000);
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+  };
+
   const previewAfterPay = useMemo(() => {
     if (!payTarget) return null;
     const clean = Math.max(0, Math.round(Number(payAmount) || 0));
@@ -1045,6 +1182,18 @@ export const SalaryPaymentSection: React.FC<SalaryPaymentSectionProps> = ({
                                 title="Lihat / Cetak Slip Pembayaran Gaji & Fee"
                               >
                                 <FileText className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
+                            {(row.grandTotalEntitlement > 0 || row.payments.length > 0) && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenWaModal(row)}
+                                className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-extrabold text-[11px] cursor-pointer transition flex items-center gap-1"
+                                title={`Kirim Slip Gaji via WhatsApp ke ${row.staff.name}`}
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span>WA</span>
                               </button>
                             )}
                           </div>
@@ -1618,6 +1767,18 @@ export const SalaryPaymentSection: React.FC<SalaryPaymentSectionProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => {
+                    const current = slipTarget;
+                    setSlipTarget(null);
+                    handleOpenWaModal(current);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Kirim WA</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.print()}
                   className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
                 >
@@ -1775,6 +1936,126 @@ export const SalaryPaymentSection: React.FC<SalaryPaymentSectionProps> = ({
                   <span className="font-mono font-black text-slate-900">
                     {formatRupiah(slipTarget.remaining)}
                   </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL KIRIM SLIP GAJI VIA WHATSAPP ==================== */}
+      {waTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-5 py-4 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-3 sticky top-0 z-10">
+              <div>
+                <h4 className="font-black text-sm text-emerald-950 flex items-center gap-2">
+                  <MessageCircle className="w-4 h-4 text-emerald-600" />
+                  <span>Kirim Slip Gaji via WhatsApp</span>
+                </h4>
+                <p className="text-[11px] text-emerald-900/80 mt-0.5">
+                  <strong>{waTarget.staff.name}</strong> ({waTarget.staff.role}) · Periode{' '}
+                  <strong>{formatPeriodLabel(selectedPeriod)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWaTarget(null)}
+                className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-slate-700">
+                    Nomor WhatsApp Pegawai
+                  </label>
+                  {(() => {
+                    const norm = normalizeWhatsappPhone(waPhoneInput);
+                    return norm ? (
+                      <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                        Tujuan: +{norm}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-slate-500">
+                        Kosongkan untuk pilih kontak manual di WA
+                      </span>
+                    );
+                  })()}
+                </div>
+                <input
+                  type="tel"
+                  value={waPhoneInput}
+                  onChange={(e) => setWaPhoneInput(e.target.value)}
+                  placeholder="Contoh: 081234567890 atau 6281234567890"
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-xl bg-white font-mono font-bold text-xs text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-slate-700">
+                    Pratinjau Pesan Slip Gaji (Dapat Diedit)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWaMessageDraft(
+                        buildSalarySlipWhatsappMessage(waTarget, selectedPeriod)
+                      )
+                    }
+                    className="text-[10px] font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset Format</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={12}
+                  value={waMessageDraft}
+                  onChange={(e) => setWaMessageDraft(e.target.value)}
+                  className="w-full p-3 border border-slate-300 rounded-xl bg-slate-50/70 focus:bg-white font-mono text-[11px] leading-relaxed text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500 resize-y"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleCopyWaMessage}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  {waCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span className="text-emerald-700">Pesan Tersalin</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin Pesan</span>
+                    </>
+                  )}
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setWaTarget(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSendWhatsappSlip}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-sm flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Kirim via WhatsApp</span>
+                  </button>
                 </div>
               </div>
             </div>
