@@ -255,10 +255,26 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     const d = String(now.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
   }, []);
-  const monthStartYMD = useMemo(() => `${todayYMD.slice(0, 7)}-01`, [todayYMD]);
+  const LEDGER_MONTH_OPTIONS = useMemo(
+    () => [
+      { value: '01', label: 'Januari' },
+      { value: '02', label: 'Februari' },
+      { value: '03', label: 'Maret' },
+      { value: '04', label: 'April' },
+      { value: '05', label: 'Mei' },
+      { value: '06', label: 'Juni' },
+      { value: '07', label: 'Juli' },
+      { value: '08', label: 'Agustus' },
+      { value: '09', label: 'September' },
+      { value: '10', label: 'Oktober' },
+      { value: '11', label: 'November' },
+      { value: '12', label: 'Desember' }
+    ],
+    []
+  );
   const [selectedPayrollPeriod, setSelectedPayrollPeriod] = useState<string>(() => todayYMD.slice(0, 7));
-  const [ledgerStartDate, setLedgerStartDate] = useState<string>(() => monthStartYMD);
-  const [ledgerEndDate, setLedgerEndDate] = useState<string>(() => todayYMD);
+  const [ledgerPeriodMonth, setLedgerPeriodMonth] = useState<string>(() => todayYMD.slice(5, 7));
+  const [ledgerPeriodYear, setLedgerPeriodYear] = useState<string>(() => todayYMD.slice(0, 4));
   const [ledgerRoleFilter, setLedgerRoleFilter] = useState<string>('SEMUA');
   const [ledgerStaffFilter, setLedgerStaffFilter] = useState<string>('SEMUA');
   const [ledgerStatusFilter, setLedgerStatusFilter] = useState<
@@ -1111,12 +1127,49 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [staffList, effectiveFeeLedger, rolePermissions]);
 
+  const ledgerYearOptions = useMemo(() => {
+    const currentYear = Number(todayYMD.slice(0, 4)) || new Date().getFullYear();
+    const years = new Set<number>([
+      currentYear - 2,
+      currentYear - 1,
+      currentYear,
+      currentYear + 1
+    ]);
+    effectiveFeeLedger.forEach((entry) => {
+      const ymd = normalizeTransactionDateToYMD(entry.transaction_date || entry.created_at);
+      const y = Number(ymd.slice(0, 4));
+      if (Number.isFinite(y) && y >= 2020 && y <= 2100) years.add(y);
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [todayYMD, effectiveFeeLedger]);
+
+  const ledgerPeriodLabel = useMemo(() => {
+    const monthObj = LEDGER_MONTH_OPTIONS.find((m) => m.value === ledgerPeriodMonth);
+    if (ledgerPeriodMonth !== 'SEMUA' && ledgerPeriodYear !== 'SEMUA') {
+      return `${monthObj ? monthObj.label : ledgerPeriodMonth} ${ledgerPeriodYear}`;
+    }
+    if (ledgerPeriodMonth === 'SEMUA' && ledgerPeriodYear !== 'SEMUA') {
+      return `Tahun ${ledgerPeriodYear}`;
+    }
+    if (ledgerPeriodMonth !== 'SEMUA' && ledgerPeriodYear === 'SEMUA') {
+      return `${monthObj ? monthObj.label : ledgerPeriodMonth} (Semua Tahun)`;
+    }
+    return 'Semua Periode';
+  }, [LEDGER_MONTH_OPTIONS, ledgerPeriodMonth, ledgerPeriodYear]);
+
+  const matchesLedgerPeriod = (ymd: string): boolean => {
+    if (ledgerPeriodYear === 'SEMUA' && ledgerPeriodMonth === 'SEMUA') return true;
+    if (!ymd) return false;
+    if (ledgerPeriodYear !== 'SEMUA' && ymd.slice(0, 4) !== ledgerPeriodYear) return false;
+    if (ledgerPeriodMonth !== 'SEMUA' && ymd.slice(5, 7) !== ledgerPeriodMonth) return false;
+    return true;
+  };
+
   const filteredFeeLedger = useMemo(() => {
     return effectiveFeeLedger
       .filter((entry) => {
         const ymd = normalizeTransactionDateToYMD(entry.transaction_date || entry.created_at);
-        if (ledgerStartDate && ymd && ymd < ledgerStartDate) return false;
-        if (ledgerEndDate && ymd && ymd > ledgerEndDate) return false;
+        if (!matchesLedgerPeriod(ymd)) return false;
         if (ledgerRoleFilter !== 'SEMUA') {
           const normEntryRole = resolveEffectiveEntryRole(entry, staffList);
           const normFilterRole = normalizeServiceFeeRole(ledgerRoleFilter);
@@ -1146,8 +1199,8 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
       });
   }, [
     effectiveFeeLedger,
-    ledgerStartDate,
-    ledgerEndDate,
+    ledgerPeriodMonth,
+    ledgerPeriodYear,
     ledgerRoleFilter,
     ledgerStaffFilter,
     ledgerStatusFilter,
@@ -1220,8 +1273,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
 
     effectiveFeeLedger.forEach((entry) => {
       const ymd = normalizeTransactionDateToYMD(entry.transaction_date || entry.created_at);
-      if (ledgerStartDate && ymd && ymd < ledgerStartDate) return;
-      if (ledgerEndDate && ymd && ymd > ledgerEndDate) return;
+      if (!matchesLedgerPeriod(ymd)) return;
       if (ledgerStaffFilter !== 'SEMUA') {
         const matched = resolveStaffMatch(entry.petugas_id, entry.nama_petugas, staffList);
         const canonId = matched?.id || entry.petugas_id || entry.nama_petugas;
@@ -1268,8 +1320,8 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
   }, [
     ledgerRoleOptions,
     effectiveFeeLedger,
-    ledgerStartDate,
-    ledgerEndDate,
+    ledgerPeriodMonth,
+    ledgerPeriodYear,
     ledgerStaffFilter,
     ledgerStatusFilter,
     staffList,
@@ -1499,8 +1551,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     effectiveFeeLedger.forEach((entry) => {
       if (entry.status_pembayaran === 'dibatalkan') return;
       const ymd = normalizeTransactionDateToYMD(entry.transaction_date || entry.created_at);
-      if (ledgerStartDate && ymd && ymd < ledgerStartDate) return;
-      if (ledgerEndDate && ymd && ymd > ledgerEndDate) return;
+      if (!matchesLedgerPeriod(ymd)) return;
       if (
         ledgerStatusFilter !== 'aktif' &&
         ledgerStatusFilter !== 'semua' &&
@@ -1550,7 +1601,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     });
 
     return { byId, byName };
-  }, [effectiveFeeLedger, ledgerStartDate, ledgerEndDate, ledgerStatusFilter, staffList]);
+  }, [effectiveFeeLedger, ledgerPeriodMonth, ledgerPeriodYear, ledgerStatusFilter, staffList]);
 
   const totalStaffFeeOvertimeEstimate = useMemo(() => {
     return resolvedStaffRows.reduce((acc, { staff }) => {
@@ -2285,7 +2336,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
                   <span>C. Pengaturan Gaji & Komponen Tetap per Pegawai ({resolvedStaffRows.length} Pegawai)</span>
                 </h4>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Atur gaji pokok dan tunjangan tetap per pegawai. Kolom <strong>Fee+Lembur+Uang Lauk</strong> otomatis mengikuti Total Hak Fee dari Rekap Fee Petugas ({ledgerStartDate} s.d. {ledgerEndDate}).
+                  Atur gaji pokok dan tunjangan tetap per pegawai. Kolom <strong>Fee+Lembur+Uang Lauk</strong> otomatis mengikuti Total Hak Fee dari Rekap Fee Petugas ({ledgerPeriodLabel}).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-5 text-right">
@@ -2828,31 +2879,36 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
             <div className="flex flex-wrap items-end gap-3">
               <div>
                 <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                  Dari Tanggal
+                  Periode (Bulan &amp; Tahun)
                 </label>
                 <div className="flex items-center gap-1.5 border border-slate-300 rounded-xl px-2.5 py-1.5 bg-white">
-                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                  <input
-                    type="date"
-                    value={ledgerStartDate}
-                    onChange={(e) => setLedgerStartDate(e.target.value)}
-                    className="font-mono font-bold text-slate-800 outline-none text-xs"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                  Sampai Tanggal
-                </label>
-                <div className="flex items-center gap-1.5 border border-slate-300 rounded-xl px-2.5 py-1.5 bg-white">
-                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                  <input
-                    type="date"
-                    value={ledgerEndDate}
-                    onChange={(e) => setLedgerEndDate(e.target.value)}
-                    className="font-mono font-bold text-slate-800 outline-none text-xs"
-                  />
+                  <Calendar className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                  <select
+                    value={ledgerPeriodMonth}
+                    onChange={(e) => setLedgerPeriodMonth(e.target.value)}
+                    className="bg-transparent font-bold text-slate-800 outline-none text-xs cursor-pointer pr-1"
+                    aria-label="Pilih Bulan Rekap Fee"
+                  >
+                    <option value="SEMUA">Semua Bulan</option>
+                    {LEDGER_MONTH_OPTIONS.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={ledgerPeriodYear}
+                    onChange={(e) => setLedgerPeriodYear(e.target.value)}
+                    className="bg-transparent font-bold text-slate-800 outline-none text-xs cursor-pointer border-l border-slate-200 pl-2"
+                    aria-label="Pilih Tahun Rekap Fee"
+                  >
+                    <option value="SEMUA">Semua Tahun</option>
+                    {ledgerYearOptions.map((yr) => (
+                      <option key={yr} value={String(yr)}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -2918,18 +2974,8 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setLedgerStartDate(todayYMD);
-                  setLedgerEndDate(todayYMD);
-                }}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 font-bold text-[11px] text-slate-700 cursor-pointer"
-              >
-                Hari Ini
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLedgerStartDate(monthStartYMD);
-                  setLedgerEndDate(todayYMD);
+                  setLedgerPeriodMonth(todayYMD.slice(5, 7));
+                  setLedgerPeriodYear(todayYMD.slice(0, 4));
                 }}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 font-bold text-[11px] text-slate-700 cursor-pointer"
               >
@@ -2938,12 +2984,22 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setLedgerStartDate('');
-                  setLedgerEndDate('');
+                  setLedgerPeriodMonth('SEMUA');
+                  setLedgerPeriodYear(todayYMD.slice(0, 4));
+                }}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 font-bold text-[11px] text-slate-700 cursor-pointer"
+              >
+                Tahun Ini
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLedgerPeriodMonth('SEMUA');
+                  setLedgerPeriodYear('SEMUA');
                 }}
                 className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 font-bold text-[11px] text-indigo-700 cursor-pointer"
               >
-                Semua Tanggal
+                Semua Periode
               </button>
             </div>
           </div>
