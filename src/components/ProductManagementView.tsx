@@ -473,7 +473,7 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<'produk' | 'riwayat-pemusnahan'>('produk');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ED' | 'NEAR_ED'>('ALL');
   const [activeWindowDays, setActiveWindowDays] = useState<number>(90);
-  const [stockFilter, setStockFilter] = useState<'ALL' | 'IN_STOCK'>('ALL');
+  const [stockFilter, setStockFilter] = useState<'ALL' | 'IN_STOCK'>('IN_STOCK');
   const [supplierFilter, setSupplierFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -870,7 +870,9 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
           const daysLeft = Math.round((parsed.date.getTime() - todayStart) / 86400000);
           if (daysLeft > activeWindowDays) return;
           let batchStock = Math.max(0, Number(b.stock) || 0);
-          if (validBatches.length === 1 && batchStock !== medStockNum) {
+          if (medStockNum <= 0) {
+            batchStock = 0;
+          } else if (validBatches.length === 1 && batchStock !== medStockNum) {
             batchStock = medStockNum;
           } else if (sumValidBatchStock === 0 && medStockNum > 0 && idx === 0) {
             batchStock = medStockNum;
@@ -1879,8 +1881,8 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                     aria-label="Filter ketersediaan stok"
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500"
                   >
+                    <option value="IN_STOCK">Stok: Hanya Stok &gt; 0 (Default)</option>
                     <option value="ALL">Stok: Semua (Termasuk Stok 0)</option>
-                    <option value="IN_STOCK">Stok: Hanya Stok &gt; 0</option>
                   </select>
                 </div>
 
@@ -2001,12 +2003,12 @@ export const ProductManagementView: React.FC<ProductManagementViewProps> = ({
                               <Plus className="w-3.5 h-3.5" />
                               <span>Tambah Masa ED Lebih Panjang</span>
                             </button>
-                            {statusFilter !== 'ALL' || stockFilter !== 'ALL' || supplierFilter !== 'ALL' || searchTerm ? (
+                            {statusFilter !== 'ALL' || stockFilter !== 'IN_STOCK' || supplierFilter !== 'ALL' || searchTerm ? (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setStatusFilter('ALL');
-                                  setStockFilter('ALL');
+                                  setStockFilter('IN_STOCK');
                                   setSupplierFilter('ALL');
                                   setSearchTerm('');
                                   setCurrentPage(1);
