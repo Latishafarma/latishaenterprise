@@ -58,6 +58,7 @@ import {
   isOwnerAdminRole
 } from '../types';
 import { SalesPerItemTab } from './SalesPerItemTab';
+import { SalesPeriodTab } from './SalesPeriodTab';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import {
   getInvoicePaymentMethods,
@@ -159,7 +160,7 @@ interface SalesHistoryViewProps {
   isDemoSandbox?: boolean;
   inspectTransactionId?: string | null;
   onClearInspectTransaction?: () => void;
-  initialSubTab?: 'riwayat' | 'per-item' | 'pesanan-penjualan';
+  initialSubTab?: 'riwayat' | 'periode' | 'per-item' | 'pesanan-penjualan';
   pesananPenjualanNode?: React.ReactNode;
   pendingPesananCount?: number;
 }
@@ -266,7 +267,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     [preferredInvoiceOption, preferredInvoicePaymentValue]
   );
   const isSuperAdmin = isOwnerAdminRole(activeRole);
-  const [activeSubTab, setActiveSubTab] = useState<'riwayat' | 'per-item' | 'pesanan-penjualan'>(
+  const [activeSubTab, setActiveSubTab] = useState<'riwayat' | 'periode' | 'per-item' | 'pesanan-penjualan'>(
     initialSubTab
   );
   useEffect(() => {
@@ -2212,7 +2213,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         </div>
       )}
 
-      {/* Sub-Tabs Navigation: Riwayat & Faktur Penjualan vs Penjualan Per Item vs Pesanan Penjualan */}
+      {/* Sub-Tabs Navigation: Riwayat & Faktur Penjualan vs Periode Penjualan vs Penjualan Per Item vs Pesanan Penjualan */}
       <div className="bg-white p-1.5 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center gap-1.5">
         <button
           type="button"
@@ -2225,6 +2226,18 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         >
           <FileText className="w-3.5 h-3.5" />
           <span>Riwayat &amp; Faktur Penjualan</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('periode')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            activeSubTab === 'periode'
+              ? 'bg-teal-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <CalendarDays className="w-3.5 h-3.5" />
+          <span>Periode Penjualan</span>
         </button>
         <button
           type="button"
@@ -2267,6 +2280,24 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
 
       {activeSubTab === 'pesanan-penjualan' && pesananPenjualanNode ? (
         pesananPenjualanNode
+      ) : activeSubTab === 'periode' ? (
+        <SalesPeriodTab
+          transactions={transactions}
+          medicines={medicines}
+          staffList={staffList}
+          isSuperAdmin={isSuperAdmin}
+          onInspectMonth={({ startDate: mStart, endDate: mEnd, kasir }) => {
+            setSearchTerm('');
+            setStatusFilter('all');
+            setTypeFilter('all');
+            setPaymentMethodFilter('all');
+            setStaffFilter(kasir === 'ALL' ? 'all' : kasir);
+            setDateFilterPreset('custom');
+            setStartDate(mStart);
+            setEndDate(mEnd);
+            setActiveSubTab('riwayat');
+          }}
+        />
       ) : activeSubTab === 'per-item' ? (
         <SalesPerItemTab
           transactions={transactions}

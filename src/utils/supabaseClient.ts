@@ -11503,6 +11503,258 @@ export async function fetchLiteSalesHeadersForApjMobile(options?: {
   }
 }
 
+export interface SalesPeriodLiteRow {
+  id: string;
+  date: string;
+  type: string;
+  kasir: string;
+  status: 'Draft' | 'Selesai' | 'Dibatalkan' | 'Diretur';
+  subtotal: number;
+  dpp?: number;
+  discount: number;
+  total: number;
+  hppTotal: number;
+  profit: number;
+  paymentMethod: string;
+  branchId?: string;
+}
+
+const SALES_PERIOD_LITE_CACHE_KEY = 'latisha_sales_period_lite_cache_v1';
+const SALES_PERIOD_CURRENT_YEAR_TTL_MS = 30 * 60 * 1000; // 30 menit (transaksi terbaru tetap dioverlay dari memori lokal secara real-time)
+const SALES_PERIOD_PAST_YEAR_TTL_MS = 24 * 60 * 60 * 1000; // 24 jam (data tahun lalu bersifat historis/statis)
+
+interface SalesPeriodLiteCacheEntry {
+  ts: number;
+  year: number;
+  rows: SalesPeriodLiteRow[];
+}
+
+function readSalesPeriodLiteCacheMap(): Record<string, SalesPeriodLiteCacheEntry> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(SALES_PERIOD_LITE_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSalesPeriodLiteCacheEntry(
+  cacheKey: string,
+  entry: SalesPeriodLiteCacheEntry
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const map = readSalesPeriodLiteCacheMap();
+    map[cacheKey] = entry;
+    // Batasi maksimal 6 tahun terbaru di cache agar localStorage tetap ringkas
+    const keys = Object.keys(map);
+    if (keys.length > 6) {
+      keys
+        .sort((a, b) => (map[a]?.ts || 0) - (map[b]?.ts || 0))
+        .slice(0, keys.length - 6)
+        .forEach((oldKey) => {
+          delete map[oldKey];
+        });
+    }
+    window.localStorage.setItem(SALES_PERIOD_LITE_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Abaikan jika quota localStorage penuh
+  }
+}
+
+export function getCachedSalesPeriodLiteByYear(
+  year: number
+): { rows: SalesPeriodLiteRow[]; fetchedAt: number; isFresh: boolean } | null {
+  if (typeof window === 'undefined' || isDemoMode()) return null;
+  const { salesTable } = getSupabaseConfig();
+  const tableName = salesTable || DEFAULT_SALES_TABLE;
+  const cacheKey = `${tableName}::${year}`;
+  const entry = readSalesPeriodLiteCacheMap()[cacheKey];
+  if (!entry || !Array.isArray(entry.rows)) return null;
+
+  const currentYear = new Date().getFullYear();
+  const ttl =
+    year < currentYear
+      ? SALES_PERIOD_PAST_YEAR_TTL_MS
+      : SALES_PERIOD_CURRENT_YEAR_TTL_MS;
+  const isFresh = Date.now() - Number(entry.ts || 0) < ttl;
+  return {
+    rows: entry.rows,
+    fetchedAt: Number(entry.ts || 0),
+    isFresh
+  };
+}
+
+/**
+ * Tarik ringkasan transaksi penjualan per tahun secara SANGAT HEMAT KUOTA (on-demand):
+ * - Hanya mengambil kolom angka header (TANPA kolom JSONB `items` & `assigned_staff` yang memakan 85-95% bandwidth)
+ * - Difilter langsung di sisi PostgreSQL/Supabase untuk tahun terpilih saja
+ * - Hasilnya dicache di localStorage per tahun (30 menit tahun berjalan, 24 jam tahun lalu)
+ */
+export async function fetchSalesPeriodLiteByYearFromSupabase(
+  year: number,
+  options?: { forceRefresh?: boolean; timeoutMs?: number }
+): Promise<{
+  data: SalesPeriodLiteRow[] | null;
+  fromCache?: boolean;
+  fetchedAt?: number;
+  needsTableSetup?: boolean;
+  isDemo?: boolean;
+  error?: string;
+}> {
+  if (isDemoMode()) return { data: null, isDemo: true };
+
+  if (!options?.forceRefresh) {
+    const cached = getCachedSalesPeriodLiteByYear(year);
+    if (cached && cached.isFresh) {
+      return {
+        data: cached.rows,
+        fromCache: true,
+        fetchedAt: cached.fetchedAt
+      };
+    }
+  }
+
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
+  }
+
+  const { salesTable } = getSupabaseConfig();
+  const tableName = salesTable || DEFAULT_SALES_TABLE;
+  const available = await isSupabaseTableAvailable(tableName, Boolean(options?.forceRefresh));
+  if (available === false) {
+    return {
+      data: null,
+      needsTableSetup: true,
+      error: `Tabel "${tableName}" belum dibuat di Supabase.`
+    };
+  }
+
+  const PAGE_SIZE = 1000;
+  const timeoutMs = options?.timeoutMs ?? 12000;
+  const LITE_COLS_WITH_DPP =
+    'id,date,type,kasir,status,subtotal,dpp,discount,total,hpp_total,profit,payment_method,branch_id';
+  const LITE_COLS_FALLBACK =
+    'id,date,type,kasir,status,subtotal,discount,total,hpp_total,profit,payment_method,branch_id';
+
+  const yearStr = String(Math.floor(year));
+  const dateFilterExpr = `date.like.${yearStr}-%,date.like.%/${yearStr}%,date.like.%-${yearStr}%`;
+
+  const allRawRows: Record<string, any>[] = [];
+  let from = 0;
+  let hasMore = true;
+  let useFallbackCols = false;
+
+  try {
+    while (hasMore) {
+      const to = from + PAGE_SIZE - 1;
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({
+            data: null,
+            error: { message: `Timeout memuat ringkasan penjualan tahun ${yearStr}` }
+          });
+        }, timeoutMs);
+      });
+
+      const queryPromise = client
+        .from(tableName)
+        .select(useFallbackCols ? LITE_COLS_FALLBACK : LITE_COLS_WITH_DPP)
+        .or(dateFilterExpr)
+        .order('date', { ascending: false })
+        .range(from, to);
+
+      const { data, error } = (await Promise.race([
+        queryPromise,
+        timeoutPromise
+      ])) as { data: Record<string, any>[] | null; error: any };
+
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+
+      if (error) {
+        const msg = String(error.message || '');
+        if (!useFallbackCols && /dpp|column.*does not exist/i.test(msg)) {
+          useFallbackCols = true;
+          continue;
+        }
+        if (error.code === 'PGRST205' || /relation .* does not exist/i.test(msg)) {
+          return { data: null, needsTableSetup: true, error: msg };
+        }
+        return { data: null, error: msg || 'Gagal memuat ringkasan tahunan dari Supabase' };
+      }
+
+      if (data && data.length > 0) {
+        allRawRows.push(...data);
+        if (data.length < PAGE_SIZE) {
+          hasMore = false;
+        } else {
+          from += PAGE_SIZE;
+        }
+      } else {
+        hasMore = false;
+      }
+    }
+
+    const mapped: SalesPeriodLiteRow[] = allRawRows
+      .map((r) => {
+        const id = String(r.id || '').trim();
+        const type = String(r.type || 'REGULER').trim();
+        const statusRaw = String(r.status || 'Selesai').trim();
+        const status: SalesPeriodLiteRow['status'] =
+          statusRaw === 'Draft' ||
+          statusRaw === 'Dibatalkan' ||
+          statusRaw === 'Diretur'
+            ? statusRaw
+            : 'Selesai';
+        return {
+          id,
+          date: String(r.date || '').trim(),
+          type,
+          kasir: String(r.kasir || '').trim(),
+          status,
+          subtotal: Number(r.subtotal ?? 0) || 0,
+          dpp: r.dpp !== undefined && r.dpp !== null ? Number(r.dpp) : undefined,
+          discount: Number(r.discount ?? 0) || 0,
+          total: Number(r.total ?? 0) || 0,
+          hppTotal: Number(r.hpp_total ?? r.hppTotal ?? 0) || 0,
+          profit: Number(r.profit ?? 0) || 0,
+          paymentMethod: String(r.payment_method ?? r.paymentMethod ?? 'Tunai').trim() || 'Tunai',
+          branchId: r.branch_id ? String(r.branch_id) : undefined
+        };
+      })
+      .filter((r) => {
+        if (!r.id || DEMO_TRANSACTION_IDS.has(r.id)) return false;
+        if (
+          r.type.toUpperCase() === 'PIUTANG_AWAL' ||
+          r.id.toUpperCase().startsWith('PTG-AWAL-')
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+    const fetchedAt = Date.now();
+    writeSalesPeriodLiteCacheEntry(`${tableName}::${year}`, {
+      ts: fetchedAt,
+      year,
+      rows: mapped
+    });
+
+    return {
+      data: mapped,
+      fromCache: false,
+      fetchedAt
+    };
+  } catch (err: any) {
+    return { data: null, error: err?.message || String(err) };
+  }
+}
+
 export async function syncTransactionToSupabase(
   trx: Transaction,
   timeoutMs = 8000
