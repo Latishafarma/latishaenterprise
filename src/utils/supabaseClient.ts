@@ -18639,6 +18639,9 @@ export function feeConfigToSupabaseRow(
         staffSalaries: Array.isArray(config.payrollConfig.staffSalaries)
           ? config.payrollConfig.staffSalaries
           : [],
+        salaryPayments: Array.isArray(config.payrollConfig.salaryPayments)
+          ? config.payrollConfig.salaryPayments
+          : [],
         sundayOvertime: {
           ...DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime,
           ...(config.payrollConfig.sundayOvertime || {}),
@@ -18796,6 +18799,7 @@ export function supabaseRowToFeeConfig(row: Record<string, any>): FeeConfig {
           ...(rawPayroll.roleDefaults || {})
         },
         staffSalaries: Array.isArray(rawPayroll.staffSalaries) ? rawPayroll.staffSalaries : [],
+        salaryPayments: Array.isArray(rawPayroll.salaryPayments) ? rawPayroll.salaryPayments : [],
         sundayOvertime: {
           ...DEFAULT_PAYROLL_OVERTIME_CONFIG.sundayOvertime,
           ...(rawPayroll.sundayOvertime || {}),

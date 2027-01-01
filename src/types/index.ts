@@ -1162,11 +1162,33 @@ export interface SundayOvertimeRuleConfig {
   requireApprovalForPayout: boolean;
 }
 
+export type SalaryPaymentMode = 'penuh' | 'sebagian';
+
+export interface SalaryPaymentRecord {
+  id: string;
+  period: string; // Format 'YYYY-MM'
+  staffId: string;
+  staffName: string;
+  staffRole: string;
+  paymentDate: string; // Format 'YYYY-MM-DD'
+  amount: number;
+  paymentMode: SalaryPaymentMode;
+  paymentMethod: string;
+  targetSalarySnapshot?: number;
+  baseSalarySnapshot?: number;
+  feeAccumulatedSnapshot?: number;
+  linkedFeeLedgerIds?: string[];
+  notes?: string;
+  paidBy?: string;
+  createdAt: string;
+}
+
 export interface PayrollOvertimeConfig {
   salaryBasisDaysPerMonth: number;
   salaryPeriodMode: 'full-month' | 'prorata-days';
   roleDefaults: Record<string, RoleSalaryDefault>;
   staffSalaries: StaffSalarySetting[];
+  salaryPayments?: SalaryPaymentRecord[];
   sundayOvertime: SundayOvertimeRuleConfig;
   updatedAt?: string;
 }
@@ -1206,6 +1228,7 @@ export const DEFAULT_PAYROLL_OVERTIME_CONFIG: PayrollOvertimeConfig = {
     'Kasir & Front Office': { baseSalary: 2200000, fixedAllowance: 250000 }
   },
   staffSalaries: [],
+  salaryPayments: [],
   sundayOvertime: {
     sundayOnly: true,
     calculationMode: 'per-jam',

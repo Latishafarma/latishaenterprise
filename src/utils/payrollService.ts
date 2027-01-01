@@ -4,6 +4,7 @@ import {
   FeeConfig,
   PayrollOvertimeConfig,
   RoleSalaryDefault,
+  SalaryPaymentRecord,
   Staff,
   StaffAttendanceRecord,
   StaffRole,
@@ -105,11 +106,69 @@ export const normalizePayrollConfig = (raw?: Partial<PayrollOvertimeConfig> | nu
       ? Math.round(basisDaysRaw)
       : defaults.salaryBasisDaysPerMonth;
 
+  const rawPayments = Array.isArray(raw?.salaryPayments) ? raw!.salaryPayments : [];
+  const seenPaymentIds = new Set<string>();
+  const salaryPayments: SalaryPaymentRecord[] = [];
+  rawPayments.forEach((p: any, idx: number) => {
+    if (!p || typeof p !== 'object') return;
+    const amount = toSafeMoney(p.amount, 0);
+    if (amount <= 0) return;
+    const period = String(p.period || '').trim().slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(period)) return;
+    const staffId = String(p.staffId || '').trim();
+    const staffName = String(p.staffName || '').trim();
+    if (!staffId && !staffName) return;
+    const id = String(p.id || `PAY-${period}-${idx}`).trim();
+    if (seenPaymentIds.has(id)) return;
+    seenPaymentIds.add(id);
+    const paymentDateRaw = String(p.paymentDate || '').trim().slice(0, 10);
+    const paymentDate = /^\d{4}-\d{2}-\d{2}$/.test(paymentDateRaw)
+      ? paymentDateRaw
+      : `${period}-01`;
+    const targetSnap = toSafeMoney(p.targetSalarySnapshot, 0);
+    const baseSnap = toSafeMoney(p.baseSalarySnapshot, 0);
+    const feeSnap = toSafeMoney(p.feeAccumulatedSnapshot, 0);
+    const linkedIds: string[] = Array.isArray(p.linkedFeeLedgerIds)
+      ? Array.from(
+          new Set<string>(
+            p.linkedFeeLedgerIds
+              .map((lid: any) => String(lid || '').trim())
+              .filter((lid: string): lid is string => Boolean(lid))
+          )
+        )
+      : [];
+    salaryPayments.push({
+      id,
+      period,
+      staffId,
+      staffName,
+      staffRole: String(p.staffRole || '').trim() || 'Pegawai',
+      paymentDate,
+      amount,
+      paymentMode: p.paymentMode === 'sebagian' ? 'sebagian' : 'penuh',
+      paymentMethod: String(p.paymentMethod || 'Transfer Bank').trim() || 'Transfer Bank',
+      ...(targetSnap > 0 ? { targetSalarySnapshot: targetSnap } : {}),
+      ...(baseSnap > 0 ? { baseSalarySnapshot: baseSnap } : {}),
+      ...(feeSnap > 0 ? { feeAccumulatedSnapshot: feeSnap } : {}),
+      ...(linkedIds.length > 0 ? { linkedFeeLedgerIds: linkedIds } : {}),
+      ...(p.notes ? { notes: String(p.notes).trim() } : {}),
+      ...(p.paidBy ? { paidBy: String(p.paidBy).trim() } : {}),
+      createdAt: String(p.createdAt || new Date().toISOString())
+    });
+  });
+
+  salaryPayments.sort((a, b) => {
+    const dateDiff = b.paymentDate.localeCompare(a.paymentDate);
+    if (dateDiff !== 0) return dateDiff;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+
   return {
     salaryBasisDaysPerMonth,
     salaryPeriodMode: raw?.salaryPeriodMode === 'prorata-days' ? 'prorata-days' : 'full-month',
     roleDefaults,
     staffSalaries,
+    salaryPayments,
     sundayOvertime,
     updatedAt: raw?.updatedAt
   };

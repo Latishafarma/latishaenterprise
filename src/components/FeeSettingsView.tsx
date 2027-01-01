@@ -21,7 +21,8 @@ import {
   Calculator,
   UserCheck,
   Calendar,
-  Filter
+  Filter,
+  Banknote
 } from 'lucide-react';
 import {
   FeeConfig,
@@ -31,6 +32,7 @@ import {
   Staff,
   StaffAttendanceRecord,
   PayrollOvertimeConfig,
+  SalaryPaymentRecord,
   StaffSalarySetting,
   ServiceFeeRecipientRule,
   ServiceFeeRole,
@@ -40,6 +42,7 @@ import {
   normalizeStaffRole
 } from '../types';
 import { RupiahInput } from './RupiahInput';
+import { SalaryPaymentSection } from './SalaryPaymentSection';
 import { demoGetItem, demoSetItem } from '../utils/demoSandbox';
 import {
   SUPABASE_FEE_CONFIG_SQL_SCHEMA,
@@ -135,7 +138,9 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
   currentUserName = 'APJ / Owner',
   attendanceRecords: propAttendanceRecords
 }) => {
-  const [activeSection, setActiveSection] = useState<'gaji-lembur' | 'jasa-fee' | 'rekap-fee'>('gaji-lembur');
+  const [activeSection, setActiveSection] = useState<
+    'gaji-lembur' | 'pembayaran-gaji' | 'jasa-fee' | 'rekap-fee'
+  >('gaji-lembur');
   const serviceRoleOptions = useMemo(
     () => getServiceFeeRoleOptions(rolePermissions),
     [rolePermissions]
@@ -251,6 +256,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     return `${y}-${m}-${d}`;
   }, []);
   const monthStartYMD = useMemo(() => `${todayYMD.slice(0, 7)}-01`, [todayYMD]);
+  const [selectedPayrollPeriod, setSelectedPayrollPeriod] = useState<string>(() => todayYMD.slice(0, 7));
   const [ledgerStartDate, setLedgerStartDate] = useState<string>(() => monthStartYMD);
   const [ledgerEndDate, setLedgerEndDate] = useState<string>(() => todayYMD);
   const [ledgerRoleFilter, setLedgerRoleFilter] = useState<string>('SEMUA');
@@ -471,6 +477,63 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
       },
       'Pengaturan Gaji & Lembur Minggu'
     );
+  };
+
+  const handleRecordSalaryPayment = async (
+    record: SalaryPaymentRecord,
+    settleFeeLedgerIds?: string[]
+  ) => {
+    const existingPayments = Array.isArray(payrollDraft.salaryPayments)
+      ? payrollDraft.salaryPayments
+      : [];
+    const nextPayroll: PayrollOvertimeConfig = normalizePayrollConfig({
+      ...payrollDraft,
+      salaryPayments: [record, ...existingPayments],
+      updatedAt: new Date().toISOString()
+    });
+    await handleSaveAll(
+      {
+        ...feeConfig,
+        payrollConfig: nextPayroll
+      },
+      `Pembayaran Gaji & Fee ${record.staffName}`
+    );
+    if (
+      settleFeeLedgerIds &&
+      settleFeeLedgerIds.length > 0 &&
+      onUpdateFeeLedgerStatus
+    ) {
+      await onUpdateFeeLedgerStatus(settleFeeLedgerIds, 'dibayar', currentUserName);
+    }
+  };
+
+  const handleDeleteSalaryPayment = async (record: SalaryPaymentRecord) => {
+    const existingPayments = Array.isArray(payrollDraft.salaryPayments)
+      ? payrollDraft.salaryPayments
+      : [];
+    const nextPayroll: PayrollOvertimeConfig = normalizePayrollConfig({
+      ...payrollDraft,
+      salaryPayments: existingPayments.filter((p) => p.id !== record.id),
+      updatedAt: new Date().toISOString()
+    });
+    await handleSaveAll(
+      {
+        ...feeConfig,
+        payrollConfig: nextPayroll
+      },
+      'Pembatalan Pembayaran Gaji & Fee'
+    );
+    if (
+      record.linkedFeeLedgerIds &&
+      record.linkedFeeLedgerIds.length > 0 &&
+      onUpdateFeeLedgerStatus
+    ) {
+      await onUpdateFeeLedgerStatus(
+        record.linkedFeeLedgerIds,
+        'belum_dibayar',
+        currentUserName
+      );
+    }
   };
 
   const totalMonthlyPayrollEstimate = useMemo(() => {
@@ -917,6 +980,89 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
     () => effectiveFeeLedger.filter((e) => e.status_pembayaran === 'belum_dibayar').length,
     [effectiveFeeLedger]
   );
+
+  const unpaidSalaryStaffCount = useMemo(() => {
+    const paymentsForPeriod = (payrollDraft.salaryPayments || []).filter(
+      (p) => p.period === selectedPayrollPeriod
+    );
+
+    const feeByStaffId = new Map<string, { total: number; paidEntries: Array<{ id: string; amount: number }> }>();
+    const feeByStaffName = new Map<string, { total: number; paidEntries: Array<{ id: string; amount: number }> }>();
+    const extraFeeStaffIds = new Set<string>();
+    const knownIds = new Set(resolvedStaffRows.map((r) => r.staff.id));
+    const knownNames = new Set(
+      resolvedStaffRows.map((r) => (r.staff.name || '').trim().toLowerCase()).filter(Boolean)
+    );
+
+    effectiveFeeLedger.forEach((entry) => {
+      if (entry.status_pembayaran === 'dibatalkan') return;
+      const ymd = normalizeTransactionDateToYMD(entry.transaction_date || entry.created_at);
+      if (!ymd || ymd.slice(0, 7) !== selectedPayrollPeriod) return;
+      const matched = resolveStaffMatch(entry.petugas_id, entry.nama_petugas, staffList);
+      const cid = matched?.id || entry.petugas_id || entry.nama_petugas;
+      const cname = (matched?.name || entry.nama_petugas || '').trim().toLowerCase();
+      const amt = Math.max(0, Number(entry.total_fee_item) || 0);
+      if (amt <= 0) return;
+
+      let bucket = (cid ? feeByStaffId.get(cid) : undefined) || (cname ? feeByStaffName.get(cname) : undefined);
+      if (!bucket) {
+        bucket = { total: 0, paidEntries: [] };
+        if (cid) feeByStaffId.set(cid, bucket);
+        if (cname) feeByStaffName.set(cname, bucket);
+        if (cid && !knownIds.has(cid) && (!cname || !knownNames.has(cname))) {
+          extraFeeStaffIds.add(cid);
+        }
+      }
+      bucket.total += amt;
+      if (entry.status_pembayaran === 'dibayar') {
+        bucket.paidEntries.push({ id: entry.id, amount: amt });
+      }
+    });
+
+    const countRowUnpaid = (
+      staffId: string,
+      staffName: string,
+      fixedTotal: number
+    ): number => {
+      const nameKey = staffName.trim().toLowerCase();
+      const feeBucket = feeByStaffId.get(staffId) || (nameKey ? feeByStaffName.get(nameKey) : undefined);
+      const grandTotal = fixedTotal + (feeBucket?.total || 0);
+      if (grandTotal <= 0) return 0;
+
+      const staffPayments = paymentsForPeriod.filter(
+        (p) =>
+          (p.staffId && p.staffId === staffId) ||
+          (p.staffName && p.staffName.trim().toLowerCase() === nameKey)
+      );
+      const paidViaPayroll = staffPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const linkedSet = new Set<string>();
+      staffPayments.forEach((p) => (p.linkedFeeLedgerIds || []).forEach((id) => linkedSet.add(id)));
+      const directFeePaid = (feeBucket?.paidEntries || []).reduce(
+        (sum, item) => (linkedSet.has(item.id) ? sum : sum + item.amount),
+        0
+      );
+      return paidViaPayroll + directFeePaid < grandTotal ? 1 : 0;
+    };
+
+    let count = resolvedStaffRows.reduce((acc, { staff, setting }) => {
+      const fixedTotal = setting.active
+        ? (setting.baseSalary || 0) + (setting.fixedAllowance || 0)
+        : 0;
+      return acc + countRowUnpaid(staff.id, staff.name, fixedTotal);
+    }, 0);
+
+    extraFeeStaffIds.forEach((cid) => {
+      count += countRowUnpaid(cid, cid, 0);
+    });
+
+    return count;
+  }, [
+    resolvedStaffRows,
+    payrollDraft.salaryPayments,
+    selectedPayrollPeriod,
+    effectiveFeeLedger,
+    staffList
+  ]);
 
   const ledgerRoleOptions = useMemo(() => {
     const map = new Map<string, ReturnType<typeof getServiceFeeRoleMeta>>();
@@ -1546,7 +1692,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Clear 3-Tab Structural Separation */}
+      {/* Clear 4-Tab Structural Separation */}
       <div className="bg-white p-1.5 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap gap-1.5">
         <button
           type="button"
@@ -1558,10 +1704,34 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
           }`}
         >
           <Wallet className="w-4 h-4" />
-          <span>1. Pengaturan Gaji & Lembur Minggu</span>
+          <span>1. Pengaturan Gaji & Lembur</span>
           {payrollDirty && (
             <span className="px-1.5 py-0.5 rounded-md bg-amber-300 text-amber-950 text-[10px] font-black">
               Belum Disimpan
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSection('pembayaran-gaji')}
+          className={`flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer ${
+            activeSection === 'pembayaran-gaji'
+              ? 'bg-teal-600 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Banknote className="w-4 h-4" />
+          <span>2. Pembayaran Gaji</span>
+          {unpaidSalaryStaffCount > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
+                activeSection === 'pembayaran-gaji'
+                  ? 'bg-amber-300 text-amber-950'
+                  : 'bg-rose-100 text-rose-800'
+              }`}
+            >
+              {unpaidSalaryStaffCount} Belum Lunas
             </span>
           )}
         </button>
@@ -1576,7 +1746,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
           }`}
         >
           <Stethoscope className="w-4 h-4" />
-          <span>2. Pengaturan Jasa Medis & Fee Layanan ({allTariffs.length})</span>
+          <span>3. Jasa Medis & Fee ({allTariffs.length})</span>
         </button>
 
         <button
@@ -1589,7 +1759,7 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
           }`}
         >
           <UserCheck className="w-4 h-4" />
-          <span>3. Rekap Fee Petugas (Ledger POS)</span>
+          <span>4. Rekap Fee Petugas (Ledger POS)</span>
           {unpaidLedgerCount > 0 && (
             <span
               className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
@@ -2285,7 +2455,22 @@ export const FeeSettingsView: React.FC<FeeSettingsViewProps> = ({
         </div>
       )}
 
-      {/* ==================== SECTION 2: PENGATURAN JASA MEDIS & FEE LAYANAN ==================== */}
+      {/* ==================== SECTION 2: PEMBAYARAN GAJI KARYAWAN ==================== */}
+      {activeSection === 'pembayaran-gaji' && (
+        <SalaryPaymentSection
+          staffRows={resolvedStaffRows}
+          staffList={staffList}
+          effectiveFeeLedger={effectiveFeeLedger}
+          salaryPayments={payrollDraft.salaryPayments || []}
+          currentUserName={currentUserName}
+          selectedPeriod={selectedPayrollPeriod}
+          onChangePeriod={setSelectedPayrollPeriod}
+          onRecordPayment={handleRecordSalaryPayment}
+          onDeletePayment={handleDeleteSalaryPayment}
+        />
+      )}
+
+      {/* ==================== SECTION 3: PENGATURAN JASA MEDIS & FEE LAYANAN ==================== */}
       {activeSection === 'jasa-fee' && (
         <div className="space-y-4">
           {/* Card Pengaturan Otomatis Tuslah & Embalase Resep (Pendapatan Non-Modal) */}
