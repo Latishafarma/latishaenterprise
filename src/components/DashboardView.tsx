@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
   TrendingUp,
+  TrendingDown,
+  Minus,
   FileCheck2,
   AlertTriangle,
   Receipt,
@@ -225,26 +227,76 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const filteredOmzetSummary = React.useMemo(() => {
     const now = new Date();
     const todayYMD = toLocalYMD(now);
+    const yesterdayDate = new Date(now);
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterdayYMD = toLocalYMD(yesterdayDate);
+
     const weekStartDate = new Date(now);
     weekStartDate.setDate(weekStartDate.getDate() - 6);
     const weekStartYMD = toLocalYMD(weekStartDate);
-    const monthStartYMD = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1));
+    const prevWeekEndDate = new Date(now);
+    prevWeekEndDate.setDate(prevWeekEndDate.getDate() - 7);
+    const prevWeekEndYMD = toLocalYMD(prevWeekEndDate);
+    const prevWeekStartDate = new Date(now);
+    prevWeekStartDate.setDate(prevWeekStartDate.getDate() - 13);
+    const prevWeekStartYMD = toLocalYMD(prevWeekStartDate);
 
-    const matched = salesOnlyTransactions.filter((t) => {
+    const monthStartYMD = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1));
+    const prevMonthStartYMD = toLocalYMD(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    const prevMonthEndYMD = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), 0));
+
+    let revenue = 0;
+    let profit = 0;
+    let receiptCount = 0;
+    let previousRevenue = 0;
+
+    salesOnlyTransactions.forEach((t) => {
       const trxYMD = normalizeDateToYMD(t.date);
-      if (!trxYMD) return false;
+      if (!trxYMD) return;
+      const trxTotal = Number(t.total) || 0;
+
       if (omzetPeriodFilter === 'harian') {
-        return trxYMD === todayYMD;
+        if (trxYMD === todayYMD) {
+          revenue += trxTotal;
+          profit += Number(t.profit) || 0;
+          receiptCount += 1;
+        } else if (trxYMD === yesterdayYMD) {
+          previousRevenue += trxTotal;
+        }
+        return;
       }
+
       if (omzetPeriodFilter === 'mingguan') {
-        return trxYMD >= weekStartYMD && trxYMD <= todayYMD;
+        if (trxYMD >= weekStartYMD && trxYMD <= todayYMD) {
+          revenue += trxTotal;
+          profit += Number(t.profit) || 0;
+          receiptCount += 1;
+        } else if (trxYMD >= prevWeekStartYMD && trxYMD <= prevWeekEndYMD) {
+          previousRevenue += trxTotal;
+        }
+        return;
       }
-      return trxYMD >= monthStartYMD && trxYMD <= todayYMD;
+
+      if (trxYMD >= monthStartYMD && trxYMD <= todayYMD) {
+        revenue += trxTotal;
+        profit += Number(t.profit) || 0;
+        receiptCount += 1;
+      } else if (trxYMD >= prevMonthStartYMD && trxYMD <= prevMonthEndYMD) {
+        previousRevenue += trxTotal;
+      }
     });
 
-    const revenue = matched.reduce((acc, t) => acc + (Number(t.total) || 0), 0);
-    const profit = matched.reduce((acc, t) => acc + (Number(t.profit) || 0), 0);
     const profitMarginPct = revenue > 0 ? (profit / revenue) * 100 : 0;
+    const deltaAmount = revenue - previousRevenue;
+    const deltaPercent =
+      previousRevenue > 0
+        ? (deltaAmount / previousRevenue) * 100
+        : revenue > 0
+        ? 100
+        : 0;
+    const deltaDirection: 'up' | 'down' | 'flat' =
+      deltaAmount > 0 ? 'up' : deltaAmount < 0 ? 'down' : 'flat';
+
     const periodLabel =
       omzetPeriodFilter === 'harian'
         ? 'Hari Ini'
@@ -252,12 +304,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         ? '7 Hari Terakhir'
         : 'Bulan Ini';
 
+    const comparisonLabel =
+      omzetPeriodFilter === 'harian'
+        ? 'vs kemarin'
+        : omzetPeriodFilter === 'mingguan'
+        ? 'vs minggu lalu'
+        : 'vs bulan lalu';
+
     return {
       revenue,
+      previousRevenue,
+      deltaAmount,
+      deltaPercent,
+      deltaDirection,
       profit,
       profitMarginPct,
-      receiptCount: matched.length,
-      periodLabel
+      receiptCount,
+      periodLabel,
+      comparisonLabel
     };
   }, [salesOnlyTransactions, omzetPeriodFilter]);
 
@@ -1063,10 +1127,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <option value="bulanan">Bulanan</option>
             </select>
           </div>
-          <div className="font-mono font-black text-2xl text-slate-900 mt-1">
+          <div className="font-mono tabular-nums font-black text-2xl text-slate-900 mt-1">
             Rp {filteredOmzetSummary.revenue.toLocaleString('id-ID')}
           </div>
-          <div className="flex items-center justify-between gap-2 mt-1">
+          <div
+            className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono tabular-nums"
+            title={`Omzet periode sebelumnya (${filteredOmzetSummary.comparisonLabel.replace(/^vs\s+/i, '')}): Rp ${Math.round(filteredOmzetSummary.previousRevenue).toLocaleString('id-ID')}`}
+          >
+            {filteredOmzetSummary.deltaDirection === 'up' ? (
+              <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Naik +
+                  {Math.abs(filteredOmzetSummary.deltaPercent).toLocaleString('id-ID', {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1
+                  })}
+                  % (+Rp {Math.round(Math.abs(filteredOmzetSummary.deltaAmount)).toLocaleString('id-ID')})
+                </span>
+              </span>
+            ) : filteredOmzetSummary.deltaDirection === 'down' ? (
+              <span className="inline-flex items-center gap-1 font-bold text-rose-700">
+                <TrendingDown className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Turun -
+                  {Math.abs(filteredOmzetSummary.deltaPercent).toLocaleString('id-ID', {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1
+                  })}
+                  % (-Rp {Math.round(Math.abs(filteredOmzetSummary.deltaAmount)).toLocaleString('id-ID')})
+                </span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 font-semibold text-slate-500">
+                <Minus className="w-3.5 h-3.5 shrink-0" />
+                <span>Tetap 0,0% (Rp 0)</span>
+              </span>
+            )}
+            <span className="text-[10px] font-sans font-medium text-slate-400">
+              {filteredOmzetSummary.comparisonLabel}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 mt-1.5 pt-1.5 border-t border-slate-100">
             <span className="text-[11px] text-emerald-600 font-bold">
               ✓ {filteredOmzetSummary.receiptCount} Struk Terbayar
             </span>
