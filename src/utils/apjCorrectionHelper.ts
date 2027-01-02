@@ -11,7 +11,7 @@ import {
   Transaction,
   isConsignmentMedicine
 } from '../types';
-import { addBatchStock, allocateBatchesFEFO, getMitraBoxPrice } from './batchHelper';
+import { addBatchStock, allocateBatchesFEFO, resolveMitraPriceForUnit } from './batchHelper';
 import { isJasaCartItem } from './transactionPrintHelper';
 import { resolveMedicineUnitFactor } from './unitConversionHelper';
 
@@ -47,12 +47,7 @@ export const resolveMedicineUnitSellPriceForTrxType = (
     const baseKlinik = Number(med.sellPriceKlinik) || Number(med.sellPrice) || 0;
     unitPrice = Math.round(baseKlinik * unitFactor);
   } else if (typeUpper === 'MITRA' || typeUpper === 'FAKTUR_PENJUALAN') {
-    const boxMitra = getMitraBoxPrice(med);
-    if (boxMitra > 0) {
-      unitPrice = Math.round((boxMitra / medRatio) * unitFactor);
-    } else {
-      unitPrice = Math.round((Number(med.sellPriceMitra) || Number(med.sellPrice) || 0) * unitFactor);
-    }
+    unitPrice = resolveMitraPriceForUnit(med, targetUnit, unitFactor);
   } else {
     unitPrice = Math.round((Number(med.sellPrice) || 0) * unitFactor);
   }

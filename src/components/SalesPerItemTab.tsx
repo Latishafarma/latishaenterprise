@@ -20,6 +20,7 @@ import { isOpeningReceivableTransaction } from '../utils/supabaseClient';
 import { getDeletedIdsSet } from '../utils/deletionRegistry';
 import { PaginationControls } from './PaginationControls';
 import { resolveGuardedTransactionItemUnitHpp } from '../utils/hppConversionGuard';
+import { getMitraBoxPrice, getMitraSmallPrice } from '../utils/batchHelper';
 
 interface SalesPerItemTabProps {
   transactions: Transaction[];
@@ -489,7 +490,12 @@ export const SalesPerItemTab: React.FC<SalesPerItemTabProps> = ({
       if (med) {
         if ((Number(med.sellPrice) || 0) > 0) priceReguler = Math.round(Number(med.sellPrice) * mult);
         if ((Number(med.sellPriceKlinik) || 0) > 0) priceKlinik = Math.round(Number(med.sellPriceKlinik) * mult);
-        if ((Number(med.sellPriceMitra) || 0) > 0) priceMitra = Math.round(Number(med.sellPriceMitra) * mult);
+        if (isBig) {
+          const mitraBig = getMitraBoxPrice(med);
+          if (mitraBig > 0) priceMitra = mitraBig;
+        } else if ((Number(med.sellPriceMitra) || 0) > 0) {
+          priceMitra = getMitraSmallPrice(med);
+        }
       } else {
         const regArr = Array.from(acc.channelPrices.reguler);
         const kliArr = Array.from(acc.channelPrices.klinik);

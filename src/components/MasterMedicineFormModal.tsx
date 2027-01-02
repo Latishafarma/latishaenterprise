@@ -240,6 +240,9 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     sellPriceKlinik: 0,
     markupMitra: 25,
     sellPriceMitra: 0,
+    markupMitraBesar: 25,
+    sellPriceMitraBesar: 0,
+    mitraBesarCustom: false,
     minStock: 0,
     maxStock: 0,
     batchNo: '',
@@ -324,6 +327,9 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       sellPriceKlinik: 0,
       markupMitra: 25,
       sellPriceMitra: 0,
+      markupMitraBesar: 25,
+      sellPriceMitraBesar: 0,
+      mitraBesarCustom: false,
       minStock: 0,
       maxStock: 0,
       batchNo: '',
@@ -666,20 +672,62 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       : Math.round((safeHppBesar / 1.11) * 100) / 100;
   };
 
+  const calcMitraBesarFromState = (
+    prev: {
+      markupMitra: number;
+      markupMitraBesar: number;
+      mitraBesarCustom: boolean;
+    },
+    newHppBesar: number,
+    newSellMitraKecil: number,
+    safeRatio: number
+  ) => {
+    if (prev.mitraBesarCustom) {
+      const nextPriceBesar = Math.round(
+        newHppBesar * (1 + (Number(prev.markupMitraBesar) || 0) / 100)
+      );
+      return {
+        sellPriceMitraBesar: nextPriceBesar,
+        markupMitraBesar: prev.markupMitraBesar
+      };
+    }
+    const autoPriceBesar = Math.round(newSellMitraKecil * safeRatio);
+    const autoMarkupBesar =
+      newHppBesar > 0
+        ? Math.round(((autoPriceBesar - newHppBesar) / newHppBesar) * 1000) / 10
+        : Number(prev.markupMitra) || 0;
+    return {
+      sellPriceMitraBesar: autoPriceBesar,
+      markupMitraBesar: autoMarkupBesar
+    };
+  };
+
   const updateHna = (newHna: number) => {
     const safeHna = Math.max(0, newHna);
     const safeRatio = Math.max(1, Number(form.rasioKonversi) || 1);
     const newHppBesar = Math.round(safeHna * 1.11);
     const newHppKecil = Math.round(newHppBesar / safeRatio);
-    setForm((prev) => ({
-      ...prev,
-      hnaBesar: safeHna,
-      hppBesar: newHppBesar,
-      hppKecil: newHppKecil,
-      sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
-      sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-      sellPriceMitra: Math.round(newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
-    }));
+    setForm((prev) => {
+      const nextSellMitraKecil = Math.round(
+        newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
+      );
+      const nextMitraBesar = calcMitraBesarFromState(
+        prev,
+        newHppBesar,
+        nextSellMitraKecil,
+        safeRatio
+      );
+      return {
+        ...prev,
+        hnaBesar: safeHna,
+        hppBesar: newHppBesar,
+        hppKecil: newHppKecil,
+        sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+        sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+        sellPriceMitra: nextSellMitraKecil,
+        ...nextMitraBesar
+      };
+    });
   };
 
   const updateHppBesar = (newHppBesar: number) => {
@@ -687,15 +735,27 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     const safeRatio = Math.max(1, Number(form.rasioKonversi) || 1);
     const derivedHna = deriveHnaFromHppBesar(safeHppBesar);
     const newHppKecil = Math.round(safeHppBesar / safeRatio);
-    setForm((prev) => ({
-      ...prev,
-      hnaBesar: derivedHna,
-      hppBesar: safeHppBesar,
-      hppKecil: newHppKecil,
-      sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
-      sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-      sellPriceMitra: Math.round(newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
-    }));
+    setForm((prev) => {
+      const nextSellMitraKecil = Math.round(
+        newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
+      );
+      const nextMitraBesar = calcMitraBesarFromState(
+        prev,
+        safeHppBesar,
+        nextSellMitraKecil,
+        safeRatio
+      );
+      return {
+        ...prev,
+        hnaBesar: derivedHna,
+        hppBesar: safeHppBesar,
+        hppKecil: newHppKecil,
+        sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+        sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+        sellPriceMitra: nextSellMitraKecil,
+        ...nextMitraBesar
+      };
+    });
   };
 
   const updateHppKecil = (newHppKecil: number) => {
@@ -703,15 +763,27 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     const safeRatio = Math.max(1, Number(form.rasioKonversi) || 1);
     const derivedHppBesar = Math.round(safeHppKecil * safeRatio);
     const derivedHna = deriveHnaFromHppBesar(derivedHppBesar);
-    setForm((prev) => ({
-      ...prev,
-      hnaBesar: derivedHna,
-      hppBesar: derivedHppBesar,
-      hppKecil: safeHppKecil,
-      sellPriceReguler: Math.round(safeHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
-      sellPriceKlinik: Math.round(safeHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-      sellPriceMitra: Math.round(safeHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
-    }));
+    setForm((prev) => {
+      const nextSellMitraKecil = Math.round(
+        safeHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
+      );
+      const nextMitraBesar = calcMitraBesarFromState(
+        prev,
+        derivedHppBesar,
+        nextSellMitraKecil,
+        safeRatio
+      );
+      return {
+        ...prev,
+        hnaBesar: derivedHna,
+        hppBesar: derivedHppBesar,
+        hppKecil: safeHppKecil,
+        sellPriceReguler: Math.round(safeHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+        sellPriceKlinik: Math.round(safeHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+        sellPriceMitra: nextSellMitraKecil,
+        ...nextMitraBesar
+      };
+    });
   };
 
   const updateRasio = (newRatio: number) => {
@@ -721,22 +793,34 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       Number(form.hppBesar) || Math.round((Number(form.hnaBesar) || 0) * 1.11)
     );
     const newHppKecil = Math.round(currentHppBesar / safeRatio);
-    setForm((prev) => ({
-      ...prev,
-      rasioKonversi: safeRatio,
-      unitLevels:
-        prev.unitLevels && prev.unitLevels.length === 2
-          ? recalculateUnitLevelsFromSteps([
-              { unit: prev.satuanBesar, stepRatio: safeRatio },
-              { unit: prev.satuanKecil, stepRatio: 1 }
-            ])
-          : prev.unitLevels,
-      hppBesar: currentHppBesar,
-      hppKecil: newHppKecil,
-      sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
-      sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-      sellPriceMitra: Math.round(newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
-    }));
+    setForm((prev) => {
+      const nextSellMitraKecil = Math.round(
+        newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
+      );
+      const nextMitraBesar = calcMitraBesarFromState(
+        prev,
+        currentHppBesar,
+        nextSellMitraKecil,
+        safeRatio
+      );
+      return {
+        ...prev,
+        rasioKonversi: safeRatio,
+        unitLevels:
+          prev.unitLevels && prev.unitLevels.length === 2
+            ? recalculateUnitLevelsFromSteps([
+                { unit: prev.satuanBesar, stepRatio: safeRatio },
+                { unit: prev.satuanKecil, stepRatio: 1 }
+              ])
+            : prev.unitLevels,
+        hppBesar: currentHppBesar,
+        hppKecil: newHppKecil,
+        sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+        sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+        sellPriceMitra: nextSellMitraKecil,
+        ...nextMitraBesar
+      };
+    });
   };
 
   const handleUnitsChange = (patch: {
@@ -762,6 +846,15 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
         Number(prev.hppBesar) || Math.round((Number(prev.hnaBesar) || 0) * 1.11)
       );
       const newHppKecil = Math.round(currentHppBesar / safeRatio);
+      const nextSellMitraKecil = Math.round(
+        newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
+      );
+      const nextMitraBesar = calcMitraBesarFromState(
+        prev,
+        currentHppBesar,
+        nextSellMitraKecil,
+        safeRatio
+      );
       return {
         ...prev,
         satuanBesar: patch.satuanBesar,
@@ -772,7 +865,8 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
         hppKecil: newHppKecil,
         sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
         sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-        sellPriceMitra: Math.round(newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100))
+        sellPriceMitra: nextSellMitraKecil,
+        ...nextMitraBesar
       };
     });
   };
@@ -786,7 +880,18 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     } else if (tier === 'klinik') {
       setForm((prev) => ({ ...prev, markupKlinik: markupVal, sellPriceKlinik: newPrice }));
     } else {
-      setForm((prev) => ({ ...prev, markupMitra: markupVal, sellPriceMitra: newPrice }));
+      setForm((prev) => {
+        const nextMitraBesar = prev.mitraBesarCustom
+          ? {}
+          : {
+              sellPriceMitraBesar: Math.round(newPrice * ratio),
+              markupMitraBesar:
+                hppBesar > 0
+                  ? Math.round(((Math.round(newPrice * ratio) - hppBesar) / hppBesar) * 1000) / 10
+                  : markupVal
+            };
+        return { ...prev, markupMitra: markupVal, sellPriceMitra: newPrice, ...nextMitraBesar };
+      });
     }
   };
 
@@ -802,8 +907,57 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
     } else if (tier === 'klinik') {
       setForm((prev) => ({ ...prev, sellPriceKlinik: priceVal, markupKlinik: newMarkup }));
     } else {
-      setForm((prev) => ({ ...prev, sellPriceMitra: priceVal, markupMitra: newMarkup }));
+      setForm((prev) => {
+        const nextMitraBesar = prev.mitraBesarCustom
+          ? {}
+          : {
+              sellPriceMitraBesar: Math.round(priceVal * ratio),
+              markupMitraBesar:
+                hppBesar > 0
+                  ? Math.round(((Math.round(priceVal * ratio) - hppBesar) / hppBesar) * 1000) / 10
+                  : newMarkup
+            };
+        return { ...prev, sellPriceMitra: priceVal, markupMitra: newMarkup, ...nextMitraBesar };
+      });
     }
+  };
+
+  const handleMitraBesarMarkupChange = (markupVal: number) => {
+    const newPriceBesar = Math.round(hppBesar * (1 + markupVal / 100));
+    setForm((prev) => ({
+      ...prev,
+      markupMitraBesar: markupVal,
+      sellPriceMitraBesar: newPriceBesar,
+      mitraBesarCustom: true
+    }));
+  };
+
+  const handleMitraBesarPriceChange = (priceVal: number) => {
+    const safePrice = Math.max(0, priceVal);
+    const newMarkup =
+      hppBesar > 0 ? Math.round(((safePrice - hppBesar) / hppBesar) * 1000) / 10 : 0;
+    setForm((prev) => ({
+      ...prev,
+      sellPriceMitraBesar: safePrice,
+      markupMitraBesar: newMarkup,
+      mitraBesarCustom: true
+    }));
+  };
+
+  const handleResetMitraBesarToAuto = () => {
+    setForm((prev) => {
+      const autoPrice = Math.round((Number(prev.sellPriceMitra) || 0) * ratio);
+      const autoMarkup =
+        hppBesar > 0
+          ? Math.round(((autoPrice - hppBesar) / hppBesar) * 1000) / 10
+          : Number(prev.markupMitra) || 0;
+      return {
+        ...prev,
+        sellPriceMitraBesar: autoPrice,
+        markupMitraBesar: autoMarkup,
+        mitraBesarCustom: false
+      };
+    });
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -912,6 +1066,17 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
       sellPrice: Number(form.sellPriceReguler) || 0,
       sellPriceKlinik: Number(form.sellPriceKlinik) || 0,
       sellPriceMitra: Number(form.sellPriceMitra) || 0,
+      ...(() => {
+        const autoBesar = Math.round((Number(form.sellPriceMitra) || 0) * ratioVal);
+        const inputBesar = Math.round(Number(form.sellPriceMitraBesar) || 0);
+        if (form.mitraBesarCustom && inputBesar > 0 && inputBesar !== autoBesar) {
+          return {
+            sellPriceMitraBesar: inputBesar,
+            markupMitraBesar: Number(form.markupMitraBesar) || 0
+          };
+        }
+        return {};
+      })(),
       markupReguler: Number(form.markupReguler) || 0,
       markupKlinik: Number(form.markupKlinik) || 0,
       markupMitra: Number(form.markupMitra) || 0,
@@ -1972,75 +2137,136 @@ export const MasterMedicineFormModal: React.FC<MasterMedicineFormModalProps> = (
                     </div>
                   </div>
 
-                  {/* 3. Jual Khusus Mitra */}
-                  <div className="p-3 bg-white border-2 border-emerald-200 rounded-xl space-y-2 shadow-xs">
+                  {/* 3. Jual Khusus Mitra (Satuan Kecil & Satuan Besar) */}
+                  <div className="p-3 bg-white border-2 border-emerald-200 rounded-xl space-y-2.5 shadow-xs">
                     <div className="flex items-center justify-between border-b border-emerald-100 pb-1.5">
                       <span className="text-xs font-black text-emerald-900">
                         3. Jual Khusus Mitra
                       </span>
                       <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
-                        Mitra
+                        Mitra • 2 Satuan
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                          % Markup
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="number"
-                            step="0.1"
-                            value={form.markupMitra}
-                            onChange={(e) =>
-                              handleMarkupChange('mitra', parseFloat(e.target.value) || 0)
-                            }
-                            className="w-full pl-2 pr-6 py-1.5 border rounded-lg font-mono font-bold text-xs bg-slate-50 focus:bg-white focus:ring-1 focus:ring-emerald-500 outline-none text-slate-800"
-                          />
-                          <span className="absolute right-2 top-1.5 text-[10px] font-bold text-slate-400">
-                            %
-                          </span>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                          Harga Jual (Rp)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={form.sellPriceMitra}
-                          onChange={(e) =>
-                            handlePriceChange('mitra', parseInt(e.target.value, 10) || 0)
-                          }
-                          className="w-full px-2 py-1.5 border rounded-lg font-mono font-black text-xs bg-white text-emerald-900 focus:ring-1 focus:ring-emerald-500 outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-1.5 bg-slate-50 rounded-lg space-y-1 text-[10px] tabular-nums">
+                    {/* A. Satuan Kecil */}
+                    <div className="space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-slate-500 font-medium">
-                          Harga/{form.satuanBesar || 'Box'}:
+                        <span className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-wide">
+                          Satuan Kecil ({form.satuanKecil || 'Satuan'})
                         </span>
-                        <span className="font-mono font-black text-emerald-800">
-                          Rp{' '}
-                          {Math.round((Number(form.sellPriceMitra) || 0) * ratio).toLocaleString(
-                            'id-ID'
-                          )}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-500 font-medium">
-                          Margin/{form.satuanKecil || 'Satuan'}:
-                        </span>
-                        <span className="font-mono font-bold text-emerald-700">
-                          +Rp{' '}
+                        <span className="text-[10px] font-mono font-bold text-emerald-700 tabular-nums">
+                          Margin: +Rp{' '}
                           {Math.max(
                             0,
                             (Number(form.sellPriceMitra) || 0) - hppKecil
+                          ).toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                            % Markup Kecil
+                          </label>
+                          <div className="relative">
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={form.markupMitra}
+                              onChange={(e) =>
+                                handleMarkupChange('mitra', parseFloat(e.target.value) || 0)
+                              }
+                              className="w-full pl-2 pr-6 py-1.5 border rounded-lg font-mono font-bold text-xs bg-slate-50 focus:bg-white focus:ring-1 focus:ring-emerald-500 outline-none text-slate-800"
+                            />
+                            <span className="absolute right-2 top-1.5 text-[10px] font-bold text-slate-400">
+                              %
+                            </span>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                            Harga Kecil (Rp)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={form.sellPriceMitra}
+                            onChange={(e) =>
+                              handlePriceChange('mitra', parseInt(e.target.value, 10) || 0)
+                            }
+                            className="w-full px-2 py-1.5 border rounded-lg font-mono font-black text-xs bg-white text-emerald-900 focus:ring-1 focus:ring-emerald-500 outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* B. Satuan Besar */}
+                    <div className="pt-2 border-t border-emerald-100 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-extrabold text-teal-800 uppercase tracking-wide">
+                          Satuan Besar ({form.satuanBesar || 'Box'})
+                        </span>
+                        {form.mitraBesarCustom && ratio > 1 ? (
+                          <button
+                            type="button"
+                            onClick={handleResetMitraBesarToAuto}
+                            className="text-[9px] font-bold text-teal-700 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-1.5 py-0.5 rounded transition cursor-pointer"
+                            title="Kembalikan harga satuan besar otomatis = Harga Kecil × Rasio"
+                          >
+                            Samakan × {ratio}
+                          </button>
+                        ) : (
+                          <span className="text-[9px] font-semibold text-slate-400">
+                            Otomatis × {ratio}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                            % Markup Besar
+                          </label>
+                          <div className="relative">
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={form.markupMitraBesar}
+                              onChange={(e) =>
+                                handleMitraBesarMarkupChange(parseFloat(e.target.value) || 0)
+                              }
+                              className="w-full pl-2 pr-6 py-1.5 border rounded-lg font-mono font-bold text-xs bg-slate-50 focus:bg-white focus:ring-1 focus:ring-teal-500 outline-none text-slate-800"
+                            />
+                            <span className="absolute right-2 top-1.5 text-[10px] font-bold text-slate-400">
+                              %
+                            </span>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                            Harga Besar (Rp)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={form.sellPriceMitraBesar}
+                            onChange={(e) =>
+                              handleMitraBesarPriceChange(parseInt(e.target.value, 10) || 0)
+                            }
+                            className="w-full px-2 py-1.5 border border-teal-300 rounded-lg font-mono font-black text-xs bg-teal-50/40 focus:bg-white text-teal-900 focus:ring-1 focus:ring-teal-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="p-1.5 bg-slate-50 rounded-lg flex items-center justify-between text-[10px] tabular-nums">
+                        <span className="text-slate-500 font-medium">
+                          Margin/{form.satuanBesar || 'Box'}:
+                        </span>
+                        <span className="font-mono font-bold text-teal-700">
+                          +Rp{' '}
+                          {Math.max(
+                            0,
+                            (Number(form.sellPriceMitraBesar) || 0) - hppBesar
                           ).toLocaleString('id-ID')}
                         </span>
                       </div>

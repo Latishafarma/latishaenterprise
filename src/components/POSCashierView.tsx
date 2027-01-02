@@ -4,6 +4,7 @@ import { summarizeTransactionForDocument } from '../utils/transactionPrintHelper
 import { computeConsignmentSaleSplit } from '../utils/consignmentService';
 import { resolveMedicineItemUnitHpp } from '../utils/hppConversionGuard';
 import { getMedicineUnitOptions, resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
+import { resolveMitraPriceForUnit } from '../utils/batchHelper';
 import {
   Receipt,
   Search,
@@ -2385,10 +2386,15 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     if (!med) return 0;
     const factor = resolveMedicineUnitFactor(med, targetUnit);
 
-    let baseKecil = med.sellPrice;
     if (priceType === 'Harga Jual 3') {
-      baseKecil = med.sellPriceMitra || Math.round(med.sellPrice * 0.9);
-    } else if (priceType === 'Harga Jual 2') {
+      const mitraPrice = resolveMitraPriceForUnit(med, targetUnit, factor);
+      if (mitraPrice > 0) return mitraPrice;
+      const fallbackKecil = Math.round((Number(med.sellPrice) || 0) * 0.9);
+      return factor > 1 ? Math.round(fallbackKecil * factor) : fallbackKecil;
+    }
+
+    let baseKecil = med.sellPrice;
+    if (priceType === 'Harga Jual 2') {
       baseKecil = med.sellPriceKlinik || Math.round(med.sellPrice * 0.95);
     }
 

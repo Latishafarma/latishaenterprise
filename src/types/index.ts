@@ -35,10 +35,12 @@ export interface Medicine {
   hpp: number;
   sellPrice: number; // Reguler / OTC
   sellPriceKlinik: number; // Pasien Klinik
-  sellPriceMitra: number; // Nakes / Mitra
+  sellPriceMitra: number; // Nakes / Mitra (Satuan Kecil)
+  sellPriceMitraBesar?: number; // Opsional: Nakes / Mitra (Satuan Besar; default otomatis = sellPriceMitra × rasioKonversi)
   markupReguler?: number;
   markupKlinik?: number;
   markupMitra?: number;
+  markupMitraBesar?: number; // Opsional: % Markup Jual Khusus Mitra untuk Satuan Besar terhadap HPP Besar
   stock: number; // Stok Saat Ini (stok sistem real-time: update setiap pembelian, penjualan, stok opname, dsb)
   initialStock?: number; // Stok Awal: rekap hasil transaksi Stok Opname jenis 'STOK_AWAL' (bukan stok sistem; tidak terpengaruh penjualan/pembelian)
   initialStockUpdatedAt?: string; // Waktu update terakhir transaksi Stok Opname jenis 'STOK_AWAL'

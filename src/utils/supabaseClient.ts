@@ -4678,8 +4678,76 @@ export function computeMedicineHppBesar(m: {
 
 const MEDICINE_STATUS_RESEP_LOCAL_MAP_KEY = 'latisha_medicine_status_resep_map_v1';
 const MEDICINE_UNIT_LEVELS_LOCAL_MAP_KEY = 'latisha_medicine_unit_levels_map_v1';
+const MEDICINE_MITRA_BESAR_LOCAL_MAP_KEY = 'latisha_medicine_mitra_besar_map_v1';
 const observedMedicineColumnsMap = new Map<string, Set<string>>();
 const missingMedicineColumnsMap = new Map<string, Set<string>>();
+
+interface LocalMitraBesarMeta {
+  sellPriceMitraBesar?: number;
+  markupMitraBesar?: number;
+}
+
+function saveLocalMedicineMitraBesarOverride(
+  id: string,
+  sellPriceMitraBesar?: number | null,
+  markupMitraBesar?: number | null
+): void {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return;
+  try {
+    if (typeof window === 'undefined') return;
+    const raw = demoGetItem(MEDICINE_MITRA_BESAR_LOCAL_MAP_KEY);
+    const parsed: Record<string, LocalMitraBesarMeta> = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== 'object') return;
+    const cleanPrice =
+      sellPriceMitraBesar !== undefined &&
+      sellPriceMitraBesar !== null &&
+      Number.isFinite(Number(sellPriceMitraBesar)) &&
+      Number(sellPriceMitraBesar) > 0
+        ? Math.round(Number(sellPriceMitraBesar))
+        : undefined;
+    const cleanMarkup =
+      markupMitraBesar !== undefined &&
+      markupMitraBesar !== null &&
+      Number.isFinite(Number(markupMitraBesar))
+        ? Math.round(Number(markupMitraBesar) * 10) / 10
+        : undefined;
+
+    if (cleanPrice !== undefined) {
+      parsed[cleanId] = {
+        sellPriceMitraBesar: cleanPrice,
+        ...(cleanMarkup !== undefined ? { markupMitraBesar: cleanMarkup } : {})
+      };
+    } else if (Object.prototype.hasOwnProperty.call(parsed, cleanId)) {
+      delete parsed[cleanId];
+    } else {
+      return;
+    }
+    demoSetItem(MEDICINE_MITRA_BESAR_LOCAL_MAP_KEY, JSON.stringify(parsed));
+  } catch {}
+}
+
+function getLocalMedicineMitraBesarOverride(id: string): LocalMitraBesarMeta | undefined {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return undefined;
+  try {
+    if (typeof window === 'undefined') return undefined;
+    const raw = demoGetItem(MEDICINE_MITRA_BESAR_LOCAL_MAP_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    const entry = parsed && typeof parsed === 'object' ? parsed[cleanId] : undefined;
+    if (!entry || typeof entry !== 'object') return undefined;
+    const price = Number(entry.sellPriceMitraBesar);
+    if (!Number.isFinite(price) || price <= 0) return undefined;
+    const markup =
+      entry.markupMitraBesar !== undefined && Number.isFinite(Number(entry.markupMitraBesar))
+        ? Number(entry.markupMitraBesar)
+        : undefined;
+    return { sellPriceMitraBesar: Math.round(price), markupMitraBesar: markup };
+  } catch {
+    return undefined;
+  }
+}
 
 function saveLocalMedicineUnitLevelsOverride(id: string, unitLevels?: MedicineUnitLevel[] | null): void {
   const cleanId = String(id || '').trim();
@@ -4893,9 +4961,11 @@ function applyMissingColumnFallbackToRow(
     'hna_besar',
     'sell_price_klinik',
     'sell_price_mitra',
+    'sell_price_mitra_besar',
     'markup_reguler',
     'markup_klinik',
     'markup_mitra',
+    'markup_mitra_besar',
     'initial_stock',
     'initial_stock_updated_at',
     'initial_stock_updated_by',
@@ -4996,6 +5066,24 @@ export function medicineToSupabaseRow(m: Medicine) {
     saveLocalMedicineUnitLevelsOverride(m.id, normalizedMultiUnitLevels);
   }
 
+  const resolvedSellPriceMitraBesar =
+    m.sellPriceMitraBesar !== undefined &&
+    m.sellPriceMitraBesar !== null &&
+    Number.isFinite(Number(m.sellPriceMitraBesar)) &&
+    Number(m.sellPriceMitraBesar) > 0
+      ? Math.round(Number(m.sellPriceMitraBesar))
+      : null;
+  const resolvedMarkupMitraBesar =
+    resolvedSellPriceMitraBesar !== null &&
+    m.markupMitraBesar !== undefined &&
+    m.markupMitraBesar !== null &&
+    Number.isFinite(Number(m.markupMitraBesar))
+      ? Math.round(Number(m.markupMitraBesar) * 10) / 10
+      : null;
+  if (m.id) {
+    saveLocalMedicineMitraBesarOverride(m.id, resolvedSellPriceMitraBesar, resolvedMarkupMitraBesar);
+  }
+
   return {
     id: m.id,
     barcode: m.barcode?.trim() ? m.barcode.trim() : null,
@@ -5018,9 +5106,11 @@ export function medicineToSupabaseRow(m: Medicine) {
     sell_price: Number(m.sellPrice) || 0,
     sell_price_klinik: Number(m.sellPriceKlinik) || 0,
     sell_price_mitra: Number(m.sellPriceMitra) || 0,
+    sell_price_mitra_besar: resolvedSellPriceMitraBesar,
     markup_reguler: m.markupReguler ?? 100,
     markup_klinik: m.markupKlinik ?? 100,
     markup_mitra: m.markupMitra ?? 25,
+    markup_mitra_besar: resolvedMarkupMitraBesar,
     stock: Number(m.stock) || 0,
     initial_stock: hasInitialStockRecap ? Math.max(0, Math.round(m.initialStock!)) : null,
     initial_stock_updated_at: hasInitialStockRecap ? m.initialStockUpdatedAt || null : null,
@@ -5329,6 +5419,43 @@ export function supabaseRowToMedicine(row: Record<string, any>): Medicine {
       ? Math.max(1, resolvedUnitLevels[0].toBaseFactor || rasioKonversi)
       : rasioKonversi;
 
+  const hasMitraBesarColOnRow =
+    Object.prototype.hasOwnProperty.call(row, 'sell_price_mitra_besar') ||
+    Object.prototype.hasOwnProperty.call(row, 'sellPriceMitraBesar');
+  const rawDbMitraBesar = row.sell_price_mitra_besar ?? row.sellPriceMitraBesar;
+  const rawDbMarkupMitraBesar = row.markup_mitra_besar ?? row.markupMitraBesar;
+  const localMitraBesar = !hasMitraBesarColOnRow
+    ? getLocalMedicineMitraBesarOverride(resolvedId)
+    : undefined;
+
+  const resolvedSellPriceMitraBesar = hasMitraBesarColOnRow
+    ? rawDbMitraBesar !== null &&
+      rawDbMitraBesar !== undefined &&
+      rawDbMitraBesar !== '' &&
+      Number(rawDbMitraBesar) > 0
+      ? Math.round(Number(rawDbMitraBesar))
+      : undefined
+    : localMitraBesar?.sellPriceMitraBesar;
+
+  const resolvedMarkupMitraBesar = hasMitraBesarColOnRow
+    ? rawDbMarkupMitraBesar !== null &&
+      rawDbMarkupMitraBesar !== undefined &&
+      rawDbMarkupMitraBesar !== '' &&
+      Number.isFinite(Number(rawDbMarkupMitraBesar))
+      ? Math.round(Number(rawDbMarkupMitraBesar) * 10) / 10
+      : resolvedSellPriceMitraBesar && resolvedHppBesar > 0
+      ? Math.round(((resolvedSellPriceMitraBesar - resolvedHppBesar) / resolvedHppBesar) * 1000) / 10
+      : undefined
+    : localMitraBesar?.markupMitraBesar;
+
+  if (hasMitraBesarColOnRow) {
+    saveLocalMedicineMitraBesarOverride(
+      resolvedId,
+      resolvedSellPriceMitraBesar ?? null,
+      resolvedMarkupMitraBesar ?? null
+    );
+  }
+
   return {
     id: resolvedId,
     barcode: row.barcode || '',
@@ -5349,9 +5476,11 @@ export function supabaseRowToMedicine(row: Record<string, any>): Medicine {
     sellPrice: regulerPricing.sellPrice,
     sellPriceKlinik: klinikPricing.sellPrice,
     sellPriceMitra: mitraPricing.sellPrice,
+    ...(resolvedSellPriceMitraBesar !== undefined ? { sellPriceMitraBesar: resolvedSellPriceMitraBesar } : {}),
     markupReguler: regulerPricing.markup,
     markupKlinik: klinikPricing.markup,
     markupMitra: mitraPricing.markup,
+    ...(resolvedMarkupMitraBesar !== undefined ? { markupMitraBesar: resolvedMarkupMitraBesar } : {}),
     stock: Number(row.stock ?? row.stok_awal ?? 0),
     ...(resolvedInitialStock !== undefined
       ? {
@@ -6727,10 +6856,12 @@ CREATE TABLE IF NOT EXISTS master_obat (
   hpp NUMERIC(12,2) DEFAULT 0,                -- HPP Satuan Besar (HNA + PPN 11%)
   sell_price NUMERIC(12,2) DEFAULT 0,         -- Harga Reguler / OTC
   sell_price_klinik NUMERIC(12,2) DEFAULT 0,  -- Harga Bertingkat 2 (Pasien Klinik)
-  sell_price_mitra NUMERIC(12,2) DEFAULT 0,   -- Harga Bertingkat 3 (Nakes / Mitra)
+  sell_price_mitra NUMERIC(12,2) DEFAULT 0,   -- Harga Bertingkat 3 (Nakes / Mitra - Satuan Kecil)
+  sell_price_mitra_besar NUMERIC(12,2),       -- Opsional: Harga Bertingkat 3 (Nakes / Mitra - Satuan Besar)
   markup_reguler NUMERIC(8,2) DEFAULT 100,    -- Default 100%
   markup_klinik NUMERIC(8,2) DEFAULT 100,     -- Default 100%
   markup_mitra NUMERIC(8,2) DEFAULT 25,       -- Default 25%
+  markup_mitra_besar NUMERIC(8,2),            -- Opsional: % Markup Jual Khusus Mitra Satuan Besar
   stock NUMERIC(12,2) DEFAULT 0,
   initial_stock NUMERIC(12,2),
   initial_stock_updated_at VARCHAR(80),
@@ -6834,9 +6965,11 @@ ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS hpp NUMERIC(12,2) DEFAULT 0;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS sell_price NUMERIC(12,2) DEFAULT 0;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS sell_price_klinik NUMERIC(12,2) DEFAULT 0;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS sell_price_mitra NUMERIC(12,2) DEFAULT 0;
+ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS sell_price_mitra_besar NUMERIC(12,2);
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS markup_reguler NUMERIC(8,2) DEFAULT 100;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS markup_klinik NUMERIC(8,2) DEFAULT 100;
 ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS markup_mitra NUMERIC(8,2) DEFAULT 25;
+ALTER TABLE master_obat ADD COLUMN IF NOT EXISTS markup_mitra_besar NUMERIC(8,2);
 ALTER TABLE master_obat ALTER COLUMN markup_reguler SET DEFAULT 100;
 ALTER TABLE master_obat ALTER COLUMN markup_klinik SET DEFAULT 100;
 ALTER TABLE master_obat ALTER COLUMN markup_mitra SET DEFAULT 25;

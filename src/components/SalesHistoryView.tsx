@@ -73,6 +73,7 @@ import {
   getMedicineUnitOptions as getMedicineUnitOptionsList,
   resolveMedicineUnitFactor
 } from '../utils/unitConversionHelper';
+import { resolveMitraPriceForUnit } from '../utils/batchHelper';
 import { evaluate24HourEditWindow } from '../utils/apjEditApprovalGuard';
 import { ApjOver24hApprovalModal, ApjApprovalResult } from './ApjOver24hApprovalModal';
 import { SalesMedicineCorrectionModal } from './SalesMedicineCorrectionModal';
@@ -1393,7 +1394,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
     const defaultUnit = (med.satuanBesar || unitOptions[0] || med.satuanKecil || med.unit || 'Pcs').trim();
     const unitFactor = resolveMedicineUnitFactor(med, defaultUnit);
     const basePriceKecil = med.sellPriceMitra || med.sellPrice || 0;
-    const price = unitFactor > 1 ? Math.round(basePriceKecil * unitFactor) : basePriceKecil;
+    const price = resolveMitraPriceForUnit(med, defaultUnit, unitFactor);
     const baseHppKecil = med.hpp || Math.round(basePriceKecil * 0.8);
     const hpp = unitFactor > 1 ? Math.round(baseHppKecil * unitFactor) : baseHppKecil;
 
@@ -1476,7 +1477,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         if (med) {
           const unitFactor = resolveMedicineUnitFactor(med, newUnit);
           const basePriceKecil = med.sellPriceMitra || med.sellPrice || 0;
-          newPrice = unitFactor > 1 ? Math.round(basePriceKecil * unitFactor) : basePriceKecil;
+          newPrice = resolveMitraPriceForUnit(med, newUnit, unitFactor);
           const baseHppKecil = med.hpp || Math.round(basePriceKecil * 0.8);
           newHpp = unitFactor > 1 ? Math.round(baseHppKecil * unitFactor) : baseHppKecil;
         }

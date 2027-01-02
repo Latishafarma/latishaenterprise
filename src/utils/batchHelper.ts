@@ -518,9 +518,44 @@ export function addBatchStock(
 }
 
 /**
+ * Menghitung harga jual khusus mitra per satuan kecil secara konsisten dengan Master Obat.
+ */
+export function getMitraSmallPrice(med: Medicine): number {
+  const medRatio = Math.max(1, Number(med.rasioKonversi) || 1);
+  const hnaBesar = Number(med.hnaBesar) || 0;
+  const hppKecil = Number(med.hpp) || 0;
+  const effectiveHppBesar = Math.round(
+    (hnaBesar || (hppKecil * medRatio) / 1.11) * 1.11
+  );
+
+  const rawMitra = Number(med.sellPriceMitra) || 0;
+  if (rawMitra > 0) {
+    const isMitraAlreadyBesar =
+      medRatio > 1 &&
+      effectiveHppBesar > 0 &&
+      rawMitra >= effectiveHppBesar * 0.75 &&
+      rawMitra > (hppKecil || Math.round(effectiveHppBesar / medRatio)) * (1 + ((med.markupMitra ?? 25) / 100)) * medRatio * 0.6;
+    return isMitraAlreadyBesar ? Math.round(rawMitra / medRatio) : Math.round(rawMitra);
+  }
+
+  const explicitBesar = Number(med.sellPriceMitraBesar) || 0;
+  if (explicitBesar > 0) {
+    return Math.round(explicitBesar / medRatio);
+  }
+
+  return Math.round(Number(med.sellPrice) || 0);
+}
+
+/**
  * Menghitung harga jual khusus mitra per satuan besar (kemasan utama) secara konsisten dengan Master Obat.
+ * Memprioritaskan sellPriceMitraBesar jika diatur secara khusus, selain itu fallback ke sellPriceMitra × rasioKonversi.
  */
 export function getMitraBoxPrice(med: Medicine): number {
+  const explicitBesar = Number(med.sellPriceMitraBesar) || 0;
+  if (explicitBesar > 0) {
+    return Math.round(explicitBesar);
+  }
+
   const medRatio = Math.max(1, Number(med.rasioKonversi) || 1);
   const hnaBesar = Number(med.hnaBesar) || 0;
   const hppKecil = Number(med.hpp) || 0;
@@ -536,6 +571,43 @@ export function getMitraBoxPrice(med: Medicine): number {
 
   const fallbackReguler = Number(med.sellPrice) || 0;
   return Math.round(fallbackReguler * medRatio);
+}
+
+/**
+ * Resolusi harga Jual Khusus Mitra berdasarkan satuan yang dipilih (Satuan Kecil, Satuan Besar, atau satuan menengah).
+ */
+export function resolveMitraPriceForUnit(
+  med: Medicine,
+  targetUnit?: string,
+  unitFactorOverride?: number
+): number {
+  const medRatio = Math.max(1, Number(med.rasioKonversi) || 1);
+  const cleanTarget = String(targetUnit || '').trim().toLowerCase();
+  const cleanBig = String(med.satuanBesar || '').trim().toLowerCase();
+  const cleanSmall = String(med.satuanKecil || med.unit || '').trim().toLowerCase();
+
+  const factor =
+    typeof unitFactorOverride === 'number' && unitFactorOverride > 0
+      ? unitFactorOverride
+      : cleanTarget && cleanBig && cleanTarget === cleanBig
+      ? medRatio
+      : 1;
+
+  const isTargetSmall = factor <= 1 || (Boolean(cleanTarget) && Boolean(cleanSmall) && cleanTarget === cleanSmall && cleanSmall !== cleanBig);
+  const isTargetBig =
+    !isTargetSmall &&
+    ((medRatio > 1 && Math.abs(factor - medRatio) < 0.001) ||
+      (Boolean(cleanTarget) && Boolean(cleanBig) && cleanTarget === cleanBig));
+
+  if (isTargetBig) {
+    return getMitraBoxPrice(med);
+  }
+
+  const smallPrice = getMitraSmallPrice(med);
+  if (factor <= 1) {
+    return smallPrice;
+  }
+  return Math.round(smallPrice * factor);
 }
 
 /**
@@ -607,6 +679,7 @@ export function hasMedicinePricingChanged(
   return (
     (Number(prevMed.sellPrice) || 0) !== (Number(nextMed.sellPrice) || 0) ||
     (Number(prevMed.sellPriceMitra) || 0) !== (Number(nextMed.sellPriceMitra) || 0) ||
+    (Number(prevMed.sellPriceMitraBesar) || 0) !== (Number(nextMed.sellPriceMitraBesar) || 0) ||
     (Number(prevMed.sellPriceKlinik) || 0) !== (Number(nextMed.sellPriceKlinik) || 0) ||
     (Number(prevMed.hpp) || 0) !== (Number(nextMed.hpp) || 0) ||
     (Number(prevMed.hnaBesar) || 0) !== (Number(nextMed.hnaBesar) || 0) ||

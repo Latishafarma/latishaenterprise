@@ -13026,12 +13026,32 @@ function LatishaMainApp() {
     const newSellPriceKlinik = Math.round(newHppKecil * (1 + activeMarkupKlinik / 100));
     const newSellPriceMitra = Math.round(newHppKecil * (1 + activeMarkupMitra / 100));
 
+    const hasCustomMitraBesar = Number(m.sellPriceMitraBesar) > 0;
+    const activeMarkupMitraBesar = hasCustomMitraBesar
+      ? typeof m.markupMitraBesar === 'number' && !isNaN(m.markupMitraBesar)
+        ? m.markupMitraBesar
+        : oldHppBesar > 0
+        ? Math.round(((Number(m.sellPriceMitraBesar) - oldHppBesar) / oldHppBesar) * 1000) / 10
+        : activeMarkupMitra
+      : undefined;
+    const newHppBesarVal = Math.round(newHnaBesar * 1.11);
+    const newSellPriceMitraBesar =
+      hasCustomMitraBesar && activeMarkupMitraBesar !== undefined
+        ? Math.round(newHppBesarVal * (1 + activeMarkupMitraBesar / 100))
+        : undefined;
+
     return {
       hnaBesar: newHnaBesar,
       hpp: newHppKecil,
       sellPrice: newSellPrice,
       sellPriceKlinik: newSellPriceKlinik,
       sellPriceMitra: newSellPriceMitra,
+      ...(newSellPriceMitraBesar !== undefined
+        ? {
+            sellPriceMitraBesar: newSellPriceMitraBesar,
+            markupMitraBesar: activeMarkupMitraBesar
+          }
+        : {}),
       markupReguler: activeMarkupReg,
       markupKlinik: activeMarkupKlinik,
       markupMitra: activeMarkupMitra
@@ -13113,6 +13133,12 @@ function LatishaMainApp() {
           sellPrice: pricing.sellPrice,
           sellPriceKlinik: pricing.sellPriceKlinik,
           sellPriceMitra: pricing.sellPriceMitra,
+          ...(pricing.sellPriceMitraBesar !== undefined
+            ? {
+                sellPriceMitraBesar: pricing.sellPriceMitraBesar,
+                markupMitraBesar: pricing.markupMitraBesar
+              }
+            : {}),
           markupReguler: pricing.markupReguler,
           markupKlinik: pricing.markupKlinik,
           markupMitra: pricing.markupMitra,
@@ -13369,6 +13395,12 @@ function LatishaMainApp() {
             sellPrice: pricing.sellPrice,
             sellPriceKlinik: pricing.sellPriceKlinik,
             sellPriceMitra: pricing.sellPriceMitra,
+            ...(pricing.sellPriceMitraBesar !== undefined
+              ? {
+                  sellPriceMitraBesar: pricing.sellPriceMitraBesar,
+                  markupMitraBesar: pricing.markupMitraBesar
+                }
+              : {}),
             markupReguler: pricing.markupReguler,
             markupKlinik: pricing.markupKlinik,
             markupMitra: pricing.markupMitra,
@@ -21346,7 +21378,7 @@ function LatishaMainApp() {
     const sig = medicines
       .map(
         (m) =>
-          `${m.id}:${m.name}:${m.stock}:${m.sellPrice}:${m.sellPriceMitra}:${m.hpp}:${m.hnaBesar}:${m.rasioKonversi}:${m.category}:${m.statusResep || ''}`
+          `${m.id}:${m.name}:${m.stock}:${m.sellPrice}:${m.sellPriceMitra}:${m.sellPriceMitraBesar || ''}:${m.hpp}:${m.hnaBesar}:${m.rasioKonversi}:${m.category}:${m.statusResep || ''}`
       )
       .join('|');
     if (sig === lastPortalCatalogSigRef.current) return;
