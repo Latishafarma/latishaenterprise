@@ -126,6 +126,11 @@ import {
   CashFlowCorrectionModal,
   CashFlowCorrectionPayload
 } from './CashFlowCorrectionModal';
+import {
+  CashFlowPeriodChartPanel,
+  CASH_FLOW_MONTH_OPTIONS,
+  extractCashFlowDateParts
+} from './CashFlowPeriodChartPanel';
 
 interface DebtReceivableViewProps {
   purchaseInvoices: PurchaseInvoice[];
@@ -272,6 +277,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [receivableSourceFilter, setReceivableSourceFilter] = useState<'all' | 'sales' | 'opening'>('all');
   const [cashSearchTerm, setCashSearchTerm] = useState('');
   const [cashTypeFilter, setCashTypeFilter] = useState<'ALL' | 'IN' | 'OUT'>('ALL');
+  const [cashPeriodMonth, setCashPeriodMonth] = useState<string>('ALL');
+  const [cashPeriodYear, setCashPeriodYear] = useState<string>('ALL');
   const deferredCashSearch = useDeferredValue(cashSearchTerm);
   const [debtSortKey, setDebtSortKey] = useState<'date' | 'dueDate' | null>(null);
   const [debtSortOrder, setDebtSortOrder] = useState<'asc' | 'desc'>('asc');
@@ -2057,17 +2064,36 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 
   useEffect(() => {
     setCashPage(1);
-  }, [deferredCashSearch, cashTypeFilter]);
+  }, [deferredCashSearch, cashTypeFilter, cashPeriodMonth, cashPeriodYear]);
+
+  const cashYearOptions = useMemo(() => {
+    const years = new Set<number>([new Date().getFullYear()]);
+    for (const cf of cashFlowRecords) {
+      const parts = extractCashFlowDateParts(cf);
+      if (parts) {
+        const y = Number(parts.year);
+        if (Number.isFinite(y) && y >= 2000 && y <= 2100) years.add(y);
+      }
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }, [cashFlowRecords]);
 
   const filteredCashFlowRecords = useMemo(() => {
     const q = deferredCashSearch.trim().toLowerCase();
-    if (!q && cashTypeFilter === 'ALL') {
+    const hasPeriodFilter = cashPeriodMonth !== 'ALL' || cashPeriodYear !== 'ALL';
+    if (!q && cashTypeFilter === 'ALL' && !hasPeriodFilter) {
       return cashFlowRecords;
     }
 
     return cashFlowRecords.filter((cf) => {
       if (cashTypeFilter !== 'ALL' && cf.type !== cashTypeFilter) {
         return false;
+      }
+      if (hasPeriodFilter) {
+        const parts = extractCashFlowDateParts(cf);
+        if (!parts) return false;
+        if (cashPeriodYear !== 'ALL' && parts.year !== cashPeriodYear) return false;
+        if (cashPeriodMonth !== 'ALL' && parts.month !== cashPeriodMonth) return false;
       }
       if (!q) return true;
 
@@ -2090,7 +2116,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         amountFormatted.toLowerCase().includes(q)
       );
     });
-  }, [cashFlowRecords, deferredCashSearch, cashTypeFilter]);
+  }, [cashFlowRecords, deferredCashSearch, cashTypeFilter, cashPeriodMonth, cashPeriodYear]);
 
   const debtTotalPages = Math.max(1, Math.ceil(filteredDebtList.length / debtPageSize));
   const safeDebtPage = Math.min(debtPage, debtTotalPages);
@@ -5572,13 +5598,57 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto lg:justify-end">
-              <div className="relative flex-1 min-w-[230px] sm:w-72 lg:w-80">
+              {/* Filter Periode Bulan & Tahun (100% lokal / 0 kuota Supabase) */}
+              <div className="flex items-center gap-1.5 border border-slate-200 rounded-xl px-2.5 py-1.5 bg-white">
+                <Calendar className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <select
+                  value={cashPeriodMonth}
+                  onChange={(e) => setCashPeriodMonth(e.target.value)}
+                  aria-label="Filter Bulan Buku Kas"
+                  className="bg-transparent font-bold text-slate-700 outline-none text-xs cursor-pointer pr-1"
+                >
+                  <option value="ALL">Semua Bulan</option>
+                  {CASH_FLOW_MONTH_OPTIONS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={cashPeriodYear}
+                  onChange={(e) => setCashPeriodYear(e.target.value)}
+                  aria-label="Filter Tahun Buku Kas"
+                  className="bg-transparent font-bold text-slate-700 outline-none text-xs cursor-pointer border-l border-slate-200 pl-2"
+                >
+                  <option value="ALL">Semua Tahun</option>
+                  {cashYearOptions.map((yr) => (
+                    <option key={yr} value={String(yr)}>
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const now = new Date();
+                  setCashPeriodMonth(String(now.getMonth() + 1).padStart(2, '0'));
+                  setCashPeriodYear(String(now.getFullYear()));
+                }}
+                className="px-2.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                title="Tampilkan mutasi bulan berjalan"
+              >
+                Bulan Ini
+              </button>
+
+              <div className="relative flex-1 min-w-[210px] sm:w-64 lg:w-72">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={cashSearchTerm}
                   onChange={(e) => setCashSearchTerm(e.target.value)}
-                  placeholder="Cari pihak, no. referensi, metode, petugas, tanggal..."
+                  placeholder="Cari pihak, no. referensi, metode, petugas..."
                   className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
                 />
                 {cashSearchTerm && (
@@ -5603,8 +5673,29 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                 <option value="OUT">Kas Keluar (Hutang)</option>
               </select>
 
+              {(cashSearchTerm.trim() ||
+                cashTypeFilter !== 'ALL' ||
+                cashPeriodMonth !== 'ALL' ||
+                cashPeriodYear !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCashSearchTerm('');
+                    setCashTypeFilter('ALL');
+                    setCashPeriodMonth('ALL');
+                    setCashPeriodYear('ALL');
+                  }}
+                  className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                >
+                  Reset Filter
+                </button>
+              )}
+
               <div className="text-xs text-slate-500 whitespace-nowrap pl-1">
-                {cashSearchTerm.trim() || cashTypeFilter !== 'ALL' ? (
+                {cashSearchTerm.trim() ||
+                cashTypeFilter !== 'ALL' ||
+                cashPeriodMonth !== 'ALL' ||
+                cashPeriodYear !== 'ALL' ? (
                   <>
                     Menampilkan <strong>{filteredCashFlowRecords.length}</strong> dari{' '}
                     <strong>{cashFlowRecords.length}</strong> mutasi
@@ -5617,6 +5708,14 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Ringkasan Periode & Grafik Interaktif Buku Kas (100% client-side, 0 kuota Supabase) */}
+          <CashFlowPeriodChartPanel
+            records={filteredCashFlowRecords}
+            periodMonth={cashPeriodMonth}
+            periodYear={cashPeriodYear}
+            cashTypeFilter={cashTypeFilter}
+          />
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
@@ -5644,17 +5743,19 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
                       ) : (
                         <div className="space-y-2">
                           <p className="font-bold text-slate-500">
-                            Tidak ada mutasi kas yang cocok dengan pencarian atau filter saat ini.
+                            Tidak ada mutasi kas yang cocok dengan periode, pencarian, atau filter saat ini.
                           </p>
                           <button
                             type="button"
                             onClick={() => {
                               setCashSearchTerm('');
                               setCashTypeFilter('ALL');
+                              setCashPeriodMonth('ALL');
+                              setCashPeriodYear('ALL');
                             }}
                             className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
                           >
-                            Reset Pencarian
+                            Reset Filter
                           </button>
                         </div>
                       )}
