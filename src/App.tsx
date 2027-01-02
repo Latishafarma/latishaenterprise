@@ -223,6 +223,7 @@ import {
 } from './utils/consignmentService';
 import type { ConsignmentSettlementPayload } from './components/ConsignmentView';
 import type { RmeUpdateSyncResult } from './components/RMEHistoryView';
+import { validateMitraOrderBelowHpp } from './utils/salesHppGuard';
 import {
   resolveSafePatientAge,
   resolveValidNik,
@@ -11810,6 +11811,22 @@ function LatishaMainApp() {
     order: MitraOrder,
     isEdit: boolean
   ): Promise<{ success: boolean; syncedToCloud: boolean; needsMigration?: boolean; error?: string }> => {
+    const hppCheck = validateMitraOrderBelowHpp({
+      order,
+      medicines: medicinesRef.current,
+      salesDiscounts: salesDiscountsRef.current,
+      contextLabel: 'Pesanan Penjualan'
+    });
+    if (!hppCheck.isValid) {
+      return {
+        success: false,
+        syncedToCloud: false,
+        error:
+          hppCheck.errorMessage ||
+          'Pesanan Penjualan ditolak! Ada produk yang dijual di bawah HPP dan tidak diatur pada Manajemen Diskon & Promo.'
+      };
+    }
+
     const cleanOrder: MitraOrder = {
       ...order,
       branchId: order.branchId || currentBranch.id || 'BR-01',
@@ -12033,6 +12050,21 @@ function LatishaMainApp() {
         success: false,
         error:
           'Pesanan hanya dapat dikonversi ke Faktur Penjualan (POS) setelah bukti pembayaran divalidasi dan disetujui (Lunas) oleh Admin.'
+      };
+    }
+
+    const orderHppCheck = validateMitraOrderBelowHpp({
+      order,
+      medicines,
+      salesDiscounts,
+      contextLabel: 'Konversi Pesanan ke Faktur Penjualan'
+    });
+    if (!orderHppCheck.isValid) {
+      return {
+        success: false,
+        error:
+          orderHppCheck.errorMessage ||
+          'Konversi ditolak! Ada produk yang dijual di bawah HPP dan tidak diatur pada Manajemen Diskon & Promo.'
       };
     }
 
@@ -13026,6 +13058,19 @@ function LatishaMainApp() {
     const newSellPriceKlinik = Math.round(newHppKecil * (1 + activeMarkupKlinik / 100));
     const newSellPriceMitra = Math.round(newHppKecil * (1 + activeMarkupMitra / 100));
 
+    const newHppBesarVal = Math.round(newHnaBesar * 1.11);
+    const savedMitraUnit = String(m.sellPriceMitraUnit || '').trim();
+    const savedMitraUnitFactor = savedMitraUnit
+      ? Math.max(1, resolveMedicineUnitFactor(m, savedMitraUnit))
+      : 1;
+    const hasCustomMitraUnit = Boolean(savedMitraUnit && savedMitraUnitFactor > 1);
+    const newSellPriceMitraUnitPrice = hasCustomMitraUnit
+      ? Math.round(
+          Math.round((newHppBesarVal * savedMitraUnitFactor) / Math.max(1, ratio)) *
+            (1 + activeMarkupMitra / 100)
+        )
+      : undefined;
+
     const hasCustomMitraBesar = Number(m.sellPriceMitraBesar) > 0;
     const activeMarkupMitraBesar = hasCustomMitraBesar
       ? typeof m.markupMitraBesar === 'number' && !isNaN(m.markupMitraBesar)
@@ -13034,7 +13079,6 @@ function LatishaMainApp() {
         ? Math.round(((Number(m.sellPriceMitraBesar) - oldHppBesar) / oldHppBesar) * 1000) / 10
         : activeMarkupMitra
       : undefined;
-    const newHppBesarVal = Math.round(newHnaBesar * 1.11);
     const newSellPriceMitraBesar =
       hasCustomMitraBesar && activeMarkupMitraBesar !== undefined
         ? Math.round(newHppBesarVal * (1 + activeMarkupMitraBesar / 100))
@@ -13045,7 +13089,16 @@ function LatishaMainApp() {
       hpp: newHppKecil,
       sellPrice: newSellPrice,
       sellPriceKlinik: newSellPriceKlinik,
-      sellPriceMitra: newSellPriceMitra,
+      sellPriceMitra:
+        newSellPriceMitraUnitPrice !== undefined
+          ? Math.round(newSellPriceMitraUnitPrice / savedMitraUnitFactor)
+          : newSellPriceMitra,
+      ...(hasCustomMitraUnit && newSellPriceMitraUnitPrice !== undefined
+        ? {
+            sellPriceMitraUnit: savedMitraUnit,
+            sellPriceMitraUnitPrice: newSellPriceMitraUnitPrice
+          }
+        : {}),
       ...(newSellPriceMitraBesar !== undefined
         ? {
             sellPriceMitraBesar: newSellPriceMitraBesar,
@@ -13133,6 +13186,12 @@ function LatishaMainApp() {
           sellPrice: pricing.sellPrice,
           sellPriceKlinik: pricing.sellPriceKlinik,
           sellPriceMitra: pricing.sellPriceMitra,
+          ...(pricing.sellPriceMitraUnit !== undefined
+            ? {
+                sellPriceMitraUnit: pricing.sellPriceMitraUnit,
+                sellPriceMitraUnitPrice: pricing.sellPriceMitraUnitPrice
+              }
+            : {}),
           ...(pricing.sellPriceMitraBesar !== undefined
             ? {
                 sellPriceMitraBesar: pricing.sellPriceMitraBesar,
@@ -13395,6 +13454,12 @@ function LatishaMainApp() {
             sellPrice: pricing.sellPrice,
             sellPriceKlinik: pricing.sellPriceKlinik,
             sellPriceMitra: pricing.sellPriceMitra,
+            ...(pricing.sellPriceMitraUnit !== undefined
+              ? {
+                  sellPriceMitraUnit: pricing.sellPriceMitraUnit,
+                  sellPriceMitraUnitPrice: pricing.sellPriceMitraUnitPrice
+                }
+              : {}),
             ...(pricing.sellPriceMitraBesar !== undefined
               ? {
                   sellPriceMitraBesar: pricing.sellPriceMitraBesar,
@@ -21378,7 +21443,7 @@ function LatishaMainApp() {
     const sig = medicines
       .map(
         (m) =>
-          `${m.id}:${m.name}:${m.stock}:${m.sellPrice}:${m.sellPriceMitra}:${m.sellPriceMitraBesar || ''}:${m.hpp}:${m.hnaBesar}:${m.rasioKonversi}:${m.category}:${m.statusResep || ''}`
+          `${m.id}:${m.name}:${m.stock}:${m.sellPrice}:${m.sellPriceMitra}:${m.sellPriceMitraUnit || ''}:${m.sellPriceMitraUnitPrice || ''}:${m.sellPriceMitraBesar || ''}:${m.hpp}:${m.hnaBesar}:${m.rasioKonversi}:${m.category}:${m.statusResep || ''}`
       )
       .join('|');
     if (sig === lastPortalCatalogSigRef.current) return;
@@ -25154,12 +25219,14 @@ function LatishaMainApp() {
                     activeTab === 'pos-mitra-orders' ? 'pesanan-penjualan' : 'riwayat'
                   }
                   pendingPesananCount={pendingMitraOrdersCount}
+                  salesDiscounts={salesDiscounts}
                   pesananPenjualanNode={
                     <MitraOrdersView
                       orders={mitraOrders}
                       medicines={medicines}
                       mitraList={mitraList}
                       patients={patients}
+                      salesDiscounts={salesDiscounts}
                       currentBranchId={currentBranch.id}
                       userName={userName}
                       onSaveManualPO={handleSaveManualCustomerPO}

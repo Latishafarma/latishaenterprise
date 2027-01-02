@@ -85,6 +85,7 @@ import {
 } from '../utils/medicationLabelHelper';
 import { resolvePrescriptionItemFees } from '../utils/rxFeeHelper';
 import { findBestCartDiscount } from '../utils/discountHelper';
+import { validateCartItemsBelowHpp } from '../utils/salesHppGuard';
 import { RupiahInput } from './RupiahInput';
 import { useFacilityProfiles, formatPharmacyAddress } from '../utils/facilityProfileHelper';
 import {
@@ -3093,6 +3094,34 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
     return findBestCartDiscount(salesDiscounts, lines, posJalur, posVoucherCode);
   }, [salesDiscounts, cart, medicines, posJalur, posVoucherCode]);
 
+  const posHppValidation = useMemo(() => {
+    return validateCartItemsBelowHpp({
+      cart,
+      medicines,
+      salesDiscounts: salesDiscounts || [],
+      activeChannel: posJalur,
+      overallDiscount: Number(overallDiscount) || 0,
+      voucherCode: posVoucherCode,
+      contextLabel: 'Transaksi POS Kasir'
+    });
+  }, [cart, medicines, salesDiscounts, posJalur, overallDiscount, posVoucherCode]);
+
+  const belowHppRowMap = useMemo(() => {
+    const map = new Map<number, (typeof posHppValidation.violations)[number]>();
+    posHppValidation.violations.forEach((v) => {
+      if (typeof v.rowKey === 'number') map.set(v.rowKey, v);
+    });
+    return map;
+  }, [posHppValidation]);
+
+  const exemptBelowHppRowMap = useMemo(() => {
+    const map = new Map<number, (typeof posHppValidation.exemptItems)[number]>();
+    posHppValidation.exemptItems.forEach((ex) => {
+      if (typeof ex.rowKey === 'number') map.set(ex.rowKey, ex);
+    });
+    return map;
+  }, [posHppValidation]);
+
   const totalAfterDiscount = Math.max(0, cartSubtotal - Number(overallDiscount));
   const totalBeforeRounding = totalAfterDiscount + Number(serviceCharge) + Number(chargeCC);
 
@@ -3126,6 +3155,15 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
         .join('; ');
       setCheckoutValidationError(
         `Transaksi POS diblokir! Produk dengan stok 0/minus atau tidak mencukupi: ${detail}. Aktifkan izin di Pengaturan Sistem & Profil Fasilitas jika diperlukan.`
+      );
+      setShowPaymentModal(false);
+      return;
+    }
+
+    if (!posHppValidation.isValid) {
+      setCheckoutValidationError(
+        posHppValidation.errorMessage ||
+          'Transaksi POS ditolak! Ada produk yang dijual di bawah nilai HPP tanpa program diskon aktif di Manajemen Diskon & Promo.'
       );
       setShowPaymentModal(false);
       return;
@@ -5058,7 +5096,25 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="p-2.5 text-right font-mono font-black text-sky-800">Rp {item.subtotal.toLocaleString('id-ID')}</td>
+                    <td className="p-2.5 text-right font-mono font-black text-sky-800">
+                      <div>Rp {item.subtotal.toLocaleString('id-ID')}</div>
+                      {belowHppRowMap.has(idx) && (
+                        <div
+                          className="mt-0.5 text-[9px] font-sans font-bold text-rose-700 bg-rose-100 border border-rose-200 px-1.5 py-0.5 rounded inline-block"
+                          title={`Harga jual efektif Rp ${belowHppRowMap.get(idx)!.effectiveUnitPrice.toLocaleString('id-ID')} < HPP Rp ${belowHppRowMap.get(idx)!.unitHpp.toLocaleString('id-ID')}/${belowHppRowMap.get(idx)!.unit}`}
+                        >
+                          &lt; HPP (Rp {belowHppRowMap.get(idx)!.unitHpp.toLocaleString('id-ID')})
+                        </div>
+                      )}
+                      {!belowHppRowMap.has(idx) && exemptBelowHppRowMap.has(idx) && (
+                        <div
+                          className="mt-0.5 text-[9px] font-sans font-bold text-sky-700 bg-sky-100 border border-sky-200 px-1.5 py-0.5 rounded inline-block"
+                          title={`Diizinkan di bawah HPP karena terdaftar di Manajemen Diskon & Promo: ${exemptBelowHppRowMap.get(idx)!.matchedDiscountName}`}
+                        >
+                          Promo: {exemptBelowHppRowMap.get(idx)!.matchedDiscountName}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-2.5 text-center">
                       <button
                         onClick={() => handleRemoveItem(idx)}
@@ -5076,13 +5132,18 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
       </div>
 
       {/* Inline Checkout Validation Warning */}
-      {(checkoutValidationError || missingRequiredStaffServices.length > 0 || insufficientStockItems.length > 0) && (
+      {(checkoutValidationError ||
+        missingRequiredStaffServices.length > 0 ||
+        insufficientStockItems.length > 0 ||
+        !posHppValidation.isValid) && (
         <div className="px-4 py-2.5 bg-rose-50 border-t border-rose-200 text-rose-800 text-xs font-bold flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>
               {checkoutValidationError ||
-                (missingRequiredStaffServices.length > 0
+                (!posHppValidation.isValid
+                  ? posHppValidation.errorMessage
+                  : missingRequiredStaffServices.length > 0
                   ? `Pilih petugas pelaksana untuk item jasa wajib (${missingRequiredStaffServices
                       .map((s) => s.name)
                       .join(', ')}) sebelum melakukan pembayaran.`
@@ -5187,6 +5248,13 @@ export const POSCashierView: React.FC<POSCashierViewProps> = ({
                   `Checkout diblokir: produk stok 0/minus atau melebihi stok tersedia (${insufficientStockItems
                     .map((it) => `${it.name} [stok: ${it.stock}, diminta: ${it.requested} ${it.unit}]`)
                     .join('; ')}). Aktifkan izin di Pengaturan Sistem & Profil Fasilitas jika diperlukan.`
+                );
+                return;
+              }
+              if (!posHppValidation.isValid) {
+                setCheckoutValidationError(
+                  posHppValidation.errorMessage ||
+                    'Transaksi POS ditolak! Ada produk yang dijual di bawah nilai HPP tanpa program diskon aktif di Manajemen Diskon & Promo.'
                 );
                 return;
               }

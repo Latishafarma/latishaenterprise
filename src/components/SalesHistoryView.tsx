@@ -55,6 +55,7 @@ import {
   Patient,
   RMERecord,
   EPrescription,
+  SalesDiscount,
   isOwnerAdminRole
 } from '../types';
 import { SalesPerItemTab } from './SalesPerItemTab';
@@ -88,6 +89,7 @@ import {
   reconcileTransactionWithMedicineHppGuard,
   resolveGuardedTransactionItemUnitHpp
 } from '../utils/hppConversionGuard';
+import { validateSalesBelowHpp, SalesHppChannel } from '../utils/salesHppGuard';
 import { compareTransactionDateTimeDesc } from '../utils/dateSortHelper';
 import {
   SUPABASE_TRANSACTIONS_SQL_SCHEMA,
@@ -164,6 +166,7 @@ interface SalesHistoryViewProps {
   initialSubTab?: 'riwayat' | 'periode' | 'per-item' | 'pesanan-penjualan';
   pesananPenjualanNode?: React.ReactNode;
   pendingPesananCount?: number;
+  salesDiscounts?: SalesDiscount[];
 }
 
 // Terbilang helper in Indonesian
@@ -232,7 +235,8 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   onClearInspectTransaction,
   initialSubTab = 'riwayat',
   pesananPenjualanNode,
-  pendingPesananCount = 0
+  pendingPesananCount = 0,
+  salesDiscounts = []
 }) => {
   const { pharmacyProfile, apjProfile } = useFacilityProfiles();
   const pharmacyFullAddress = formatPharmacyAddress(pharmacyProfile);
@@ -1589,6 +1593,65 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   const invoiceGrandTotal = invoiceBeforeRounding + invoicePembulatan;
   const invoiceTotalHpp = invoiceItems.reduce((acc, it) => acc + it.hpp * it.qty, 0);
 
+  const invoiceHppValidation = useMemo(() => {
+    const cleanCustomer = invoiceForm.customerName.trim();
+    const isMitraCustomer = cleanCustomer ? mitraNameSet.has(normalizePersonName(cleanCustomer)) : false;
+    const isPatientOnly =
+      !isMitraCustomer &&
+      Boolean(
+        invoiceForm.rmId ||
+          (cleanCustomer &&
+            patients.some((p) => normalizePersonName(p.name) === normalizePersonName(cleanCustomer)))
+      );
+    const activeChannel: SalesHppChannel = isPatientOnly ? 'REGULER' : 'MITRA';
+
+    return validateSalesBelowHpp({
+      items: invoiceItems.map((it, idx) => ({
+        rowKey: idx,
+        medicineId: it.medicineId,
+        name: it.name,
+        unit: it.unit,
+        qty: it.qty,
+        unitPrice: it.price,
+        lineNetBeforeHeaderDiscount: manualTotalDiscountMode ? it.price * it.qty : it.subtotal,
+        fallbackUnitHpp: it.hpp
+      })),
+      medicines,
+      salesDiscounts,
+      activeChannel,
+      headerDiscount: manualTotalDiscountMode ? invoiceTotalDiscount : 0,
+      refDate: invoiceForm.date || undefined,
+      contextLabel: 'Faktur Penjualan'
+    });
+  }, [
+    invoiceItems,
+    medicines,
+    salesDiscounts,
+    invoiceForm.customerName,
+    invoiceForm.rmId,
+    invoiceForm.date,
+    mitraNameSet,
+    patients,
+    manualTotalDiscountMode,
+    invoiceTotalDiscount
+  ]);
+
+  const invoiceBelowHppRowMap = useMemo(() => {
+    const map = new Map<number, (typeof invoiceHppValidation.violations)[number]>();
+    invoiceHppValidation.violations.forEach((v) => {
+      if (typeof v.rowKey === 'number') map.set(v.rowKey, v);
+    });
+    return map;
+  }, [invoiceHppValidation]);
+
+  const invoiceExemptRowMap = useMemo(() => {
+    const map = new Map<number, (typeof invoiceHppValidation.exemptItems)[number]>();
+    invoiceHppValidation.exemptItems.forEach((ex) => {
+      if (typeof ex.rowKey === 'number') map.set(ex.rowKey, ex);
+    });
+    return map;
+  }, [invoiceHppValidation]);
+
   const resetInvoiceFormState = () => {
     const todayStr = toLocalYMD(new Date());
     setEditingDraftInvoiceId(null);
@@ -1757,6 +1820,14 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
           return;
         }
       }
+    }
+
+    if (invoiceItems.length > 0 && !invoiceHppValidation.isValid) {
+      setInvoiceErrorMsg(
+        invoiceHppValidation.errorMessage ||
+          'Faktur Penjualan ditolak! Ada produk yang dijual di bawah nilai HPP dan tidak terdaftar pada Manajemen Diskon & Promo.'
+      );
+      return;
     }
 
     const resolvedCustomerName = invoiceForm.customerName.trim() || 'Reguler';
@@ -3264,19 +3335,21 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveInvoice} className="p-4 sm:p-5 space-y-5 text-xs max-h-[86vh] overflow-y-auto custom-scrollbar">
-              {invoiceErrorMsg && (
+              {(invoiceErrorMsg || !invoiceHppValidation.isValid) && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>{invoiceErrorMsg}</span>
+                    <span>{invoiceErrorMsg || invoiceHppValidation.errorMessage}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setInvoiceErrorMsg(null)}
-                    className="p-1 hover:bg-rose-100 rounded-lg cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  {invoiceErrorMsg && (
+                    <button
+                      type="button"
+                      onClick={() => setInvoiceErrorMsg(null)}
+                      className="p-1 hover:bg-rose-100 rounded-lg cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               )}
               {/* Header Info Grid */}
@@ -3898,7 +3971,23 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                                 </div>
                               </td>
                               <td className="p-2.5 text-right font-black text-slate-800">
-                                Rp {it.subtotal.toLocaleString('id-ID')}
+                                <div>Rp {it.subtotal.toLocaleString('id-ID')}</div>
+                                {invoiceBelowHppRowMap.has(idx) && (
+                                  <div
+                                    className="mt-0.5 text-[9px] font-bold text-rose-700 bg-rose-100 border border-rose-200 px-1.5 py-0.5 rounded inline-block"
+                                    title={`Harga efektif Rp ${invoiceBelowHppRowMap.get(idx)!.effectiveUnitPrice.toLocaleString('id-ID')} < HPP Rp ${invoiceBelowHppRowMap.get(idx)!.unitHpp.toLocaleString('id-ID')}/${invoiceBelowHppRowMap.get(idx)!.unit}`}
+                                  >
+                                    &lt; HPP (Rp {invoiceBelowHppRowMap.get(idx)!.unitHpp.toLocaleString('id-ID')})
+                                  </div>
+                                )}
+                                {!invoiceBelowHppRowMap.has(idx) && invoiceExemptRowMap.has(idx) && (
+                                  <div
+                                    className="mt-0.5 text-[9px] font-bold text-sky-700 bg-sky-100 border border-sky-200 px-1.5 py-0.5 rounded inline-block"
+                                    title={`Diizinkan di bawah HPP karena terdaftar di Manajemen Diskon & Promo: ${invoiceExemptRowMap.get(idx)!.matchedDiscountName}`}
+                                  >
+                                    Promo: {invoiceExemptRowMap.get(idx)!.matchedDiscountName}
+                                  </div>
+                                )}
                               </td>
                               <td className="p-2.5 text-center">
                                 <button
@@ -5213,6 +5302,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         <SalesMedicineCorrectionModal
           transaction={trxToCorrectItems}
           medicines={medicines}
+          salesDiscounts={salesDiscounts}
           onClose={() => setTrxToCorrectItems(null)}
           onConfirm={(payload) => {
             const res = onCorrectTransactionItems(payload);

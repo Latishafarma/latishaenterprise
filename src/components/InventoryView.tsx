@@ -57,7 +57,12 @@ import {
   normalizeMedicineUnitLevels,
   recalculateUnitLevelsFromSteps
 } from '../utils/unitConversionHelper';
-import { getNormalizedBatches, resolvePrimaryBatchAndStock } from '../utils/batchHelper';
+import {
+  getMitraSelectedSmallUnitInfo,
+  getMitraSmallerUnitOptions,
+  getNormalizedBatches,
+  resolvePrimaryBatchAndStock
+} from '../utils/batchHelper';
 import {
   resolveBatchInitialStocksForForm,
   resolveMedicineInitialStockInfo
@@ -895,9 +900,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     sellPriceKlinik: 0,
     markupMitra: 25,
     sellPriceMitra: 0,
+    mitraSmallUnit: '',
     markupMitraBesar: 25,
     sellPriceMitraBesar: 0,
-    mitraBesarCustom: false,
     minStock: 0,
     maxStock: 0,
     batchNo: '',
@@ -928,33 +933,103 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       : Math.round((safeHppBesar / 1.11) * 100) / 100;
   };
 
-  const calcMitraBesarFromState = (
-    prev: {
-      markupMitra: number;
-      markupMitraBesar: number;
-      mitraBesarCustom: boolean;
+  const mitraSmallUnitOptions = useMemo(
+    () =>
+      getMitraSmallerUnitOptions({
+        unitLevels: form.unitLevels,
+        satuanBesar: form.satuanBesar,
+        satuanKecil: form.satuanKecil,
+        rasioKonversi: ratio
+      }),
+    [form.unitLevels, form.satuanBesar, form.satuanKecil, ratio]
+  );
+
+  const activeMitraSmallOption = useMemo(() => {
+    const selectedName = String(form.mitraSmallUnit || '').trim().toLowerCase();
+    if (selectedName) {
+      const matched = mitraSmallUnitOptions.find(
+        (opt) => opt.unit.trim().toLowerCase() === selectedName
+      );
+      if (matched) return matched;
+    }
+    return mitraSmallUnitOptions.find((opt) => opt.isBase) || mitraSmallUnitOptions[0];
+  }, [form.mitraSmallUnit, mitraSmallUnitOptions]);
+
+  const mitraSmallUnitFactor = Math.max(1, activeMitraSmallOption?.factor || 1);
+  const hppMitraSmallUnit =
+    mitraSmallUnitFactor > 1
+      ? Math.round((hppBesar * mitraSmallUnitFactor) / ratio)
+      : hppKecil;
+
+  const resolveMitraSmallForState = (
+    state: {
+      unitLevels?: MedicineUnitLevel[];
+      satuanBesar: string;
+      satuanKecil: string;
+      mitraSmallUnit: string;
     },
-    newHppBesar: number,
-    newSellMitraKecil: number,
     safeRatio: number
   ) => {
-    if (prev.mitraBesarCustom) {
-      const nextPriceBesar = Math.round(
-        newHppBesar * (1 + (Number(prev.markupMitraBesar) || 0) / 100)
-      );
-      return {
-        sellPriceMitraBesar: nextPriceBesar,
-        markupMitraBesar: prev.markupMitraBesar
-      };
-    }
-    const autoPriceBesar = Math.round(newSellMitraKecil * safeRatio);
-    const autoMarkupBesar =
-      newHppBesar > 0
-        ? Math.round(((autoPriceBesar - newHppBesar) / newHppBesar) * 1000) / 10
-        : Number(prev.markupMitra) || 0;
+    const opts = getMitraSmallerUnitOptions({
+      unitLevels: state.unitLevels,
+      satuanBesar: state.satuanBesar,
+      satuanKecil: state.satuanKecil,
+      rasioKonversi: safeRatio
+    });
+    const target = String(state.mitraSmallUnit || '').trim().toLowerCase();
+    const matched = target
+      ? opts.find((o) => o.unit.trim().toLowerCase() === target)
+      : undefined;
+    const active = matched || opts.find((o) => o.isBase) || opts[0];
     return {
-      sellPriceMitraBesar: autoPriceBesar,
-      markupMitraBesar: autoMarkupBesar
+      unit: active?.unit || state.satuanKecil || 'Satuan',
+      factor: Math.max(1, active?.factor || 1),
+      isBase: active ? active.isBase : true
+    };
+  };
+
+  // Hitung ulang harga Mitra Satuan Kecil & Satuan Besar secara INDEPENDEN masing-masing terhadap HPP & % markup-nya sendiri
+  const recalcIndependentMitraPrices = (
+    prev: {
+      unitLevels?: MedicineUnitLevel[];
+      satuanBesar: string;
+      satuanKecil: string;
+      mitraSmallUnit: string;
+      markupMitra: number;
+      markupMitraBesar: number;
+    },
+    newHppBesar: number,
+    newHppKecil: number,
+    safeRatio: number,
+    unitOverride?: {
+      unitLevels?: MedicineUnitLevel[];
+      satuanBesar: string;
+      satuanKecil: string;
+    }
+  ) => {
+    const activeSmall = resolveMitraSmallForState(
+      {
+        unitLevels: unitOverride ? unitOverride.unitLevels : prev.unitLevels,
+        satuanBesar: unitOverride ? unitOverride.satuanBesar : prev.satuanBesar,
+        satuanKecil: unitOverride ? unitOverride.satuanKecil : prev.satuanKecil,
+        mitraSmallUnit: prev.mitraSmallUnit
+      },
+      safeRatio
+    );
+    const smallUnitHpp =
+      activeSmall.factor > 1
+        ? Math.round((newHppBesar * activeSmall.factor) / safeRatio)
+        : newHppKecil;
+    const nextSellMitraSmall = Math.round(
+      smallUnitHpp * (1 + (Number(prev.markupMitra) || 0) / 100)
+    );
+    const nextSellMitraBesar = Math.round(
+      newHppBesar * (1 + (Number(prev.markupMitraBesar) || 0) / 100)
+    );
+    return {
+      mitraSmallUnit: activeSmall.isBase ? '' : activeSmall.unit,
+      sellPriceMitra: nextSellMitraSmall,
+      sellPriceMitraBesar: nextSellMitraBesar
     };
   };
 
@@ -964,27 +1039,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const safeRatio = Math.max(1, Number(form.rasioKonversi) || 1);
     const newHppBesar = Math.round(safeHna * 1.11);
     const newHppKecil = Math.round(newHppBesar / safeRatio);
-    setForm((prev) => {
-      const nextSellMitraKecil = Math.round(
-        newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
-      );
-      const nextMitraBesar = calcMitraBesarFromState(
-        prev,
-        newHppBesar,
-        nextSellMitraKecil,
-        safeRatio
-      );
-      return {
-        ...prev,
-        hnaBesar: safeHna,
-        hppBesar: newHppBesar,
-        hppKecil: newHppKecil,
-        sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
-        sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-        sellPriceMitra: nextSellMitraKecil,
-        ...nextMitraBesar
-      };
-    });
+    setForm((prev) => ({
+      ...prev,
+      hnaBesar: safeHna,
+      hppBesar: newHppBesar,
+      hppKecil: newHppKecil,
+      sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+      sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+      ...recalcIndependentMitraPrices(prev, newHppBesar, newHppKecil, safeRatio)
+    }));
   };
 
   // Manual HPP (Satuan Besar) input automatically adjusts HNA (selisih PPN 11%), HPP Kecil & tier prices
@@ -993,27 +1056,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const safeRatio = Math.max(1, Number(form.rasioKonversi) || 1);
     const derivedHna = deriveHnaFromHppBesar(safeHppBesar);
     const newHppKecil = Math.round(safeHppBesar / safeRatio);
-    setForm((prev) => {
-      const nextSellMitraKecil = Math.round(
-        newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
-      );
-      const nextMitraBesar = calcMitraBesarFromState(
-        prev,
-        safeHppBesar,
-        nextSellMitraKecil,
-        safeRatio
-      );
-      return {
-        ...prev,
-        hnaBesar: derivedHna,
-        hppBesar: safeHppBesar,
-        hppKecil: newHppKecil,
-        sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
-        sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-        sellPriceMitra: nextSellMitraKecil,
-        ...nextMitraBesar
-      };
-    });
+    setForm((prev) => ({
+      ...prev,
+      hnaBesar: derivedHna,
+      hppBesar: safeHppBesar,
+      hppKecil: newHppKecil,
+      sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+      sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+      ...recalcIndependentMitraPrices(prev, safeHppBesar, newHppKecil, safeRatio)
+    }));
   };
 
   // Manual HPP (Satuan Kecil) input automatically adjusts HPP Besar, HNA (selisih PPN 11%) & tier prices
@@ -1022,27 +1073,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const safeRatio = Math.max(1, Number(form.rasioKonversi) || 1);
     const derivedHppBesar = Math.round(safeHppKecil * safeRatio);
     const derivedHna = deriveHnaFromHppBesar(derivedHppBesar);
-    setForm((prev) => {
-      const nextSellMitraKecil = Math.round(
-        safeHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
-      );
-      const nextMitraBesar = calcMitraBesarFromState(
-        prev,
-        derivedHppBesar,
-        nextSellMitraKecil,
-        safeRatio
-      );
-      return {
-        ...prev,
-        hnaBesar: derivedHna,
-        hppBesar: derivedHppBesar,
-        hppKecil: safeHppKecil,
-        sellPriceReguler: Math.round(safeHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
-        sellPriceKlinik: Math.round(safeHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-        sellPriceMitra: nextSellMitraKecil,
-        ...nextMitraBesar
-      };
-    });
+    setForm((prev) => ({
+      ...prev,
+      hnaBesar: derivedHna,
+      hppBesar: derivedHppBesar,
+      hppKecil: safeHppKecil,
+      sellPriceReguler: Math.round(safeHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
+      sellPriceKlinik: Math.round(safeHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
+      ...recalcIndependentMitraPrices(prev, derivedHppBesar, safeHppKecil, safeRatio)
+    }));
   };
 
   // Changing ratio updates small unit HPP and recalculates tier selling prices
@@ -1054,31 +1093,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     );
     const newHppKecil = Math.round(currentHppBesar / safeRatio);
     setForm((prev) => {
-      const nextSellMitraKecil = Math.round(
-        newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
-      );
-      const nextMitraBesar = calcMitraBesarFromState(
-        prev,
-        currentHppBesar,
-        nextSellMitraKecil,
-        safeRatio
-      );
+      const nextUnitLevels =
+        prev.unitLevels && prev.unitLevels.length === 2
+          ? recalculateUnitLevelsFromSteps([
+              { unit: prev.satuanBesar, stepRatio: safeRatio },
+              { unit: prev.satuanKecil, stepRatio: 1 }
+            ])
+          : prev.unitLevels;
       return {
         ...prev,
         rasioKonversi: safeRatio,
-        unitLevels:
-          prev.unitLevels && prev.unitLevels.length === 2
-            ? recalculateUnitLevelsFromSteps([
-                { unit: prev.satuanBesar, stepRatio: safeRatio },
-                { unit: prev.satuanKecil, stepRatio: 1 }
-              ])
-            : prev.unitLevels,
+        unitLevels: nextUnitLevels,
         hppBesar: currentHppBesar,
         hppKecil: newHppKecil,
         sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
         sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-        sellPriceMitra: nextSellMitraKecil,
-        ...nextMitraBesar
+        ...recalcIndependentMitraPrices(prev, currentHppBesar, newHppKecil, safeRatio, {
+          unitLevels: nextUnitLevels,
+          satuanBesar: prev.satuanBesar,
+          satuanKecil: prev.satuanKecil
+        })
       };
     });
   };
@@ -1091,14 +1125,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   }) => {
     const safeRatio = Math.max(1, Number(patch.rasioKonversi) || 1);
     setForm((prev) => {
-      const ratioChanged = safeRatio !== Math.max(1, Number(prev.rasioKonversi) || 1);
-      if (!ratioChanged) {
+      const prevRatio = Math.max(1, Number(prev.rasioKonversi) || 1);
+      const prevActive = resolveMitraSmallForState(prev, prevRatio);
+      const nextActive = resolveMitraSmallForState(
+        {
+          unitLevels: patch.unitLevels,
+          satuanBesar: patch.satuanBesar,
+          satuanKecil: patch.satuanKecil,
+          mitraSmallUnit: prev.mitraSmallUnit
+        },
+        safeRatio
+      );
+      const ratioChanged = safeRatio !== prevRatio;
+      const smallFactorChanged = nextActive.factor !== prevActive.factor;
+
+      if (!ratioChanged && !smallFactorChanged) {
         return {
           ...prev,
           satuanBesar: patch.satuanBesar,
           satuanKecil: patch.satuanKecil,
           rasioKonversi: safeRatio,
-          unitLevels: patch.unitLevels
+          unitLevels: patch.unitLevels,
+          mitraSmallUnit: nextActive.isBase ? '' : nextActive.unit
         };
       }
       const currentHppBesar = Math.max(
@@ -1106,15 +1154,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         Number(prev.hppBesar) || Math.round((Number(prev.hnaBesar) || 0) * 1.11)
       );
       const newHppKecil = Math.round(currentHppBesar / safeRatio);
-      const nextSellMitraKecil = Math.round(
-        newHppKecil * (1 + (Number(prev.markupMitra) || 0) / 100)
-      );
-      const nextMitraBesar = calcMitraBesarFromState(
-        prev,
-        currentHppBesar,
-        nextSellMitraKecil,
-        safeRatio
-      );
       return {
         ...prev,
         satuanBesar: patch.satuanBesar,
@@ -1125,39 +1164,55 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         hppKecil: newHppKecil,
         sellPriceReguler: Math.round(newHppKecil * (1 + (Number(prev.markupReguler) || 0) / 100)),
         sellPriceKlinik: Math.round(newHppKecil * (1 + (Number(prev.markupKlinik) || 0) / 100)),
-        sellPriceMitra: nextSellMitraKecil,
-        ...nextMitraBesar
+        ...recalcIndependentMitraPrices(prev, currentHppBesar, newHppKecil, safeRatio, {
+          unitLevels: patch.unitLevels,
+          satuanBesar: patch.satuanBesar,
+          satuanKecil: patch.satuanKecil
+        })
       };
     });
   };
 
   // Changing % Markup calculates Harga Jual: Harga Jual = HPP * (1 + markup/100)
+  // Khusus Mitra: perubahan markup Satuan Kecil TIDAK memengaruhi Satuan Besar!
   const handleMarkupChange = (tier: 'reguler' | 'klinik' | 'mitra', markupVal: number) => {
+    if (tier === 'mitra') {
+      const newPriceSmall = Math.round(hppMitraSmallUnit * (1 + markupVal / 100));
+      setForm((prev) => ({
+        ...prev,
+        markupMitra: markupVal,
+        sellPriceMitra: newPriceSmall
+      }));
+      return;
+    }
+
     const currentHppKecil = hppKecil;
     const newPrice = Math.round(currentHppKecil * (1 + markupVal / 100));
 
     if (tier === 'reguler') {
       setForm((prev) => ({ ...prev, markupReguler: markupVal, sellPriceReguler: newPrice }));
-    } else if (tier === 'klinik') {
-      setForm((prev) => ({ ...prev, markupKlinik: markupVal, sellPriceKlinik: newPrice }));
     } else {
-      setForm((prev) => {
-        const nextMitraBesar = prev.mitraBesarCustom
-          ? {}
-          : {
-              sellPriceMitraBesar: Math.round(newPrice * ratio),
-              markupMitraBesar:
-                hppBesar > 0
-                  ? Math.round(((Math.round(newPrice * ratio) - hppBesar) / hppBesar) * 1000) / 10
-                  : markupVal
-            };
-        return { ...prev, markupMitra: markupVal, sellPriceMitra: newPrice, ...nextMitraBesar };
-      });
+      setForm((prev) => ({ ...prev, markupKlinik: markupVal, sellPriceKlinik: newPrice }));
     }
   };
 
   // Changing Harga Jual calculates % Markup: % Markup = ((Harga Jual - HPP) / HPP) * 100
+  // Khusus Mitra: perubahan harga Satuan Kecil TIDAK memengaruhi Satuan Besar!
   const handlePriceChange = (tier: 'reguler' | 'klinik' | 'mitra', priceVal: number) => {
+    if (tier === 'mitra') {
+      const safePrice = Math.max(0, priceVal);
+      const newMarkupSmall =
+        hppMitraSmallUnit > 0
+          ? Math.round(((safePrice - hppMitraSmallUnit) / hppMitraSmallUnit) * 1000) / 10
+          : 0;
+      setForm((prev) => ({
+        ...prev,
+        sellPriceMitra: safePrice,
+        markupMitra: newMarkupSmall
+      }));
+      return;
+    }
+
     const currentHppKecil = hppKecil;
     let newMarkup = 0;
     if (currentHppKecil > 0) {
@@ -1166,31 +1221,41 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
     if (tier === 'reguler') {
       setForm((prev) => ({ ...prev, sellPriceReguler: priceVal, markupReguler: newMarkup }));
-    } else if (tier === 'klinik') {
-      setForm((prev) => ({ ...prev, sellPriceKlinik: priceVal, markupKlinik: newMarkup }));
     } else {
-      setForm((prev) => {
-        const nextMitraBesar = prev.mitraBesarCustom
-          ? {}
-          : {
-              sellPriceMitraBesar: Math.round(priceVal * ratio),
-              markupMitraBesar:
-                hppBesar > 0
-                  ? Math.round(((Math.round(priceVal * ratio) - hppBesar) / hppBesar) * 1000) / 10
-                  : newMarkup
-            };
-        return { ...prev, sellPriceMitra: priceVal, markupMitra: newMarkup, ...nextMitraBesar };
-      });
+      setForm((prev) => ({ ...prev, sellPriceKlinik: priceVal, markupKlinik: newMarkup }));
     }
   };
 
+  // Mengganti satuan lebih kecil yang dipilih pada Kartu 3 Jual Khusus Mitra (TIDAK memengaruhi Satuan Besar)
+  const handleMitraSmallUnitChange = (nextUnitName: string) => {
+    const matched = mitraSmallUnitOptions.find(
+      (opt) => opt.unit.trim().toLowerCase() === String(nextUnitName || '').trim().toLowerCase()
+    );
+    const nextOpt = matched || mitraSmallUnitOptions.find((opt) => opt.isBase) || mitraSmallUnitOptions[0];
+    const nextFactor = Math.max(1, nextOpt?.factor || 1);
+    const nextHppUnit =
+      nextFactor > 1 ? Math.round((hppBesar * nextFactor) / ratio) : hppKecil;
+
+    setForm((prev) => {
+      const nextPrice =
+        nextHppUnit > 0
+          ? Math.round(nextHppUnit * (1 + (Number(prev.markupMitra) || 0) / 100))
+          : Math.round(((Number(prev.sellPriceMitra) || 0) / Math.max(1, mitraSmallUnitFactor)) * nextFactor);
+      return {
+        ...prev,
+        mitraSmallUnit: nextOpt?.isBase ? '' : nextOpt.unit,
+        sellPriceMitra: nextPrice
+      };
+    });
+  };
+
+  // Perubahan markup/harga Satuan Besar Mitra TIDAK memengaruhi Satuan Kecil!
   const handleMitraBesarMarkupChange = (markupVal: number) => {
     const newPriceBesar = Math.round(hppBesar * (1 + markupVal / 100));
     setForm((prev) => ({
       ...prev,
       markupMitraBesar: markupVal,
-      sellPriceMitraBesar: newPriceBesar,
-      mitraBesarCustom: true
+      sellPriceMitraBesar: newPriceBesar
     }));
   };
 
@@ -1201,25 +1266,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setForm((prev) => ({
       ...prev,
       sellPriceMitraBesar: safePrice,
-      markupMitraBesar: newMarkup,
-      mitraBesarCustom: true
+      markupMitraBesar: newMarkup
     }));
-  };
-
-  const handleResetMitraBesarToAuto = () => {
-    setForm((prev) => {
-      const autoPrice = Math.round((Number(prev.sellPriceMitra) || 0) * ratio);
-      const autoMarkup =
-        hppBesar > 0
-          ? Math.round(((autoPrice - hppBesar) / hppBesar) * 1000) / 10
-          : Number(prev.markupMitra) || 0;
-      return {
-        ...prev,
-        sellPriceMitraBesar: autoPrice,
-        markupMitraBesar: autoMarkup,
-        mitraBesarCustom: false
-      };
-    });
   };
 
   // Debounce search input 300ms for efficient server-side .ilike() queries
@@ -1510,9 +1558,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       sellPriceKlinik: 0,
       markupMitra: 25,
       sellPriceMitra: 0,
+      mitraSmallUnit: '',
       markupMitraBesar: 25,
       sellPriceMitraBesar: 0,
-      mitraBesarCustom: false,
       minStock: 0,
       maxStock: 0,
       batchNo: '',
@@ -1587,14 +1635,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         ? Math.round(rawSellMitra / medRatio)
         : rawSellMitra;
 
-    const resolvedMarkupMitra = resolveInitialMarkup(m.markupMitra, sellMitraKecil, hpp, 25);
+    const selectedSmallInfo = getMitraSelectedSmallUnitInfo(m);
+    const initialSmallMitraPrice =
+      selectedSmallInfo.isCustomUnit && selectedSmallInfo.price > 0
+        ? selectedSmallInfo.price
+        : sellMitraKecil;
+    const hppMitraSmallInit =
+      selectedSmallInfo.factor > 1
+        ? Math.round((hppBesarFromMed * selectedSmallInfo.factor) / medRatio)
+        : hpp;
+    const resolvedMarkupMitra = resolveInitialMarkup(
+      m.markupMitra,
+      initialSmallMitraPrice,
+      hppMitraSmallInit,
+      25
+    );
     const autoMitraBesar = Math.round(sellMitraKecil * medRatio);
     const hasExplicitMitraBesar = Number(m.sellPriceMitraBesar) > 0;
     const initialSellMitraBesar = hasExplicitMitraBesar
       ? Math.round(Number(m.sellPriceMitraBesar))
       : autoMitraBesar;
-    const initialMitraBesarCustom =
-      hasExplicitMitraBesar && initialSellMitraBesar !== autoMitraBesar;
     const initialMarkupMitraBesar = resolveInitialMarkup(
       hasExplicitMitraBesar ? m.markupMitraBesar : undefined,
       initialSellMitraBesar,
@@ -1626,10 +1686,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       markupKlinik: resolveInitialMarkup(m.markupKlinik, sellKlinik, hpp, 100),
       sellPriceKlinik: sellKlinik,
       markupMitra: resolvedMarkupMitra,
-      sellPriceMitra: sellMitraKecil,
+      sellPriceMitra: initialSmallMitraPrice,
+      mitraSmallUnit: selectedSmallInfo.isCustomUnit ? selectedSmallInfo.unit : '',
       markupMitraBesar: initialMarkupMitraBesar,
       sellPriceMitraBesar: initialSellMitraBesar,
-      mitraBesarCustom: initialMitraBesarCustom,
       minStock: m.minStock,
       maxStock: m.maxStock,
       batchNo: m.batchNo,
@@ -1807,17 +1867,34 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       hpp: hppKecilVal,
       sellPrice: Number(form.sellPriceReguler) || 0,
       sellPriceKlinik: Number(form.sellPriceKlinik) || 0,
-      sellPriceMitra: Number(form.sellPriceMitra) || 0,
       ...(() => {
-        const autoBesar = Math.round((Number(form.sellPriceMitra) || 0) * ratioVal);
-        const inputBesar = Math.round(Number(form.sellPriceMitraBesar) || 0);
-        if (form.mitraBesarCustom && inputBesar > 0 && inputBesar !== autoBesar) {
-          return {
-            sellPriceMitraBesar: inputBesar,
-            markupMitraBesar: Number(form.markupMitraBesar) || 0
-          };
-        }
-        return {};
+        const activeSmall = resolveMitraSmallForState(form, ratioVal);
+        const inputSmallPrice = Math.max(0, Math.round(Number(form.sellPriceMitra) || 0));
+        const baseSmallPrice =
+          activeSmall.factor > 1
+            ? Math.round(inputSmallPrice / activeSmall.factor)
+            : inputSmallPrice;
+        const inputBesar = Math.max(0, Math.round(Number(form.sellPriceMitraBesar) || 0));
+        const autoBesar = Math.round(baseSmallPrice * ratioVal);
+        const hasDistinctBesar =
+          inputBesar > 0 &&
+          (inputBesar !== autoBesar ||
+            Math.abs((Number(form.markupMitraBesar) || 0) - (Number(form.markupMitra) || 0)) >= 0.05);
+        return {
+          sellPriceMitra: baseSmallPrice,
+          ...(!activeSmall.isBase && activeSmall.factor > 1 && inputSmallPrice > 0
+            ? {
+                sellPriceMitraUnit: activeSmall.unit,
+                sellPriceMitraUnitPrice: inputSmallPrice
+              }
+            : {}),
+          ...(hasDistinctBesar
+            ? {
+                sellPriceMitraBesar: inputBesar,
+                markupMitraBesar: Number(form.markupMitraBesar) || 0
+              }
+            : {})
+        };
       })(),
       markupReguler: Number(form.markupReguler) || 0,
       markupKlinik: Number(form.markupKlinik) || 0,
@@ -2158,7 +2235,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       return 0;
     };
 
-    const markupMitraVal = resolveMarkup(m.markupMitra, sellMitraKecilForMarkup, effectiveHppKecil);
+    const selectedMitraSmall = getMitraSelectedSmallUnitInfo(m);
+    const jualMitraKecilDisplay = selectedMitraSmall.isCustomUnit
+      ? selectedMitraSmall.price
+      : sellMitraKecilForMarkup;
+    const mitraSmallUnitLabel = selectedMitraSmall.unit || m.satuanKecil || m.unit || 'Tab';
+    const hppMitraSmallForMarkup =
+      selectedMitraSmall.factor > 1
+        ? Math.round((effectiveHppBesar * selectedMitraSmall.factor) / medRatio)
+        : effectiveHppKecil;
+
+    const markupMitraVal = resolveMarkup(m.markupMitra, jualMitraKecilDisplay, hppMitraSmallForMarkup);
     const markupMitraBesarVal = hasCustomMitraBesar
       ? resolveMarkup(m.markupMitraBesar, jualMitraBesar, effectiveHppBesar)
       : markupMitraVal;
@@ -2168,7 +2255,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       isNearExp,
       effectiveHppBesar,
       jualMitraBesar,
-      jualMitraKecil: sellMitraKecilForMarkup,
+      jualMitraKecil: jualMitraKecilDisplay,
+      mitraSmallUnitLabel,
       hasCustomMitraBesar,
       markupRegulerVal: resolveMarkup(m.markupReguler, m.sellPrice, effectiveHppKecil),
       markupKlinikVal: resolveMarkup(m.markupKlinik, m.sellPriceKlinik, effectiveHppKecil),
@@ -2743,6 +2831,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 effectiveHppBesar,
                 jualMitraBesar,
                 jualMitraKecil,
+                mitraSmallUnitLabel,
                 hasCustomMitraBesar,
                 markupRegulerVal,
                 markupKlinikVal,
@@ -2906,7 +2995,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <div className="font-mono text-[10px] text-emerald-600/90 tabular-nums">
                             Rp {jualMitraKecil.toLocaleString('id-ID')}
                             <span className="text-[9px] font-sans text-slate-400">
-                              /{m.satuanKecil || m.unit || 'Tab'}
+                              /{mitraSmallUnitLabel}
                             </span>
                           </div>
                         )}
@@ -3238,6 +3327,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       effectiveHppBesar,
                       jualMitraBesar,
                       jualMitraKecil,
+                      mitraSmallUnitLabel,
                       hasCustomMitraBesar,
                       markupRegulerVal,
                       markupKlinikVal,
@@ -3447,7 +3537,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               <div className="text-[10px] text-emerald-600 font-semibold">
                                 Rp {jualMitraKecil.toLocaleString('id-ID')}
                                 <span className="text-[9px] font-sans font-normal text-slate-400 ml-0.5">
-                                  /{m.satuanKecil || m.unit || 'Tab'}
+                                  /{mitraSmallUnitLabel}
                                 </span>
                               </div>
                             )}
@@ -4560,35 +4650,40 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </div>
                     </div>
 
-                    {/* 3. Jual Khusus Mitra (Satuan Kecil & Satuan Besar) */}
+                    {/* 3. Jual Khusus Mitra (Satuan Lebih Kecil Fleksibel & Satuan Besar Independen) */}
                     <div className="p-3 bg-white border-2 border-emerald-200 rounded-xl space-y-2.5 shadow-xs">
                       <div className="flex items-center justify-between border-b border-emerald-100 pb-1.5">
                         <span className="text-xs font-black text-emerald-900">
                           3. Jual Khusus Mitra
                         </span>
                         <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
-                          Mitra • 2 Satuan
+                          Mitra • Independen
                         </span>
                       </div>
 
-                      {/* A. Satuan Kecil */}
+                      {/* A. Satuan Lebih Kecil (Fleksibel Pilih Satuan) */}
                       <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-wide">
-                            Satuan Kecil ({form.satuanKecil || 'Satuan'})
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-wide shrink-0">
+                            Satuan Kecil
                           </span>
-                          <span className="text-[10px] font-mono font-bold text-emerald-700 tabular-nums">
-                            Margin: +Rp{' '}
-                            {Math.max(
-                              0,
-                              (Number(form.sellPriceMitra) || 0) - hppKecil
-                            ).toLocaleString('id-ID')}
-                          </span>
+                          <select
+                            value={activeMitraSmallOption?.unit || form.satuanKecil || ''}
+                            onChange={(e) => handleMitraSmallUnitChange(e.target.value)}
+                            className="max-w-[155px] px-1.5 py-0.5 text-[10px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded-md focus:ring-1 focus:ring-emerald-500 outline-none cursor-pointer"
+                            title="Pilih satuan lebih kecil untuk penetapan harga khusus Mitra (mendukung satuan bertingkat)"
+                          >
+                            {mitraSmallUnitOptions.map((opt) => (
+                              <option key={opt.unit} value={opt.unit}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                              % Markup Kecil
+                              % Markup ({activeMitraSmallOption?.unit || form.satuanKecil || 'Kecil'})
                             </label>
                             <div className="relative">
                               <input
@@ -4608,7 +4703,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                           <div>
                             <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                              Harga Kecil (Rp)
+                              Harga/{activeMitraSmallOption?.unit || form.satuanKecil || 'Kecil'} (Rp)
                             </label>
                             <input
                               type="number"
@@ -4621,28 +4716,47 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             />
                           </div>
                         </div>
+
+                        <div className="p-1.5 bg-slate-50 rounded-lg space-y-0.5 text-[10px] tabular-nums">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500 font-medium">
+                              Margin/{activeMitraSmallOption?.unit || form.satuanKecil || 'Satuan'}:
+                            </span>
+                            <span className="font-mono font-bold text-emerald-700">
+                              +Rp{' '}
+                              {Math.max(
+                                0,
+                                (Number(form.sellPriceMitra) || 0) - hppMitraSmallUnit
+                              ).toLocaleString('id-ID')}
+                            </span>
+                          </div>
+                          {mitraSmallUnitFactor > 1 && (
+                            <div className="flex items-center justify-between text-[9px] text-slate-500">
+                              <span>
+                                HPP/{activeMitraSmallOption?.unit}: Rp{' '}
+                                {hppMitraSmallUnit.toLocaleString('id-ID')}
+                              </span>
+                              <span className="font-mono">
+                                ≈ Rp{' '}
+                                {Math.round(
+                                  (Number(form.sellPriceMitra) || 0) / mitraSmallUnitFactor
+                                ).toLocaleString('id-ID')}
+                                /{form.satuanKecil || 'Tab'}
+                              </span>
+                            </div>
+                          )}
+                        </div>
                       </div>
 
-                      {/* B. Satuan Besar */}
+                      {/* B. Satuan Besar (Independen) */}
                       <div className="pt-2 border-t border-emerald-100 space-y-1.5">
                         <div className="flex items-center justify-between gap-1">
                           <span className="text-[10px] font-extrabold text-teal-800 uppercase tracking-wide">
                             Satuan Besar ({form.satuanBesar || 'Box'})
                           </span>
-                          {form.mitraBesarCustom && ratio > 1 ? (
-                            <button
-                              type="button"
-                              onClick={handleResetMitraBesarToAuto}
-                              className="text-[9px] font-bold text-teal-700 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-1.5 py-0.5 rounded transition cursor-pointer"
-                              title="Kembalikan harga satuan besar otomatis = Harga Kecil × Rasio"
-                            >
-                              Samakan × {ratio}
-                            </button>
-                          ) : (
-                            <span className="text-[9px] font-semibold text-slate-400">
-                              Otomatis × {ratio}
-                            </span>
-                          )}
+                          <span className="text-[9px] font-semibold text-teal-700 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded">
+                            Terpisah
+                          </span>
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                           <div>

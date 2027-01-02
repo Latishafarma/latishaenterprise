@@ -41,9 +41,11 @@ import {
   MitraOrderStatus,
   MitraPaymentStatus,
   Patient,
-  PortalOrderRoom
+  PortalOrderRoom,
+  SalesDiscount
 } from '../types';
 import { getAvailableBoxStock } from '../utils/batchHelper';
+import { validateMitraOrderBelowHpp } from '../utils/salesHppGuard';
 import {
   SUPABASE_MITRA_ORDERS_SQL_SCHEMA,
   SUPABASE_MEDICINES_SQL_SCHEMA
@@ -72,6 +74,7 @@ interface MitraOrdersViewProps {
   medicines: Medicine[];
   mitraList?: Mitra[];
   patients?: Patient[];
+  salesDiscounts?: SalesDiscount[];
   currentBranchId?: string;
   userName?: string;
   onSaveManualPO?: (
@@ -145,6 +148,7 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
   medicines,
   mitraList = [],
   patients = [],
+  salesDiscounts = [],
   currentBranchId = 'BR-01',
   userName = 'Admin',
   onSaveManualPO,
@@ -431,6 +435,20 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
     ) {
       setConvertError(
         'Belum ada metode pembayaran aktif yang dipilih. Silakan daftarkan di menu Setup & Pengaturan -> Metode Pembayaran.'
+      );
+      return;
+    }
+
+    const convertHppCheck = validateMitraOrderBelowHpp({
+      order: convertOrder,
+      medicines,
+      salesDiscounts,
+      contextLabel: 'Konversi Pesanan ke Faktur Penjualan'
+    });
+    if (!convertHppCheck.isValid) {
+      setConvertError(
+        convertHppCheck.errorMessage ||
+          'Konversi ditolak! Terdapat produk pada pesanan yang dijual di bawah HPP dan tidak terdaftar pada Manajemen Diskon & Promo.'
       );
       return;
     }
@@ -2032,6 +2050,7 @@ export const MitraOrdersView: React.FC<MitraOrdersViewProps> = ({
           medicines={medicines}
           mitraList={mitraList}
           patients={patients}
+          salesDiscounts={salesDiscounts}
           currentBranchId={currentBranchId}
           userName={userName}
           onClose={() => {

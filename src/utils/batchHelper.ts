@@ -1,4 +1,5 @@
 import { Medicine, MedicineBatch, MitraOrder, MitraOrderItem, PortalOrderRoom, Transaction } from '../types';
+import { normalizeMedicineUnitLevels, resolveMedicineUnitFactor } from './unitConversionHelper';
 
 export function sortBatchesFEFO(batches: MedicineBatch[]): MedicineBatch[] {
   return [...batches].sort((a, b) => {
@@ -573,8 +574,95 @@ export function getMitraBoxPrice(med: Medicine): number {
   return Math.round(fallbackReguler * medRatio);
 }
 
+export interface MitraSmallerUnitOption {
+  unit: string;
+  factor: number;
+  label: string;
+  isBase: boolean;
+}
+
 /**
- * Resolusi harga Jual Khusus Mitra berdasarkan satuan yang dipilih (Satuan Kecil, Satuan Besar, atau satuan menengah).
+ * Daftar satuan lebih kecil dari satuan terbesar (mendukung 2, 3, atau lebih tingkatan satuan).
+ * Contoh: Box -> Strip (10) -> Tablet (1) akan menghasilkan opsi: [Tablet (Terkecil), Strip (10 Tablet)].
+ */
+export function getMitraSmallerUnitOptions(
+  med?: Partial<Pick<Medicine, 'unitLevels' | 'satuanBesar' | 'satuanKecil' | 'unit' | 'rasioKonversi'>> | null
+): MitraSmallerUnitOption[] {
+  const fallbackSmall = String(med?.satuanKecil || med?.unit || '').trim() || 'Satuan';
+  if (!med) {
+    return [{ unit: fallbackSmall, factor: 1, label: fallbackSmall, isBase: true }];
+  }
+
+  const levels = normalizeMedicineUnitLevels(med);
+  const baseUnitName = levels[levels.length - 1]?.unit || fallbackSmall;
+  const topFactor = Math.max(1, levels[0]?.toBaseFactor || Number(med.rasioKonversi) || 1);
+
+  const smallerLevels = levels.slice(1);
+  const seen = new Map<string, MitraSmallerUnitOption>();
+
+  for (let i = smallerLevels.length - 1; i >= 0; i--) {
+    const lvl = smallerLevels[i];
+    const clean = String(lvl?.unit || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    const factor = Math.max(1, Number(lvl.toBaseFactor) || 1);
+    const isBase = i === smallerLevels.length - 1 || factor <= 1;
+    const label = isBase
+      ? topFactor > 1
+        ? `${clean} (Terkecil)`
+        : clean
+      : `${clean} (${factor} ${baseUnitName})`;
+    seen.set(key, { unit: clean, factor, label, isBase });
+  }
+
+  const list = Array.from(seen.values());
+  if (list.length === 0) {
+    return [{ unit: fallbackSmall, factor: 1, label: fallbackSmall, isBase: true }];
+  }
+  return list;
+}
+
+/**
+ * Mengambil informasi satuan lebih kecil pilihan untuk Harga Jual Khusus Mitra beserta harga eksaknya.
+ */
+export function getMitraSelectedSmallUnitInfo(med: Medicine): {
+  unit: string;
+  factor: number;
+  price: number;
+  isCustomUnit: boolean;
+} {
+  const options = getMitraSmallerUnitOptions(med);
+  const baseOpt = options.find((o) => o.isBase) || options[0];
+  const savedUnit = String(med.sellPriceMitraUnit || '').trim();
+  const matched = savedUnit
+    ? options.find((o) => o.unit.toLowerCase() === savedUnit.toLowerCase())
+    : undefined;
+
+  if (matched) {
+    const explicitPrice = Number(med.sellPriceMitraUnitPrice) || 0;
+    const resolvedPrice =
+      explicitPrice > 0
+        ? Math.round(explicitPrice)
+        : Math.round(getMitraSmallPrice(med) * matched.factor);
+    return {
+      unit: matched.unit,
+      factor: matched.factor,
+      price: resolvedPrice,
+      isCustomUnit: matched.factor > 1 || !matched.isBase
+    };
+  }
+
+  return {
+    unit: baseOpt.unit,
+    factor: baseOpt.factor,
+    price: getMitraSmallPrice(med),
+    isCustomUnit: false
+  };
+}
+
+/**
+ * Resolusi harga Jual Khusus Mitra berdasarkan satuan yang dipilih (Satuan Kecil pilihan, Satuan Besar, atau satuan lainnya).
  */
 export function resolveMitraPriceForUnit(
   med: Medicine,
@@ -589,11 +677,13 @@ export function resolveMitraPriceForUnit(
   const factor =
     typeof unitFactorOverride === 'number' && unitFactorOverride > 0
       ? unitFactorOverride
-      : cleanTarget && cleanBig && cleanTarget === cleanBig
-      ? medRatio
+      : targetUnit
+      ? resolveMedicineUnitFactor(med, targetUnit)
       : 1;
 
-  const isTargetSmall = factor <= 1 || (Boolean(cleanTarget) && Boolean(cleanSmall) && cleanTarget === cleanSmall && cleanSmall !== cleanBig);
+  const isTargetSmall =
+    factor <= 1 ||
+    (Boolean(cleanTarget) && Boolean(cleanSmall) && cleanTarget === cleanSmall && cleanSmall !== cleanBig);
   const isTargetBig =
     !isTargetSmall &&
     ((medRatio > 1 && Math.abs(factor - medRatio) < 0.001) ||
@@ -601,6 +691,19 @@ export function resolveMitraPriceForUnit(
 
   if (isTargetBig) {
     return getMitraBoxPrice(med);
+  }
+
+  const savedSmallUnit = String(med.sellPriceMitraUnit || '').trim().toLowerCase();
+  const savedSmallUnitPrice = Number(med.sellPriceMitraUnitPrice) || 0;
+  if (savedSmallUnit && savedSmallUnitPrice > 0) {
+    const savedFactor = Math.max(1, resolveMedicineUnitFactor(med, med.sellPriceMitraUnit));
+    if (
+      (cleanTarget && cleanTarget === savedSmallUnit) ||
+      (savedFactor > 1 && Math.abs(factor - savedFactor) < 0.001)
+    ) {
+      return Math.round(savedSmallUnitPrice);
+    }
+    return Math.round((savedSmallUnitPrice / savedFactor) * factor);
   }
 
   const smallPrice = getMitraSmallPrice(med);
@@ -679,6 +782,8 @@ export function hasMedicinePricingChanged(
   return (
     (Number(prevMed.sellPrice) || 0) !== (Number(nextMed.sellPrice) || 0) ||
     (Number(prevMed.sellPriceMitra) || 0) !== (Number(nextMed.sellPriceMitra) || 0) ||
+    String(prevMed.sellPriceMitraUnit || '') !== String(nextMed.sellPriceMitraUnit || '') ||
+    (Number(prevMed.sellPriceMitraUnitPrice) || 0) !== (Number(nextMed.sellPriceMitraUnitPrice) || 0) ||
     (Number(prevMed.sellPriceMitraBesar) || 0) !== (Number(nextMed.sellPriceMitraBesar) || 0) ||
     (Number(prevMed.sellPriceKlinik) || 0) !== (Number(nextMed.sellPriceKlinik) || 0) ||
     (Number(prevMed.hpp) || 0) !== (Number(nextMed.hpp) || 0) ||

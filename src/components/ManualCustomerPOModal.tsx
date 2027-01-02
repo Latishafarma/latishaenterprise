@@ -22,7 +22,8 @@ import {
   MitraOrderStatus,
   MitraPaymentStatus,
   Patient,
-  PortalOrderRoom
+  PortalOrderRoom,
+  SalesDiscount
 } from '../types';
 import {
   getAvailableBoxStock,
@@ -30,6 +31,7 @@ import {
   getMitraBoxPrice,
   getOrderItemUnitPriceFromMaster
 } from '../utils/batchHelper';
+import { validateSalesBelowHpp } from '../utils/salesHppGuard';
 import { useFacilityProfiles } from '../utils/facilityProfileHelper';
 import {
   buildRegisteredPaymentMethodOptions,
@@ -42,6 +44,7 @@ interface ManualCustomerPOModalProps {
   medicines: Medicine[];
   mitraList: Mitra[];
   patients: Patient[];
+  salesDiscounts?: SalesDiscount[];
   currentBranchId?: string;
   userName?: string;
   onClose: () => void;
@@ -71,6 +74,7 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
   medicines,
   mitraList,
   patients,
+  salesDiscounts = [],
   currentBranchId = 'BR-01',
   userName = 'Admin',
   onClose,
@@ -590,6 +594,50 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
     [items]
   );
 
+  const poHppValidation = useMemo(() => {
+    return validateSalesBelowHpp({
+      items: items.map((it, idx) => {
+        const med = medicineMap.get(it.medicineId);
+        const isSmall = it.unitMode === 'KECIL';
+        const unitLabel = isSmall
+          ? med?.satuanKecil || med?.unit || it.satuanKecil || 'Tablet'
+          : med?.satuanBesar || it.satuanBesar || 'Box';
+        return {
+          rowKey: idx,
+          medicineId: it.medicineId,
+          name: it.name,
+          unit: unitLabel,
+          qty: Math.max(1, Number(it.qtyBox) || 1),
+          unitPrice: Math.max(0, Number(it.unitPriceBox) || 0),
+          lineNetBeforeHeaderDiscount: Math.max(0, Number(it.subtotal) || 0),
+          fallbackUnitHpp: Math.max(0, Number(it.hppBox) || 0)
+        };
+      }),
+      medicines,
+      salesDiscounts,
+      activeChannel: orderRoom === 'REGULER' ? 'REGULER' : 'MITRA',
+      headerDiscount: clampedDiscount,
+      refDate: poDate || undefined,
+      contextLabel: 'Pesanan Penjualan'
+    });
+  }, [items, medicineMap, medicines, salesDiscounts, orderRoom, clampedDiscount, poDate]);
+
+  const poBelowHppRowMap = useMemo(() => {
+    const map = new Map<number, (typeof poHppValidation.violations)[number]>();
+    poHppValidation.violations.forEach((v) => {
+      if (typeof v.rowKey === 'number') map.set(v.rowKey, v);
+    });
+    return map;
+  }, [poHppValidation]);
+
+  const poExemptRowMap = useMemo(() => {
+    const map = new Map<number, (typeof poHppValidation.exemptItems)[number]>();
+    poHppValidation.exemptItems.forEach((ex) => {
+      if (typeof ex.rowKey === 'number') map.set(ex.rowKey, ex);
+    });
+    return map;
+  }, [poHppValidation]);
+
   const handleSwitchDiscountType = (nextType: 'RP' | 'PERCENT') => {
     if (nextType === discountType) return;
     if (nextType === 'PERCENT') {
@@ -625,6 +673,13 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
     }
     if (items.length === 0) {
       setFormError('Tambahkan minimal 1 item obat / produk ke dalam PO Pelanggan.');
+      return;
+    }
+    if (!poHppValidation.isValid) {
+      setFormError(
+        poHppValidation.errorMessage ||
+          'Pesanan Penjualan ditolak! Ada produk yang dijual di bawah nilai HPP tanpa program diskon aktif di Manajemen Diskon & Promo.'
+      );
       return;
     }
 
@@ -1223,7 +1278,23 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
                             </div>
                           </td>
                           <td className="py-2 px-3 text-right font-mono font-black text-slate-900 tabular-nums">
-                            {formatRupiah(it.subtotal)}
+                            <div>{formatRupiah(it.subtotal)}</div>
+                            {poBelowHppRowMap.has(idx) && (
+                              <div
+                                className="mt-0.5 text-[9px] font-sans font-bold text-rose-700 bg-rose-100 border border-rose-200 px-1.5 py-0.5 rounded inline-block"
+                                title={`Harga efektif ${formatRupiah(poBelowHppRowMap.get(idx)!.effectiveUnitPrice)} < HPP ${formatRupiah(poBelowHppRowMap.get(idx)!.unitHpp)}/${poBelowHppRowMap.get(idx)!.unit}`}
+                              >
+                                &lt; HPP ({formatRupiah(poBelowHppRowMap.get(idx)!.unitHpp)})
+                              </div>
+                            )}
+                            {!poBelowHppRowMap.has(idx) && poExemptRowMap.has(idx) && (
+                              <div
+                                className="mt-0.5 text-[9px] font-sans font-bold text-sky-700 bg-sky-100 border border-sky-200 px-1.5 py-0.5 rounded inline-block"
+                                title={`Diizinkan di bawah HPP karena terdaftar di Manajemen Diskon & Promo: ${poExemptRowMap.get(idx)!.matchedDiscountName}`}
+                              >
+                                Promo: {poExemptRowMap.get(idx)!.matchedDiscountName}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2 px-2 text-center">
                             <button
@@ -1431,10 +1502,10 @@ export const ManualCustomerPOModal: React.FC<ManualCustomerPOModalProps> = ({
             </div>
           </div>
 
-          {formError && (
+          {(formError || !poHppValidation.isValid) && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-bold flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <span>{formError}</span>
+              <span>{formError || poHppValidation.errorMessage}</span>
             </div>
           )}
 

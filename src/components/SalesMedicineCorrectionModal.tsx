@@ -11,12 +11,13 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { CartItem, Medicine, Transaction } from '../types';
+import { CartItem, Medicine, SalesDiscount, Transaction } from '../types';
 import {
   isStockProductCartItem,
   resolveMedicineUnitSellPriceForTrxType
 } from '../utils/apjCorrectionHelper';
 import { getMedicineUnitOptions, resolveMedicineUnitFactor } from '../utils/unitConversionHelper';
+import { validateCartItemsBelowHpp, SalesHppChannel } from '../utils/salesHppGuard';
 
 interface EditableSalesRow {
   rowKey: string;
@@ -28,6 +29,7 @@ interface EditableSalesRow {
 interface SalesMedicineCorrectionModalProps {
   transaction: Transaction;
   medicines: Medicine[];
+  salesDiscounts?: SalesDiscount[];
   onClose: () => void;
   onConfirm: (payload: {
     transactionId: string;
@@ -40,6 +42,7 @@ interface SalesMedicineCorrectionModalProps {
 export const SalesMedicineCorrectionModal: React.FC<SalesMedicineCorrectionModalProps> = ({
   transaction,
   medicines,
+  salesDiscounts = [],
   onClose,
   onConfirm
 }) => {
@@ -292,6 +295,26 @@ export const SalesMedicineCorrectionModal: React.FC<SalesMedicineCorrectionModal
     };
   }, [transaction, rows, preservedNonProductItems, medById]);
 
+  const correctionHppValidation = useMemo(() => {
+    const channel: SalesHppChannel =
+      transaction.type === 'KLINIK'
+        ? 'KLINIK'
+        : transaction.type === 'REGULER'
+        ? 'REGULER'
+        : 'MITRA';
+    const nextCombined = [...rows.map((r) => r.item), ...preservedNonProductItems];
+    const perItemDiscSum = nextCombined.reduce((s, it) => s + Math.max(0, Number(it.discount) || 0), 0);
+    const headerOnlyDisc = Math.max(0, (Number(transaction.discount) || 0) - perItemDiscSum);
+    return validateCartItemsBelowHpp({
+      cart: nextCombined,
+      medicines,
+      salesDiscounts,
+      activeChannel: channel,
+      overallDiscount: headerOnlyDisc,
+      contextLabel: 'Koreksi Transaksi Penjualan'
+    });
+  }, [rows, preservedNonProductItems, medicines, salesDiscounts, transaction.type, transaction.discount]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!reason.trim()) {
@@ -304,6 +327,13 @@ export const SalesMedicineCorrectionModal: React.FC<SalesMedicineCorrectionModal
     }
     if (!previewImpact.hasAnyChange) {
       setErrorMsg('Belum ada perubahan obat, jumlah, satuan, atau harga pada transaksi ini.');
+      return;
+    }
+    if (!correctionHppValidation.isValid) {
+      setErrorMsg(
+        correctionHppValidation.errorMessage ||
+          'Koreksi ditolak! Produk tidak boleh dijual di bawah HPP kecuali terdaftar pada Manajemen Diskon & Promo.'
+      );
       return;
     }
 
@@ -361,9 +391,9 @@ export const SalesMedicineCorrectionModal: React.FC<SalesMedicineCorrectionModal
             </div>
           </div>
 
-          {errorMsg && (
+          {(errorMsg || !correctionHppValidation.isValid) && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
-              {errorMsg}
+              {errorMsg || correctionHppValidation.errorMessage}
             </div>
           )}
 

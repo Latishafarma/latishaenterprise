@@ -90,6 +90,7 @@ import {
   isWithinDateWindow,
   matchesChannelScope
 } from '../utils/discountHelper';
+import { validateMitraOrderBelowHpp } from '../utils/salesHppGuard';
 import {
   DEFAULT_BANK_ACCOUNTS,
   getOfficialBankAccounts,
@@ -1812,6 +1813,23 @@ export const PublicMitraPortalView: React.FC<PublicMitraPortalViewProps> = ({
       createdAt: now.toISOString(),
       branchId: 'BR-01'
     };
+
+    const portalOrderHppCheck = validateMitraOrderBelowHpp({
+      order: newOrder,
+      medicines: liveCatalogCheck,
+      salesDiscounts: discounts,
+      voucherCode: portalVoucherInput,
+      activeChannelOverride: activeChannelScope,
+      contextLabel: 'Pesanan Penjualan'
+    });
+    if (!portalOrderHppCheck.isValid) {
+      setSubmitError(
+        portalOrderHppCheck.errorMessage ||
+          'Pesanan ditolak! Terdapat produk dengan harga jual di bawah HPP yang tidak terdaftar pada Manajemen Diskon & Promo.'
+      );
+      setIsSubmitting(false);
+      return;
+    }
 
     // Keep Reguler customer convenience info ONLY in tab-scoped sessionStorage (never leak across tabs/users)
     try {

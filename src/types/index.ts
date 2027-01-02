@@ -35,8 +35,10 @@ export interface Medicine {
   hpp: number;
   sellPrice: number; // Reguler / OTC
   sellPriceKlinik: number; // Pasien Klinik
-  sellPriceMitra: number; // Nakes / Mitra (Satuan Kecil)
-  sellPriceMitraBesar?: number; // Opsional: Nakes / Mitra (Satuan Besar; default otomatis = sellPriceMitra × rasioKonversi)
+  sellPriceMitra: number; // Nakes / Mitra (Satuan Kecil dasar)
+  sellPriceMitraUnit?: string; // Opsional: satuan lebih kecil pilihan untuk Harga Jual Khusus Mitra (mis. Strip pada 3 tingkat Box->Strip->Tablet)
+  sellPriceMitraUnitPrice?: number; // Opsional: harga eksak Jual Khusus Mitra untuk satuan lebih kecil pilihan (`sellPriceMitraUnit`)
+  sellPriceMitraBesar?: number; // Opsional: Nakes / Mitra (Satuan Besar; independen dari satuan kecil)
   markupReguler?: number;
   markupKlinik?: number;
   markupMitra?: number;
