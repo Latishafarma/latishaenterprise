@@ -23,6 +23,7 @@ import { calculateSafeAgeFromBirthDate, isValidHumanAge } from './patientHelper'
 import { mergeLiveQueues, pruneExpiredQueueTombstones } from './queueSyncHelper';
 import {
   getDeltaSyncState,
+  getTableCacheMaxCursorMs,
   commitFullTableSnapshot,
   mergeDeltaTableRows,
   upsertCachedTableItem,
@@ -16762,8 +16763,20 @@ export function supabaseRowToPurchaseInvoice(row: Record<string, any>): Purchase
   };
 }
 
+export function getMonotonicRowTimestamp(tableName: string, preferredIso?: string): string {
+  const nowMs = Date.now();
+  const prefMs = preferredIso ? Date.parse(preferredIso) || 0 : 0;
+  const cachedMaxMs = getTableCacheMaxCursorMs(tableName);
+  const targetMs = Math.max(nowMs, prefMs, cachedMaxMs > 0 ? cachedMaxMs + 1000 : 0);
+  return new Date(targetMs).toISOString();
+}
+
 // 2. Mappers: DebtPaymentRecord <-> pembayaran_hutang
-export function debtPaymentToSupabaseRow(rec: DebtPaymentRecord): Record<string, any> {
+export function debtPaymentToSupabaseRow(
+  rec: DebtPaymentRecord,
+  updatedAtOverride?: string
+): Record<string, any> {
+  const updatedAt = updatedAtOverride || rec.updatedAt || new Date().toISOString();
   return {
     id: rec.id,
     invoice_id: rec.invoiceId || '',
@@ -16777,8 +16790,8 @@ export function debtPaymentToSupabaseRow(rec: DebtPaymentRecord): Record<string,
     petugas: rec.petugas || '',
     previous_balance: Number(rec.previousBalance) || 0,
     remaining_balance: Number(rec.remainingBalance) || 0,
-    created_at: rec.createdAt || new Date().toISOString(),
-    updated_at: new Date().toISOString()
+    created_at: rec.createdAt || updatedAt,
+    updated_at: updatedAt
   };
 }
 
@@ -16802,7 +16815,11 @@ export function supabaseRowToDebtPayment(row: Record<string, any>): DebtPaymentR
 }
 
 // 3. Mappers: ReceivablePaymentRecord <-> pelunasan_piutang
-export function receivablePaymentToSupabaseRow(rec: ReceivablePaymentRecord): Record<string, any> {
+export function receivablePaymentToSupabaseRow(
+  rec: ReceivablePaymentRecord,
+  updatedAtOverride?: string
+): Record<string, any> {
+  const updatedAt = updatedAtOverride || rec.updatedAt || new Date().toISOString();
   return {
     id: rec.id,
     transaction_id: rec.transactionId || '',
@@ -16815,8 +16832,8 @@ export function receivablePaymentToSupabaseRow(rec: ReceivablePaymentRecord): Re
     petugas: rec.petugas || '',
     previous_balance: Number(rec.previousBalance) || 0,
     remaining_balance: Number(rec.remainingBalance) || 0,
-    created_at: rec.createdAt || new Date().toISOString(),
-    updated_at: new Date().toISOString()
+    created_at: rec.createdAt || updatedAt,
+    updated_at: updatedAt
   };
 }
 
@@ -16839,7 +16856,11 @@ export function supabaseRowToReceivablePayment(row: Record<string, any>): Receiv
 }
 
 // 4. Mappers: CashFlowRecord <-> buku_kas_mutasi
-export function cashFlowToSupabaseRow(rec: CashFlowRecord): Record<string, any> {
+export function cashFlowToSupabaseRow(
+  rec: CashFlowRecord,
+  updatedAtOverride?: string
+): Record<string, any> {
+  const updatedAt = updatedAtOverride || rec.updatedAt || new Date().toISOString();
   return {
     id: rec.id,
     date: rec.date || new Date().toISOString().split('T')[0],
@@ -16853,8 +16874,8 @@ export function cashFlowToSupabaseRow(rec: CashFlowRecord): Record<string, any> 
     payment_method: rec.paymentMethod || 'Kas Apotek (Tunai)',
     description: rec.description || '',
     petugas: rec.petugas || '',
-    created_at: rec.createdAt || new Date().toISOString(),
-    updated_at: new Date().toISOString()
+    created_at: rec.createdAt || updatedAt,
+    updated_at: updatedAt
   };
 }
 
@@ -17604,14 +17625,16 @@ export async function syncDebtPaymentToSupabase(
   }
 
   try {
-    const row = debtPaymentToSupabaseRow(rec);
+    const monotonicUpdatedAt = getMonotonicRowTimestamp(tableName, rec.updatedAt);
+    const stampedRec: DebtPaymentRecord = { ...rec, updatedAt: monotonicUpdatedAt };
+    const row = debtPaymentToSupabaseRow(stampedRec, monotonicUpdatedAt);
     const { error } = await client.from(tableName).upsert(row, { onConflict: 'id' });
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
-    upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+    upsertCachedTableItem(tableName, String(rec.id || '').trim(), stampedRec, { flushIdbImmediately: true });
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -17646,11 +17669,16 @@ export async function seedDebtPaymentsToSupabase(
     };
   }
 
-  const rows = valid.map(debtPaymentToSupabaseRow);
+  const baseUpdatedAt = getMonotonicRowTimestamp(tableName);
+  const stampedValid = valid.map((rec) => {
+    const upd = getMonotonicRowTimestamp(tableName, rec.updatedAt || baseUpdatedAt);
+    return { ...rec, updatedAt: upd };
+  });
+  const rows = stampedValid.map((rec) => debtPaymentToSupabaseRow(rec, rec.updatedAt));
   const CHUNK_SIZE = 500;
   try {
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-      const batch = valid.slice(i, i + CHUNK_SIZE);
+      const batch = stampedValid.slice(i, i + CHUNK_SIZE);
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
       if (error) {
@@ -17659,7 +17687,7 @@ export async function seedDebtPaymentsToSupabase(
         return { success: false, count: i, needsTableSetup, error: error.message };
       }
       batch.forEach((rec) => {
-        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec, { flushIdbImmediately: true });
       });
     }
     return { success: true, count: rows.length };
@@ -17813,14 +17841,16 @@ export async function syncReceivablePaymentToSupabase(
   }
 
   try {
-    const row = receivablePaymentToSupabaseRow(rec);
+    const monotonicUpdatedAt = getMonotonicRowTimestamp(tableName, rec.updatedAt);
+    const stampedRec: ReceivablePaymentRecord = { ...rec, updatedAt: monotonicUpdatedAt };
+    const row = receivablePaymentToSupabaseRow(stampedRec, monotonicUpdatedAt);
     const { error } = await client.from(tableName).upsert(row, { onConflict: 'id' });
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
-    upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+    upsertCachedTableItem(tableName, String(rec.id || '').trim(), stampedRec, { flushIdbImmediately: true });
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -17855,11 +17885,16 @@ export async function seedReceivablePaymentsToSupabase(
     };
   }
 
-  const rows = valid.map(receivablePaymentToSupabaseRow);
+  const baseUpdatedAt = getMonotonicRowTimestamp(tableName);
+  const stampedValid = valid.map((rec) => {
+    const upd = getMonotonicRowTimestamp(tableName, rec.updatedAt || baseUpdatedAt);
+    return { ...rec, updatedAt: upd };
+  });
+  const rows = stampedValid.map((rec) => receivablePaymentToSupabaseRow(rec, rec.updatedAt));
   const CHUNK_SIZE = 500;
   try {
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-      const batch = valid.slice(i, i + CHUNK_SIZE);
+      const batch = stampedValid.slice(i, i + CHUNK_SIZE);
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
       if (error) {
@@ -17868,7 +17903,7 @@ export async function seedReceivablePaymentsToSupabase(
         return { success: false, count: i, needsTableSetup, error: error.message };
       }
       batch.forEach((rec) => {
-        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec, { flushIdbImmediately: true });
       });
     }
     return { success: true, count: rows.length };
@@ -18022,14 +18057,16 @@ export async function syncCashFlowToSupabase(
   }
 
   try {
-    const row = cashFlowToSupabaseRow(rec);
+    const monotonicUpdatedAt = getMonotonicRowTimestamp(tableName, rec.updatedAt);
+    const stampedRec: CashFlowRecord = { ...rec, updatedAt: monotonicUpdatedAt };
+    const row = cashFlowToSupabaseRow(stampedRec, monotonicUpdatedAt);
     const { error } = await client.from(tableName).upsert(row, { onConflict: 'id' });
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
       return { success: false, needsTableSetup, error: error.message };
     }
-    upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+    upsertCachedTableItem(tableName, String(rec.id || '').trim(), stampedRec, { flushIdbImmediately: true });
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
@@ -18064,11 +18101,16 @@ export async function seedCashFlowsToSupabase(
     };
   }
 
-  const rows = valid.map(cashFlowToSupabaseRow);
+  const baseUpdatedAt = getMonotonicRowTimestamp(tableName);
+  const stampedValid = valid.map((rec) => {
+    const upd = getMonotonicRowTimestamp(tableName, rec.updatedAt || baseUpdatedAt);
+    return { ...rec, updatedAt: upd };
+  });
+  const rows = stampedValid.map((rec) => cashFlowToSupabaseRow(rec, rec.updatedAt));
   const CHUNK_SIZE = 500;
   try {
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-      const batch = valid.slice(i, i + CHUNK_SIZE);
+      const batch = stampedValid.slice(i, i + CHUNK_SIZE);
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
       if (error) {
@@ -18077,7 +18119,7 @@ export async function seedCashFlowsToSupabase(
         return { success: false, count: i, needsTableSetup, error: error.message };
       }
       batch.forEach((rec) => {
-        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec);
+        upsertCachedTableItem(tableName, String(rec.id || '').trim(), rec, { flushIdbImmediately: true });
       });
     }
     return { success: true, count: rows.length };

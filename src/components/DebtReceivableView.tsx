@@ -62,6 +62,9 @@ import { demoGetItem, demoSetItem, getScopedStorageKey, isDemoMode } from '../ut
 import { getEffectiveQuotaPolicy } from '../utils/supabaseQuotaConfig';
 import {
   getSupabaseClient,
+  getSupabaseConfig,
+  DEFAULT_DEBT_PAYMENT_TABLE,
+  getMonotonicRowTimestamp,
   fetchPurchaseInvoicesFromSupabase,
   syncPurchaseInvoiceToSupabase,
   seedPurchaseInvoicesToSupabase,
@@ -94,6 +97,7 @@ import {
   clearSupabaseTableSchemaCache,
   SUPABASE_DEBT_RECEIVABLE_SQL_SCHEMA
 } from '../utils/supabaseClient';
+import { upsertCachedTableItem, deleteCachedTableIds } from '../utils/supabaseSyncCache';
 import {
   confirmCloudDeletes,
   confirmCloudSync,
@@ -112,7 +116,10 @@ import {
   reconcilePurchaseInvoicesWithPayments,
   resolvePurchaseInvoiceDate,
   deduplicateDebtPayments,
-  deduplicateCashFlows
+  deduplicateCashFlows,
+  getDebtPaymentMutationEpoch,
+  recordLocalDebtPaymentMutation,
+  mergeDebtPaymentLists
 } from '../utils/debtSyncHelper';
 import { useIsOwnerAdmin } from '../utils/roleAccess';
 import {
@@ -282,6 +289,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     } catch (e) {}
     return [];
   });
+  const debtPaymentsRef = useRef<DebtPaymentRecord[]>(debtPayments);
+  debtPaymentsRef.current = debtPayments;
 
   const [receivablePayments, setReceivablePayments] = useState<ReceivablePaymentRecord[]>(() => {
     try {
@@ -394,17 +403,24 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         if (rawDp) {
           const parsedDp: DebtPaymentRecord[] = JSON.parse(rawDp);
           if (Array.isArray(parsedDp)) {
-            const filteredDp = deduplicateDebtPayments(
-              parsedDp.filter((p) => p?.id && p.id !== 'PAY-HUTANG-001' && !deletedDp.has(String(p.id).trim()))
-            );
+            const pendingDp = getPendingSyncIdsSet('debt_payments');
+            const syncedDpOnce = hasCompletedInitialCloudSync('debt_payments');
             setDebtPayments((prev) => {
+              const { merged } = mergeDebtPaymentLists({
+                remote: parsedDp,
+                local: prev,
+                pendingIds: pendingDp,
+                deletedIds: deletedDp,
+                syncedOnce: syncedDpOnce,
+                isDemoId: isDemoDebtPaymentId
+              });
               if (
-                filteredDp.length === 0 &&
+                merged.length === 0 &&
                 prev.some((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedDp.has(String(p.id).trim()))
               ) {
                 return prev;
               }
-              return JSON.stringify(prev) === JSON.stringify(filteredDp) ? prev : filteredDp;
+              return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
             });
           }
         }
@@ -479,6 +495,7 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     let cashFlowChannel: ReturnType<typeof subscribeCashFlowsRealtime> = null;
 
     // 1. Sync Riwayat Pembayaran Hutang PBF (pembayaran_hutang)
+    const mountDpFetchEpoch = getDebtPaymentMutationEpoch();
     fetchDebtPaymentsFromSupabase().then((res) => {
       if (cancelled || isDemoMode()) return;
       if (res.needsTableSetup) setNeedsTableSetup(true);
@@ -486,46 +503,54 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       const deletedDpSet = getDeletedIdsSet('debt_payments');
       const pendingDpSet = getPendingSyncIdsSet('debt_payments');
       const syncedDpOnce = hasCompletedInitialCloudSync('debt_payments');
-      const localValid = debtPayments.filter(
-        (d) => d.id && !isDemoDebtPaymentId(d.id) && !deletedDpSet.has(d.id)
-      );
+      const latestLocalDp = debtPaymentsRef.current;
+
       if (res.data && res.data.length > 0) {
-        const remoteValid = res.data.filter((r) => r.id && !deletedDpSet.has(r.id));
-        const remoteIds = new Set(remoteValid.map((r) => r.id));
-        const localOnly = localValid.filter((d) => pendingDpSet.has(d.id));
-        if (localOnly.length > 0) {
-          seedDebtPaymentsToSupabase(localOnly)
+        const { merged, localToUpload } = mergeDebtPaymentLists({
+          remote: res.data,
+          local: latestLocalDp,
+          pendingIds: pendingDpSet,
+          deletedIds: deletedDpSet,
+          syncedOnce: syncedDpOnce,
+          isDemoId: isDemoDebtPaymentId,
+          fetchStartedAtEpoch: mountDpFetchEpoch
+        });
+        if (localToUpload.length > 0) {
+          seedDebtPaymentsToSupabase(localToUpload)
             .then((seedRes) => {
-              if (seedRes.success) confirmCloudSync('debt_payments', localOnly.map((d) => d.id));
+              if (seedRes.success) confirmCloudSync('debt_payments', localToUpload.map((d) => d.id));
             })
             .catch(() => {});
         }
         setDebtPayments((prev) => {
-          const map = new Map<string, DebtPaymentRecord>();
-          prev
-            .filter(
-              (d) =>
-                !isDemoDebtPaymentId(d.id) &&
-                !deletedDpSet.has(d.id) &&
-                (remoteIds.has(d.id) || pendingDpSet.has(d.id))
-            )
-            .forEach((d) => map.set(d.id, d));
-          remoteValid.forEach((d) => {
-            if (!pendingDpSet.has(d.id) || !map.has(d.id)) {
-              map.set(d.id, d);
-            }
+          const { merged: finalMerged } = mergeDebtPaymentLists({
+            remote: merged,
+            local: prev,
+            pendingIds: getPendingSyncIdsSet('debt_payments'),
+            deletedIds: getDeletedIdsSet('debt_payments'),
+            syncedOnce: true,
+            isDemoId: isDemoDebtPaymentId,
+            fetchStartedAtEpoch: mountDpFetchEpoch
           });
-          return deduplicateDebtPayments(Array.from(map.values()));
+          try {
+            demoSetItem('latisha_debt_payments', JSON.stringify(finalMerged));
+          } catch {}
+          return JSON.stringify(prev) === JSON.stringify(finalMerged) ? prev : finalMerged;
         });
         markInitialCloudSyncCompleted('debt_payments');
         setLastSyncedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-      } else if (res.isEmpty && !res.needsTableSetup && localValid.length > 0 && !syncedDpOnce) {
-        seedDebtPaymentsToSupabase(localValid)
-          .then((seedRes) => {
-            if (seedRes.success) confirmCloudSync('debt_payments', localValid.map((d) => d.id));
-          })
-          .catch(() => {});
-        markInitialCloudSyncCompleted('debt_payments');
+      } else if (res.isEmpty && !res.needsTableSetup && !syncedDpOnce) {
+        const localValid = latestLocalDp.filter(
+          (d) => d.id && !isDemoDebtPaymentId(d.id) && !deletedDpSet.has(d.id)
+        );
+        if (localValid.length > 0) {
+          seedDebtPaymentsToSupabase(localValid)
+            .then((seedRes) => {
+              if (seedRes.success) confirmCloudSync('debt_payments', localValid.map((d) => d.id));
+            })
+            .catch(() => {});
+          markInitialCloudSyncCompleted('debt_payments');
+        }
       }
 
       if (!res.needsTableSetup && !cancelled) {
@@ -847,12 +872,13 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         );
       }
 
+      const manualDpFetchEpoch = getDebtPaymentMutationEpoch();
       const [invRes, trxRes, debtPayRes, recPayRes, cfRes] = await Promise.all([
         fetchPurchaseInvoicesFromSupabase({ forceRefresh: true, forceFull: false }),
         fetchTransactionsFromSupabase({ forceRefresh: true, forceFull: false }),
-        fetchDebtPaymentsFromSupabase({ forceRefresh: true, forceFull: false }),
-        fetchReceivablePaymentsFromSupabase({ forceRefresh: true, forceFull: false }),
-        fetchCashFlowsFromSupabase({ forceRefresh: true, forceFull: false })
+        fetchDebtPaymentsFromSupabase({ forceRefresh: true, forceFull: true }),
+        fetchReceivablePaymentsFromSupabase({ forceRefresh: true, forceFull: true }),
+        fetchCashFlowsFromSupabase({ forceRefresh: true, forceFull: true })
       ]);
 
       const anyMissingTable = Boolean(
@@ -989,35 +1015,29 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         onUpdateTransactions(mergedTrx, { skipRemoteUpload: true });
       }
 
-      // 3. Merge & seed DebtPayments (pembayaran_hutang) secara tombstone-safe (hanya upload pendingSync/awal saat cloud kosong)
+      // 3. Merge & seed DebtPayments (pembayaran_hutang) secara tombstone-safe & monotonik
       const deletedDpSet = getDeletedIdsSet('debt_payments');
       const pendingDpSet = getPendingSyncIdsSet('debt_payments');
       const syncedDpOnce = hasCompletedInitialCloudSync('debt_payments');
-      const remoteDpValid = (debtPayRes.data || []).filter((d) => d.id && !deletedDpSet.has(d.id));
-      const remoteDpIds = new Set(remoteDpValid.map((d) => d.id));
-      const remoteDpHasData = remoteDpIds.size > 0;
-      const dpLocalToUpload = debtPayments.filter(
-        (d) =>
-          d.id &&
-          !isDemoDebtPaymentId(d.id) &&
-          !deletedDpSet.has(d.id) &&
-          (pendingDpSet.has(d.id) || (!syncedDpOnce && !remoteDpHasData && !remoteDpIds.has(d.id)))
-      );
+      const { merged: mergedDebtPays, localToUpload: dpLocalToUpload } = mergeDebtPaymentLists({
+        remote: debtPayRes.data || [],
+        local: debtPaymentsRef.current,
+        pendingIds: pendingDpSet,
+        deletedIds: deletedDpSet,
+        syncedOnce: syncedDpOnce,
+        isDemoId: isDemoDebtPaymentId,
+        fetchStartedAtEpoch: manualDpFetchEpoch
+      });
       if (dpLocalToUpload.length > 0) {
         const seedDpRes = await seedDebtPaymentsToSupabase(dpLocalToUpload);
         if (seedDpRes.success) {
           confirmCloudSync('debt_payments', dpLocalToUpload.map((d) => d.id));
         }
       }
-      const dpMap = new Map<string, DebtPaymentRecord>();
-      dpLocalToUpload.forEach((d) => dpMap.set(d.id, d));
-      remoteDpValid.forEach((d) => {
-        if (!pendingDpSet.has(d.id) || !dpMap.has(d.id)) {
-          dpMap.set(d.id, d);
-        }
-      });
-      const mergedDebtPays = deduplicateDebtPayments(Array.from(dpMap.values()));
       setDebtPayments(mergedDebtPays);
+      try {
+        demoSetItem('latisha_debt_payments', JSON.stringify(mergedDebtPays));
+      } catch {}
       markInitialCloudSyncCompleted('debt_payments');
 
       // Reconcile any invoice whose pembayaran_hutang already equals or exceeds totalTagihan
@@ -2367,6 +2387,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
 
       // 2. CATAT KE RIWAYAT PEMBAYARAN HUTANG
       const paymentRecordId = `PAY-HUTANG-${Date.now().toString().slice(-6)}`;
+      const dpTableName = getSupabaseConfig().debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
+      const dpNowIso = getMonotonicRowTimestamp(dpTableName);
       const newDebtPayment: DebtPaymentRecord = {
         id: paymentRecordId,
         invoiceId: latestInv.id,
@@ -2380,10 +2402,17 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         petugas: userName,
         previousBalance: currentRemaining,
         remainingBalance: newRemaining,
-        createdAt: new Date().toISOString()
+        createdAt: dpNowIso,
+        updatedAt: dpNowIso
       };
 
-      const nextDebtPayments = deduplicateDebtPayments([newDebtPayment, ...debtPayments]);
+      if (!isDemoSandbox && !isDemoMode()) {
+        markIdsPendingSync('debt_payments', [paymentRecordId]);
+      }
+      recordLocalDebtPaymentMutation([newDebtPayment], 'upsert');
+      upsertCachedTableItem(dpTableName, paymentRecordId, newDebtPayment, { flushIdbImmediately: true });
+
+      const nextDebtPayments = deduplicateDebtPayments([newDebtPayment, ...debtPaymentsRef.current]);
       setDebtPayments(nextDebtPayments);
       try {
         demoSetItem('latisha_debt_payments', JSON.stringify(nextDebtPayments));
@@ -2841,6 +2870,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           total > 0 && nextRemaining <= 0 ? 'Lunas' : nextPaid > 0 ? 'Sebagian' : 'Belum Lunas';
 
         if (ctx.linkedDebtPayment) {
+          const dpTableName = getSupabaseConfig().debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
+          const monotonicEditIso = getMonotonicRowTimestamp(dpTableName, nowIso);
           const updatedDp: DebtPaymentRecord = {
             ...ctx.linkedDebtPayment,
             invoiceNo: payload.referenceNo || ctx.linkedDebtPayment.invoiceNo,
@@ -2851,10 +2882,16 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
             notes: payload.description || ctx.linkedDebtPayment.notes,
             petugas: payload.petugas,
             remainingBalance: nextRemaining,
-            updatedAt: nowIso
+            updatedAt: monotonicEditIso
           };
+          if (shouldSyncCloud && !isDemoDebtPaymentId(updatedDp.id)) {
+            markIdsPendingSync('debt_payments', [updatedDp.id]);
+          }
+          recordLocalDebtPaymentMutation([updatedDp], 'upsert');
+          upsertCachedTableItem(dpTableName, updatedDp.id, updatedDp, { flushIdbImmediately: true });
+
           const nextDebtPayments = deduplicateDebtPayments(
-            debtPayments.map((dp) => (dp.id === updatedDp.id ? updatedDp : dp))
+            debtPaymentsRef.current.map((dp) => (dp.id === updatedDp.id ? updatedDp : dp))
           );
           setDebtPayments(nextDebtPayments);
           try {
@@ -2862,7 +2899,6 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           } catch {}
 
           if (shouldSyncCloud && !isDemoDebtPaymentId(updatedDp.id)) {
-            markIdsPendingSync('debt_payments', [updatedDp.id]);
             syncTasks.push(
               syncDebtPaymentToSupabase(updatedDp)
                 .then((res) => {
@@ -3058,9 +3094,13 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       // 2. Rollback Pembayaran Hutang PBF & Faktur terkait (jika ada)
       if (ctx.linkedDebtPayment) {
         const dpId = ctx.linkedDebtPayment.id;
+        const dpTableName = getSupabaseConfig().debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
         markIdsDeleted('debt_payments', [dpId]);
+        recordLocalDebtPaymentMutation([], 'delete', [dpId]);
+        deleteCachedTableIds(dpTableName, [dpId]);
+
         const nextDebtPayments = deduplicateDebtPayments(
-          debtPayments.filter((dp) => dp.id !== dpId)
+          debtPaymentsRef.current.filter((dp) => dp.id !== dpId)
         );
         setDebtPayments(nextDebtPayments);
         try {
@@ -3599,6 +3639,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         delete (updatedInv as any).daysRemaining;
         updatedById.set(inv.id, updatedInv);
 
+        const dpTableName = getSupabaseConfig().debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
+        const bulkDpIso = getMonotonicRowTimestamp(dpTableName, nowIso);
         const suffix = `${tsBase.toString().slice(-6)}-${idx + 1}`;
         const payId = `PAY-HUTANG-${suffix}`;
         newDebtPays.push({
@@ -3616,7 +3658,8 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
           petugas: userName,
           previousBalance: currentRemaining,
           remainingBalance: newRemaining,
-          createdAt: nowIso
+          createdAt: bulkDpIso,
+          updatedAt: bulkDpIso
         });
 
         newCashFlows.push({
@@ -3649,7 +3692,16 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
       }
       onUpdatePurchaseInvoices(updatedInvoices, { skipRemoteUpload: true });
 
-      const nextDebtPayments = deduplicateDebtPayments([...newDebtPays, ...debtPayments]);
+      const bulkDpTableName = getSupabaseConfig().debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
+      if (!isDemoSandbox && !isDemoMode() && newDebtPays.length > 0) {
+        markIdsPendingSync('debt_payments', newDebtPays.map((d) => d.id));
+      }
+      recordLocalDebtPaymentMutation(newDebtPays, 'upsert');
+      newDebtPays.forEach((dp) => {
+        upsertCachedTableItem(bulkDpTableName, dp.id, dp, { flushIdbImmediately: true });
+      });
+
+      const nextDebtPayments = deduplicateDebtPayments([...newDebtPays, ...debtPaymentsRef.current]);
       setDebtPayments(nextDebtPayments);
       try {
         demoSetItem('latisha_debt_payments', JSON.stringify(nextDebtPayments));

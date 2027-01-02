@@ -272,13 +272,222 @@ function parseTimestampMs(raw?: string): number {
   return Number.isNaN(ms) ? 0 : ms;
 }
 
+function getDebtPaymentFreshnessMs(rec?: DebtPaymentRecord | null): number {
+  if (!rec) return 0;
+  const upd = parseTimestampMs(rec.updatedAt);
+  const crt = parseTimestampMs(rec.createdAt);
+  return Math.max(upd, crt);
+}
+
+const RECENT_DEBT_PAYMENT_MUTATION_TTL_MS = 45_000;
+let debtPaymentMutationEpoch = 0;
+
+interface RecentDebtPaymentMutationEntry {
+  op: 'upsert' | 'delete';
+  record?: DebtPaymentRecord;
+  mutatedAtMs: number;
+  epoch: number;
+}
+
+const recentDebtPaymentMutations = new Map<string, RecentDebtPaymentMutationEntry>();
+
+function pruneExpiredRecentDebtPaymentMutations(nowMs: number): void {
+  for (const [id, entry] of recentDebtPaymentMutations.entries()) {
+    if (nowMs - entry.mutatedAtMs > RECENT_DEBT_PAYMENT_MUTATION_TTL_MS) {
+      recentDebtPaymentMutations.delete(id);
+    }
+  }
+}
+
+export function getDebtPaymentMutationEpoch(): number {
+  return debtPaymentMutationEpoch;
+}
+
+export function recordLocalDebtPaymentMutation(
+  records: DebtPaymentRecord[],
+  op: 'upsert' | 'delete',
+  deletedIds?: string[]
+): number {
+  const nowMs = Date.now();
+  pruneExpiredRecentDebtPaymentMutations(nowMs);
+  debtPaymentMutationEpoch += 1;
+
+  if (op === 'upsert') {
+    for (const rec of records) {
+      const id = String(rec?.id || '').trim();
+      if (!id) continue;
+      recentDebtPaymentMutations.set(id, {
+        op: 'upsert',
+        record: rec,
+        mutatedAtMs: nowMs,
+        epoch: debtPaymentMutationEpoch
+      });
+    }
+  } else {
+    const ids = deletedIds || records.map((r) => r?.id).filter(Boolean);
+    for (const rawId of ids) {
+      const id = String(rawId || '').trim();
+      if (!id) continue;
+      recentDebtPaymentMutations.set(id, {
+        op: 'delete',
+        mutatedAtMs: nowMs,
+        epoch: debtPaymentMutationEpoch
+      });
+    }
+  }
+  return debtPaymentMutationEpoch;
+}
+
+export function mergeDebtPaymentLists(params: {
+  remote: DebtPaymentRecord[];
+  local: DebtPaymentRecord[];
+  pendingIds: Set<string>;
+  deletedIds: Set<string>;
+  syncedOnce: boolean;
+  isDemoId?: (id?: string) => boolean;
+  fetchStartedAtEpoch?: number;
+}): {
+  merged: DebtPaymentRecord[];
+  localToUpload: DebtPaymentRecord[];
+} {
+  const {
+    remote,
+    local,
+    pendingIds,
+    deletedIds,
+    syncedOnce,
+    isDemoId = (id?: string) => !id || id === 'PAY-HUTANG-001',
+    fetchStartedAtEpoch
+  } = params;
+
+  const nowMs = Date.now();
+  pruneExpiredRecentDebtPaymentMutations(nowMs);
+
+  const isDeletedOrRecentlyDeleted = (id: string): boolean => {
+    if (deletedIds.has(id)) return true;
+    const recent = recentDebtPaymentMutations.get(id);
+    return Boolean(recent && recent.op === 'delete');
+  };
+
+  const localValid = (local || []).filter((p) => {
+    const id = String(p?.id || '').trim();
+    return Boolean(id) && !isDemoId(id) && !isDeletedOrRecentlyDeleted(id);
+  });
+
+  const remoteValid = (remote || []).filter((p) => {
+    const id = String(p?.id || '').trim();
+    return Boolean(id) && !isDemoId(id) && !isDeletedOrRecentlyDeleted(id);
+  });
+
+  // Safeguard: Jangan pernah mengosongkan data lokal jika cloud mengembalikan array kosong transien
+  if (remoteValid.length === 0 && localValid.length > 0 && syncedOnce) {
+    const localToUpload = localValid.filter((p) => pendingIds.has(String(p.id).trim()));
+    return {
+      merged: deduplicateDebtPayments(localValid),
+      localToUpload
+    };
+  }
+
+  const localById = new Map<string, DebtPaymentRecord>();
+  for (const p of localValid) {
+    const id = String(p.id).trim();
+    const existing = localById.get(id);
+    if (!existing || getDebtPaymentFreshnessMs(p) >= getDebtPaymentFreshnessMs(existing)) {
+      localById.set(id, p);
+    }
+  }
+
+  // Ensure very recent local upserts (even if state closure was slightly behind) are present in localById
+  for (const [id, entry] of recentDebtPaymentMutations.entries()) {
+    if (entry.op !== 'upsert' || !entry.record || isDemoId(id) || deletedIds.has(id)) continue;
+    const existing = localById.get(id);
+    if (!existing || getDebtPaymentFreshnessMs(entry.record) >= getDebtPaymentFreshnessMs(existing)) {
+      localById.set(id, entry.record);
+    }
+  }
+
+  const remoteIds = new Set(remoteValid.map((p) => String(p.id).trim()));
+  const remoteHasData = remoteIds.size > 0;
+
+  const localToUpload: DebtPaymentRecord[] = [];
+  for (const p of localById.values()) {
+    const id = String(p.id).trim();
+    if (pendingIds.has(id) || (!syncedOnce && !remoteHasData && !remoteIds.has(id))) {
+      localToUpload.push(p);
+    }
+  }
+
+  const mergedMap = new Map<string, DebtPaymentRecord>();
+
+  // 1. Seed protected local records (pendingSync, initial local seed, or recent local mutations
+  //    that happened during/after an in-flight fetch so confirmCloudSync race can never drop them)
+  for (const [id, localRec] of localById.entries()) {
+    const recent = recentDebtPaymentMutations.get(id);
+    const isProtectedRecent = Boolean(
+      recent &&
+        recent.op === 'upsert' &&
+        (fetchStartedAtEpoch === undefined || recent.epoch > fetchStartedAtEpoch || nowMs - recent.mutatedAtMs <= RECENT_DEBT_PAYMENT_MUTATION_TTL_MS)
+    );
+    if (
+      pendingIds.has(id) ||
+      (!syncedOnce && !remoteHasData) ||
+      isProtectedRecent
+    ) {
+      mergedMap.set(id, localRec);
+    }
+  }
+
+  // 2. Merge remote records monotonically (never let an older remote/cached row overwrite a newer local row)
+  for (const remoteRec of remoteValid) {
+    const id = String(remoteRec.id).trim();
+    const localRec = localById.get(id);
+
+    if (pendingIds.has(id) && localRec) {
+      mergedMap.set(id, localRec);
+      continue;
+    }
+
+    const recent = recentDebtPaymentMutations.get(id);
+    if (recent && recent.op === 'upsert' && localRec) {
+      const remoteMs = getDebtPaymentFreshnessMs(remoteRec);
+      const localMs = getDebtPaymentFreshnessMs(localRec);
+      const mutatedAfterFetchStarted =
+        fetchStartedAtEpoch !== undefined && recent.epoch > fetchStartedAtEpoch;
+      if (mutatedAfterFetchStarted || localMs >= remoteMs) {
+        mergedMap.set(id, localRec);
+        continue;
+      }
+    }
+
+    if (localRec) {
+      const remoteMs = getDebtPaymentFreshnessMs(remoteRec);
+      const localMs = getDebtPaymentFreshnessMs(localRec);
+      if (localMs > remoteMs) {
+        // Local record has a strictly newer updatedAt/createdAt than the incoming snapshot
+        mergedMap.set(id, localRec);
+        continue;
+      }
+    }
+
+    mergedMap.set(id, remoteRec);
+  }
+
+  return {
+    merged: deduplicateDebtPayments(Array.from(mergedMap.values())),
+    localToUpload
+  };
+}
+
 export function deduplicateDebtPayments(list: DebtPaymentRecord[]): DebtPaymentRecord[] {
   const deleted = getDeletedIdsSet('debt_payments');
   const map = new Map<string, DebtPaymentRecord>();
   for (const item of list) {
     const id = String(item?.id || '').trim();
     if (!id || deleted.has(id)) continue;
-    map.set(id, item);
+    const existing = map.get(id);
+    if (!existing || getDebtPaymentFreshnessMs(item) >= getDebtPaymentFreshnessMs(existing)) {
+      map.set(id, item);
+    }
   }
   return Array.from(map.values()).sort((a, b) => {
     const dateDiff = String(b.paymentDate || '').localeCompare(String(a.paymentDate || ''));
@@ -295,7 +504,14 @@ export function deduplicateCashFlows(list: CashFlowRecord[]): CashFlowRecord[] {
   for (const item of list) {
     const id = String(item?.id || '').trim();
     if (!id || deleted.has(id)) continue;
-    map.set(id, item);
+    const existing = map.get(id);
+    const itemMs = Math.max(parseTimestampMs(item.updatedAt), parseTimestampMs(item.createdAt));
+    const existingMs = existing
+      ? Math.max(parseTimestampMs(existing.updatedAt), parseTimestampMs(existing.createdAt))
+      : 0;
+    if (!existing || itemMs >= existingMs) {
+      map.set(id, item);
+    }
   }
   return Array.from(map.values()).sort((a, b) => {
     const dateDiff = String(b.date || '').localeCompare(String(a.date || ''));

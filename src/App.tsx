@@ -566,7 +566,9 @@ import {
   mergePurchaseInvoiceProtectingLunas,
   reconcilePurchaseInvoicesWithPayments,
   deduplicateDebtPayments,
-  deduplicateCashFlows
+  deduplicateCashFlows,
+  getDebtPaymentMutationEpoch,
+  mergeDebtPaymentLists
 } from './utils/debtSyncHelper';
 import {
   getDeletedIdsSet,
@@ -7306,6 +7308,7 @@ function LatishaMainApp() {
         );
       }
 
+      const debtPayFetchEpoch = getDebtPaymentMutationEpoch();
       const [dpRes, rpRes, cfRes] = await Promise.all([
         fetchDebtPaymentsFromSupabase(),
         fetchReceivablePaymentsFromSupabase(),
@@ -7317,7 +7320,7 @@ function LatishaMainApp() {
         const deletedSet = getDeletedIdsSet('debt_payments');
         const pendingSet = getPendingSyncIdsSet('debt_payments');
         const syncedOnce = hasCompletedInitialCloudSync('debt_payments');
-        let localPayments: any[] = [];
+        let localPayments: DebtPaymentRecord[] = [];
         try {
           const raw = demoGetItem('latisha_debt_payments');
           if (raw) {
@@ -7326,52 +7329,33 @@ function LatishaMainApp() {
           }
         } catch {}
 
-        const localValid = localPayments.filter(
-          (p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim())
-        );
+        const { merged, localToUpload } = mergeDebtPaymentLists({
+          remote: dpRes.data,
+          local: localPayments,
+          pendingIds: pendingSet,
+          deletedIds: deletedSet,
+          syncedOnce,
+          isDemoId: isDemoDebtPaymentId,
+          fetchStartedAtEpoch: debtPayFetchEpoch
+        });
 
-        // Safeguard: Jangan pernah mengosongkan data lokal jika cloud mengembalikan array kosong (mis. sesi RLS belum siap)
-        if (dpRes.data.length === 0 && localValid.length > 0 && syncedOnce) {
-          latestDebtPayments = deduplicateDebtPayments(localValid);
-        } else {
-          const remoteIds = new Set(
-            dpRes.data.map((p) => String(p?.id || '').trim()).filter(Boolean)
-          );
-          const remoteHasData = remoteIds.size > 0;
-          const localToUpload = localValid.filter((p) => {
-            const id = String(p.id).trim();
-            return pendingSet.has(id) || (!syncedOnce && !remoteHasData && !remoteIds.has(id));
-          });
+        latestDebtPayments = merged;
+        demoSetItem('latisha_debt_payments', JSON.stringify(merged));
+        if (dpRes.data.length > 0 || localToUpload.length > 0) {
+          markInitialCloudSyncCompleted('debt_payments');
+        }
 
-          const map = new Map<string, any>();
-          localToUpload.forEach((p) => map.set(String(p.id).trim(), p));
-          dpRes.data
-            .filter((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedSet.has(String(p.id).trim()))
-            .forEach((p) => {
-              const id = String(p.id).trim();
-              if (!pendingSet.has(id) || !map.has(id)) {
-                map.set(id, p);
+        if (localToUpload.length > 0) {
+          void seedDebtPaymentsToSupabase(localToUpload)
+            .then((res) => {
+              if (res.success) {
+                confirmCloudSync(
+                  'debt_payments',
+                  localToUpload.map((p) => String(p.id).trim())
+                );
               }
-            });
-          const merged = deduplicateDebtPayments(Array.from(map.values()));
-          latestDebtPayments = merged;
-          demoSetItem('latisha_debt_payments', JSON.stringify(merged));
-          if (dpRes.data.length > 0 || localToUpload.length > 0) {
-            markInitialCloudSyncCompleted('debt_payments');
-          }
-
-          if (localToUpload.length > 0) {
-            void seedDebtPaymentsToSupabase(localToUpload)
-              .then((res) => {
-                if (res.success) {
-                  confirmCloudSync(
-                    'debt_payments',
-                    localToUpload.map((p) => String(p.id).trim())
-                  );
-                }
-              })
-              .catch(() => {});
-          }
+            })
+            .catch(() => {});
         }
       }
 
@@ -22043,6 +22027,10 @@ function LatishaMainApp() {
   const busSyncDebounceTimerRef = React.useRef<number | null>(null);
   const lastTabHiddenAtRef = React.useRef<number>(0);
 
+  const runSilentDomainSyncRef = React.useRef<
+    (domains: Array<SilentSyncDomainKey>, cooldownMs?: number) => void
+  >(() => {});
+
   const runSilentDomainSync = useCallback(
     (
       domains: Array<SilentSyncDomainKey>,
@@ -22073,11 +22061,19 @@ function LatishaMainApp() {
           .catch(() => {})
           .finally(() => {
             inFlightDomainSyncRef.current.delete(domain);
+            if (dirtyRemoteDomainsRef.current.has(domain) && typeof window !== 'undefined') {
+              window.setTimeout(() => {
+                if (dirtyRemoteDomainsRef.current.has(domain)) {
+                  runSilentDomainSyncRef.current([domain], 0);
+                }
+              }, 350);
+            }
           });
       }
     },
     [isDemoActive, isLoggedIn, isOperationalHoursLocked, shouldBlockNonApjNetworkSync, STATIC_LOW_CHURN_SYNC_DOMAINS]
   );
+  runSilentDomainSyncRef.current = runSilentDomainSync;
 
   // Manual full-history loader (dipanggil saat APJ/Owner membutuhkan seluruh riwayat transaksi, kartu stok & RME)
   const handleLoadFullHistoryFromSupabase = useCallback(async (): Promise<{

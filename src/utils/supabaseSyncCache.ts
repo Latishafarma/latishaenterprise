@@ -64,6 +64,7 @@ interface IdbDeltaSnapshotRecord {
 let idbOpenPromise: Promise<IDBDatabase | null> | null = null;
 const idbWriteTimers = new Map<string, number>();
 const idbHydratedScopes = new Set<'demo' | 'prod'>();
+const idbHydratedTables = new Set<string>();
 const idbHydrationPromises = new Map<'demo' | 'prod', Promise<{ hydratedTables: number; totalRows: number }>>();
 
 const getCurrentScope = (): 'demo' | 'prod' => (isDemoMode() ? 'demo' : 'prod');
@@ -280,6 +281,7 @@ export function hydrateSupabaseDeltaCacheFromIdb(
               cursorColumn: rec.cursorColumn === 'created_at' ? 'created_at' : 'updated_at',
               lastFullSyncAt: rec.lastFullSyncAt
             });
+            idbHydratedTables.add(rec.tableKey);
             hydratedTables += 1;
             totalRows += rowsById.size;
           }
@@ -505,6 +507,81 @@ export function extractBestRowTimestamp(
   return new Date(parsed).toISOString();
 }
 
+export function getTableCacheMaxCursorMs(tableKey: string): number {
+  const entry = tableCaches.get(tableKey);
+  if (entry?.maxCursorIso) {
+    const ms = Date.parse(entry.maxCursorIso);
+    if (!Number.isNaN(ms) && ms > 0) return ms;
+  }
+  const meta = readPersistedCursorMeta(tableKey);
+  if (meta?.maxCursorIso) {
+    const ms = Date.parse(meta.maxCursorIso);
+    if (!Number.isNaN(ms) && ms > 0) return ms;
+  }
+  return 0;
+}
+
+function reconcileIdbHydratedEntryWithLocalStorage<T>(
+  tableKey: string,
+  entry: TableDeltaCacheEntry<T>
+): void {
+  if (!idbHydratedTables.has(tableKey)) return;
+  idbHydratedTables.delete(tableKey);
+  const source = persistentSources.get(tableKey);
+  if (!source || typeof window === 'undefined') return;
+  try {
+    const rawList = demoGetItem(source.storageBaseKey);
+    if (!rawList) return;
+    const parsed = JSON.parse(rawList);
+    if (!Array.isArray(parsed) || parsed.length === 0) return;
+
+    let updatedAny = false;
+    let maxTsMs = entry.maxCursorIso ? Date.parse(entry.maxCursorIso) || 0 : 0;
+
+    for (const localItem of parsed) {
+      const id = String(source.getId(localItem) || '').trim();
+      if (!id) continue;
+      const existingItem = entry.rowsById.get(id);
+      const localIso = extractBestRowTimestamp(localItem as Record<string, any>, entry.cursorColumn);
+      const localMs = localIso ? Date.parse(localIso) || 0 : 0;
+
+      if (!existingItem) {
+        // Only adopt missing localStorage item if it is newer than the IDB snapshot cursor
+        // (e.g., created just before a reload before the debounced IDB snapshot wrote)
+        if (localMs > 0 && localMs >= maxTsMs - CURSOR_OVERLAP_MS) {
+          entry.rowsById.set(id, localItem as T);
+          updatedAny = true;
+          if (localMs > maxTsMs) maxTsMs = localMs;
+        }
+        continue;
+      }
+
+      const cachedIso = extractBestRowTimestamp(existingItem as Record<string, any>, entry.cursorColumn);
+      const cachedMs = cachedIso ? Date.parse(cachedIso) || 0 : 0;
+      if (localMs > cachedMs) {
+        entry.rowsById.set(id, localItem as T);
+        updatedAny = true;
+        if (localMs > maxTsMs) maxTsMs = localMs;
+      }
+    }
+
+    if (updatedAny) {
+      if (maxTsMs > 0) {
+        entry.maxCursorIso = new Date(maxTsMs).toISOString();
+      }
+      writePersistedCursorMeta(tableKey, {
+        maxCursorIso: entry.maxCursorIso || new Date().toISOString(),
+        cursorColumn: entry.cursorColumn,
+        lastFullSyncAt: entry.lastFullSyncAt,
+        rowCount: entry.rowsById.size
+      });
+      scheduleIdbSnapshotWrite(tableKey);
+    }
+  } catch {
+    // non-fatal reconciliation
+  }
+}
+
 export function getDeltaSyncState<T>(
   tableKey: string,
   options?: { forceFull?: boolean }
@@ -515,6 +592,10 @@ export function getDeltaSyncState<T>(
   cachedItems: T[];
 } {
   let entry = tableCaches.get(tableKey) as TableDeltaCacheEntry<T> | undefined;
+
+  if (entry && entry.rowsById.size > 0 && !options?.forceFull && idbHydratedTables.has(tableKey)) {
+    reconcileIdbHydratedEntryWithLocalStorage<T>(tableKey, entry);
+  }
 
   // Fallback rehydrate from localStorage when IndexedDB didn't already populate tableCaches
   if ((!entry || entry.rowsById.size === 0) && !options?.forceFull) {
@@ -593,6 +674,7 @@ export function commitFullTableSnapshot<T>(
     cursorColumn,
     lastFullSyncAt
   });
+  idbHydratedTables.delete(tableKey);
 
   if (persistentSources.has(tableKey)) {
     if (rowsById.size > 0) {
@@ -646,6 +728,7 @@ export function mergeDeltaTableRows<T>(
     cursorColumn,
     lastFullSyncAt
   });
+  idbHydratedTables.delete(tableKey);
 
   if (persistentSources.has(tableKey) && rowsById.size > 0) {
     writePersistedCursorMeta(tableKey, {
@@ -662,12 +745,30 @@ export function mergeDeltaTableRows<T>(
   return Array.from(rowsById.values());
 }
 
-export function upsertCachedTableItem<T>(tableKey: string, id: string, item: T): void {
+export function upsertCachedTableItem<T>(
+  tableKey: string,
+  id: string,
+  item: T,
+  options?: { flushIdbImmediately?: boolean }
+): void {
   const cleanId = String(id || '').trim();
   if (!cleanId) return;
-  const entry = tableCaches.get(tableKey) as TableDeltaCacheEntry<T> | undefined;
+  let entry = tableCaches.get(tableKey) as TableDeltaCacheEntry<T> | undefined;
+  if (!entry) {
+    entry = tryRehydrateTableCacheFromLocalStorage<T>(tableKey) || undefined;
+  }
   if (!entry) return;
   entry.rowsById.set(cleanId, item);
+
+  const itemIso = extractBestRowTimestamp(item as Record<string, any>, entry.cursorColumn);
+  if (itemIso) {
+    const itemMs = Date.parse(itemIso);
+    const curMs = entry.maxCursorIso ? Date.parse(entry.maxCursorIso) || 0 : 0;
+    if (!Number.isNaN(itemMs) && itemMs > curMs) {
+      entry.maxCursorIso = itemIso;
+    }
+  }
+
   if (persistentSources.has(tableKey) && entry.maxCursorIso) {
     writePersistedCursorMeta(tableKey, {
       maxCursorIso: entry.maxCursorIso,
@@ -676,14 +777,26 @@ export function upsertCachedTableItem<T>(tableKey: string, id: string, item: T):
       rowCount: entry.rowsById.size
     });
   }
-  scheduleIdbSnapshotWrite(tableKey);
+  if (options?.flushIdbImmediately || entry.rowsById.size <= 2000) {
+    const pendingTimer = idbWriteTimers.get(tableKey);
+    if (pendingTimer !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(pendingTimer);
+      idbWriteTimers.delete(tableKey);
+    }
+    writeIdbSnapshotNow(tableKey);
+  } else {
+    scheduleIdbSnapshotWrite(tableKey);
+  }
 }
 
 export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
   const cleanIds = ids.map((id) => String(id || '').trim()).filter(Boolean);
   if (cleanIds.length === 0) return;
 
-  const entry = tableCaches.get(tableKey);
+  let entry = tableCaches.get(tableKey);
+  if (!entry) {
+    entry = tryRehydrateTableCacheFromLocalStorage(tableKey) || undefined;
+  }
   if (!entry) {
     const meta = readPersistedCursorMeta(tableKey);
     if (meta) {
@@ -718,6 +831,13 @@ export function deleteCachedTableIds(tableKey: string, ids: string[]): void {
   }
   if (entry.rowsById.size === 0) {
     deleteIdbSnapshotNow(tableKey);
+  } else if (entry.rowsById.size <= 2000) {
+    const pendingTimer = idbWriteTimers.get(tableKey);
+    if (pendingTimer !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(pendingTimer);
+      idbWriteTimers.delete(tableKey);
+    }
+    writeIdbSnapshotNow(tableKey);
   } else {
     scheduleIdbSnapshotWrite(tableKey);
   }
@@ -729,6 +849,7 @@ export function invalidatePersistedDeltaCursorOnly(tableKey: string): void {
 
 export function invalidateTableDeltaCache(tableKey: string): void {
   tableCaches.delete(tableKey);
+  idbHydratedTables.delete(tableKey);
   removePersistedCursorMeta(tableKey);
   deleteIdbSnapshotNow(tableKey);
 }
@@ -736,6 +857,7 @@ export function invalidateTableDeltaCache(tableKey: string): void {
 export function clearAllTableDeltaCaches(): void {
   tableCaches.clear();
   idbHydratedScopes.clear();
+  idbHydratedTables.clear();
   clearIdbSnapshotsForScope('prod');
   clearIdbSnapshotsForScope('demo');
   if (typeof window === 'undefined') return;
