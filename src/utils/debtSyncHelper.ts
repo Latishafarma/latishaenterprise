@@ -459,16 +459,6 @@ export function mergeDebtPaymentLists(params: {
       }
     }
 
-    if (localRec) {
-      const remoteMs = getDebtPaymentFreshnessMs(remoteRec);
-      const localMs = getDebtPaymentFreshnessMs(localRec);
-      if (localMs > remoteMs) {
-        // Local record has a strictly newer updatedAt/createdAt than the incoming snapshot
-        mergedMap.set(id, localRec);
-        continue;
-      }
-    }
-
     mergedMap.set(id, remoteRec);
   }
 

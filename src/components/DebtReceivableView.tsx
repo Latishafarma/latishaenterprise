@@ -97,7 +97,11 @@ import {
   clearSupabaseTableSchemaCache,
   SUPABASE_DEBT_RECEIVABLE_SQL_SCHEMA
 } from '../utils/supabaseClient';
-import { upsertCachedTableItem, deleteCachedTableIds } from '../utils/supabaseSyncCache';
+import {
+  getCachedTableItems,
+  upsertCachedTableItem,
+  deleteCachedTableIds
+} from '../utils/supabaseSyncCache';
 import {
   confirmCloudDeletes,
   confirmCloudSync,
@@ -284,15 +288,36 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
   const [debtSortOrder, setDebtSortOrder] = useState<'asc' | 'desc'>('asc');
   const [showPbfSummaryPanel, setShowPbfSummaryPanel] = useState<boolean>(true);
 
-  // Local storage for payment history and cash flow ledger
+  // Local storage + IndexedDB cache for payment history and cash flow ledger
   const [debtPayments, setDebtPayments] = useState<DebtPaymentRecord[]>(() => {
     try {
       purgeCleanedDuplicateDebtAndCashRows();
+      let localList: DebtPaymentRecord[] = [];
       const saved = demoGetItem('latisha_debt_payments');
       if (saved) {
-        const list: DebtPaymentRecord[] = JSON.parse(saved);
-        return deduplicateDebtPayments(list.filter((p) => p.id !== 'PAY-HUTANG-001'));
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          localList = deduplicateDebtPayments(parsed.filter((p) => p?.id && p.id !== 'PAY-HUTANG-001'));
+        }
       }
+      if (!isDemoMode()) {
+        const dpTableName = getSupabaseConfig().debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
+        const cachedList = getCachedTableItems<DebtPaymentRecord>(dpTableName).filter(
+          (p) => p?.id && !isDemoDebtPaymentId(p.id)
+        );
+        if (cachedList.length > 0) {
+          const { merged } = mergeDebtPaymentLists({
+            remote: cachedList,
+            local: localList,
+            pendingIds: getPendingSyncIdsSet('debt_payments'),
+            deletedIds: getDeletedIdsSet('debt_payments'),
+            syncedOnce: hasCompletedInitialCloudSync('debt_payments'),
+            isDemoId: isDemoDebtPaymentId
+          });
+          return merged;
+        }
+      }
+      return localList;
     } catch (e) {}
     return [];
   });
@@ -406,30 +431,43 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
         const deletedRp = getDeletedIdsSet('receivable_payments');
         const deletedCf = getDeletedIdsSet('cash_flows');
 
-        const rawDp = demoGetItem('latisha_debt_payments');
-        if (rawDp) {
-          const parsedDp: DebtPaymentRecord[] = JSON.parse(rawDp);
-          if (Array.isArray(parsedDp)) {
-            const pendingDp = getPendingSyncIdsSet('debt_payments');
-            const syncedDpOnce = hasCompletedInitialCloudSync('debt_payments');
-            setDebtPayments((prev) => {
-              const { merged } = mergeDebtPaymentLists({
-                remote: parsedDp,
-                local: prev,
-                pendingIds: pendingDp,
-                deletedIds: deletedDp,
-                syncedOnce: syncedDpOnce,
-                isDemoId: isDemoDebtPaymentId
-              });
-              if (
-                merged.length === 0 &&
-                prev.some((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedDp.has(String(p.id).trim()))
-              ) {
-                return prev;
-              }
-              return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
-            });
+        let incomingDp: DebtPaymentRecord[] | null = null;
+        if (!isDemoMode()) {
+          const dpTableName = getSupabaseConfig().debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
+          const cachedDp = getCachedTableItems<DebtPaymentRecord>(dpTableName).filter(
+            (p) => p?.id && !isDemoDebtPaymentId(p.id)
+          );
+          if (cachedDp.length > 0) {
+            incomingDp = cachedDp;
           }
+        }
+        if (!incomingDp) {
+          const rawDp = demoGetItem('latisha_debt_payments');
+          if (rawDp) {
+            const parsedDp: DebtPaymentRecord[] = JSON.parse(rawDp);
+            if (Array.isArray(parsedDp)) incomingDp = parsedDp;
+          }
+        }
+        if (incomingDp) {
+          const pendingDp = getPendingSyncIdsSet('debt_payments');
+          const syncedDpOnce = hasCompletedInitialCloudSync('debt_payments');
+          setDebtPayments((prev) => {
+            const { merged } = mergeDebtPaymentLists({
+              remote: incomingDp!,
+              local: prev,
+              pendingIds: pendingDp,
+              deletedIds: deletedDp,
+              syncedOnce: syncedDpOnce,
+              isDemoId: isDemoDebtPaymentId
+            });
+            if (
+              merged.length === 0 &&
+              prev.some((p) => p?.id && !isDemoDebtPaymentId(p.id) && !deletedDp.has(String(p.id).trim()))
+            ) {
+              return prev;
+            }
+            return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
+          });
         }
 
         const rawRp = demoGetItem('latisha_receivable_payments');
@@ -501,90 +539,107 @@ export const DebtReceivableView: React.FC<DebtReceivableViewProps> = ({
     let recPayChannel: ReturnType<typeof subscribeReceivablePaymentsRealtime> = null;
     let cashFlowChannel: ReturnType<typeof subscribeCashFlowsRealtime> = null;
 
-    // 1. Sync Riwayat Pembayaran Hutang PBF (pembayaran_hutang)
-    const mountDpFetchEpoch = getDebtPaymentMutationEpoch();
-    fetchDebtPaymentsFromSupabase().then((res) => {
-      if (cancelled || isDemoMode()) return;
-      if (res.needsTableSetup) setNeedsTableSetup(true);
-
-      const deletedDpSet = getDeletedIdsSet('debt_payments');
-      const pendingDpSet = getPendingSyncIdsSet('debt_payments');
-      const syncedDpOnce = hasCompletedInitialCloudSync('debt_payments');
-      const latestLocalDp = debtPaymentsRef.current;
-
-      if (res.data && res.data.length > 0) {
-        const { merged, localToUpload } = mergeDebtPaymentLists({
-          remote: res.data,
-          local: latestLocalDp,
-          pendingIds: pendingDpSet,
-          deletedIds: deletedDpSet,
-          syncedOnce: syncedDpOnce,
-          isDemoId: isDemoDebtPaymentId,
-          fetchStartedAtEpoch: mountDpFetchEpoch
-        });
-        if (localToUpload.length > 0) {
-          seedDebtPaymentsToSupabase(localToUpload)
-            .then((seedRes) => {
-              if (seedRes.success) confirmCloudSync('debt_payments', localToUpload.map((d) => d.id));
-            })
-            .catch(() => {});
+    // 1. Sync Riwayat Pembayaran Hutang PBF (pembayaran_hutang) — verifikasi fingerprint ringan
+    void (async () => {
+      try {
+        const pendingDeleteDpIds = getPendingDeleteIds('debt_payments');
+        if (pendingDeleteDpIds.length > 0) {
+          await Promise.all(
+            pendingDeleteDpIds.map((delId) =>
+              deleteDebtPaymentFromSupabase(delId)
+                .then((dRes) => {
+                  if (dRes.success) confirmCloudDeletes('debt_payments', [delId]);
+                })
+                .catch(() => {})
+            )
+          );
         }
-        setDebtPayments((prev) => {
-          const { merged: finalMerged } = mergeDebtPaymentLists({
-            remote: merged,
-            local: prev,
-            pendingIds: getPendingSyncIdsSet('debt_payments'),
-            deletedIds: getDeletedIdsSet('debt_payments'),
-            syncedOnce: true,
+        if (cancelled || isDemoMode()) return;
+
+        const mountDpFetchEpoch = getDebtPaymentMutationEpoch();
+        const res = await fetchDebtPaymentsFromSupabase({ forceRefresh: true });
+        if (cancelled || isDemoMode()) return;
+        if (res.needsTableSetup) setNeedsTableSetup(true);
+
+        const deletedDpSet = getDeletedIdsSet('debt_payments');
+        const pendingDpSet = getPendingSyncIdsSet('debt_payments');
+        const syncedDpOnce = hasCompletedInitialCloudSync('debt_payments');
+        const latestLocalDp = debtPaymentsRef.current;
+
+        if (res.data && res.data.length > 0) {
+          const { merged, localToUpload } = mergeDebtPaymentLists({
+            remote: res.data,
+            local: latestLocalDp,
+            pendingIds: pendingDpSet,
+            deletedIds: deletedDpSet,
+            syncedOnce: syncedDpOnce,
             isDemoId: isDemoDebtPaymentId,
             fetchStartedAtEpoch: mountDpFetchEpoch
           });
-          try {
-            demoSetItem('latisha_debt_payments', JSON.stringify(finalMerged));
-          } catch {}
-          return JSON.stringify(prev) === JSON.stringify(finalMerged) ? prev : finalMerged;
-        });
-        markInitialCloudSyncCompleted('debt_payments');
-        setLastSyncedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-      } else if (res.isEmpty && !res.needsTableSetup && !syncedDpOnce) {
-        const localValid = latestLocalDp.filter(
-          (d) => d.id && !isDemoDebtPaymentId(d.id) && !deletedDpSet.has(d.id)
-        );
-        if (localValid.length > 0) {
-          seedDebtPaymentsToSupabase(localValid)
-            .then((seedRes) => {
-              if (seedRes.success) confirmCloudSync('debt_payments', localValid.map((d) => d.id));
-            })
-            .catch(() => {});
-          markInitialCloudSyncCompleted('debt_payments');
-        }
-      }
-
-      if (!res.needsTableSetup && !cancelled) {
-        debtPayChannel = subscribeDebtPaymentsRealtime(
-          (newRec) => {
-            if (isDemoMode() || isDemoDebtPaymentId(newRec.id)) return;
-            if (getDeletedIdsSet('debt_payments').has(newRec.id)) return;
-            setDebtPayments((prev) => {
-              if (prev.some((r) => r.id === newRec.id)) {
-                return prev.map((r) => (r.id === newRec.id ? newRec : r));
-              }
-              return [newRec, ...prev];
-            });
-          },
-          (updatedRec) => {
-            if (isDemoMode() || isDemoDebtPaymentId(updatedRec.id)) return;
-            if (getDeletedIdsSet('debt_payments').has(updatedRec.id)) return;
-            setDebtPayments((prev) => prev.map((r) => (r.id === updatedRec.id ? updatedRec : r)));
-          },
-          (delId) => {
-            if (isDemoMode()) return;
-            recordRemoteDeletedId('debt_payments', delId);
-            setDebtPayments((prev) => prev.filter((r) => r.id !== delId));
+          if (localToUpload.length > 0) {
+            seedDebtPaymentsToSupabase(localToUpload)
+              .then((seedRes) => {
+                if (seedRes.success) confirmCloudSync('debt_payments', localToUpload.map((d) => d.id));
+              })
+              .catch(() => {});
           }
-        );
-      }
-    });
+          setDebtPayments((prev) => {
+            const { merged: finalMerged } = mergeDebtPaymentLists({
+              remote: merged,
+              local: prev,
+              pendingIds: getPendingSyncIdsSet('debt_payments'),
+              deletedIds: getDeletedIdsSet('debt_payments'),
+              syncedOnce: true,
+              isDemoId: isDemoDebtPaymentId,
+              fetchStartedAtEpoch: mountDpFetchEpoch
+            });
+            try {
+              demoSetItem('latisha_debt_payments', JSON.stringify(finalMerged));
+            } catch {}
+            return JSON.stringify(prev) === JSON.stringify(finalMerged) ? prev : finalMerged;
+          });
+          markInitialCloudSyncCompleted('debt_payments');
+          setLastSyncedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+        } else if (res.isEmpty && !res.needsTableSetup && !syncedDpOnce) {
+          const localValid = latestLocalDp.filter(
+            (d) => d.id && !isDemoDebtPaymentId(d.id) && !deletedDpSet.has(d.id)
+          );
+          if (localValid.length > 0) {
+            seedDebtPaymentsToSupabase(localValid)
+              .then((seedRes) => {
+                if (seedRes.success) confirmCloudSync('debt_payments', localValid.map((d) => d.id));
+              })
+              .catch(() => {});
+            markInitialCloudSyncCompleted('debt_payments');
+          }
+        }
+
+        if (!res.needsTableSetup && !cancelled) {
+          debtPayChannel = subscribeDebtPaymentsRealtime(
+            (newRec) => {
+              if (isDemoMode() || isDemoDebtPaymentId(newRec.id)) return;
+              if (getDeletedIdsSet('debt_payments').has(newRec.id)) return;
+              setDebtPayments((prev) => {
+                if (prev.some((r) => r.id === newRec.id)) {
+                  return prev.map((r) => (r.id === newRec.id ? newRec : r));
+                }
+                return [newRec, ...prev];
+              });
+            },
+            (updatedRec) => {
+              if (isDemoMode() || isDemoDebtPaymentId(updatedRec.id)) return;
+              if (getDeletedIdsSet('debt_payments').has(updatedRec.id)) return;
+              setDebtPayments((prev) => prev.map((r) => (r.id === updatedRec.id ? updatedRec : r)));
+            },
+            (delId) => {
+              if (isDemoMode()) return;
+              recordRemoteDeletedId('debt_payments', delId);
+              setDebtPayments((prev) => prev.filter((r) => r.id !== delId));
+            }
+          );
+        }
+      } catch {}
+    })();
 
     // 2. Sync Riwayat Pelunasan Piutang POS (pelunasan_piutang)
     fetchReceivablePaymentsFromSupabase().then((res) => {

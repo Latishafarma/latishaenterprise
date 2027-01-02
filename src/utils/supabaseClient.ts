@@ -17559,6 +17559,30 @@ export function subscribePurchaseInvoicesRealtime(
   }
 }
 
+const inFlightDebtPaymentFetches = new Map<
+  string,
+  Promise<{
+    data: DebtPaymentRecord[] | null;
+    isEmpty?: boolean;
+    needsTableSetup?: boolean;
+    isDemo?: boolean;
+    error?: string;
+  }>
+>();
+
+function isMissingUpdatedAtColumnError(message?: string, code?: string): boolean {
+  const msg = String(message || '').toLowerCase();
+  const c = String(code || '').toUpperCase();
+  return (
+    msg.includes('updated_at') &&
+    (c === '42703' ||
+      c === 'PGRST204' ||
+      msg.includes('column') ||
+      msg.includes('schema cache') ||
+      msg.includes('does not exist'))
+  );
+}
+
 // --- CRUD & Realtime: DebtPaymentRecord (pembayaran_hutang) ---
 export async function fetchDebtPaymentsFromSupabase(options?: {
   forceRefresh?: boolean;
@@ -17573,28 +17597,273 @@ export async function fetchDebtPaymentsFromSupabase(options?: {
   if (isDemoMode()) return { data: null, isDemo: true };
   const { debtPaymentTable } = getSupabaseConfig();
   const tableName = debtPaymentTable || DEFAULT_DEBT_PAYMENT_TABLE;
+  const flightKey = `${tableName}::${options?.forceFull ? 'full' : 'fingerprint'}`;
+  const existingFlight = inFlightDebtPaymentFetches.get(flightKey);
+  if (existingFlight) return existingFlight;
 
-  const res = await fetchMappedRowsWithPersistentDelta<DebtPaymentRecord>({
-    tableName,
-    storageBaseKey: 'latisha_debt_payments',
-    orderColumn: 'created_at',
-    mapRow: supabaseRowToDebtPayment,
-    getId: (rec) => String(rec?.id || '').trim(),
-    filterItem: (rec) => Boolean(rec.id) && !isDemoDebtPaymentId(rec.id),
-    forceRefresh: Boolean(options?.forceRefresh),
-    forceFull: Boolean(options?.forceFull),
-    reconcileRemoteCount: true
-  });
-  if (res.error || !res.items) {
-    return {
-      data: null,
-      needsTableSetup: res.needsTableSetup,
-      error: res.error
+  const runPromise = (async (): Promise<{
+    data: DebtPaymentRecord[] | null;
+    isEmpty?: boolean;
+    needsTableSetup?: boolean;
+    isDemo?: boolean;
+    error?: string;
+  }> => {
+    const getId = (rec: DebtPaymentRecord) => String(rec?.id || '').trim();
+    const filterItem = (rec: DebtPaymentRecord) => Boolean(rec.id) && !isDemoDebtPaymentId(rec.id);
+
+    const runStandardFetch = async (forceFullFlag: boolean) => {
+      const res = await fetchMappedRowsWithPersistentDelta<DebtPaymentRecord>({
+        tableName,
+        storageBaseKey: 'latisha_debt_payments',
+        orderColumn: 'created_at',
+        mapRow: supabaseRowToDebtPayment,
+        getId,
+        filterItem,
+        forceRefresh: Boolean(options?.forceRefresh),
+        forceFull: forceFullFlag,
+        reconcileRemoteCount: true
+      });
+      if (res.error || !res.items) {
+        return {
+          data: null,
+          needsTableSetup: res.needsTableSetup,
+          error: res.error
+        };
+      }
+      if (res.items.length === 0) return { data: [], isEmpty: true };
+      return { data: res.items };
     };
-  }
 
-  if (res.items.length === 0) return { data: [], isEmpty: true };
-  return { data: res.items };
+    if (options?.forceFull) {
+      return runStandardFetch(true);
+    }
+
+    const client = getSupabaseClient();
+    if (!client) return { data: null, error: 'Klien Supabase belum dikonfigurasi' };
+
+    const shouldRefresh = Boolean(options?.forceRefresh) || missingTablesInSession.has(tableName);
+    const available = await isSupabaseTableAvailable(tableName, shouldRefresh);
+    if (available === false) {
+      return {
+        data: null,
+        needsTableSetup: true,
+        error: `Tabel "${tableName}" belum tersedia di Supabase.`
+      };
+    }
+
+    registerPersistentDeltaSource<DebtPaymentRecord>(tableName, 'latisha_debt_payments', getId);
+    const deltaState = getDeltaSyncState<DebtPaymentRecord>(tableName, { forceFull: false });
+
+    // Jika cache lokal/IDB belum terisi sama sekali, lakukan full snapshot sekali lalu simpan ke IDB
+    if (!deltaState.cachedItems || deltaState.cachedItems.length === 0) {
+      return runStandardFetch(true);
+    }
+
+    // Ultra-low-quota fingerprint verification:
+    // Hanya mengambil kolom ringan (id, amount, payment_date, updated_at, created_at)
+    // untuk memverifikasi 100% nominal & kelengkapan baris Realisasi Bayar Hutang tanpa SELECT *
+    const PAGE_SIZE = 1000;
+    const TIMEOUT_MS = 10000;
+    const runLightQuery = async (queryPromise: PromiseLike<any>) => {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve({
+            data: null,
+            error: { message: `Timeout verifikasi tabel ${tableName}` }
+          });
+        }, TIMEOUT_MS);
+      });
+      const res = await Promise.race([queryPromise, timeoutPromise]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      return res as {
+        data: Record<string, any>[] | null;
+        error: { message: string; code?: string } | null;
+      };
+    };
+
+    try {
+      let hasUpdatedAtCol = true;
+      const fingerprintRows: Record<string, any>[] = [];
+      let from = 0;
+      let hasMore = true;
+      let fingerprintFailed = false;
+
+      while (hasMore) {
+        const to = from + PAGE_SIZE - 1;
+        const selectCols = hasUpdatedAtCol
+          ? 'id,amount,payment_date,updated_at,created_at'
+          : 'id,amount,payment_date,created_at';
+        const { data: batch, error } = await runLightQuery(
+          client
+            .from(tableName)
+            .select(selectCols)
+            .order('created_at', { ascending: false })
+            .range(from, to)
+        );
+        if (error) {
+          if (hasUpdatedAtCol && from === 0 && isMissingUpdatedAtColumnError(error.message, error.code)) {
+            hasUpdatedAtCol = false;
+            continue;
+          }
+          if (isMissingTableOrRlsError(error.message, error.code)) {
+            missingTablesInSession.add(tableName);
+            return { data: null, needsTableSetup: true, error: error.message };
+          }
+          fingerprintFailed = true;
+          break;
+        }
+        if (batch && batch.length > 0) {
+          fingerprintRows.push(...batch);
+          if (batch.length < PAGE_SIZE) hasMore = false;
+          else from += PAGE_SIZE;
+        } else {
+          hasMore = false;
+        }
+      }
+
+      if (fingerprintFailed) {
+        return runStandardFetch(false);
+      }
+
+      missingTablesInSession.delete(tableName);
+
+      const remoteMap = new Map<
+        string,
+        { amount: number; paymentDate: string; updatedMs: number; createdMs: number }
+      >();
+      for (const raw of fingerprintRows) {
+        const id = String(raw?.id || '').trim();
+        if (!id || isDemoDebtPaymentId(id)) continue;
+        const updStr = raw?.updated_at ? String(raw.updated_at) : '';
+        const creStr = raw?.created_at ? String(raw.created_at) : '';
+        remoteMap.set(id, {
+          amount: Number(raw?.amount ?? 0) || 0,
+          paymentDate: String(raw?.payment_date || ''),
+          updatedMs: updStr ? Date.parse(updStr) || 0 : 0,
+          createdMs: creStr ? Date.parse(creStr) || 0 : 0
+        });
+      }
+
+      if (remoteMap.size === 0) {
+        commitFullTableSnapshot<DebtPaymentRecord>(
+          tableName,
+          [],
+          getId,
+          [],
+          hasUpdatedAtCol ? 'updated_at' : 'created_at'
+        );
+        return { data: [], isEmpty: true };
+      }
+
+      const localMap = new Map<string, DebtPaymentRecord>();
+      for (const item of deltaState.cachedItems) {
+        const id = getId(item);
+        if (!id || !filterItem(item)) continue;
+        localMap.set(id, item);
+      }
+
+      const staleLocalIds: string[] = [];
+      for (const id of localMap.keys()) {
+        if (!remoteMap.has(id)) {
+          staleLocalIds.push(id);
+        }
+      }
+      if (staleLocalIds.length > 0) {
+        deleteCachedTableIds(tableName, staleLocalIds);
+        staleLocalIds.forEach((id) => localMap.delete(id));
+      }
+
+      const idsToFetch: string[] = [];
+      for (const [id, remote] of remoteMap.entries()) {
+        const local = localMap.get(id);
+        if (!local) {
+          idsToFetch.push(id);
+          continue;
+        }
+        const localAmount = Number(local.amount) || 0;
+        if (Math.abs(localAmount - remote.amount) >= 0.01) {
+          idsToFetch.push(id);
+          continue;
+        }
+        if (remote.paymentDate && String(local.paymentDate || '') !== remote.paymentDate) {
+          idsToFetch.push(id);
+          continue;
+        }
+        if (remote.updatedMs > 0) {
+          const localUpdMs = local.updatedAt ? Date.parse(local.updatedAt) || 0 : 0;
+          const localCreMs = local.createdAt ? Date.parse(local.createdAt) || 0 : 0;
+          const localRefMs = localUpdMs || localCreMs;
+          if (localRefMs === 0 || Math.abs(remote.updatedMs - localRefMs) >= 1500) {
+            idsToFetch.push(id);
+            continue;
+          }
+        }
+      }
+
+      // 100% cocok (ID, nominal, tanggal, dan timestamp terverifikasi) -> 0 unduhan baris penuh!
+      if (idsToFetch.length === 0) {
+        const verifiedItems: DebtPaymentRecord[] = [];
+        for (const id of remoteMap.keys()) {
+          const item = localMap.get(id);
+          if (item) verifiedItems.push(item);
+        }
+        return { data: verifiedItems };
+      }
+
+      // Jika terlalu banyak baris berubah (> 100), lebih efisien 1x full snapshot daripada banyak .in()
+      if (idsToFetch.length > 100) {
+        return runStandardFetch(true);
+      }
+
+      // Unduh HANYA baris yang baru atau mengalami perubahan nominal/metadata
+      const rawChanged: Record<string, any>[] = [];
+      const IN_CHUNK = 50;
+      for (let i = 0; i < idsToFetch.length; i += IN_CHUNK) {
+        const chunk = idsToFetch.slice(i, i + IN_CHUNK);
+        const { data: rows, error } = await runLightQuery(
+          client.from(tableName).select('*').in('id', chunk)
+        );
+        if (error) {
+          return runStandardFetch(true);
+        }
+        if (rows && rows.length > 0) {
+          rawChanged.push(...rows);
+        }
+      }
+
+      const mappedChanged = rawChanged
+        .map(supabaseRowToDebtPayment)
+        .filter((rec) => Boolean(getId(rec)) && filterItem(rec));
+
+      const mergedAll = mergeDeltaTableRows<DebtPaymentRecord>(
+        tableName,
+        mappedChanged,
+        getId,
+        rawChanged,
+        hasUpdatedAtCol ? 'updated_at' : 'created_at'
+      );
+
+      const verifiedFinal = mergedAll.filter((rec) => {
+        const id = getId(rec);
+        return Boolean(id) && filterItem(rec) && remoteMap.has(id);
+      });
+
+      if (verifiedFinal.length === 0) return { data: [], isEmpty: true };
+      return { data: verifiedFinal };
+    } catch {
+      return runStandardFetch(false);
+    }
+  })();
+
+  inFlightDebtPaymentFetches.set(flightKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    if (inFlightDebtPaymentFetches.get(flightKey) === runPromise) {
+      inFlightDebtPaymentFetches.delete(flightKey);
+    }
+  }
 }
 
 export async function syncDebtPaymentToSupabase(
@@ -17628,7 +17897,13 @@ export async function syncDebtPaymentToSupabase(
     const monotonicUpdatedAt = getMonotonicRowTimestamp(tableName, rec.updatedAt);
     const stampedRec: DebtPaymentRecord = { ...rec, updatedAt: monotonicUpdatedAt };
     const row = debtPaymentToSupabaseRow(stampedRec, monotonicUpdatedAt);
-    const { error } = await client.from(tableName).upsert(row, { onConflict: 'id' });
+    let { error } = await client.from(tableName).upsert(row, { onConflict: 'id' });
+    if (error && isMissingUpdatedAtColumnError(error.message, error.code)) {
+      const legacyRow = { ...row };
+      delete legacyRow.updated_at;
+      const retry = await client.from(tableName).upsert(legacyRow, { onConflict: 'id' });
+      error = retry.error;
+    }
     if (error) {
       const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
       if (needsTableSetup) missingTablesInSession.add(tableName);
@@ -17676,11 +17951,21 @@ export async function seedDebtPaymentsToSupabase(
   });
   const rows = stampedValid.map((rec) => debtPaymentToSupabaseRow(rec, rec.updatedAt));
   const CHUNK_SIZE = 500;
+  let stripUpdatedAt = false;
   try {
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
       const batch = stampedValid.slice(i, i + CHUNK_SIZE);
-      const chunk = rows.slice(i, i + CHUNK_SIZE);
-      const { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
+      const rawChunk = rows.slice(i, i + CHUNK_SIZE);
+      const chunk = stripUpdatedAt
+        ? rawChunk.map(({ updated_at: _omit, ...rest }) => rest)
+        : rawChunk;
+      let { error } = await client.from(tableName).upsert(chunk, { onConflict: 'id' });
+      if (error && !stripUpdatedAt && isMissingUpdatedAtColumnError(error.message, error.code)) {
+        stripUpdatedAt = true;
+        const legacyChunk = rawChunk.map(({ updated_at: _omit, ...rest }) => rest);
+        const retry = await client.from(tableName).upsert(legacyChunk, { onConflict: 'id' });
+        error = retry.error;
+      }
       if (error) {
         const needsTableSetup = isMissingTableOrRlsError(error.message, error.code);
         if (needsTableSetup) missingTablesInSession.add(tableName);

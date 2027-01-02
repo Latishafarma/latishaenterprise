@@ -689,10 +689,25 @@ export function commitFullTableSnapshot<T>(
     }
   }
   if (rowsById.size > 0) {
-    scheduleIdbSnapshotWrite(tableKey);
+    if (rowsById.size <= 2000) {
+      const pendingTimer = idbWriteTimers.get(tableKey);
+      if (pendingTimer !== undefined && typeof window !== 'undefined') {
+        window.clearTimeout(pendingTimer);
+        idbWriteTimers.delete(tableKey);
+      }
+      writeIdbSnapshotNow(tableKey);
+    } else {
+      scheduleIdbSnapshotWrite(tableKey);
+    }
   } else {
     deleteIdbSnapshotNow(tableKey);
   }
+}
+
+export function getCachedTableItems<T>(tableKey: string): T[] {
+  const entry = tableCaches.get(tableKey) as TableDeltaCacheEntry<T> | undefined;
+  if (!entry || entry.rowsById.size === 0) return [];
+  return Array.from(entry.rowsById.values());
 }
 
 export function mergeDeltaTableRows<T>(
@@ -739,7 +754,16 @@ export function mergeDeltaTableRows<T>(
     });
   }
   if (rowsById.size > 0 && (deltaItems.length > 0 || rawRows.length > 0 || !existing)) {
-    scheduleIdbSnapshotWrite(tableKey);
+    if (rowsById.size <= 2000) {
+      const pendingTimer = idbWriteTimers.get(tableKey);
+      if (pendingTimer !== undefined && typeof window !== 'undefined') {
+        window.clearTimeout(pendingTimer);
+        idbWriteTimers.delete(tableKey);
+      }
+      writeIdbSnapshotNow(tableKey);
+    } else {
+      scheduleIdbSnapshotWrite(tableKey);
+    }
   }
 
   return Array.from(rowsById.values());
