@@ -45,6 +45,7 @@ import {
   resolveMedicineUnitHna
 } from '../utils/unitConversionHelper';
 import { compareTransactionDateTimeDesc } from '../utils/dateSortHelper';
+import { PurchasePeriodTab } from './PurchasePeriodTab';
 
 interface PurchaseInvoiceViewProps {
   invoices: PurchaseInvoice[];
@@ -99,7 +100,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
   onSavePurchaseOrder
 }) => {
   const isSuperAdmin = isOwnerAdminRole(activeRole);
-  const [activeSubTab, setActiveSubTab] = useState<'faktur' | 'penerimaan'>('faktur');
+  const [activeSubTab, setActiveSubTab] = useState<'faktur' | 'penerimaan' | 'periode'>('faktur');
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -2079,7 +2080,7 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
         <button
           type="button"
           onClick={() => setActiveSubTab('penerimaan')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
             activeSubTab === 'penerimaan'
               ? 'bg-emerald-600 text-white shadow-xs'
               : 'text-slate-600 hover:bg-slate-100'
@@ -2098,6 +2099,28 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
               {pendingReceivingCount} Menunggu
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('periode')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeSubTab === 'periode'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Calendar className="w-4 h-4" />
+          <span>Periode Pembelian</span>
+          <span
+            className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+              activeSubTab === 'periode'
+                ? 'bg-white/20 text-white'
+                : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {purchaseOnlyInvoices.length}
+          </span>
         </button>
       </div>
 
@@ -3106,6 +3129,17 @@ export const PurchaseInvoiceView: React.FC<PurchaseInvoiceViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB: PERIODE PEMBELIAN                                              */}
+      {/* =================================================================== */}
+      {activeSubTab === 'periode' && (
+        <PurchasePeriodTab
+          invoices={purchaseOnlyInvoices}
+          suppliers={suppliers}
+          currentBranch={currentBranch}
+        />
       )}
 
       {/* Add Invoice Modal */}
